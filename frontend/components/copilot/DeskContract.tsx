@@ -6,7 +6,8 @@ import { cn } from "@/lib/utils";
 
 /*
  * A held option's own chart on the desk (docs/copilot-lab.md § The desk): with a held single-leg option selected, the
- * centre chart's header offers Stock / Contract, remembered per contract in this browser. Contract shows the option's
+ * centre chart's header offers Stock / Contract, remembered per contract in this browser; one with a cut line opens on
+ * Contract, where the cut line is drawn. Contract shows the option's
  * price for its latest session with trades (``GET /copilot/desk/contract``: Tradier's minute trades, as 2-minute candles
  * when they are dense, else a line through the prints), its mark (bid/ask midpoint) as a dotted line where the desk's
  * live prices saw it, his fills as lines at their premium (Robinhood's not-yet-emailed fills marked provisional), and at
@@ -69,7 +70,8 @@ export function provisionalFills(orders: readonly DeskOrder[]): DeskContractFill
     });
 }
 
-const readViews = (): Record<string, "contract"> => {
+type Views = Record<string, "stock" | "contract">;
+const readViews = (): Views => {
   try { const saved = JSON.parse(window.localStorage.getItem(VIEW_STORE) ?? "{}"); return saved && typeof saved === "object" ? saved : {}; } catch { return {}; }
 };
 
@@ -79,7 +81,7 @@ export type ContractView = { available: boolean; view: "stock" | "contract"; pic
 export function useContractView(held: HeldContract | null): ContractView {
   const occ = held?.occ ?? null, symbol = held?.symbol ?? null;
   const [read, setRead] = useState<DeskContractData | null>(null);
-  const [views, setViews] = useState<Record<string, "contract">>({});
+  const [views, setViews] = useState<Views>({});
   const [tick, setTick] = useState(0);
   useEffect(() => { setViews(readViews()); }, []); // eslint-disable-line react-hooks/set-state-in-effect -- the store is read after hydration
   useEffect(() => {
@@ -93,7 +95,10 @@ export function useContractView(held: HeldContract | null): ContractView {
   }, [occ, symbol, tick]);
   const data = read && occ && read.occ === occ ? read : null;
   const available = data?.state === "ok";
-  const view = available && occ && views[occ] === "contract" ? "contract" : "stock";
+  // A held option his cut line applies to opens on its own chart, where the cut line is drawn (the stock's chart cannot
+  // show a premium); Stock stays his pick for that contract once he makes it. Any other contract opens on the stock.
+  const chosen = occ ? views[occ] ?? (held?.cut != null ? "contract" : "stock") : "stock";
+  const view = available && chosen === "contract" ? "contract" : "stock";
   const live = !!data?.live;
   useEffect(() => {
     if (view !== "contract" || !live) return;
@@ -104,7 +109,7 @@ export function useContractView(held: HeldContract | null): ContractView {
     if (!occ) return;
     setViews(prev => {
       const out = { ...prev };
-      if (next === "contract") out[occ] = "contract"; else delete out[occ];
+      out[occ] = next;
       try { window.localStorage.setItem(VIEW_STORE, JSON.stringify(out)); } catch { /* this visit only */ }
       return out;
     });

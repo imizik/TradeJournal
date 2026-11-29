@@ -181,6 +181,7 @@ export function ContractChart({ held, data }: { held: HeldContract; data: DeskCo
       <p aria-label="Legend" className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground" data-testid="desk-contract-legend">
         <span><span style={{ color: COLOR.trade }}>{style === "candles" ? "▮" : "—•"}</span> trades</span>
         {marks.length > 0 && <span><span style={{ color: COLOR.mark }}>┈</span> mark (bid/ask mid, else last) while the desk was open</span>}
+        {held.cut != null && <span data-testid="desk-contract-cut"><span style={{ color: "#fb7185" }}>╌</span> your cut line {premium(held.cut)}, 30% under your first buy</span>}
         {fills.length > 0 && <span><span style={{ color: COLOR.fill }}>▲▼</span> your fills{fills.some(f => f.provisional) ? " (dashed: Robinhood, provisional)" : ""}</span>}
         {far.length > 0 && <span>{far.map(f => `${f.side === "buy" ? "Buy" : "Sell"} ${premium(f.price)}`).join(", ")} off the chart</span>}
       </p>
