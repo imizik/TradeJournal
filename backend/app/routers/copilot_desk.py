@@ -1923,8 +1923,9 @@ def desk_day_report(db: Session = Depends(get_session)):
     ``app/engine/day_report.py``): ``entries``, today's trades opened and how many had a plan saved before the fill;
     ``checks``, the calls he checked scored from the price when he checked to the close (today's, with the last 30 days'
     tally); ``card``, the headline (``app/engine/day_card.py``: realized P&L, cut pings followed, what expires the next
-    session), the same card the 4:30 ping sends. Facts and counts: "not measured" when a stored price is missing, never a
-    provider fetch, nothing to answer. Tickers he does not follow are left out of entries and checks. Each part fails on
+    session, and the daily review of each cut ping today), the same card the 4:30 ping sends. Facts and counts: "not
+    measured" when a stored price is missing, nothing to answer; the only provider read is the card's minute bars for a
+    cut-line-pinged or short-dated trade closed today (``day_card._bars``, held ten minutes). Tickers he does not follow are left out of entries and checks. Each part fails on
     its own. Read-only, owner-only, refused while the lab is
     off."""
     if not copilot.settings().enabled:

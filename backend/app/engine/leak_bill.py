@@ -58,7 +58,7 @@ from sqlmodel import Session, select
 from app.engine import note_digest
 from app.engine.analytics import wall_time
 from app.engine.chart_math import ET
-from app.engine.chart_journal import OPEN_SIDES
+from app.engine.chart_journal import OPEN_SIDES, contract_label
 from app.engine.alert_scorecard import ACT_MINUTES
 from app.engine.fill_interrupts import BUILT_DAYS, CUT_PCT
 from app.engine.position_alerts import AFTERNOON_MINUTE, DEEP_RED_PCT, HOLD_MINUTES, MORNING_END, SHORT_DATED_DAYS
@@ -239,7 +239,11 @@ def _bars(trade) -> list[dict] | None:
 def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bars) -> dict:
     """The week's bill over the long option trades closed ``monday`` to ``sunday`` (New York dates, Webull left out):
     ``trades`` judged, ``broke`` (at least one rule), their realized ``broke_pnl``, ``saved`` (the number), per-rule
-    trades and dollars in ``by_rule``, and ``unpriced`` short-dated trades held past the hour with no usable bar."""
+    trades and dollars in ``by_rule``, and ``unpriced`` short-dated trades held past the hour with no usable bar.
+    ``cut_line`` tallies the cut-line pings (``follow``) and names each in ``rows``: ``contract``, ``at`` (the cross,
+    naive New York, None when not crossed), ``state`` and ``usd`` (``follow``'s cost, None when not priced); ``pings``
+    are ``alert_scorecard.week_by_kind``'s rows for ``PING_KINDS``. ``monday`` to ``sunday`` may be one day: the daily
+    review (``day_card.review``) reads a single day with this same function, so its numbers are the bill's."""
     from app.engine import alert_scorecard
     from app.models import Account, Fill, FillInterrupt, Trade, TradeFill
     trades = db.exec(select(Trade).join(Account, Account.id == Trade.account_id).where(
@@ -261,7 +265,8 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
               if "cut_line" in r.kinds.split(",")} if trades else {}
     out = {"trades": 0, "broke": 0, "broke_pnl": 0.0, "saved": 0.0, "unpriced": 0,
            "by_rule": {rule: {"trades": 0, "saved": 0.0} for rule, _ in RULES},
-           "cut_line": {"pings": 0, "acted": 0, "ignored": 0, "not_hit": 0, "unpriced": 0, "ignored_cost": 0.0, "ignored_priced": 0}}
+           "cut_line": {"pings": 0, "acted": 0, "ignored": 0, "not_hit": 0, "unpriced": 0, "ignored_cost": 0.0, "ignored_priced": 0,
+                        "rows": []}}
     for trade in trades:
         fills = fills_of[trade.id]
         entries = [f for f in fills if f["role"] == "entry"]
@@ -278,6 +283,8 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
             seen = follow(trade.status == "expired", fills, bars, pinged[(trade.account_id, ordered[0]["key"])])
             row["pings"] += 1
             row[seen["state"]] += 1
+            row["rows"].append({"contract": contract_label(trade.ticker, "option", trade.option_type, trade.strike, trade.expiration),
+                                "at": seen.get("at"), "state": seen["state"], "usd": seen.get("cost")})
             if seen["state"] == "ignored" and seen["cost"] is not None:
                 row["ignored_priced"] += 1
                 row["ignored_cost"] += seen["cost"]

@@ -208,8 +208,11 @@ def test_the_bill_says_whether_the_cut_pings_were_followed(engine):
                              detected_at=datetime(2026, 11, 17, 16, 0), delivery="sent"))
         db.commit()
         bill = leak_bill.week_bill(db, date(2026, 11, 16), date(2026, 11, 22), lambda t: bars.get(t.ticker))
+        rows = bill["cut_line"].pop("rows")
         assert bill["cut_line"] == {"pings": 2, "acted": 0, "ignored": 1, "not_hit": 0, "unpriced": 1, "ignored_cost": 70.0,
                                     "ignored_priced": 1}
+        assert sorted((r["contract"].split(" ")[0], r["state"], r["usd"]) for r in rows) == [
+            ("AMD", "unpriced", None), ("CRWV", "ignored", 70.0)]  # each pinged trade named, for the daily review
         assert [(r["kind"], r["acted"], r["ignored_vs_alert_usd"]) for r in bill["pings"]] == [("hold_hour", 0, -140.0)]
         _, body = leak_bill.render(bill, "Nov 16")
     assert body.splitlines()[-3:] == [

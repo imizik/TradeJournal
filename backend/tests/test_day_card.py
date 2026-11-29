@@ -1,15 +1,15 @@
-"""The day card and the morning glance (engine/day_card.py): today's realized P&L, the cut pings acted on and what
+"""The day card and the morning glance (engine/day_card.py): today's realized P&L, each cut ping followed or not and what
 expires the next trading day; the 9:25 list of what is held with each cut line, off by default, once a day, only on a
 trading day with something held. No network."""
 
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.engine import day_card, day_journal, notification_policy
 from app.engine.chart_math import ET
-from app.models import Fill, PositionAlert
+from app.models import Fill, FillInterrupt, PositionAlert, Trade
 from app.routers.fills import _rebuild_trades
 from tests.test_copilot_plans import ROTH, engine  # noqa: F401  (fixture)
 from tests.test_day_replay import Clock, Phone
@@ -67,18 +67,57 @@ def test_the_card_says_the_close_the_cut_pings_and_what_expires_next_session(eng
                                    symbol="NBIS")
         entry.created_at = datetime(2026, 10, 21, 15, 0)  # 11:00 New York, after both pings
         db.commit()
-        card = day_card.card(db, at("16:30"), Calendar())
+        card = day_card.card(db, at("16:30"), Calendar(), lambda t: None)
     assert (card["pnl"], card["closed"]) == (-120.0, 1)
     assert card["cut"] == {"pings": 2, "acted": 2}  # an Exiting decision after each counts, as the leak bill reads it
     assert card["next_day"] == "2026-10-23"  # Thursday is a holiday
     assert card["expiring"] == [{"contract": "NBIS 10/23/26 100C", "contracts": 2, "cut": 217.0}]
     assert day_card.card_lines(card) == ("Today -$120", "1 trade closed, -$120 realized.\nCut pings: acted on 2 of 2.\n"
+                                                         "· 10:40 NBIS 10/23/26 100C, held an hour: acted.\n"
+                                                         "· 10:50 NBIS 10/23/26 100C, same-day option at 1 PM: acted.\n"
                                                          "Expires Fri: NBIS 10/23/26 100C ×2, cut line $2.17.")  # Thursday shut: not "tomorrow"
+
+
+def bar(hhmm: str, close: float) -> dict:
+    """A minute bar at a New York (EDT) time on Wednesday; ``close`` per share, as the provider sends it."""
+    h, m = map(int, hhmm.split(":"))
+    return {"t": f"2026-10-21T{h + 4:02d}:{m:02d}:00Z", "c": close}
+
+
+def test_the_review_names_each_cut_ping_followed_or_not_and_what_ignoring_it_cost(engine):  # noqa: F811
+    buy(engine, 500)  # 2 NBIS 100C at $3.10, 10:05, expiring Friday: the cut line is $2.17
+    sell(engine, 501, 500, 150)  # sold both at $1.50 at 11:30
+    bars = [bar("10:06", 3.00), bar("10:10", 2.00), bar("11:10", 1.90), bar("11:20", 1.70)]
+    with Session(engine) as db:
+        db.add(FillInterrupt(account_id=ROTH, fill_key="gmail:500", position_key="gmail:500", trade_id=UUID(int=500), ticker="NBIS",
+                             contract="NBIS 10/23/26 100C", kinds="cut_line", title="Cut line", body="", executed_at=datetime(2026, 10, 21, 10, 5),
+                             detected_at=datetime(2026, 10, 21, 14, 6), delivery="sent"))  # 10:06 New York
+        nbis = db.exec(select(Trade).where(Trade.ticker == "NBIS")).one()
+        db.add(PositionAlert(account_id=ROTH, source_key="gmail:500", kind="hold_hour", generation=0, trade_id=nbis.id,
+                             contract="NBIS 10/23/26 100C", contracts=2, avg_cost=310, bid=190, mark=195, delivery="sent",
+                             detected_at=datetime(2026, 10, 21, 15, 6)))  # 11:06 New York, sold 24 minutes later: ignored
+        db.commit()
+        card = day_card.card(db, at("16:30"), Calendar(), lambda t: bars)
+    looked = card["review"]
+    assert [(r["kind"], r["time"], r["state"], r["usd"]) for r in looked["rows"]] == [
+        ("cut_line", "10:10", "ignored", 100.0),  # 2 x $2.00 at the cross, against 2 x $1.50
+        ("hold_hour", "11:06", "ignored", 80.0)]  # 2 x $1.90 bid at the ping, against 2 x $1.50
+    assert (looked["ignored_cost"], looked["leak"]["broke"], looked["leak"]["saved"]) == (180.0, 1, 80.0)  # cut at 11:10, $1.90
+    assert card["cut"] == {"pings": 2, "acted": 0}
+    title, body = day_card.card_lines(card)
+    assert title == "Today -$320"
+    assert body.splitlines()[1:] == [
+        "Cut pings: acted on 0 of 2.",
+        "· 10:10 NBIS 10/23/26 100C, cut line: ignored, cost $100.",
+        "· 11:06 NBIS 10/23/26 100C, held an hour: ignored, cost $80.",
+        "Ignoring them cost $180 today.",
+        "Leak rules: 1 of 1 option trades broke one, cost $80 (in Sunday's bill).",
+    ]
 
 
 def test_a_quiet_day_has_no_card(engine):  # noqa: F811
     with Session(engine) as db:
-        card = day_card.card(db, at("16:30"), Calendar())
+        card = day_card.card(db, at("16:30"), Calendar(), lambda t: None)
     assert card["cut"] == {"pings": 0, "acted": 0} and card["expiring"] == [] and card["closed"] == 0
     assert day_card.card_lines(card) is None
 
