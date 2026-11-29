@@ -1505,8 +1505,12 @@ async def _timed(timeout: float, func, *args) -> tuple[Any, dict]:
 
 def call_metrics(event: dict) -> dict:
     """A tool event as the turn's ``metrics["tool_calls"]`` keeps it: name, status, ``ms`` and, for a read that ran, the
-    split of its time (``TIMING_KEYS``)."""
-    return {k: event.get(k) for k in ("name", "status", "ms")} | dict(event.get("timing") or {})
+    split of its time (``TIMING_KEYS``); a fact-sheet read also keeps the symbol it read."""
+    out = {k: event.get(k) for k in ("name", "status", "ms")} | dict(event.get("timing") or {})
+    asked = event.get("input") if isinstance(event.get("input"), dict) else {}
+    if event.get("name") == "get_fact_sheet" and asked.get("symbol"):  # the answer scorecard's deep reads go by it
+        out["symbol"] = str(asked["symbol"]).upper()[:16]
+    return out
 
 
 async def _run_tool(evidence, block: dict, cfg: Settings, turn: dict | None = None) -> tuple[dict, dict]:

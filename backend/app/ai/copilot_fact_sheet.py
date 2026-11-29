@@ -202,15 +202,17 @@ def _tally(rows: list[dict], returns: bool = True) -> dict:
     return out
 
 
-def like_now(history: list[dict] | None, as_of: datetime, vs_vwap) -> dict | None:
+def like_now(history: list[dict] | None, as_of: datetime, vs_vwap, session: bool | None = None) -> dict | None:
     """His base rate for an entry now: closed long calls and puts whose first entry came in this time-of-day bucket (the
     fill contexts' own: open to 10:00, mid to 15:00, close to 16:00) and, in the session, on this side of VWAP; each side
-    split by days to expiry. Off hours it is the open, without VWAP (a closed session's VWAP is no entry's)."""
+    split by days to expiry. Off hours it is the open, without VWAP (a closed session's VWAP is no entry's). ``session``
+    is the market calendar's word that the regular session is open (holidays and early closes); None reads the clock."""
     if history is None:
         return None
     et = as_of.astimezone(_et())
     minutes = et.hour * 60 + et.minute
-    session = et.weekday() < 5 and 570 <= minutes < 960
+    if session is None:
+        session = et.weekday() < 5 and 570 <= minutes < 960
     when = ("open" if minutes < 600 else "mid" if minutes < 900 else "close") if session else "open"
     vwap = _vwap_side(vs_vwap) if session else None
     rows = [r for r in history if r["time_bucket"] == when and (vwap is None or _vwap_side(r["vs_vwap_pct"]) == vwap)]
@@ -260,7 +262,8 @@ def position(symbol: str, book: dict, today: date) -> list[dict] | None:
 
 
 def assemble(symbol: str, as_of: datetime, *, quotes: dict, chart: dict, forecast: dict | None, premarket: dict | None,
-             catalyst: dict, peer: dict, mine: dict, book: dict, history: list[dict] | None = None) -> dict:
+             catalyst: dict, peer: dict, mine: dict, book: dict, history: list[dict] | None = None,
+             session: bool | None = None) -> dict:
     tp = tape(chart)
     rvol = tp.pop("rvol", None) if tp else None
     volume = premarket or ({"kind": "regular session, time-of-day relative volume against 20 sessions", "rvol": rvol}
@@ -279,7 +282,7 @@ def assemble(symbol: str, as_of: datetime, *, quotes: dict, chart: dict, forecas
         "catalysts": catalysts(catalyst),
         "peers": peers(peer, quotes),
         "my_record": record(mine),
-        "like_now": like_now(history, as_of, (tp or {}).get("vs_vwap_pct")),
+        "like_now": like_now(history, as_of, (tp or {}).get("vs_vwap_pct"), session),
     }
     missing = [k for k, v in sections.items() if v is None]
     out: dict = {"symbol": symbol, "state": "ok" if not missing else "partial",
@@ -395,7 +398,7 @@ def live_sheet(evidence, symbol: str) -> dict:
     from app.engine.options_feed import options_feed
     now = datetime.now(UTC)
     until = time.monotonic() + READ_DEADLINE
-    pool = ThreadPoolExecutor(max_workers=10)
+    pool = ThreadPoolExecutor(max_workers=11)
     jobs = {
         "quotes": pool.submit(_safe, "quotes", lambda: evidence.get_quotes([symbol, "SPY", "QQQ"])),
         "chart": pool.submit(_safe, "chart", lambda: evidence.get_chart_context(symbol, "5m")),
@@ -405,6 +408,7 @@ def live_sheet(evidence, symbol: str) -> dict:
         "book": pool.submit(_safe, "book", lambda: live_book(symbol)),
         "premarket": pool.submit(_safe, "premarket", lambda: copilot_extended.premarket_pace(symbol, now)),
         "history": pool.submit(_safe, "base rates", cached_history),
+        "phase": pool.submit(_safe, "session", lambda: {"state": "ok", "phase": copilot_extended.phase(now)}),
     }
 
     def forecast() -> dict | None:
@@ -420,7 +424,8 @@ def live_sheet(evidence, symbol: str) -> dict:
     forecast_read = got["forecast"] if isinstance(got["forecast"], dict) and got["forecast"].get("moves") else None
     return assemble(symbol, now, quotes=got["quotes"] or {}, chart=got["chart"] or {}, forecast=forecast_read, premarket=premarket,
                     catalyst=got["catalyst"] or {}, peer=got["peer"] or {}, mine=got["mine"] or {}, book=got["book"] or {},
-                    history=got["history"] if isinstance(got["history"], list) else None)
+                    history=got["history"] if isinstance(got["history"], list) else None,
+                    session=got["phase"]["phase"] == "regular" if (got["phase"] or {}).get("state") == "ok" else None)
 
 
 def fixture_sheet(evidence, symbol: str, now: datetime) -> dict:

@@ -191,14 +191,28 @@ def _trade_tally(trades: list) -> dict:
             "total_pnl": round(sum(closed), 2), "win_rate": _rate(wins, len(closed)) if len(closed) >= MIN_RATED else None}
 
 
+def _sheets_read(turn: CopilotTurn) -> list[str]:
+    """The symbols a turn's fact-sheet calls read without error, from its recorded calls (``timings``); a call recorded
+    before calls kept their symbol stands for the turn's own symbol. A turn without recorded calls read none we can vouch for."""
+    try:
+        calls = (json.loads(turn.timings or "null") or {}).get("tools")
+    except (ValueError, AttributeError):
+        return []
+    if not isinstance(calls, list):
+        return []
+    found = [c.get("symbol") or turn.symbol for c in calls
+             if isinstance(c, dict) and c.get("name") == "get_fact_sheet" and c.get("status") == "ok"]
+    return sorted({s.upper() for s in found if s})
+
+
 def deep_reads(db: Session, turns: list[CopilotTurn], since: datetime, now: datetime) -> dict:
-    """Each live turn that read a symbol's fact sheet (a Deep read, or an in-the-moment question) against the trades that
-    followed: a trade on that symbol opened within ``FOLLOW_MINUTES`` after it follows the read. Those trades are set
+    """Each fact sheet a live turn read without error (a Deep read, or an in-the-moment question), by the symbol the call
+    read, against the trades that followed: a trade on that symbol opened within ``FOLLOW_MINUTES`` after it follows it. Those trades are set
     against the window's other trades (Webull left out). It says what followed a read, never that the read caused it."""
     from app.ai.copilot_book import _not_webull
     from app.models import Account, Trade
-    reads = [(t.symbol.upper(), _ny_wall(t.started_at)) for t in turns
-             if t.symbol and not t.error and (t.evidence or "live") == "live" and "get_fact_sheet" in _tools(t)]
+    reads = [(symbol, _ny_wall(t.started_at)) for t in turns if not t.error and (t.evidence or "live") == "live"
+             for symbol in _sheets_read(t)]
     start, end = _ny_wall(since), _ny_wall(now)
     trades = db.exec(select(Trade).join(Account, Account.id == Trade.account_id)
                      .where(col(Trade.opened_at) >= start, col(Trade.opened_at) <= end, _not_webull())).all()

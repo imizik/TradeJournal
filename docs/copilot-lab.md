@@ -5281,7 +5281,9 @@ whose first entry came in this time-of-day bucket (open to 10:00, mid to
 is "at"), from that fill's `FillMarketContext` at the current
 `CONTEXT_VERSION`; each side with its count, dollars, win rate and median
 return, split by days to expiry, beside his whole side. No win rate under 8
-trades. Off hours it is his record at the open, without VWAP. The trades are
+trades. Off hours (by the market calendar, so holidays and early closes
+count; the clock when the calendar cannot answer) it is his record at the
+open, without VWAP. The trades are
 read in one query and kept 30 minutes; and his open positions in it, a long option the cut-line
 rule covers (`fill_interrupts.cut_line`) with its own trade's cut line (joined
 by trade, so the same contract in two accounts keeps two lines), the mark's
@@ -5683,10 +5685,12 @@ days together (`backend/app/engine/copilot_scorecard.py`) and returns counts:
 - **latency** by kind over turns that did not fail: first text and total p50
   and p90, and the median longest silence.
 - **failed** by error code (`stopped`, `daily_budget`, `timeout`, …).
-- **deep_reads** (added 2026-11-29): live turns that read `get_fact_sheet`
-  for their symbol (a Deep read or an in-the-moment question; failed and
-  simulated turns left out) against the trades that followed: a trade on that
-  symbol opened within 60 minutes after a read follows it. `after_read` and
+- **deep_reads** (added 2026-11-29): each `get_fact_sheet` call a live turn
+  made without error (a Deep read or an in-the-moment question; failed and
+  simulated turns left out), by the symbol the call read (the turn's recorded
+  calls keep it; a call recorded before that stands for the turn's symbol),
+  against the trades that followed: a trade on that symbol opened within 60
+  minutes after a read follows it. `after_read` and
   `other` (the window's remaining trades, Webull left out) each count trades,
   closed, open, wins and closed dollars, with a win rate from three closed up.
   It says what followed a read, never that the read caused it. The desk's

@@ -169,9 +169,11 @@ def test_deep_reads_are_set_against_the_trades_that_followed():
     from app.models import Account, Trade
     mine, dormant = uuid.uuid4(), uuid.uuid4()
 
-    def read(symbol, started, **over):
+    def read(symbol, started, sheet, status="ok", **over):
+        """A turn in ``symbol``'s conversation whose fact-sheet call read ``sheet``."""
+        calls = [{"name": "get_fact_sheet", "status": status, "ms": 900, "symbol": sheet}, {"name": "web_search", "status": "ok"}]
         return CopilotTurn(backend="anthropic", billing="api", kind="ask", source="desk", symbol=symbol, started_at=started,
-                           tool_names=json.dumps(["get_fact_sheet", "web_search"]), **over)
+                           tool_names=json.dumps(["get_fact_sheet", "web_search"]), timings=json.dumps({"tools": calls}), **over)
 
     def trade(account, ticker, opened, pnl=None):
         return Trade(account_id=account, ticker=ticker, instrument_type="option", contracts=Decimal(1), option_type="call",
@@ -183,9 +185,11 @@ def test_deep_reads_are_set_against_the_trades_that_followed():
         with Session(engine) as db:
             db.add(Account(id=mine, name="Robinhood 1111", type="individual", last4="1111", broker=None))
             db.add(Account(id=dormant, name="Webull", type="individual", last4="2222", broker="webull"))
-            db.add_all([read("NBIS", NOW - timedelta(hours=2)), read("AMD", NOW - timedelta(hours=3)),
-                        read("NBIS", NOW - timedelta(hours=1), error="stopped"),  # a failed read counts for nothing
-                        read("TSLA", NOW - timedelta(hours=1), evidence="fixture"),  # nor does a simulated one
+            db.add_all([read("NBIS", NOW - timedelta(hours=2), "NBIS"),
+                        read("NBIS", NOW - timedelta(hours=3), "AMD"),  # "Deep read AMD" in the NBIS conversation reads AMD
+                        read(None, NOW - timedelta(hours=1), "TSLA", status="error"),  # a fact sheet that failed is no read
+                        read("NBIS", NOW - timedelta(hours=1), "NBIS", error="stopped"),  # nor is a failed turn's
+                        read("TSLA", NOW - timedelta(hours=1), "TSLA", evidence="fixture"),  # nor a simulated one
                         trade(mine, "NBIS", two_pm + timedelta(minutes=20), 120.0),  # follows the NBIS read
                         trade(mine, "NBIS", two_pm + timedelta(minutes=45)),  # follows it, still open
                         trade(mine, "NBIS", two_pm + timedelta(minutes=70), -50.0),  # over the hour: another trade
@@ -203,3 +207,7 @@ def test_deep_reads_are_set_against_the_trades_that_followed():
         "follow_minutes": 60, "reads": 2, "symbols": 2, "followed": 1,
         "after_read": {"trades": 2, "closed": 1, "open": 1, "wins": 1, "total_pnl": 120.0, "win_rate": None},
         "other": {"trades": 3, "closed": 3, "open": 0, "wins": 1, "total_pnl": -40.0, "win_rate": 0.333}}
+    older = CopilotTurn(backend="anthropic", billing="api", symbol="crwv",
+                        timings=json.dumps({"tools": [{"name": "get_fact_sheet", "status": "ok"}]}))
+    assert copilot_scorecard._sheets_read(older) == ["CRWV"]  # recorded before calls kept their symbol: the turn's own
+    assert copilot_scorecard._sheets_read(CopilotTurn(backend="anthropic", billing="api", symbol="NBIS")) == []  # no calls kept

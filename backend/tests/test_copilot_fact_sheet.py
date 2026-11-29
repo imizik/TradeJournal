@@ -255,6 +255,22 @@ def test_off_hours_like_now_is_the_open_without_vwap():
     assert (like["entered"], like["for"]) == ("open", "the next open") and "vs_vwap" not in like
     assert like["calls"]["trades"] == 12 and "VWAP" not in like["note"]
     assert fs.like_now(HISTORY, datetime(2026, 11, 28, 11, 0, tzinfo=ET), 3.0)["for"] == "the next open"  # a Saturday
+    thanksgiving = fs.like_now(HISTORY, datetime(2026, 11, 26, 11, 0, tzinfo=ET), 3.0, session=False)  # the calendar's word
+    assert (thanksgiving["entered"], thanksgiving["for"]) == ("open", "the next open") and "vs_vwap" not in thanksgiving
+
+
+def test_the_live_sheet_asks_the_market_calendar_whether_the_session_is_open(monkeypatch):
+    from app.ai import copilot_extended
+    from app.engine.options_feed import options_feed
+    seen = {}
+    monkeypatch.setattr(options_feed, "forecast", lambda symbol, spot, _: None)  # no chain read from a test    monkeypatch.setattr(copilot_extended, "phase", lambda now: "closed")  # a weekday holiday at 11:00
+    monkeypatch.setattr(copilot_extended, "premarket_pace", lambda symbol, now: None)
+    monkeypatch.setattr(fs, "cached_history", lambda: HISTORY)
+    monkeypatch.setattr(fs, "live_book", lambda symbol: BOOK)
+    monkeypatch.setattr(fs, "assemble", lambda *a, **k: seen.update(k) or {})
+    evidence = FixtureEvidence()
+    fs.live_sheet(evidence, "NBIS")
+    assert seen["session"] is False and seen["history"] == HISTORY
 
 
 def test_like_now_reads_first_entries_of_closed_long_options(monkeypatch):
