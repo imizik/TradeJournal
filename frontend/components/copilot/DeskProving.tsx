@@ -12,12 +12,36 @@ import ModeMark, { MODE_FRAME } from "./ModeMark";
  * until then its pings say PAPER. Read-only.
  */
 
-type Row = { source: string; name: string; closed: number; green: number; pnl: number; pnl_2x: number; avg: number | null;
-  open: number; unresolved: number; exits: Record<string, number>; graduated: boolean; status: string };
+export type ProvingGroundRow = {
+  source: string;
+  name: string;
+  closed: number;
+  counted?: number;
+  green: number;
+  pnl: number;
+  pnl_2x: number;
+  avg: number | null;
+  open: number;
+  unresolved: number;
+  exits: Record<string, number>;
+  days: number;
+  reviewed_days: number;
+  score: number | null;
+  graduated: boolean;
+  status: string;
+};
 type Recent = { source: string; day: string; symbol: string; direction: string; state: string; entry: number | null; exit: number | null;
   reason: string | null; pnl: number | null; note: string | null; contract: string | null };
-export type ProvingGround = { enabled: boolean; graduate_trades: number; graduate_days: number; graduate_score: number; review_days: number;
-  bracket: { take_profit: number; stop: number; hold_minutes: number; flat_minutes: number }; board: Row[]; recent: Recent[] };
+export type ProvingGround = {
+  enabled: boolean;
+  graduate_trades: number;
+  graduate_days: number;
+  graduate_score: number;
+  review_days: number;
+  bracket: { take_profit: number; stop: number; hold_minutes: number; flat_minutes: number };
+  board: ProvingGroundRow[];
+  recent: Recent[];
+};
 
 const usd = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}$${Math.abs(n).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 const tone = (n: number | null) => n == null || n === 0 ? "text-muted-foreground" : n > 0 ? "text-emerald-300" : "text-rose-300";

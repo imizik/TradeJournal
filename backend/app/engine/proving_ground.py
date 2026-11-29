@@ -265,6 +265,7 @@ def judge(closed: list[dict], today: str | None = None) -> dict:
     ``today`` (an ISO date) on are not counted yet.
 
     ``days`` and ``reviewed_days`` count sessions with a closed trade, all of them and those up to the last review;
+    ``counted`` counts closed trades with a valid return in completed sessions before ``today``;
     ``score`` is the average reviewed session's summed return over its standard error, None before two sessions."""
     by_day: dict[str, list[dict]] = {}
     for t in closed:
@@ -291,8 +292,8 @@ def judge(closed: list[dict], today: str | None = None) -> dict:
         status = "PAPER · in the red at twice the spread"
     else:
         status = f"PAPER · score {score or 0:.1f} of {GRADUATE_SCORE:.1f}, next look at day {len(reviewed) + REVIEW_DAYS}"
-    return {"days": len(days), "reviewed_days": len(reviewed), "score": score, "graduated": enough and proven and wide,
-            "status": status}
+    return {"days": len(days), "reviewed_days": len(reviewed), "counted": counted,
+            "score": score, "graduated": enough and proven and wide, "status": status}
 
 
 def board(trades: list[dict], today: str | None = None) -> list[dict]:

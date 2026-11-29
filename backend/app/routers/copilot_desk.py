@@ -1989,10 +1989,8 @@ def desk_momentum():
 @router.get("/desk/proving-ground")
 def desk_proving_ground():
     """The paper proving ground (``app/engine/proving_ground.py``): every idea source on one bracket, ranked, with
-    each source's way to graduation. Read from its own file; no provider call, never an order. Read-only, owner-only,
-    refused while the lab is off."""
-    if not copilot.settings().enabled:
-        raise HTTPException(503, "Copilot Lab is off.")
+    each source's way to graduation. Read from its own file; no provider call, never an order. Read-only, owner-only;
+    not refused while the lab is off so /proof can always show graduation progress."""
     from app.engine import proving_ground
     return proving_ground.read()
 
