@@ -138,7 +138,7 @@ def test_live_reads_share_one_deadline_and_a_slow_one_is_only_missing(monkeypatc
 def test_each_position_keeps_its_own_cut_line_and_the_symbol_is_read_ahead_of_the_book_limit(monkeypatch):
     """The same contract in two accounts at $100 and $200 keeps two cut lines, and 16 other open positions that sort
     first never push the symbol out of the read."""
-    from datetime import date
+    from datetime import date, timedelta
     from uuid import UUID
     from sqlalchemy.pool import StaticPool
     from sqlmodel import Session, SQLModel, create_engine
@@ -150,16 +150,19 @@ def test_each_position_keeps_its_own_cut_line_and_the_symbol_is_read_ahead_of_th
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
     one, two = UUID(int=1), UUID(int=2)
-    call = {"option_type": "call", "strike": 95, "expiration": date(2026, 11, 28)}
+    # Dated from today: an option that expired before the run is no longer an open position.
+    today = date.today()
+    bought = datetime.combine(today - timedelta(days=1), datetime.min.time()).replace(hour=10)
+    call = {"option_type": "call", "strike": 95, "expiration": today + timedelta(days=1)}
     with Session(engine) as db:
         db.add(Account(id=one, name="Robinhood 1111", type="individual", last4="1111", broker="robinhood"))
         db.add(Account(id=two, name="Robinhood 2222", type="roth_ira", last4="2222", broker="robinhood"))
         db.add_all([Fill(id=UUID(int=10), account_id=one, ticker="NBIS", instrument_type="option", side="buy_to_open", contracts=1,
-                         price=100, executed_at=datetime(2026, 11, 26, 10, 0), raw_email_id="fs:10", **call),
+                         price=100, executed_at=bought, raw_email_id="fs:10", **call),
                     Fill(id=UUID(int=11), account_id=two, ticker="NBIS", instrument_type="option", side="buy_to_open", contracts=1,
-                         price=200, executed_at=datetime(2026, 11, 26, 10, 5), raw_email_id="fs:11", **call)])
+                         price=200, executed_at=bought + timedelta(minutes=5), raw_email_id="fs:11", **call)])
         db.add_all([Fill(id=UUID(int=100 + i), account_id=one, ticker=f"A{i:02d}", instrument_type="stock", side="buy", contracts=1,
-                         price=10, executed_at=datetime(2026, 11, 20, 10, 0), raw_email_id=f"fs:{100 + i}") for i in range(16)])
+                         price=10, executed_at=bought - timedelta(days=6), raw_email_id=f"fs:{100 + i}") for i in range(16)])
         db.commit()
         _rebuild_trades(db, "test")
         db.commit()
@@ -168,7 +171,7 @@ def test_each_position_keeps_its_own_cut_line_and_the_symbol_is_read_ahead_of_th
     monkeypatch.setattr(quotes, "option_mark", lambda req: (OptionQuoteResult(mid=1.0, last_price=1.0), 1792768320.0))
     book = fs.live_book("NBIS")
     assert sorted(p["_cut"] for p in book["positions"]) == [70.0, 140.0] and "incomplete" not in book
-    rows = fs.position("NBIS", book, date(2026, 11, 27))
+    rows = fs.position("NBIS", book, today)
     assert {(r["avg_entry"], r["cut_line"], r["past_cut"]) for r in rows} == {(100.0, 70.0, False), (200.0, 140.0, True)}
     engine.dispose()
 

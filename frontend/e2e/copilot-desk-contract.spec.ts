@@ -86,12 +86,12 @@ function orclContract() {
 }
 
 type Answer = { status?: number; json: unknown };
-async function open(page: Page, { width = 1440, height = 900, contract = (occ: string): Answer => occ === ORCL_CALL ? { json: orclContract() } : { json: { state: "none", symbol: "APLD", reason: "No trades in this contract in the last few sessions." } } }: { width?: number; height?: number; contract?: (occ: string) => Answer } = {}) {
+async function open(page: Page, { width = 1440, height = 900, threads = THREADS, contract = (occ: string): Answer => occ === ORCL_CALL ? { json: orclContract() } : { json: { state: "none", symbol: "APLD", reason: "No trades in this contract in the last few sessions." } } }: { width?: number; height?: number; threads?: object; contract?: (occ: string) => Answer } = {}) {
   const asked: string[] = [];
   await page.setViewportSize({ width, height });
   await page.clock.install({ time: NOW });
   await page.route("**/copilot/status", route => route.fulfill({ json: ON }));
-  await page.route("**/copilot/desk/threads", route => route.fulfill({ json: THREADS }));
+  await page.route("**/copilot/desk/threads", route => route.fulfill({ json: threads }));
   await page.route("**/copilot/desk/session", route => route.fulfill({ json: SESSION }));
   await page.route("**/copilot/desk/pings*", route => route.fulfill({ json: { day: "2026-11-13", since: "2026-11-12", alerts: { state: "ok", rows: [] }, radar: { state: "off", reason: null, rows: [] } } }));
   await page.route("**/copilot/desk/feed", route => route.fulfill({ json: { as_of: "2026-11-13T16:00:00Z", now: epoch("2026-11-13T16:00:00Z"), day: "2026-11-13", total: 0, sources: {}, unavailable: [], items: [] } }));
@@ -184,4 +184,22 @@ test("on a phone the toggle is a full-size tap and the contract chart fits", asy
   await button.click();
   await expect(page.getByTestId("desk-contract-canvas")).toHaveAttribute("data-bars", "45");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+});
+
+test("a held option with a cut line opens on its own chart, where the cut line is drawn, until he picks Stock", async ({ page }) => {
+  const orcl = THREADS.threads[0];
+  const cut = { ...THREADS, threads: [{ ...orcl, book: { ...orcl.book, cut_line: 434 } }, ...THREADS.threads.slice(1)] };
+  await open(page, { threads: cut });
+  await book(page).getByRole("button", { name: "ORCL 11/20/26 250C" }).click();
+  await expect(page.getByTestId("desk-contract-canvas")).toHaveAttribute("data-bars", "45");
+  await expect(toggle(page).getByRole("button", { name: "Contract" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("desk-contract-cut")).toHaveText("╌ your cut line 4.34, 30% under your first buy");
+  // Stock, once picked, stays his choice for this contract.
+  await toggle(page).getByRole("button", { name: "Stock" }).click();
+  await expect(page.getByTestId("desk-chart-canvas")).toHaveAttribute("data-bars", "60");
+  await page.reload();
+  await expect(page.getByTestId("desk-book")).toBeVisible();
+  await book(page).getByRole("button", { name: "ORCL 11/20/26 250C" }).click();
+  await expect(page.getByTestId("desk-chart-canvas")).toHaveAttribute("data-bars", "60");
+  await expect(toggle(page).getByRole("button", { name: "Stock" })).toHaveAttribute("aria-pressed", "true");
 });
