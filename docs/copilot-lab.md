@@ -1826,7 +1826,8 @@ route, Trim with its count, the book row without buttons, a phone; the arithmeti
 ### The contract's own chart
 
 With a held single-leg call or put selected, the centre chart's header offers **Stock / Contract** (remembered per
-contract in the browser). Contract draws the option itself, as Robinhood's position screen does: its price for the
+contract in the browser). A contract his cut line applies to (`book.cut_line`) opens on Contract, since that is the
+chart that draws the cut line; Stock, once picked, stays his choice for it. Contract draws the option itself, as Robinhood's position screen does: its price for the
 latest session with trades, his fills as lines at their premium, and at the cursor the price and which it is, his P&L
 in dollars for his size (the book's own formula, `book.tick`) and the stock's price at that moment. The closing
 tickets stay in the Position panel under it.
