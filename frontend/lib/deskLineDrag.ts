@@ -158,7 +158,7 @@ export function lineDrag({ element, chart, candles, lines, enabled, onDrop, onHo
       const touch = [...event.changedTouches].find(t => t.identifier === grab!.touch);
       if (!touch) return false;
       const armed = grab.armed;
-      if (armed) event.stopPropagation();
+      // The library saw this finger go down, so it must see it lift too (or it keeps the touch and ignores the next pan).
       finish(event.type === "touchend" && armed);
       return armed;
     },
