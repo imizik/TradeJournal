@@ -83,7 +83,8 @@ lab and the four-family strategy search found no evidence either way. New idea
 sources now have to earn their phone pings on paper first: the
 [paper proving ground](copilot-lab.md#paper-proving-ground) trades each on one
 bracket, and a source graduates only when its record is too good to be luck (off until
-`PROVING_GROUND_ENABLED=true`).
+`PROVING_GROUND_ENABLED=true`). `/proof` displays each proving-ground source's
+progress toward those graduation bars (`GET /copilot/desk/proving-ground`).
 
 Then connect the successful workflows through a natural conversational
 experience, reusing the infrastructure already built. The conversational

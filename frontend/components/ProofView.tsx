@@ -7,6 +7,7 @@ import { money } from "@/lib/format";
 import { ALERT_FEEDBACK_LABELS } from "@/lib/alertFeedback";
 import { DashboardCard, dashboardLink } from "./dashboard/DashboardCard";
 import { ExitHabitsView, EXIT_HABIT_VERDICT, EXIT_HABIT_CAVEAT, RESPONSE, type ExitHabitsBody, type LeakBody } from "./dashboard/ExitHabits";
+import type { ProvingGround, ProvingGroundRow } from "./copilot/DeskProving";
 
 // The two proofs from the October 22 end goal, read from /analytics/exit-habits and /radar/proof, and a secondary read
 // (not a third proof), planned against unplanned trades, from /analytics/plan-proof.
@@ -213,6 +214,83 @@ function RadarVerdictCard({ body, error }: { body: RadarProof | null; error: boo
   </DashboardCard>;
 }
 
+function ProgressBar({ label, name, value, max, detail, graduated }: { label: string; name: string; value: number; max: number; detail?: string; graduated?: boolean }) {
+  const pct = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
+  return <div className="space-y-1">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-xs tabular-nums">
+      <span className="text-muted-foreground">{label}</span>
+      <span>
+        <span className="font-medium text-foreground">{value}</span>
+        <span className="text-muted-foreground"> / {max}{detail ? ` ${detail}` : ""}</span>
+      </span>
+    </div>
+    <div role="progressbar" aria-label={name} aria-valuenow={Math.min(value, max)} aria-valuemin={0} aria-valuemax={max}
+      aria-valuetext={value > max ? `${value} of ${max}` : undefined}
+      className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+      <div className={`h-full rounded-full ${graduated ? "bg-emerald-400" : "bg-foreground/70"}`} style={{ width: `${pct}%` }} />
+    </div>
+  </div>;
+}
+
+export function provingSummary(body: ProvingGround): { label: string; tone: string; reason: string } {
+  const graduated = body.board.filter((r) => r.graduated);
+  const countedOf = (r: ProvingGroundRow) => r.counted ?? r.closed;
+  const closest = [...body.board].sort((a, b) => countedOf(b) - countedOf(a) || b.days - a.days)[0];
+  if (graduated.length > 0) return {
+    label: "Graduated",
+    tone: VERDICT.helping.tone,
+    reason: `${graduated.length} of ${body.board.length} source${body.board.length === 1 ? "" : "s"} graduated: ${graduated.map((r) => r.name).join(", ")}.`,
+  };
+  if (!closest || (countedOf(closest) === 0 && closest.closed === 0)) return {
+    label: body.enabled ? "In paper" : "Off",
+    tone: VERDICT.not_enough_data.tone,
+    reason: body.enabled ? "No closed paper trades yet." : "Proving ground is off; no closed paper trades yet.",
+  };
+  return {
+    label: "In paper",
+    tone: VERDICT.not_enough_data.tone,
+    reason: `0 of ${body.board.length} sources graduated. Closest: ${closest.name} (${countedOf(closest)} of ${body.graduate_trades} trades, ${closest.days} of ${body.graduate_days} sessions).`,
+  };
+}
+
+function ProvingGroundCard() {
+  const { body, error } = useJson<ProvingGround>("/copilot/desk/proving-ground");
+  return <DashboardCard title="Proving ground graduation">
+    {body ? <div className="space-y-3" data-testid="proof-proving">
+      <VerdictHead {...provingSummary(body)} />
+      <p className="text-xs text-muted-foreground">{`Rule: at least ${body.graduate_trades} closed paper trades across ${body.graduate_days} completed sessions, session-return score ≥ ${body.graduate_score.toFixed(1)} (reviewed every ${body.review_days} sessions), and positive net at 2× spread. Until then, phone pings stay labeled PAPER.${!body.enabled ? " Proving ground is currently off; nothing new is entered." : ""}`}</p>
+      <ul className="divide-y divide-border/50" data-testid="proof-proving-board">{body.board.map((r) => {
+        const counted = r.counted ?? r.closed;
+        const todayClosed = Math.max(0, r.closed - counted);
+        return <li key={r.source} data-testid={`proof-proving-${r.source}`} className="space-y-2 py-2.5 first:pt-0 last:pb-0">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <span className="text-sm font-medium">{r.name}</span>
+              <span className={`text-xs ${r.graduated ? "text-emerald-400 font-medium" : "text-muted-foreground"}`}>{r.status}</span>
+            </div>
+            <div className="flex flex-wrap gap-x-2 text-xs tabular-nums text-muted-foreground">
+              {r.closed > 0 ? <>
+                <span>{r.green} of {r.closed} green</span>
+                <span className={r.pnl > 0 ? "text-emerald-400" : r.pnl < 0 ? "text-red-400" : undefined}>{signedDollars(r.pnl)}</span>
+                <span>(2× spread {signedDollars(r.pnl_2x)})</span>
+              </> : <span>No closed trades</span>}
+              {r.open > 0 && <span>· +{r.open} open</span>}
+              {r.unresolved > 0 && <span>· {r.unresolved} unresolved</span>}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <ProgressBar label="Paper trades" name={`${r.name} paper trades`} value={counted} max={body.graduate_trades}
+              detail={todayClosed > 0 ? `(+${todayClosed} today)` : undefined} graduated={r.graduated} />
+            <ProgressBar label="Completed sessions" name={`${r.name} completed sessions`} value={r.days} max={body.graduate_days}
+              detail={r.score != null ? `· score ${r.score.toFixed(1)} / ${body.graduate_score.toFixed(1)}` : undefined} graduated={r.graduated} />
+          </div>
+        </li>;
+      })}</ul>
+      <p className="text-xs text-muted-foreground">{`Paper only, one contract per idea: +${Math.round(body.bracket.take_profit * 100)}% target, −${Math.round(body.bracket.stop * 100)}% stop, out after ${body.bracket.hold_minutes} min or ${body.bracket.flat_minutes} min before close. Ask in, bid out, $0.65 a side. A green total alone is not proof of an edge.`}</p>
+    </div> : <Status error={error} what="Proving ground" />}
+  </DashboardCard>;
+}
+
 const points = (v: number | null) => v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
 
 function PlanningProofCard() {
@@ -312,5 +390,5 @@ function PingWeekCard() {
 export default function ProofView() {
   const habits = useJson<ExitHabitsBody>("/analytics/exit-habits");
   return <div className="space-y-4">{habits.body?.leak && <LeakHeadline leak={habits.body.leak} />}
-    <PingWeekCard /><AlertsProof body={habits.body} error={habits.error} /><RadarProofCard /><PlanningProofCard /><OutcomesCard /></div>;
+    <PingWeekCard /><AlertsProof body={habits.body} error={habits.error} /><RadarProofCard /><ProvingGroundCard /><PlanningProofCard /><OutcomesCard /></div>;
 }

@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime
 import json
 from types import SimpleNamespace
 
+from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -188,6 +189,38 @@ def test_a_session_counts_only_once_it_is_over():
     assert pg.judge(trades, today="d9999")["graduated"]
     board = pg.board([{**t, "source": "radar_setup"} for t in trades], today=last)
     assert not next(r for r in board if r["source"] == "radar_setup")["graduated"]
+
+
+def test_judge_and_board_expose_counted_trades_separately_from_today_closed():
+    trades = closed("radar_setup", [[30.0, 10.0], [30.0, -10.0]] * 10)
+    last = trades[-1]["day"]
+    assert pg.judge(trades, today=last)["counted"] == 38
+    assert pg.judge(trades, today="d9999")["counted"] == 40
+
+    row = next(r for r in pg.board(trades, today=last) if r["source"] == "radar_setup")
+    assert row["closed"] == 40
+    assert row["counted"] == 38
+    assert row["days"] == 19
+    assert row["graduated"] is False
+    assert row["status"] == "PAPER · 19 of 20 days, 38 of 40 trades"
+
+
+def test_proving_ground_route_serves_when_copilot_lab_is_off(tmp_path, monkeypatch):
+    from app.main import app
+
+    missing = tmp_path / "missing.sqlite3"
+    monkeypatch.setenv("COPILOT_ENABLED", "false")
+    monkeypatch.setenv("PROVING_GROUND_ENABLED", "false")
+    monkeypatch.setenv("PROVING_GROUND_PATH", str(missing))
+    response = TestClient(app).get("/copilot/desk/proving-ground")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["enabled"] is False
+    assert body["graduate_trades"] == pg.GRADUATE_TRADES
+    assert body["graduate_days"] == pg.GRADUATE_DAYS
+    assert len(body["board"]) == len(pg.SOURCES)
+    assert all(row["counted"] == 0 for row in body["board"])
+    assert not missing.exists()
 
 
 def test_identical_sessions_score_by_their_sign():
