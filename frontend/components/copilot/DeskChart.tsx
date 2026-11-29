@@ -681,6 +681,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
   const dropRef = useRef<(item: DragLine, to: number) => void>(() => {});
   const holdRef = useRef<(item: DragLine) => void>(() => {});
   const armRef = useRef<() => void>(() => {});
+  const referenceRef = useRef<number | null>(null);  // the price a drop or its Undo judges sides from: live when fresh
   const latest = useRef<Read | null>(null);
   const [rawRead, setRead] = useState<Read | null>(null);
   const [tick, setTick] = useState(0);
@@ -1098,10 +1099,21 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     if (item.kind === "target") await putTarget(planId, to);
     else await rearmAlert(item.id, to, reference);
   };
+  /** Why a plan's stop can't go to ``to`` with the price at ``reference``: through the price it would fire the moment it
+   * is armed, and past the plan's target it would leave the target on the losing side. Null when it can. */
+  const stopProblem = (to: number, reference: number): string | null => {
+    const direction = data?.plan?.direction;
+    if (!direction) return null;
+    const long = direction === "long";
+    if (long ? to >= reference : to <= reference) return `A ${direction}'s stop goes ${long ? "below" : "above"} the price (${price(reference)} now), so ${price(to)} was not saved.`;
+    const target = data?.levels.find(l => l.role === "target")?.price;
+    if (target !== undefined && (long ? to >= target : to <= target)) return `A ${direction}'s stop stays ${long ? "below" : "above"} its target ${price(target)}, so ${price(to)} was not saved.`;
+    return null;
+  };
   const dropLine = (item: DragLine, to: number) => {
     if (!data || lastPrice === null) return;
     // The live price when it is fresh (the alert's side is judged from it), else the chart's last.
-    const reference = now && !now.stale ? now.last : lastPrice;
+    const reference = referenceRef.current ?? lastPrice;
     if (item.kind === "alert") {
       const alert = alerts.find(a => a.id === item.id);
       if (alert) moveOne(alert, to, reference);
@@ -1110,19 +1122,19 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     const plan = data.plan;
     if (!plan) return;
     const from = item.price, word = LEVEL_WORD[item.kind];
-    // A stop dragged through the price would fire the moment it is armed: refused, the line goes back.
-    if (item.kind === "invalidation" && plan.direction && (plan.direction === "long" ? to >= reference : to <= reference)) {
-      setStatus({ text: `A ${plan.direction}'s stop goes ${plan.direction === "long" ? "below" : "above"} the price (${price(reference)} now), so ${price(to)} was not saved.`, tone: "error" });
-      reread();
-      return;
-    }
+    const problem = item.kind === "invalidation" ? stopProblem(to, reference) : null;
+    if (problem) { setStatus({ text: problem, tone: "error" }); reread(); return; }  // refused: the line goes back
     setStatus({ text: `Moving the ${word.toLowerCase()}…`, tone: "ok" });
     movePlanLine(item, to, reference, plan.id).then(() => {
       reread();
       const rearmed = item.kind === "target" ? "" : " · alert re-armed";
       setStatus({ text: `${word} moved to ${price(to)}${rearmed}.`, tone: "ok", undo: () => {
+        // Judged again from the price now: the old stop may be through it by the time Undo is pressed.
+        const now_ = referenceRef.current ?? reference;
+        const again = item.kind === "invalidation" ? stopProblem(from, now_) : null;
+        if (again) { setStatus({ text: again.replace("was not saved", "was not put back"), tone: "error" }); return; }
         setStatus({ text: `Moving the ${word.toLowerCase()} back…`, tone: "ok" });
-        movePlanLine(item, from, reference, plan.id)
+        movePlanLine(item, from, now_, plan.id)
           .then(() => { reread(); setStatus({ text: `${word} back at ${price(from)}${rearmed}.`, tone: "ok" }); })
           .catch(fail);
       } });
@@ -1138,6 +1150,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     dropRef.current = dropLine;
     holdRef.current = holdLine;
     armRef.current = () => { clearPress(); setMenu(null); };
+    referenceRef.current = now && !now.stale ? now.last : lastPrice;
   });
   const planHere = (level: number, role: "entry" | "invalidation") => {
     if (!data) return;
