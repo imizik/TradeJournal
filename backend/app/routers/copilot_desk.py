@@ -1614,14 +1614,22 @@ def desk_scorecard(db: Session = Depends(get_session)):
 def desk_ping_week(db: Session = Depends(get_session)):
     """The weekly ping scorecard (``alert_scorecard.week_by_kind``) for /proof: per ping type, how many he acted on and
     what ignoring the rest cost, for the last full digest week (Sunday 6 PM New York to Sunday 6 PM) and the week so far.
-    Read-only; position alerts are recorded whether or not the lab is on, so this is not refused while it is off."""
-    from app.engine import alert_scorecard, note_digest
+    Read-only; position alerts are recorded whether or not the lab is on, so this is not refused while it is off.
+    ``paper_cut`` is the paper auto-exit's score (``paper_cut.summary``), or None when it cannot be read."""
+    from app.engine import alert_scorecard, note_digest, paper_cut
     now = today._now()
     sunday, start, end = note_digest.window(now)
     current = datetime.fromtimestamp(now, UTC).replace(tzinfo=None)
-    return {"act_minutes": alert_scorecard.ACT_MINUTES,
-            "last_week": {"ended": sunday.isoformat(), "kinds": alert_scorecard.week_by_kind(db, start, end)},
-            "this_week": {"since": sunday.isoformat(), "kinds": alert_scorecard.week_by_kind(db, end, current + timedelta(seconds=1))}}
+    out = {"act_minutes": alert_scorecard.ACT_MINUTES,
+           "last_week": {"ended": sunday.isoformat(), "kinds": alert_scorecard.week_by_kind(db, start, end)},
+           "this_week": {"since": sunday.isoformat(), "kinds": alert_scorecard.week_by_kind(db, end, current + timedelta(seconds=1))}}
+    try:
+        out["paper_cut"] = paper_cut.summary(db)
+    except Exception:  # noqa: BLE001 - the paper test never takes the ping scorecard down
+        db.rollback()
+        log.warning("Paper auto-exit summary unreadable", exc_info=True)
+        out["paper_cut"] = None
+    return out
 
 
 # --------------------------------------------------------------------------- the day plan

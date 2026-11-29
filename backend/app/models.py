@@ -612,6 +612,32 @@ class PositionAlert(SQLModel, table=True):
     last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
 
 
+class PaperCutObservation(SQLModel, table=True):
+    """The paper auto-exit (``engine/paper_cut.py``): the first moment an open long option with 0-3 days to expiry,
+    held an hour or more since its first entry, was marked 20% or more under its remaining cost. Written once per
+    position, never changed, never sent anywhere; what selling at that bid would have fetched is scored against what the
+    owner actually did (``paper_cut.summary``). Anchored like a position alert, in the account and the position's first
+    entry fill, so a trade rebuild keeps it."""
+
+    __tablename__ = "paper_cut_observation"
+    __table_args__ = (UniqueConstraint("account_id", "source_key", name="uq_paper_cut_position"),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    account_id: uuid.UUID
+    source_key: str  # the position's first entry fill (``position_alerts.anchor``)
+    trade_id: uuid.UUID  # the trade when it was recorded (trades are rebuilt; read by source_key)
+    contract: str  # e.g. "SPY 11/30/26 590C"
+    expiration: date
+    opened_at: datetime  # the first entry fill, naive New York wall clock like every fill time
+    contracts: float  # still held when recorded
+    avg_cost: float  # per contract, of what was still held
+    mark: float  # per contract: the bid/ask midpoint that tripped the rule
+    bid: float  # per contract: the paper sale price
+    gain_pct: float
+    quoted_at: Optional[datetime] = None  # UTC, Tradier's bid time
+    detected_at: datetime = Field(default_factory=datetime.utcnow, index=True)  # UTC
+
+
 class PositionAlertFeedback(SQLModel, table=True):
     """Owner-reported usefulness, independent of delivery, fills and habit verdicts.
 

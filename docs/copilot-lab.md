@@ -3074,6 +3074,31 @@ process when `PROVING_GROUND_ENABLED=true` (the owner's switch; off by default).
 (`frontend/components/copilot/DeskProving.tsx`, `GET /copilot/desk/proving-ground`): the leading source in the line, and
 opened, the board (closed, green, net, and the judge's status: progress, score or Graduated) and the last ten trades.
 
+### Paper auto-exit
+
+Would selling the measured leak automatically beat what Isaac actually does? The November 24, 2026 edge audit put the
+real leak in options with 0-3 days to expiry held while down 20% or more after an hour. The live one-hour ping and the
+desk's cut line both use 30% (`position_alerts.DEEP_RED_PCT`, `fill_interrupts.CUT_PCT`) and stay there; this tests
+the audit's own 20% on paper against his real positions (`backend/app/engine/paper_cut.py`, November 29, 2026).
+
+On each pass of the position monitor (regular hours), an open long option is recorded once
+(`PaperCutObservation`, keyed by the account and the position's first entry fill) the first time its expiry is 0-3
+calendar days away, an hour or more has passed since its first entry (overnight counts; an add or a partial sale never
+restarts the clock) on a quote from after that hour, and its judged midpoint (fresh bid and ask, spread within 30% of
+the mid) is 20% or more under the remaining contracts' average cost. The paper sale is that quote's bid times the
+contracts still held: gross, no fees. It reuses the monitor's own quote read and never sends anything. A plain rule;
+no model is asked whether to cut (the November 27 leak replay found plain always-cut beat Claude's cut/hold calls).
+
+/proof scores it in the ping scorecard card (`GET /copilot/desk/ping-week`, `paper_cut`; `paper_cut.summary`): each
+observation against what the same contracts actually fetched from that minute on, as the alert scorecard measures a
+ping (`alert_scorecard._outcome`: sales first in first out, nothing for contracts that expired; open positions and
+rolls are counted apart). `paper_minus_actual_usd` sums the closed ones: positive means selling automatically would
+have made that much more. If it stays clearly positive over a few weeks, the 30% ping and cut line should move to
+20% or become an automatic exit; if not, they stay.
+
+Off unless `PAPER_HOUR_CUT_ENABLED=true` (the owner's switch), and it needs `POSITION_ALERTS_ENABLED` for the monitor;
+`POSITION_HOLD_ALERTS` does not matter. Recorded observations stay on /proof after the switch goes off.
+
 ### Switching chatter on
 
 Both are off until set up; while off nothing is read and nothing is spent. Setting these on the server is Isaac's call.
