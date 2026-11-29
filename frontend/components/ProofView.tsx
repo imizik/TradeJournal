@@ -350,7 +350,50 @@ function OutcomesCard() {
 
 type PingKind = { kind: string; kind_label: string; pings: number; acted: number; ignored: number; ignored_closed: number;
   ignored_open: number; ignored_better: number; ignored_worse: number; ignored_vs_alert_usd: number };
-type PingWeek = { act_minutes: number; last_week: { ended: string; kinds: PingKind[] }; this_week: { since: string; kinds: PingKind[] } };
+type PaperCutRow = { contract: string; at: number; pnl_pct: number; contracts: number; paper_usd: number; state: string;
+  actual_usd: number | null; how: string | null; why: string | null; paper_minus_actual_usd: number | null };
+type PaperCut = { enabled: boolean; rule: { days: number; down_pct: number; minutes: number }; observed: number; closed: number;
+  open: number; not_measured: number; paper_better: number; paper_worse: number; paper_minus_actual_usd: number | null; rows: PaperCutRow[] };
+type PingWeek = { act_minutes: number; last_week: { ended: string; kinds: PingKind[] }; this_week: { since: string; kinds: PingKind[] };
+  paper_cut?: PaperCut | null };
+
+const dollars = (v: number) => `$${Math.round(Math.abs(v)).toLocaleString("en-US")}`;
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** "Selling automatically would have made $60 more across 1 closed position": the paper auto-exit against what he did. */
+export function paperCutLine(p: PaperCut): string {
+  if (!p.observed) return p.enabled ? "On. No position has hit the rule yet." : "Off.";
+  const v = p.paper_minus_actual_usd;
+  if (v == null) return `${plural(p.observed, "position")} hit the rule; none closed yet.`;
+  const across = `across ${plural(p.closed, "closed position")}`;
+  const head = v > 0 ? `Selling automatically would have made ${dollars(v)} more ${across}`
+    : v < 0 ? `Your own exits made ${dollars(v)} more than selling automatically ${across}`
+    : `Selling automatically would have come out even ${across}`;
+  const rest = [p.open ? `${p.open} still open` : "", p.not_measured ? `${p.not_measured} not measured` : ""].filter(Boolean).join(", ");
+  return `${head} (better on ${p.paper_better}, worse on ${p.paper_worse})${rest ? `; ${rest}` : ""}.`;
+}
+
+function paperCutRow(r: PaperCutRow): string {
+  const day = new Date(r.at * 1000).toLocaleDateString("en-US", { month: "numeric", day: "numeric", timeZone: "America/New_York" });
+  const head = `${day} ${r.contract} at ${r.pnl_pct}%: paper ${dollars(r.paper_usd)}`;
+  if (r.state === "closed" && r.actual_usd != null)
+    return `${head}, you got ${dollars(r.actual_usd)}${r.how === "expired" ? " (expired)" : ""}`;
+  return `${head}, ${r.state === "open" ? "still open" : r.why ?? "not measured"}`;
+}
+
+// The paper auto-exit (app/engine/paper_cut.py): the audit's leak sold automatically on paper, against what he did.
+function PaperCutSection({ p }: { p: PaperCut }) {
+  const v = p.paper_minus_actual_usd;
+  return <div className="space-y-1 border-t pt-3" data-testid="paper-cut">
+    <h3 className="text-[13.5px] font-semibold tracking-tight">{`Paper auto-exit: ${p.rule.days} days or less to expiry, down ${p.rule.down_pct}% after ${p.rule.minutes} min`}</h3>
+    <p className={`text-sm ${v != null && v > 0 ? "text-red-400" : ""}`} data-testid="paper-cut-line">{paperCutLine(p)}</p>
+    {p.rows.length > 0 && <ul className="space-y-0.5 text-xs tabular-nums text-muted-foreground">{p.rows.map(r =>
+      <li key={`${r.contract}-${r.at}`}>{paperCutRow(r)}</li>)}</ul>}
+    <p className="text-xs text-muted-foreground">Paper only, never sent. The first time a position hits the rule it is &quot;sold&quot; at that
+      quote&apos;s bid for the contracts still held, no fees, and compared with what those contracts actually fetched. The live
+      one-hour ping and the cut line still use 30%.</p>
+  </div>;
+}
 
 /** "Ignoring 2 cost $450 (1 still open)": what the ignored pings of one type did against selling at the ping. */
 export function ignoredLine(k: PingKind): string {
@@ -383,6 +426,7 @@ function PingWeekCard() {
       <p className="text-xs text-muted-foreground">{`Acted: sold within ${body.act_minutes} minutes of the ping`} or logged Exiting. Each position
         counts once per ping type. Cost is what the ignored ones fetched against selling at the ping&apos;s bid, closed positions only.
         No-exit-order pings ask for an order, not a sale, so they are left out. Weeks run Sunday 6 PM to Sunday 6 PM New York.</p>
+      {body.paper_cut && (body.paper_cut.enabled || body.paper_cut.observed > 0) && <PaperCutSection p={body.paper_cut} />}
     </div> : <Status error={error} what="Ping scorecard" />}
   </DashboardCard>;
 }

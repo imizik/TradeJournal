@@ -225,6 +225,44 @@ test("the ping scorecard says per ping type what he acted on and what ignoring c
   await page.getByRole("region", { name: "Which pings you acted on" }).screenshot({ path: test.info().outputPath("proof-ping-week-phone.png") });
 });
 
+for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844]] as const) {
+  test(`the paper auto-exit says what selling automatically would have done on ${size}`, async ({ page }) => {
+    const row = (contract: string, state: string, paper: number, actual: number | null, diff: number | null, extra = {}) => ({
+      contract, at: 1795794600, pnl_pct: -24.5, contracts: 2, paper_usd: paper, state, actual_usd: actual, how: state === "closed" ? "sold" : null,
+      why: null, paper_minus_actual_usd: diff, ...extra });
+    await page.route("**/copilot/desk/ping-week", route => route.fulfill({ json: { act_minutes: 15,
+      last_week: { ended: "2026-11-22", kinds: [] }, this_week: { since: "2026-11-22", kinds: [] },
+      paper_cut: { enabled: true, rule: { days: 3, down_pct: 20, minutes: 60 }, observed: 3, closed: 2, open: 1, not_measured: 0,
+        paper_better: 1, paper_worse: 1, paper_minus_actual_usd: 240,
+        rows: [row("SPY 11/30/26 590C", "open", 300, null, null), row("NBIS 12/2/26 95C", "closed", 300, 0, 300, { how: "expired" }),
+          row("MU 12/1/26 110P", "closed", 300, 360, -60)] } } }));
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.setViewportSize({ width, height });
+    await page.goto("/proof");
+    const section = page.getByTestId("paper-cut");
+    await expect(section).toContainText("Paper auto-exit: 3 days or less to expiry, down 20% after 60 min");
+    await expect(page.getByTestId("paper-cut-line")).toHaveText(
+      "Selling automatically would have made $240 more across 2 closed positions (better on 1, worse on 1); 1 still open.");
+    await expect(section).toContainText("paper $300, you got $0 (expired)");
+    await expect(section).toContainText("paper $300, still open");
+    await expect(section).toContainText("still use 30%");
+    expect(await section.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.getByRole("region", { name: "Which pings you acted on" }).screenshot({ path: test.info().outputPath(`proof-paper-cut-${size}.png`) });
+    expect(errors).toEqual([]);
+  });
+}
+
+test("the paper auto-exit stays hidden while off with nothing recorded", async ({ page }) => {
+  await page.route("**/copilot/desk/ping-week", route => route.fulfill({ json: { act_minutes: 15,
+    last_week: { ended: "2026-11-22", kinds: [] }, this_week: { since: "2026-11-22", kinds: [] },
+    paper_cut: { enabled: false, rule: { days: 3, down_pct: 20, minutes: 60 }, observed: 0, closed: 0, open: 0, not_measured: 0,
+      paper_better: 0, paper_worse: 0, paper_minus_actual_usd: null, rows: [] } } }));
+  await page.goto("/proof");
+  await expect(page.getByTestId("ping-week-this")).toContainText("No position pings.");
+  await expect(page.getByTestId("paper-cut")).toHaveCount(0);
+});
+
 test("proving ground card shows graduation progress toward 40 trades on desktop and phone", async ({ page }) => {
   await page.route(PROVING_GROUND, route => route.fulfill({ json: { ...PROVING_EMPTY, enabled: true, board: [
     paperSource("radar_setup", "Radar setup", { graduated: true, closed: 42, counted: 42, days: 22, reviewed_days: 20,

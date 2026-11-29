@@ -137,7 +137,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from app.engine import (alert_feedback, exit_habits, notification_policy, ntfy, phone, ping_images, position_alert_context, practice_goal,
+from app.engine import (alert_feedback, exit_habits, notification_policy, ntfy, paper_cut, phone, ping_images, position_alert_context, practice_goal,
                         telegram_replies)
 from app.engine.chart_journal import OPEN_SIDES, contract_label, open_lots
 from app.engine.chart_math import ET, session_windows
@@ -248,7 +248,7 @@ def judged_quote(quote, now: float) -> dict | None:
         return out
     mid = (quote.bid + quote.ask) / 2
     if (quote.ask - quote.bid) / mid <= MAX_SPREAD:
-        out["mark"] = round(mid * 100, 2)
+        out["mark"], out["ask_at"] = round(mid * 100, 2), quote.ask_date / 1000
     return out
 
 
@@ -563,6 +563,7 @@ def open_positions(db: Session) -> list[dict]:
             "contract": contract_label(trade.ticker, "option", trade.option_type, trade.strike, trade.expiration),
             "occ": occ_symbol(trade.ticker, trade.expiration, trade.option_type or "", float(trade.strike)),
             "contracts": lots["open"], "avg_cost": lots["avg_cost"], "expiration": trade.expiration,
+            "sold": sum(float(f.contracts) for f in fills if f.role == "exit"),  # read by the paper auto-exit (paper_cut)
             # The first buy, for the cut line (``fill_interrupts.cut_line``) the morning glance names; no alert reads it.
             "first_entry": {"side": entries[0].side, "price": float(entries[0].price), "executed_at": entries[0].executed_at},
         })
@@ -875,6 +876,11 @@ class PositionAlerts:
             db.commit()
         for alert in found:
             self._record(alert, regular=regular)
+        if paper_cut.enabled():
+            try:
+                paper_cut.record_pass(self.engine, positions, marks, now)
+            except Exception:  # noqa: BLE001 - a paper test never takes the alerts down
+                log.warning("Paper auto-exit pass failed", exc_info=True)
 
     def _marks(self, positions: list[dict], now: float) -> dict:
         try:

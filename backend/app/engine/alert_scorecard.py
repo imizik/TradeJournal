@@ -87,7 +87,10 @@ def _choice(entry: DayJournalEntry) -> str | None:
     return word if word in ("holding", "exiting") else None
 
 
-def _outcome(db: Session, alert: PositionAlert, trade: Trade | None) -> dict:
+def _outcome(db: Session, alert: PositionAlert, trade: Trade | None, sold_before: float | None = None) -> dict:
+    """``sold_before``, when given, is how many contracts the position had already sold when the row was written: the
+    sales counted are then the ones after those, first in first out, instead of every sale from the row's minute on
+    (fill times carry minutes only, so a sale earlier in the same minute would otherwise count again)."""
     price, basis = (alert.bid, "bid") if alert.bid is not None else (alert.mark, "mark")
     if trade is None or price is None or not alert.contracts:
         return {"state": "not_measured", "why": "trade not found" if trade is None else "no price at the alert"}
@@ -97,14 +100,21 @@ def _outcome(db: Session, alert: PositionAlert, trade: Trade | None) -> dict:
     held = float(alert.contracts)
     at_alert = round(float(price) * held, 2)
     after = _ny(alert.detected_at).replace(second=0, microsecond=0)  # fills are recorded to the minute
-    exits = sorted((f for f in _fills(db, trade.id, "exit") if f.executed_at >= after),
+    exits = sorted((f for f in _fills(db, trade.id, "exit") if sold_before is not None or f.executed_at >= after),
                    key=lambda f: (f.executed_at, f.raw_email_id or "", str(f.id)))
+    skip = sold_before or 0.0
     if any((f.raw_email_id or "").startswith("roll:") for f in exits):
         return {"state": "not_measured", "why": "rolled: the derived close is not a sale price"}
     taken = proceeds = 0.0
     ended = None
     for fill in exits:
-        quantity = min(float(fill.contracts), held - taken)
+        size = float(fill.contracts)
+        if skip > EPSILON:  # already sold when the row was written
+            used = min(size, skip)
+            skip, size = skip - used, size - used
+            if size <= EPSILON:
+                continue
+        quantity = min(size, held - taken)
         if quantity <= EPSILON:
             break
         proceeds += float(fill.price) * quantity
