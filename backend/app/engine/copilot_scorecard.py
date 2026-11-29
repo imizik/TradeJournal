@@ -2,7 +2,8 @@
 
 Two reads, joined in Python: ``copilot_turn`` rows (what each turn was, what it cost, how long the owner waited, whether
 it failed) and the owner's saved conversations (each answer's Helped / Didn't, whether the next message pushed back or
-followed up). An answer meets its turn through the ``turn_id`` the browser saved in its metrics. Counts and medians only:
+followed up). ``deep_reads`` sets the trades opened within the hour after a fact-sheet read of their symbol against his
+other trades. An answer meets its turn through the ``turn_id`` the browser saved in its metrics. Counts and medians only:
 nothing here changes a prompt, a model or a budget, and no answer text leaves the database.
 """
 from __future__ import annotations
@@ -26,6 +27,7 @@ TOP = 5
 PUSHBACK = "push back on"
 TITLE_KINDS = (("Morning brief", "prep"), ("Week review", "week_review"), ("Your week", "week_review"))
 TOOL_BUCKETS = ("none", "1", "2-3", "4+")
+FOLLOW_MINUTES = 60  # a trade on the read's symbol opened this soon after a deep read counts as following it
 
 
 def _section(out: dict, db: Session, name: str, build: Callable[[], Any]) -> None:
@@ -175,6 +177,41 @@ def timings(turns: list[CopilotTurn]) -> dict:
     return {"turns": len(timed), "by_kind": by_kind, "by_tool": by_tool}
 
 
+def _ny_wall(stamp: datetime) -> datetime:
+    """A naive UTC row time as naive New York wall time, the journal's trade times."""
+    from app.engine.chart_math import ET
+    from datetime import UTC
+    return stamp.replace(tzinfo=UTC).astimezone(ET).replace(tzinfo=None)
+
+
+def _trade_tally(trades: list) -> dict:
+    closed = [float(t.realized_pnl) for t in trades if t.realized_pnl is not None and t.status != "open"]
+    wins = sum(1 for p in closed if p > 0)
+    return {"trades": len(trades), "closed": len(closed), "open": len(trades) - len(closed), "wins": wins,
+            "total_pnl": round(sum(closed), 2), "win_rate": _rate(wins, len(closed)) if len(closed) >= MIN_RATED else None}
+
+
+def deep_reads(db: Session, turns: list[CopilotTurn], since: datetime, now: datetime) -> dict:
+    """Each live turn that read a symbol's fact sheet (a Deep read, or an in-the-moment question) against the trades that
+    followed: a trade on that symbol opened within ``FOLLOW_MINUTES`` after it follows the read. Those trades are set
+    against the window's other trades (Webull left out). It says what followed a read, never that the read caused it."""
+    from app.ai.copilot_book import _not_webull
+    from app.models import Account, Trade
+    reads = [(t.symbol.upper(), _ny_wall(t.started_at)) for t in turns
+             if t.symbol and not t.error and (t.evidence or "live") == "live" and "get_fact_sheet" in _tools(t)]
+    start, end = _ny_wall(since), _ny_wall(now)
+    trades = db.exec(select(Trade).join(Account, Account.id == Trade.account_id)
+                     .where(col(Trade.opened_at) >= start, col(Trade.opened_at) <= end, _not_webull())).all()
+
+    def follows(trade, read) -> bool:
+        return trade.ticker.upper() == read[0] and timedelta(0) <= trade.opened_at - read[1] <= timedelta(minutes=FOLLOW_MINUTES)
+    after = [t for t in trades if any(follows(t, r) for r in reads)]
+    linked = {id(t) for t in after}
+    return {"follow_minutes": FOLLOW_MINUTES, "reads": len(reads), "symbols": len({r[0] for r in reads}),
+            "followed": sum(1 for r in reads if any(follows(t, r) for t in trades)),
+            "after_read": _trade_tally(after), "other": _trade_tally([t for t in trades if id(t) not in linked])}
+
+
 def answer_scorecard(db: Session, now: datetime, days: int = 7) -> dict:
     """The card for the last ``days`` New York days ending now (``now`` is naive UTC, as the rows are stored)."""
     since = now - timedelta(days=days)
@@ -262,4 +299,5 @@ def answer_scorecard(db: Session, now: datetime, days: int = 7) -> dict:
                 "cache": {"read_tokens": read, "input_tokens": inputs, "read_share": _rate(read, inputs)}}
 
     _section(out, db, "cost", cost)
+    _section(out, db, "deep_reads", lambda: deep_reads(db, turns_list, since, now))
     return out

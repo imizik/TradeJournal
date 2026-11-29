@@ -13,6 +13,9 @@ the numbers that decide a short-dated trade, each with where it came from:
 - **catalysts**: ``get_catalysts`` counted, its newest primary item (filing or halt) and newest headline, its note;
 - **peers and market**: how many peers are up, the leader and laggard, SPY and QQQ;
 - **record**: the owner's closed trades in the symbol (win rate, P&L, cut-rule breaks, best setup, worst mistake);
+- **like now**: his closed long calls and puts on every ticker whose first entry came at this time of day and on this
+  side of VWAP (from the price at each fill, ``FillMarketContext``), split by days to expiry: his base rate for the
+  entry he is weighing. Before the open and after the close it is his record at the open;
 - **position**: each open position in the symbol with its mark and P&L, and for a short-dated long option the cut
   line (``fill_interrupts.cut_line``: 30% under the first entry) and how far the mark sits from it.
 
@@ -23,6 +26,8 @@ a research job.
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from datetime import UTC, date, datetime
 from statistics import median
 from typing import Callable
@@ -33,7 +38,16 @@ STALE_CHAIN_MINUTES = 15  # an option chain older than this is said to be stale
 MAX_POSITIONS_SHOWN = 6  # the sheet stays inside the tool result's 6,000 characters
 READ_DEADLINE = 8.5  # every read, inside the copilot's 10 s tool timeout (get_catalysts keeps its own 7 s)
 SHORT_DATED_DAYS = 3  # the cut-line rule's own window (fill_interrupts.BUILT_DAYS)
+HISTORY_TTL = 30 * 60  # closed trades change at the end of a trade, not by the minute
+MIN_LIKE = 8  # below this a group shows its count and dollars, never a win rate (pretrade_check.MIN_TRADES)
+VWAP_AT_PCT = 0.5  # within this of VWAP is "at" it (pretrade_check._vwap_bucket)
+DTE_ORDER = ("0dte", "1-3dte", "4-7dte", "8-21dte", "22+dte")
+LIKE_NOTE = ("Your closed long calls and puts on every ticker whose first entry came at this time of day{vwap}, from "
+             "the price at each fill; Webull left out. No win rate under 8 trades. A base rate, not a forecast.")
 FIXTURE_NOTE = "SIMULATED demo fact sheet: the fixture's numbers, not live data."
+FIXTURE_HISTORY = [{"side": side, "time_bucket": bucket, "vs_vwap_pct": vwap, "dte_bucket": dte, "pnl": pnl, "pct": pnl / 3}
+                   for side, bucket, vwap, dte, pnl in (("call", "mid", 1.2, "0dte", -120.0), ("call", "mid", 0.9, "1-3dte", 85.0),
+                                                       ("put", "mid", 1.5, "0dte", -60.0), ("call", "open", -1.0, "4-7dte", 40.0))]
 REPLAY_REASON = "The fact sheet reads live quotes, chains, catalysts and the owner's book, so it is unavailable in replay."
 
 
@@ -135,6 +149,7 @@ def catalysts(d: dict) -> dict | None:
            "newest_primary": primary, "newest_headline": headline,
            "unexplained_moves": d.get("unexplained_moves") or None, "note": d.get("note"),
            "headlines_from": d.get("headlines_from"),  # only the newest page was read: the headline count is a floor
+           "unbacked_headlines": d.get("unbacked_headlines"),  # no filing, halt or tape reaction behind them
            "unavailable": {k: v for k, v in (d.get("sources") or {}).items() if v != "ok"} or None}
     return {k: v for k, v in out.items() if v is not None}
 
@@ -166,6 +181,49 @@ def record(d: dict) -> dict | None:
            "small_sample": d.get("small_sample"),
            "best_setup": setups[0] if setups else None, "worst_mistake": mistakes[0] if mistakes else None,
            "note": d.get("note")}  # carries "broke_cut_rule covers tagged trades only" when some are untagged
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def _vwap_side(pct) -> str | None:
+    if not isinstance(pct, (int, float)):
+        return None
+    return "below" if pct < -VWAP_AT_PCT else "above" if pct > VWAP_AT_PCT else "at"
+
+
+def _tally(rows: list[dict], returns: bool = True) -> dict:
+    """Count and dollars; the win rate (and the median return) only from ``MIN_LIKE`` trades up."""
+    pnl = [r["pnl"] for r in rows]
+    out: dict = {"trades": len(rows), "total_pnl": round(sum(pnl))}
+    if len(rows) >= MIN_LIKE:
+        out["win_rate"] = round(sum(1 for v in pnl if v > 0) / len(pnl), 2)
+        pct = [r["pct"] for r in rows if r["pct"] is not None]
+        if returns and pct:
+            out["median_return_pct"] = round(median(pct))
+    return out
+
+
+def like_now(history: list[dict] | None, as_of: datetime, vs_vwap) -> dict | None:
+    """His base rate for an entry now: closed long calls and puts whose first entry came in this time-of-day bucket (the
+    fill contexts' own: open to 10:00, mid to 15:00, close to 16:00) and, in the session, on this side of VWAP; each side
+    split by days to expiry. Off hours it is the open, without VWAP (a closed session's VWAP is no entry's)."""
+    if history is None:
+        return None
+    et = as_of.astimezone(_et())
+    minutes = et.hour * 60 + et.minute
+    session = et.weekday() < 5 and 570 <= minutes < 960
+    when = ("open" if minutes < 600 else "mid" if minutes < 900 else "close") if session else "open"
+    vwap = _vwap_side(vs_vwap) if session else None
+    rows = [r for r in history if r["time_bucket"] == when and (vwap is None or _vwap_side(r["vs_vwap_pct"]) == vwap)]
+    out: dict = {"entered": when, "vs_vwap": vwap, "for": "now" if session else "the next open"}
+    for side, name in (("call", "calls"), ("put", "puts")):
+        mine = [r for r in rows if r["side"] == side]
+        part = _tally(mine)
+        by = [{"dte": b, **_tally(group, returns=False)} for b in DTE_ORDER if (group := [r for r in mine if r["dte_bucket"] == b])]
+        if by:
+            part["by_dte"] = by
+        part["all_" + name] = _tally([r for r in history if r["side"] == side], returns=False)  # his whole side, to set it against
+        out[name] = part
+    out["note"] = LIKE_NOTE.format(vwap=f" and {vwap} VWAP" if vwap else "")
     return {k: v for k, v in out.items() if v is not None}
 
 
@@ -202,7 +260,7 @@ def position(symbol: str, book: dict, today: date) -> list[dict] | None:
 
 
 def assemble(symbol: str, as_of: datetime, *, quotes: dict, chart: dict, forecast: dict | None, premarket: dict | None,
-             catalyst: dict, peer: dict, mine: dict, book: dict) -> dict:
+             catalyst: dict, peer: dict, mine: dict, book: dict, history: list[dict] | None = None) -> dict:
     tp = tape(chart)
     rvol = tp.pop("rvol", None) if tp else None
     volume = premarket or ({"kind": "regular session, time-of-day relative volume against 20 sessions", "rvol": rvol}
@@ -221,6 +279,7 @@ def assemble(symbol: str, as_of: datetime, *, quotes: dict, chart: dict, forecas
         "catalysts": catalysts(catalyst),
         "peers": peers(peer, quotes),
         "my_record": record(mine),
+        "like_now": like_now(history, as_of, (tp or {}).get("vs_vwap_pct")),
     }
     missing = [k for k, v in sections.items() if v is None]
     out: dict = {"symbol": symbol, "state": "ok" if not missing else "partial",
@@ -249,6 +308,55 @@ def _safe(name: str, read: Callable[[], dict | None]) -> dict | None:
     except Exception as exc:  # noqa: BLE001 - one failed section never hides the others
         log.info("fact sheet: %s unavailable: %s", name, type(exc).__name__)
         return {"state": "unavailable"}
+
+
+_history_lock = threading.Lock()
+_history: tuple[float, list[dict]] | None = None
+
+
+def entry_history(session=None) -> list[dict]:
+    """Each closed long call or put (Webull left out) by its first entry: side, time-of-day bucket, distance from VWAP,
+    days-to-expiry bucket and outcome. A fill context from an older calculation counts as no context. One read."""
+    from contextlib import nullcontext
+    from sqlmodel import Session, col, select
+    from app.ai.copilot_book import _not_webull
+    from app.database import engine
+    from app.engine.metric_versions import CONTEXT_VERSION
+    from app.models import Account, Fill, FillMarketContext, Trade, TradeFill
+    with (Session(engine) if session is None else nullcontext(session)) as db:
+        rows = db.exec(
+            select(Trade.id, Trade.option_type, Trade.realized_pnl, Trade.pnl_pct, Fill.side,
+                   FillMarketContext.calculation_version, FillMarketContext.entry_time_bucket,
+                   FillMarketContext.entry_vs_vwap_pct, FillMarketContext.dte_bucket)
+            .join(Account, Account.id == Trade.account_id)
+            .join(TradeFill, TradeFill.trade_id == Trade.id)
+            .join(Fill, Fill.id == TradeFill.fill_id)
+            .outerjoin(FillMarketContext, FillMarketContext.fill_id == Fill.id)
+            .where(Trade.instrument_type == "option", col(Trade.status).in_(("closed", "expired")),
+                   Trade.realized_pnl.is_not(None), col(Trade.option_type).in_(("call", "put")),
+                   TradeFill.role == "entry", _not_webull())
+            .order_by(Trade.id, Fill.executed_at, Fill.raw_email_id)).all()
+    seen, out = set(), []
+    for trade_id, side, pnl, pct, fill_side, version, bucket, vs_vwap, dte in rows:
+        if trade_id in seen:
+            continue
+        seen.add(trade_id)
+        if fill_side != "buy_to_open":
+            continue
+        current = version == CONTEXT_VERSION
+        out.append({"side": side, "time_bucket": bucket if current else None, "vs_vwap_pct": vs_vwap if current else None,
+                    "dte_bucket": dte if current else None, "pnl": float(pnl),
+                    "pct": float(pct) * 100 if pct is not None else None})
+    return out
+
+
+def cached_history() -> list[dict]:
+    """``entry_history`` at most once per ``HISTORY_TTL``; callers that miss together share one read."""
+    global _history
+    with _history_lock:
+        if _history is None or time.monotonic() - _history[0] >= HISTORY_TTL:
+            _history = (time.monotonic(), entry_history())
+        return _history[1]
 
 
 def live_book(symbol: str) -> dict:
@@ -287,7 +395,7 @@ def live_sheet(evidence, symbol: str) -> dict:
     from app.engine.options_feed import options_feed
     now = datetime.now(UTC)
     until = time.monotonic() + READ_DEADLINE
-    pool = ThreadPoolExecutor(max_workers=9)
+    pool = ThreadPoolExecutor(max_workers=10)
     jobs = {
         "quotes": pool.submit(_safe, "quotes", lambda: evidence.get_quotes([symbol, "SPY", "QQQ"])),
         "chart": pool.submit(_safe, "chart", lambda: evidence.get_chart_context(symbol, "5m")),
@@ -296,6 +404,7 @@ def live_sheet(evidence, symbol: str) -> dict:
         "mine": pool.submit(_safe, "record", lambda: evidence.get_my_record(symbol=symbol)),
         "book": pool.submit(_safe, "book", lambda: live_book(symbol)),
         "premarket": pool.submit(_safe, "premarket", lambda: copilot_extended.premarket_pace(symbol, now)),
+        "history": pool.submit(_safe, "base rates", cached_history),
     }
 
     def forecast() -> dict | None:
@@ -310,7 +419,8 @@ def live_sheet(evidence, symbol: str) -> dict:
     premarket = got["premarket"] if isinstance(got["premarket"], dict) and got["premarket"].get("state") == "ok" else None
     forecast_read = got["forecast"] if isinstance(got["forecast"], dict) and got["forecast"].get("moves") else None
     return assemble(symbol, now, quotes=got["quotes"] or {}, chart=got["chart"] or {}, forecast=forecast_read, premarket=premarket,
-                    catalyst=got["catalyst"] or {}, peer=got["peer"] or {}, mine=got["mine"] or {}, book=got["book"] or {})
+                    catalyst=got["catalyst"] or {}, peer=got["peer"] or {}, mine=got["mine"] or {}, book=got["book"] or {},
+                    history=got["history"] if isinstance(got["history"], list) else None)
 
 
 def fixture_sheet(evidence, symbol: str, now: datetime) -> dict:
@@ -319,5 +429,5 @@ def fixture_sheet(evidence, symbol: str, now: datetime) -> dict:
          "percent": 0.0329, "iv": 0.84, "call": {"bid": 1.5, "ask": 1.65}, "put": {"bid": 1.4, "ask": 1.6}}]}
     out = assemble(symbol, now, quotes=evidence.get_quotes([symbol, "SPY", "QQQ"]), chart=evidence.get_chart_context(symbol, "5m"),
                    forecast=forecast, premarket=None, catalyst=evidence.get_catalysts(symbol), peer=evidence.get_peer_moves(symbol),
-                   mine=evidence.get_my_record(symbol=symbol), book=evidence.get_positions())
+                   mine=evidence.get_my_record(symbol=symbol), book=evidence.get_positions(), history=FIXTURE_HISTORY)
     return {**out, "simulated": True, "note": FIXTURE_NOTE}

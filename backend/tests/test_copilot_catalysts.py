@@ -340,7 +340,7 @@ def test_moves_before_a_cut_off_headline_page_are_never_called_unexplained():
     headlines = {"state": "ok", "items": later, "covered_from": _at("2026-11-27T10:00:00")}
     out = cat.timeline("NBIS", since, now, filings=_ok([]), halts=_ok([]), headlines=headlines, bars=bars)
     assert out["unexplained_moves"] == [] and out["headlines_from"] == "11-27 10:00 ET"
-    assert summarize("get_catalysts", out) == "Since 11-26 16:00 ET: 0 filings, 0 halts, 20+ headlines"
+    assert summarize("get_catalysts", out) == "Since 11-26 16:00 ET: 0 filings, 0 halts, 20+ headlines, 20 unconfirmed headlines"
     whole = cat.timeline("NBIS", since, now, filings=_ok([]), halts=_ok([]), headlines=_ok(later), bars=bars)
     assert len(whole["unexplained_moves"]) == 1 and "headlines_from" not in whole  # a complete feed still judges it
 
@@ -350,3 +350,40 @@ def test_an_item_inside_a_minute_measures_exactly_five_minute_bars():
     flat = _bars(start, 120)
     assert cat.reaction(flat, start + 3600)["volume_x"] == 1.0
     assert cat.reaction(flat, start + 3630)["volume_x"] == 1.0  # 10:00:30 counts 10:00-10:04, not six minutes
+
+
+def _headline(at: str, text: str = "NBIS lands a contract") -> dict:
+    return {"at": _at(at), "headline": text, "source": "benzinga", "url": None}
+
+
+def test_each_headline_says_what_backs_it():
+    since, now = _at("2026-11-26T16:00:00"), _at("2026-11-27T11:30:00")
+    bars = _bars(_at("2026-11-27T08:00:00"), 210, spike_at=30, jump=1.5)  # the 08:30 minute answers its headline
+    filing = {"at": _at("2026-11-27T10:00:00"), "form": "8-K", "kind": "current_report", "title": "8-K", "detail": None, "url": None}
+    insider = {"at": _at("2026-11-27T11:20:00"), "form": "4", "kind": "insider", "title": "4", "detail": None, "url": None}
+    out = cat.timeline("NBIS", since, now, filings=_ok([filing, insider]), halts=_ok([]),
+                       headlines=_ok([_headline("2026-11-27T08:30:00"), _headline("2026-11-27T08:50:00"),
+                                      _headline("2026-11-27T09:45:00"), _headline("2026-11-27T11:25:00")]), bars=bars)
+    backed = {i["at"]: i["backed_by"] for i in out["items"] if i["type"] == "headline"}
+    assert backed == {"11-27 08:30 ET": "tape",  # the stock answered it
+                      "11-27 08:50 ET": "none",  # no filing within the hour and the tape stayed quiet
+                      "11-27 09:45 ET": "sec_filing",  # the 8-K landed fifteen minutes later
+                      "11-27 11:25 ET": "too_early"}  # its 15 minutes are still forming; an insider form backs nothing
+    assert out["unbacked_headlines"] == 1
+    assert summarize("get_catalysts", out).endswith("1 unconfirmed headline")
+
+
+def test_a_headline_after_the_move_is_marked_as_likely_telling_it():
+    since, now = _at("2026-11-26T16:00:00"), _at("2026-11-27T11:00:00")
+    bars = _bars(_at("2026-11-27T08:00:00"), 180, spike_at=60, jump=3.0)  # +3% at 09:00, flat after
+    out = cat.timeline("NBIS", since, now, filings=_ok([]), halts=_ok([]),
+                       headlines=_ok([_headline("2026-11-27T09:20:00", "Why NBIS stock is up today")]), bars=bars)
+    item = out["items"][0]
+    assert item["moved_before_pct"] == 3.0 and item["backed_by"] == "none"
+
+
+def test_no_minute_bars_never_calls_a_headline_unconfirmed():
+    since, now = _at("2026-11-26T16:00:00"), _at("2026-11-27T11:00:00")
+    out = cat.timeline("NBIS", since, now, filings=_ok([]), halts=_ok([]),
+                       headlines=_ok([_headline("2026-11-27T09:00:00")]), bars=None)
+    assert out["items"][0]["backed_by"] is None and "unbacked_headlines" not in out

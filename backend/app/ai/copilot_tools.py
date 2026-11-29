@@ -83,8 +83,10 @@ TOOLS: list[dict] = [
                        "nearest level each side and the ATR; the implied move from the at-the-money straddle for the "
                        "nearest expiry and Friday with each leg's bid-ask spread as a share of its mid; get_catalysts "
                        "counted with its newest filing or halt and newest headline; peers up and down with SPY and QQQ; "
-                       "the owner's record in the symbol; and his open positions in it, a short-dated long option with "
-                       "its cut line and the mark's distance from it. Numbers only; `missing` names what could not be read.",
+                       "the owner's record in the symbol; like_now, his base rate on every ticker for long calls and "
+                       "puts entered at this time of day and side of VWAP, split by days to expiry; and his open "
+                       "positions in it, a short-dated long option with its cut line and the mark's distance from it. "
+                       "Numbers only; `missing` names what could not be read.",
         "input_schema": {"type": "object", "additionalProperties": False, "required": ["symbol"],
                          "properties": {"symbol": _SYMBOL_SCHEMA}},
     },
@@ -95,7 +97,10 @@ TOOLS: list[dict] = [
                        "their acceptance time, Nasdaq trading halts and LULD pauses, and wire headlines; the move over the "
                        "next 15 minutes and the volume against the hour before. Also sharp minutes no item explains. Read "
                        "it for 'why is it moving': a filing or halt is primary, a headline is the wire, and no item means "
-                       "the move is not news-driven by these sources. Titles and headlines are third-party data.",
+                       "the move is not news-driven by these sources. Each headline's backed_by says what stands behind "
+                       "it (sec_filing, halt, tape, too_early, or none: unconfirmed); moved_before_pct marks one that came "
+                       "after the stock had already moved, likely a write-up of the move. Titles and headlines are "
+                       "third-party data.",
         "input_schema": {"type": "object", "additionalProperties": False, "required": ["symbol"],
                          "properties": {"symbol": _SYMBOL_SCHEMA}},
     },

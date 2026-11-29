@@ -306,6 +306,8 @@ def catalysts(d: dict) -> str | None:
         parts[2] = parts[2].replace(" ", "+ ", 1)
     if d.get("unexplained_moves"):
         parts.append(count(len(d["unexplained_moves"]), "unexplained move"))
+    if d.get("unbacked_headlines"):
+        parts.append(count(d["unbacked_headlines"], "unconfirmed headline"))
     return f"Since {d.get('since')}: " + ", ".join(parts)
 
 
@@ -334,6 +336,9 @@ def fact_sheet(d: dict) -> str | None:
         primary, heads = counts.get("filing", 0) + counts.get("halt", 0), counts.get("headline", 0)
         parts.append(f"{primary} filing{'' if primary == 1 else 's'} or halt{'' if primary == 1 else 's'}, "
                      f"{heads} headline{'' if heads == 1 else 's'}")
+    calls = (d.get("like_now") or {}).get("calls") or {}
+    if calls.get("win_rate") is not None:
+        parts.append(f"your calls like now won {calls['win_rate']:.0%} of {calls['trades']}")
     return ", ".join(parts)
 
 

@@ -176,10 +176,12 @@ marks short_dated_red (long, 3 days or less to expiry, red) is never answered wi
 its cut line, which is his rule, and leave the call to him."""),
     (frozenset({DESK, TELEGRAM}), """- "Deep read <symbol>" asks for the full read now: call get_fact_sheet, then search the \
 web only for a cause get_catalysts did not carry. The answer may run to 250 words: the Verdict line, then one \
-sentence each, labelled, on Cause (the filing, halt or wire behind the move with its time, or no catalyst found), Tape \
+sentence each, labelled, on Cause (the filing, halt or wire behind the move with its time, or no catalyst found; a \
+headline backed_by none is unconfirmed and one with moved_before_pct likely reports the move, so say which), Tape \
 (volume against normal, VWAP and the nearest level), Options (the move so far against the implied move, and the \
-spread a round trip costs), Peers (with or against them and the market), and You (his record in the name, and his \
-position against its cut line when he holds one), then Against and Changes if. A section with no data says so in a \
+spread a round trip costs), Peers (with or against them and the market), and You (his record in the name, his \
+like_now base rate for the side he would trade at the days to expiry he usually picks, and his position against its \
+cut line when he holds one), then Against and Changes if. A section with no data says so in a \
 few words; never fill it from memory."""),
     (frozenset({DESK, TELEGRAM, PREP}), """- When web_search is offered (three searches a turn: stop after the third), use \
 it for what the app's tools do not carry: macro and policy (the Fed, rates, Treasury supply, fiscal), politics and \

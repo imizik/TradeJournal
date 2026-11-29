@@ -162,3 +162,44 @@ def test_the_route_reads_real_rows(monkeypatch):
         body = client.get("/copilot/answer-scorecard?days=30").json()
     assert body["answers"]["helped"] == 1 and body["turns"]["total"] == 1 and body["window"]["days"] == 30
     assert "Verdict" not in json.dumps(body) and "since" in body["window"] and "until" in body["window"]  # counts only, no answer text
+
+
+def test_deep_reads_are_set_against_the_trades_that_followed():
+    from decimal import Decimal
+    from app.models import Account, Trade
+    mine, dormant = uuid.uuid4(), uuid.uuid4()
+
+    def read(symbol, started, **over):
+        return CopilotTurn(backend="anthropic", billing="api", kind="ask", source="desk", symbol=symbol, started_at=started,
+                           tool_names=json.dumps(["get_fact_sheet", "web_search"]), **over)
+
+    def trade(account, ticker, opened, pnl=None):
+        return Trade(account_id=account, ticker=ticker, instrument_type="option", contracts=Decimal(1), option_type="call",
+                     avg_entry_premium=Decimal(100), total_premium_paid=Decimal(100), opened_at=opened,
+                     realized_pnl=None if pnl is None else Decimal(pnl), status="open" if pnl is None else "closed",
+                     closed_at=None if pnl is None else opened + timedelta(minutes=30))
+    two_pm = datetime(2026, 10, 30, 14, 0)  # New York wall time; the read below is 18:00 UTC
+    try:
+        with Session(engine) as db:
+            db.add(Account(id=mine, name="Robinhood 1111", type="individual", last4="1111", broker=None))
+            db.add(Account(id=dormant, name="Webull", type="individual", last4="2222", broker="webull"))
+            db.add_all([read("NBIS", NOW - timedelta(hours=2)), read("AMD", NOW - timedelta(hours=3)),
+                        read("NBIS", NOW - timedelta(hours=1), error="stopped"),  # a failed read counts for nothing
+                        read("TSLA", NOW - timedelta(hours=1), evidence="fixture"),  # nor does a simulated one
+                        trade(mine, "NBIS", two_pm + timedelta(minutes=20), 120.0),  # follows the NBIS read
+                        trade(mine, "NBIS", two_pm + timedelta(minutes=45)),  # follows it, still open
+                        trade(mine, "NBIS", two_pm + timedelta(minutes=70), -50.0),  # over the hour: another trade
+                        trade(mine, "AMD", two_pm - timedelta(minutes=70), -30.0),  # before its read: another trade
+                        trade(mine, "TSLA", two_pm + timedelta(minutes=65), 40.0),
+                        trade(dormant, "NBIS", two_pm + timedelta(minutes=10), 900.0)])  # Webull is left out
+            db.commit()
+            card = copilot_scorecard.answer_scorecard(db, NOW, 7)
+    finally:
+        with Session(engine) as db:
+            db.exec(delete(Trade).where(Trade.account_id.in_([mine, dormant])))
+            db.exec(delete(Account).where(Account.id.in_([mine, dormant])))
+            db.commit()
+    assert card["deep_reads"] == {
+        "follow_minutes": 60, "reads": 2, "symbols": 2, "followed": 1,
+        "after_read": {"trades": 2, "closed": 1, "open": 1, "wins": 1, "total_pnl": 120.0, "win_rate": None},
+        "other": {"trades": 3, "closed": 3, "open": 0, "wins": 1, "total_pnl": -40.0, "win_rate": 0.333}}
