@@ -777,8 +777,17 @@ export type DayReport = {
    * today, the cut pings acted on today, and the holdings that expire the next trading day (``cut`` in dollars a
    * contract). Null when it could not be read; absent from an older backend. */
   card?: { day: string; pnl: number; closed: number; cut: { pings: number; acted: number };
+    review?: DayReview;
     expiring: { contract: string; contracts: number; cut: number | null }[]; next_day: string | null } | null;
   sections: Record<string, "ok" | "unavailable">;
+};
+
+/** The day's cut pings, each followed or not, and what ignoring it cost (``app/engine/day_card.py`` ``review``: the
+ * Sunday leak bill's own numbers over one day). ``usd`` is positive when ignoring it cost that much, null when not priced. */
+export type DayReview = {
+  rows: { kind: string; label: string; position: string; contract: string; at: number | null; time: string | null; state: "acted" | "ignored" | "open" | "not_measured"; usd: number | null }[];
+  ignored_cost: number; ignored_priced: number;
+  leak: { trades: number; broke: number; saved: number; unpriced: number };
 };
 
 export async function getDayReport(signal?: AbortSignal): Promise<DayReport> {

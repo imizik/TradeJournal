@@ -187,6 +187,7 @@ def test_the_counts_are_the_desks_own_and_the_card_is_the_day_cards(desk, engine
     assert counts == {"review": len(asking), "fills": len(linking)}
     assert (counts["review"], counts["fills"]) == (2, 1)
     monkeypatch.setenv("EVENING_REVIEW_PING_ENABLED", "true")
+    monkeypatch.setattr(day_card, "_bars", lambda trade: None)  # no network: nothing closed here needs minute bars anyway
     phone = Phone(monkeypatch)
     EveningReviews(engine, Calendar(), clock=Clock(WED_CLOSE)).run()  # the real count and card, through the lab's switch
     (sent,) = phone.sent
@@ -207,6 +208,7 @@ def test_a_source_that_cannot_be_read_is_a_skip_with_why_not_nothing_to_say(desk
     with Session(engine) as db, pytest.raises(RuntimeError, match="positions"):
         copilot_desk.waiting(db, WED_CLOSE)
     monkeypatch.setenv("EVENING_REVIEW_PING_ENABLED", "true")
+    monkeypatch.setattr(day_card, "_bars", lambda trade: None)  # no network: nothing closed here needs minute bars anyway
     phone = Phone(monkeypatch)
     EveningReviews(engine, Calendar(), clock=Clock(WED_CLOSE)).run()
     (row,) = rows(engine)

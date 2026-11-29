@@ -139,9 +139,18 @@ test("the headline card leads: P&L, cut pings followed and what expires tomorrow
   const card = { day: DAY, pnl: -412, closed: 2, cut: { pings: 2, acted: 1 }, next_day: "2026-10-26",
     expiring: [{ contract: "NBIS 10/26/26 100C", contracts: 2, cut: 217 }] };
   await now_(page, PINGS, { ...REPORT, card, sections: { ...REPORT.sections, card: "ok" } });
+  await expect(page.getByTestId("day-card-cut")).toHaveText("Cut pings: acted on 1 of 2"); // an older API without the review
+  await expect(page.getByTestId("day-card-review")).toHaveCount(0);
+  Object.assign(card, { review: { ignored_cost: 100, ignored_priced: 1, leak: { trades: 2, broke: 1, saved: 80, unpriced: 0 }, rows: [
+    { kind: "cut_line", label: "Cut line", contract: "APLD 10/24/26 30C", time: "10:10", state: "ignored", usd: 100 },
+    { kind: "same_day_1pm", label: "Same-day option at 1 PM", contract: "MU 10/24/26 90P", time: "13:00", state: "acted", usd: null }] } });
+  await now_(page, PINGS, { ...REPORT, card, sections: { ...REPORT.sections, card: "ok" } });
   const report = page.getByTestId("day-report-card");
   await expect(report.getByTestId("day-card-pnl")).toHaveText("−$412");
-  await expect(report.getByTestId("day-card-cut")).toHaveText("Cut pings: acted on 1 of 2");
+  await expect(report.getByTestId("day-card-cut").locator("p")).toHaveText("Cut pings: acted on 1 of 2 · ignoring them cost $100");
+  await expect(report.getByTestId("day-card-review").locator("li")).toHaveText([  // each ping, the 4:30 ping's own words
+    "10:10APLD 10/24/26 30Ccut lineignored, cost $100", "13:00MU 10/24/26 90Psame-day option at 1 PMacted"]);
+  await expect(report.getByTestId("day-card-leak")).toHaveText("Leak rules: 1 of 2 broke one, cost $80 (in Sunday's bill)");
   await expect(report.getByTestId("day-card-expiring")).toHaveText("Expires Mon: NBIS 10/26/26 100C ×2, cut line $2.17"); // a Friday card names Monday, never "tomorrow"
   await expect(report.locator(`${LINES} > summary`).first()).toBeHidden(); // behind Details
   await report.getByTestId("day-report-details").locator(":scope > summary").click();

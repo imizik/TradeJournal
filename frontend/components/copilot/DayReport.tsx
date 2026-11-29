@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import PingsRows, { alertsVerdict, radarVerdict } from "@/components/copilot/PingsRows";
-import { getDayReport, getDeskPings, signedPct, type CheckedCallRow, type CheckTally, type DayReport as Report, type DeskPings, type DeskThread } from "@/lib/desk";
+import { getDayReport, getDeskPings, signedPct, type CheckedCallRow, type CheckTally, type DayReport as Report, type DayReview, type DeskPings, type DeskThread } from "@/lib/desk";
 import { cn } from "@/lib/utils";
 
 const ET = "America/New_York";
@@ -169,6 +169,13 @@ export default function DayReport({ rows = [], rowsRead = true, onOpen }: { rows
 
 const usd0 = (v: number) => `${v > 0.005 ? "+" : v < -0.005 ? "−" : ""}$${Math.abs(v).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 const premium = (perContract: number) => `$${(perContract / 100).toFixed(2)}`;
+/** Dollars a rule or ping was worth, as the 4:30 ping words it: positive cost him that much. */
+const owed = (usd: number) => usd > 0.5 ? `cost ${usd0(usd).replace("+", "")}` : usd < -0.5 ? `paid ${usd0(-usd).replace("+", "")}` : "came out even";
+function reviewed(r: DayReview["rows"][number]) {
+  if (r.state === "acted") return "acted";
+  if (r.state === "open") return "ignored, still open";
+  return r.state === "ignored" && r.usd != null ? `ignored, ${owed(r.usd)}` : "ignored";
+}
 /** "tomorrow" only when the next session is the next calendar day; a Friday card names Monday (as the 4:30 ping does). */
 function nextLabel(day: string, next: string | null) {
   if (!next) return "tomorrow";
@@ -178,7 +185,8 @@ function nextLabel(day: string, next: string | null) {
 }
 
 /** The day in three lines, the same card the 4:30 ping sends (``app/engine/day_card.py``): realized P&L over the trades
- * closed today, the cut pings acted on, and what expires next session with its cut line. A line with nothing is absent. */
+ * closed today, each cut ping followed or not and what ignoring it cost, the day's leak-rule bill, and what expires next
+ * session with its cut line. A line with nothing is absent. */
 function Headline({ card }: { card: NonNullable<Report["card"]> }) {
   return (
     <div data-testid="day-card" className="space-y-1.5 px-3 py-3">
@@ -190,9 +198,39 @@ function Headline({ card }: { card: NonNullable<Report["card"]> }) {
         {card.closed > 0 && <span className="text-xs text-muted-foreground">{card.closed} closed</span>}
       </p>
       {card.cut.pings > 0 && (
-        <p data-testid="day-card-cut" className="text-sm">
-          Cut pings: <span className={cn("font-semibold tabular-nums", card.cut.acted < card.cut.pings ? "text-amber-300" : "text-emerald-300")}>
-            acted on {card.cut.acted} of {card.cut.pings}</span>
+        <div data-testid="day-card-cut" className="text-sm">
+          <p>
+            Cut pings: <span className={cn("font-semibold tabular-nums", card.cut.acted < card.cut.pings ? "text-amber-300" : "text-emerald-300")}>
+              acted on {card.cut.acted} of {card.cut.pings}</span>
+            {card.review && card.review.ignored_priced > 0 && (
+              <span className="text-muted-foreground"> · ignoring them {owed(card.review.ignored_cost)}</span>
+            )}
+          </p>
+          {card.review && card.review.rows.length > 0 && (
+            <ul data-testid="day-card-review" className="mt-1 space-y-0.5 text-xs">
+              {card.review.rows.map((r, i) => (
+                <li key={`${r.kind}:${r.contract}:${i}`} className="flex flex-wrap gap-x-1.5">
+                  {r.time && <span className="tabular-nums text-muted-foreground">{r.time}</span>}
+                  <span className="font-medium text-foreground">{r.contract}</span>
+                  <span className="text-muted-foreground">{r.label.charAt(0).toLowerCase() + r.label.slice(1)}</span>
+                  <span className={r.state === "acted" ? "text-emerald-300" : "text-amber-300"}>{reviewed(r)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {card.review && card.review.leak.broke > 0 && (
+        <p data-testid="day-card-leak" className="text-sm">
+          <span className="text-muted-foreground">Leak rules: </span>{card.review.leak.broke} of {card.review.leak.trades} broke one,{" "}
+          <span className={cn("font-semibold tabular-nums", card.review.leak.saved > 0.5 ? "text-amber-300" : "text-foreground")}>
+            {owed(card.review.leak.saved)}</span>
+          <span className="text-muted-foreground"> (in Sunday&apos;s bill)</span>
+        </p>
+      )}
+      {card.review && card.review.leak.unpriced > 0 && (
+        <p data-testid="day-card-unpriced" className="text-xs text-muted-foreground">
+          {card.review.leak.unpriced} short-dated trade{card.review.leak.unpriced === 1 ? "" : "s"} held past an hour had no minute prices: not in the leak number.
         </p>
       )}
       {card.expiring.length > 0 && (

@@ -4635,9 +4635,20 @@ all hit one position within minutes. Jo's senders (Codex) are not gated.
   holiday) at `EVENING_REVIEW_PING_AT` (default `16:30` New York; a time before
   16:00 keeps the default), `app/engine/evening_review.py` sends the **day card**
   itself (since 2026-11-26, `app/engine/day_card.py`): "Today −$412 / 2 trades
-  closed, −$412 realized. / Cut pings: acted on 1 of 2. / Expires tomorrow: NBIS
-  10/23/26 100C ×2, cut line $2.17." (realized P&L over today's closed trades; the cut
-  pings, `leak_bill.PING_KINDS`, acted on as the alert scorecard counts it; the long
+  closed, −$412 realized. / Cut pings: acted on 1 of 2. / · 10:10 APLD 10/24/26 30C,
+  cut line: ignored, cost $100. / · 13:00 MU 10/24/26 90P, same-day option at 1 PM:
+  acted. / Ignoring them cost $100 today. / Leak rules: 1 of 2 option trades broke one,
+  cost $80 (in Sunday's bill). / Expires tomorrow: NBIS 10/23/26 100C ×2, cut line
+  $2.17." (realized P&L over today's closed trades; since 2026-11-29 the **daily
+  review** of the cut pings, `day_card.review`: the Sunday leak bill's own
+  `week_bill` over one day, so each number is the bill's. Each cut-line ping traded
+  through on a trade closed today, sold within 15 minutes or ignored and what holding
+  past the line did (the trade's minute bars, `leak_bill.follow`), and each held-an-hour
+  or 1 PM ping sent today, acted or ignored as the alert scorecard counts it and, once
+  closed, what ignoring it did against selling at the ping; the "Ignoring them cost"
+  total counts each position once, from its earliest priced ignored ping; at most five rows, then
+  "and N more"; and the day's leak-rule dollars when a rule was broken, naming any
+  short-dated trade held past the hour that had no minute prices; the long
   options expiring the next trading day with their cut line). No to-do list and no
   held-ping tally. It opens `/copilot-lab`, whose after-close day report leads with
   the same card (kind `evening_review`, never held by the policy). The desk's

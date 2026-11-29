@@ -2,9 +2,11 @@
 
 ``card`` is the after-close headline, read by the 4:30 evening ping (``engine/evening_review.py``) and the desk's day
 report (``GET /copilot/desk/day-report``): today's realized P&L over the trades closed today, whether the cut pings were
-followed today (``leak_bill.PING_KINDS`` through ``alert_scorecard.week_by_kind``, the scorecard the Sunday leak bill
-reads, so "acted" means the same thing in both: a sale within its minutes or an Exiting decision after it), and what
-expires the next trading day. ``holdings`` is what the 9:25 morning glance lists (``MorningGlance``): each open long
+followed today and what each cost (``review``: the Sunday leak bill's own ``week_bill`` over one day, so the cut-line
+crosses, the held-an-hour and 1 PM pings and the leak-rule dollars mean the same thing in both; November 29, 2026), and
+what expires the next trading day. The cut-line part reads each pinged trade's minute bars (``leak_bill._bars``, held
+``BARS_SECONDS`` here; the day report reads them ``fast_bars``: one try each, no waits, ``FAST_BUDGET_SECONDS`` in all);
+a trade with none is left out of the rows, never priced as zero. ``holdings`` is what the 9:25 morning glance lists (``MorningGlance``): each open long
 option with its expiry and, where the owner's cut-line rule applies (``fill_interrupts.cut_line``: a short-dated first
 buy), the line itself.
 
@@ -21,7 +23,7 @@ import asyncio
 import logging
 import os
 import time
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Callable
 
 from sqlmodel import Session
@@ -78,25 +80,98 @@ def holdings(db: Session) -> list[dict]:
     return sorted(out, key=lambda h: (h["expiration"], h["contract"]))
 
 
-def card(db: Session, now: float, calendar=None) -> dict:
+REVIEW_ROWS = 5  # the ping's per-ping lines; the rest are counted
+BARS_SECONDS = 600  # a trade's minute bars are reused this long (the provider cache keeps a closed day only after 20:05)
+FAST_BUDGET_SECONDS = 5.0  # the day report's whole provider budget; trades past it are left unpriced
+_bars_memo: dict = {}
+
+
+def _bars(trade, fast: bool = False) -> list[dict] | None:
+    """``leak_bill._bars`` held ``BARS_SECONDS`` per trade, so the 4:30 ping's read serves the desk after it. ``fast`` (the
+    day report's request path) tries once with no waits; a miss is not kept, so the next read tries again."""
+    from app.engine.leak_bill import _bars as fetch
+    key, now = (trade.id, trade.closed_at), time.time()
+    hit = _bars_memo.get(key)
+    if hit is not None and now - hit[0] <= BARS_SECONDS:
+        return hit[1]
+    for stale in [k for k, (at, _) in _bars_memo.items() if now - at > BARS_SECONDS]:
+        del _bars_memo[stale]
+    bars = fetch(trade, fast=fast)
+    if bars is not None or not fast:
+        _bars_memo[key] = (now, bars)
+    return bars
+
+
+def fast_bars() -> Callable:
+    """The day report's bars: ``_bars`` with ``fast``, and none at all once ``FAST_BUDGET_SECONDS`` are spent."""
+    deadline = time.monotonic() + FAST_BUDGET_SECONDS
+
+    def read(trade):
+        hit = _bars_memo.get((trade.id, trade.closed_at))
+        if hit is not None and time.time() - hit[0] <= BARS_SECONDS:
+            return hit[1]
+        return _bars(trade, fast=True) if time.monotonic() < deadline else None
+    return read
+
+
+def _epoch(moment) -> float | None:
+    """A row's moment as an epoch: the cut line's cross is a naive New York minute, a ping's already an epoch."""
+    if moment is None:
+        return None
+    return moment.replace(tzinfo=ET).timestamp() if isinstance(moment, datetime) else float(moment)
+
+
+def _clock(at: float | None, day: date) -> str | None:
+    """The New York clock, with the weekday when it is not ``day`` (a cut line crossed before an overnight hold)."""
+    if at is None:
+        return None
+    local = datetime.fromtimestamp(at, ET)
+    return local.strftime("%H:%M") if local.date() == day else local.strftime("%a %H:%M")
+
+
+def review(db: Session, day: date, bars_for: Callable | None = None) -> dict:
+    """The day's review of the cut pings: ``leak_bill.week_bill`` over one day, so every number is the Sunday bill's own.
+    ``rows``, oldest first: each cut-line ping traded through on a trade closed today (``follow``: sold within
+    ``ACT_MINUTES`` or ignored, and what holding past it did) and each held-an-hour or 1 PM ping sent today
+    (``alert_scorecard.week_by_kind``: acted, ignored once closed, or still ``open``); ``usd`` is what ignoring it cost
+    against selling at the ping or cross (negative: holding paid), None when not priced. ``ignored_cost`` counts each
+    position once, from its earliest priced ignored ping (several pings on one position price the same contracts, so
+    their dollars are alternatives, never added; as ``alert_scorecard`` reads them); ``ignored_priced`` is those
+    positions; ``leak`` is the day's leak-rule bill (``trades`` judged, ``broke``, ``saved``, ``unpriced``)."""
+    from app.engine import leak_bill
+    bill = leak_bill.week_bill(db, day, day, bars_for or _bars)
+    rows = [{"kind": "cut_line", "label": "Cut line", "position": r["position"], "contract": r["contract"], "at": _epoch(r["at"]),
+             "state": r["state"], "usd": r["usd"]} for r in bill["cut_line"]["rows"] if r["state"] in ("acted", "ignored")]
+    rows += [{"kind": k["kind"], "label": k["kind_label"], "position": r["position"], "contract": r["contract"], "at": _epoch(r["at"]),
+              "state": r["state"], "usd": r["usd"]} for k in bill["pings"] for r in k["rows"]]
+    rows.sort(key=lambda r: r["at"] if r["at"] is not None else float("inf"))  # the full moment: a cross can be days back
+    for r in rows:
+        r["time"] = _clock(r["at"], day)
+    once: dict = {}
+    for r in rows:  # oldest first
+        if r["state"] == "ignored" and r["usd"] is not None:
+            once.setdefault(r["position"], r["usd"])
+    return {"rows": rows, "ignored_cost": round(sum(once.values()), 2), "ignored_priced": len(once),
+            "leak": {k: bill[k] for k in ("trades", "broke", "saved", "unpriced")}}
+
+
+def card(db: Session, now: float, calendar=None, bars_for: Callable | None = None) -> dict:
     """Today's card (New York day of ``now``): ``pnl`` and ``closed`` (realized over the trades closed today, Webull left
-    out as on the desk), ``cut`` ({pings, acted} today; zero pings when none fired) and ``expiring`` (the holdings that
-    expire the next trading day: contract, contracts, cut)."""
-    from app.engine import alert_scorecard
-    from app.engine.leak_bill import PING_KINDS
+    out as on the desk), ``review`` (``review``: each cut ping today, followed or not, and what it cost), ``cut``
+    ({pings, acted} over those rows; zero pings when none fired) and ``expiring`` (the holdings that expire the next
+    trading day: contract, contracts, cut)."""
     from app.engine.position_alerts import trading_days_after
     from app.routers.copilot_desk import _realized_today
     day = datetime.fromtimestamp(now, ET).date()
     closed = _closed_today(db, day)
     realized = _realized_today(db, day)["usd"]
-    start = datetime.combine(day, datetime.min.time(), ET).astimezone(UTC).replace(tzinfo=None)
-    rows = [r for r in alert_scorecard.week_by_kind(db, start, start + timedelta(days=1)) if r["kind"] in PING_KINDS]
+    looked = review(db, day, bars_for)
     nxt = trading_days_after(calendar if calendar is not None else _calendar(), day, 1)
     expiring = [{"contract": h["contract"], "contracts": h["contracts"], "cut": h["cut"]}
                 for h in holdings(db) if nxt and h["expiration"] == nxt[0]]
     return {"day": day.isoformat(), "pnl": realized, "closed": closed,
-            "cut": {"pings": sum(r["pings"] for r in rows), "acted": sum(r["acted"] for r in rows)},
-            "expiring": expiring, "next_day": nxt[0].isoformat() if nxt else None}
+            "cut": {"pings": len(looked["rows"]), "acted": sum(r["state"] == "acted" for r in looked["rows"])},
+            "review": looked, "expiring": expiring, "next_day": nxt[0].isoformat() if nxt else None}
 
 
 def _closed_today(db: Session, day: date) -> int:
@@ -119,6 +194,45 @@ def next_label(day: str, next_day: str | None) -> str:
     return date.fromisoformat(next_day).strftime("%a")
 
 
+def _what(row: dict) -> str:
+    """One review row's outcome in words."""
+    if row["state"] == "acted":
+        return "acted"
+    if row["state"] == "open":
+        return "ignored, still open"
+    if row["state"] != "ignored" or row["usd"] is None:
+        return "ignored"
+    usd = row["usd"]
+    return f"ignored, cost ${usd:,.0f}" if usd > 0.5 else f"ignored, paid ${-usd:,.0f}" if usd < -0.5 else "ignored, came out even"
+
+
+def review_lines(c: dict) -> list[str]:
+    """The card's cut-ping lines: the tally, one line per ping (``REVIEW_ROWS`` at most), what ignoring them cost, and
+    the day's leak-rule bill when a rule was broken."""
+    looked = c.get("review") or {"rows": [], "ignored_priced": 0, "ignored_cost": 0.0, "leak": {"broke": 0}}
+    lines = []
+    if c["cut"]["pings"]:
+        lines.append(f"Cut pings: acted on {c['cut']['acted']} of {c['cut']['pings']}.")
+        for row in looked["rows"][:REVIEW_ROWS]:
+            label = row["label"][:1].lower() + row["label"][1:]
+            lines.append("· " + (f"{row['time']} " if row["time"] else "") + f"{row['contract']}, {label}: {_what(row)}.")
+        if len(looked["rows"]) > REVIEW_ROWS:
+            lines.append(f"· and {len(looked['rows']) - REVIEW_ROWS} more.")
+        if looked["ignored_priced"]:
+            total = looked["ignored_cost"]
+            lines.append(f"Ignoring them cost ${total:,.0f} today." if total > 0.5 else
+                         f"Ignoring them paid ${-total:,.0f} today." if total < -0.5 else "Ignoring them came out even today.")
+    leak = looked["leak"]
+    if leak["broke"]:
+        saved = leak["saved"]
+        what = f"cost ${saved:,.0f}" if saved > 0.5 else f"paid ${-saved:,.0f}" if saved < -0.5 else "came out even"
+        lines.append(f"Leak rules: {leak['broke']} of {leak['trades']} option trades broke one, {what} (in Sunday's bill).")
+    if leak.get("unpriced"):
+        n = leak["unpriced"]
+        lines.append(f"{n} short-dated trade{'' if n == 1 else 's'} held past an hour had no minute prices: not in the leak number.")
+    return lines
+
+
 def card_lines(c: dict) -> tuple[str, str] | None:
     """The evening ping's (title, body) for a card; None when the day has nothing to say (no close, no cut ping, nothing
     expiring next session)."""
@@ -128,8 +242,7 @@ def card_lines(c: dict) -> tuple[str, str] | None:
     lines = []
     if c["closed"]:
         lines.append(f"{c['closed']} trade{'' if c['closed'] == 1 else 's'} closed, {_money(c['pnl'])} realized.")
-    if c["cut"]["pings"]:
-        lines.append(f"Cut pings: acted on {c['cut']['acted']} of {c['cut']['pings']}.")
+    lines += review_lines(c)
     if c["expiring"]:
         lines.append(f"Expires {next_label(c['day'], c['next_day'])}: " + "; ".join(
             f"{e['contract']} {_count(e['contracts'])}" + (f", cut line {_premium(e['cut'])}" if e["cut"] is not None else "")
