@@ -634,6 +634,7 @@ class PaperCutObservation(SQLModel, table=True):
     mark: float  # per contract: the bid/ask midpoint that tripped the rule
     bid: float  # per contract: the paper sale price
     gain_pct: float
+    sold_before: float = 0.0  # contracts the position had already sold when recorded: its later sales are the outcome
     quoted_at: Optional[datetime] = None  # UTC, Tradier's bid time
     detected_at: datetime = Field(default_factory=datetime.utcnow, index=True)  # UTC
 

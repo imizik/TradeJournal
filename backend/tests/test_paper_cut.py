@@ -55,7 +55,7 @@ def test_the_switch_is_off_by_default_and_on_it_records_one_paper_sale_at_the_bi
     assert quotes.calls == 3  # the monitor's own quote read, nothing extra
 
 
-@pytest.mark.parametrize("case", ["too_soon", "not_deep", "far_expiry", "quote_before_the_hour", "no_midpoint"])
+@pytest.mark.parametrize("case", ["too_soon", "not_deep", "far_expiry", "quote_before_the_hour", "ask_before_the_hour", "no_midpoint"])
 def test_the_rule_needs_short_dated_an_hour_in_deep_red_and_a_judged_quote_from_after_the_hour(engine, world, case):
     clock, quotes, watcher = world
     expiration = date(2026, 10, 26) if case == "far_expiry" else FRI  # 5 days out
@@ -68,6 +68,8 @@ def test_the_rule_needs_short_dated_an_hour_in_deep_red_and_a_judged_quote_from_
         quotes.set(1.20, 2.00)  # spread too wide to judge a midpoint
     if case == "quote_before_the_hour":
         quotes.age = quotes.ask_age = 90  # the quote is from 10:44:30, the hour is 10:45
+    if case == "ask_before_the_hour":
+        quotes.ask_age = 90  # a fresh bid, but the midpoint's ask is from 10:44:30
     run_at(clock, watcher, "10:44" if case == "too_soon" else "10:46")
     assert observations(engine) == []
 
@@ -147,3 +149,21 @@ def test_the_ping_week_route_carries_the_score(engine, world, monkeypatch):
     with Session(engine) as db:
         body = copilot_desk.desk_ping_week(db)
     assert body["paper_cut"]["observed"] == 1 and body["paper_cut"]["rule"] == {"days": 3, "down_pct": 20, "minutes": 60}
+
+
+def test_a_sale_in_the_observation_s_own_minute_is_not_scored_again(engine, world):
+    """Fill times carry minutes only: a partial sale already reflected in the observation's holding must not count as
+    selling the contract it still held (Codex review of #943)."""
+    clock, quotes, watcher = world
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 2, 200, "2026-10-21T09:45")
+        fill(db, "sell_to_close", 1, 180, "2026-10-21T10:50")
+    quotes.set(1.50, 1.70)
+    run_at(clock, watcher, "10:50")
+    [obs] = observations(engine)
+    assert (obs.contracts, obs.sold_before) == (1, 1)
+    assert score(engine)["open"] == 1  # the one still held has not been sold
+    with Session(engine) as db:
+        fill(db, "sell_to_close", 1, 120, "2026-10-21T11:30")
+    body = score(engine)
+    assert (body["closed"], body["paper_minus_actual_usd"], body["rows"][0]["actual_usd"]) == (1, 30.0, 120.0)

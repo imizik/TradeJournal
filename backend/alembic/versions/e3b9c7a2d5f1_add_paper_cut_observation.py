@@ -33,6 +33,7 @@ def upgrade():
         sa.Column("mark", sa.Float(), nullable=False),
         sa.Column("bid", sa.Float(), nullable=False),
         sa.Column("gain_pct", sa.Float(), nullable=False),
+        sa.Column("sold_before", sa.Float(), nullable=False),
         sa.Column("quoted_at", sa.DateTime(), nullable=True),
         sa.Column("detected_at", sa.DateTime(), nullable=False),
         sa.UniqueConstraint("account_id", "source_key", name="uq_paper_cut_position"),

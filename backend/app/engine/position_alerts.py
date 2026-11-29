@@ -248,7 +248,7 @@ def judged_quote(quote, now: float) -> dict | None:
         return out
     mid = (quote.bid + quote.ask) / 2
     if (quote.ask - quote.bid) / mid <= MAX_SPREAD:
-        out["mark"] = round(mid * 100, 2)
+        out["mark"], out["ask_at"] = round(mid * 100, 2), quote.ask_date / 1000
     return out
 
 
@@ -563,6 +563,7 @@ def open_positions(db: Session) -> list[dict]:
             "contract": contract_label(trade.ticker, "option", trade.option_type, trade.strike, trade.expiration),
             "occ": occ_symbol(trade.ticker, trade.expiration, trade.option_type or "", float(trade.strike)),
             "contracts": lots["open"], "avg_cost": lots["avg_cost"], "expiration": trade.expiration,
+            "sold": sum(float(f.contracts) for f in fills if f.role == "exit"),  # read by the paper auto-exit (paper_cut)
             # The first buy, for the cut line (``fill_interrupts.cut_line``) the morning glance names; no alert reads it.
             "first_entry": {"side": entries[0].side, "price": float(entries[0].price), "executed_at": entries[0].executed_at},
         })

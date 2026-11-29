@@ -16,7 +16,8 @@ option is recorded once (``PaperCutObservation``) the first time all of these ho
 
 The paper sale is that quote's bid times the contracts still held: gross, no fees, no slippage past the bid. It is
 scored with the alert scorecard's measure (``alert_scorecard._outcome``) against what those same contracts actually
-fetched from that minute on (sales, first in first out, plus nothing for contracts that expired). Nothing here places,
+fetched: the position's sales after the ones already made when it was recorded (``sold_before``), first in first out,
+plus nothing for contracts that expired. Nothing here places,
 changes or suggests an order, and nothing is sent to the phone; it is a rule, not a model's call.
 
 Off unless ``PAPER_HOUR_CUT_ENABLED=true`` (the owner's switch), and it rides the position monitor, so
@@ -65,7 +66,7 @@ def candidate(position: dict, mark: dict | None, now: float) -> dict | None:
     if not 0 <= days <= SHORT_DATED_DAYS:
         return None
     due = position["opened_at"].replace(tzinfo=ET).timestamp() + HOLD_MINUTES * 60  # fill times are New York wall clock
-    if now < due or mark["quoted_at"] < due:
+    if now < due or min(mark["quoted_at"], mark.get("ask_at") or 0) < due:  # bid and ask both from after the hour
         return None
     gain_pct = (mark["mark"] - cost) / cost
     if gain_pct > -DEEP_PCT + EPSILON:  # exactly 20% down counts, whatever the float says
@@ -73,7 +74,8 @@ def candidate(position: dict, mark: dict | None, now: float) -> dict | None:
     return {"account_id": position["account_id"], "source_key": position["source_key"], "trade_id": position["trade"].id,
             "contract": position["contract"], "expiration": position["expiration"], "opened_at": position["opened_at"],
             "contracts": float(position["contracts"]), "avg_cost": round(cost, 4), "mark": mark["mark"], "bid": mark["bid"],
-            "gain_pct": gain_pct, "quoted_at": _utc(mark["quoted_at"]), "detected_at": _utc(now)}
+            "gain_pct": gain_pct, "sold_before": float(position.get("sold") or 0.0),  # read with the holding: no race
+            "quoted_at": _utc(mark["quoted_at"]), "detected_at": _utc(now)}
 
 
 def record_pass(engine, positions: list[dict], marks: dict, now: float) -> int:
@@ -109,7 +111,7 @@ def summary(db: Session) -> dict:
         if key not in found:
             found[key] = alert_scorecard.position_trade(db, obs.account_id, symbol, obs.source_key, obs.trade_id)
         # Same fields as a position alert (bid, mark, contracts, detected_at): the scorecard's measure reads either.
-        outcome = alert_scorecard._outcome(db, obs, found[key])
+        outcome = alert_scorecard._outcome(db, obs, found[key], sold_before=obs.sold_before)
         rows.append({"contract": obs.contract, "at": int(obs.detected_at.replace(tzinfo=UTC).timestamp()),
                      "pnl_pct": round(obs.gain_pct * 100, 1), "contracts": obs.contracts,
                      "paper_usd": round(obs.bid * obs.contracts, 2), "state": outcome["state"],
