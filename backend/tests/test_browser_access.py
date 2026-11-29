@@ -353,6 +353,17 @@ def test_assistant_cannot_reach_owner_advisor_shadow_routes(boundary):
         assert boundary.public.post(f"/advisor-shadow/runs/{run_id}/{action}", json={}).status_code == 403
 
 
+def test_proving_ground_route_is_owner_only_even_when_lab_is_off(boundary, tmp_path):
+    boundary.patch.setenv("COPILOT_ENABLED", "false")
+    boundary.patch.setenv("PROVING_GROUND_PATH", str(tmp_path / "missing.sqlite3"))
+    assert signin(boundary).status_code == 200
+    path = "/copilot/desk/proving-ground"
+    assert boundary.public.get(path).status_code == 403
+    owner = boundary.owner.get(path)
+    assert owner.status_code == 200, owner.text
+    assert "board" in owner.json()
+
+
 def test_day_journal_is_owner_only_even_with_existing_journal_read_grant(boundary):
     boundary.patch.setenv("TJ_ACCESS_SAMPLE_DATA", "true")
     created = boundary.owner.post("/access/assistants", json={"identifier": "reader",

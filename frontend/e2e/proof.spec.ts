@@ -1,6 +1,39 @@
-import { expect, test } from "@playwright/test";
+import { expect, test as base } from "@playwright/test";
+import type { ProvingGround, ProvingGroundRow } from "../components/copilot/DeskProving";
 
 const API = `http://127.0.0.1:${Number(process.env.E2E_BACKEND_PORT || 8099)}`;
+const PROVING_GROUND = "**/copilot/desk/proving-ground";
+
+const test = base.extend<{ browserErrors: void }>({
+  browserErrors: [async ({ page }, use) => {
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => {
+      if (message.type() !== "error") return;
+      const url = message.location().url;
+      const text = message.text();
+      // Only the proving-ground read is checked here; the 500 is the error-state test's own stub. Other routes'
+      // fixture 404/503s predate this card, and the older tests only ever checked page errors.
+      if (url.endsWith("/copilot/desk/proving-ground") && !text.includes("status of 500")) errors.push(`${text} @ ${url}`);
+    });
+    await use();
+    expect(errors).toEqual([]);
+  }, { auto: true }],
+});
+
+function paperSource(source: string, name: string, progress: Partial<ProvingGroundRow> = {}): ProvingGroundRow {
+  return { source, name, closed: 0, counted: 0, green: 0, pnl: 0, pnl_2x: 0, avg: null, open: 0, unresolved: 0, exits: {},
+    days: 0, reviewed_days: 0, score: null, graduated: false, status: "PAPER · 0 of 20 days, 0 of 40 trades", ...progress };
+}
+
+const PROVING_EMPTY: ProvingGround = {
+  enabled: false, graduate_trades: 40, graduate_days: 20, graduate_score: 3.2, review_days: 10,
+  bracket: { take_profit: 0.2, stop: 0.15, hold_minutes: 60, flat_minutes: 5 },
+  board: [paperSource("radar_setup", "Radar setup"), paperSource("jo_morning", "Jo's morning picks"),
+    paperSource("open_window", "9:45 MU/NBIS rule"), paperSource("radar_flag_news", "Radar flags with a headline"),
+    paperSource("radar_flag_far", "Radar flags, 3-6 week contract")],
+  recent: [],
+};
 
 test.beforeEach(async ({ request }) => {
   expect((await request.post(`${API}/__test/exit-habits-seed`)).ok()).toBe(true);
@@ -10,8 +43,6 @@ test.beforeEach(async ({ request }) => {
 
 for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844]] as const) {
   test(`proof page states every verdict with its rule and sample on ${size}`, async ({ page }) => {
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(error.message));
     await page.setViewportSize({ width, height });
     await page.goto("/proof");
     // The one number leads: every seeded trade closed long ago, so nothing was lost this week.
@@ -71,6 +102,8 @@ for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844
     const radarCard = page.getByRole("region", { name: "Does Radar find what you'd miss, early enough?" });
     await expect(radarCard).toContainText("1 event over 1 session of radar-rules-sample: 1 stock, 0 group");
     await expect(radarCard.getByText("Not rated").locator("..")).toContainText("1");
+    // The real route is available without turning on Copilot Lab.
+    await expect(page.getByTestId("proof-proving-board").getByRole("listitem")).toHaveCount(5);
     // Planning: a secondary read; every seeded trade predates the plan card, so nothing is claimed.
     const planningCard = page.getByRole("region", { name: "Do planned trades do better?" });
     await expect(planningCard).toContainText("A secondary read, not a third proof.");
@@ -96,7 +129,6 @@ for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844
     await expect(outcomesCard.getByTestId("outcome-kind-plan")).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await page.screenshot({ path: test.info().outputPath(`proof-${size}.png`), fullPage: true });
-    expect(errors).toEqual([]);
   });
 }
 
@@ -112,8 +144,6 @@ test("the trade page lists what the underlying did after each ping", async ({ pa
 for (const [size, width, height, symbol] of [["desktop", 1440, 1000, "AAPL"], ["phone", 390, 844, "TSLA"]] as const) {
   test(`alert feedback survives a lost save response, reload and stale edit on ${size}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    const errors: string[] = [];
-    page.on("pageerror", error => errors.push(error.message));
     const initial = await (await page.request.get("/api/backend/analytics/exit-habits")).json();
     const alert = initial.alerts.find((a: { contract: string }) => a.contract.startsWith(symbol));
     const baseVersion = alert.feedback?.version ?? 0;
@@ -174,7 +204,6 @@ for (const [size, width, height, symbol] of [["desktop", 1440, 1000, "AAPL"], ["
     await expect(page.getByTestId("exit-habits-alert").filter({ hasText: symbol })).toContainText("Your feedback: Already aware");
     await expect(page.getByTestId("exit-habits-alert").filter({ hasText: symbol })).toContainText("I was already reviewing it.");
     await summary.screenshot({ path: test.info().outputPath(`alert-feedback-proof-${size}.png`) });
-    expect(errors).toEqual([]);
   });
 }
 
@@ -232,4 +261,66 @@ test("the paper auto-exit stays hidden while off with nothing recorded", async (
   await page.goto("/proof");
   await expect(page.getByTestId("ping-week-this")).toContainText("No position pings.");
   await expect(page.getByTestId("paper-cut")).toHaveCount(0);
+});
+
+test("proving ground card shows graduation progress toward 40 trades on desktop and phone", async ({ page }) => {
+  await page.route(PROVING_GROUND, route => route.fulfill({ json: { ...PROVING_EMPTY, enabled: true, board: [
+    paperSource("radar_setup", "Radar setup", { graduated: true, closed: 42, counted: 42, days: 22, reviewed_days: 20,
+      score: 4.1, green: 29, pnl: 780, pnl_2x: 510, status: "Graduated" }),
+    paperSource("jo_morning", "Jo's morning picks", { closed: 28, counted: 26, days: 14, reviewed_days: 10,
+      score: 2.4, green: 16, pnl: 190, pnl_2x: 60, open: 1, status: "PAPER · 14 of 20 days, 26 of 40 trades" }),
+    paperSource("open_window", "9:45 MU/NBIS rule", { closed: 40, counted: 40, days: 20, reviewed_days: 20,
+      score: 1.8, green: 21, pnl: 40, pnl_2x: -90, unresolved: 1, status: "PAPER · score 1.8 of 3.2, next look at day 30" }),
+    ...PROVING_EMPTY.board.slice(3),
+  ] } }));
+  for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/proof");
+    const card = page.getByRole("region", { name: "Proving ground graduation" });
+    await expect(card).toContainText("1 of 5 sources graduated: Radar setup.");
+    await expect(card).toContainText("40 closed paper trades");
+    await expect(card).toContainText("20 completed sessions");
+    await expect(card).toContainText("score ≥ 3.2 (reviewed every 10 sessions)");
+    await expect(card).toContainText("positive net at 2× spread");
+    await expect(card.getByRole("listitem")).toHaveCount(5);
+
+    const jo = card.getByTestId("proof-proving-jo_morning");
+    await expect(jo).toContainText("26 / 40 (+2 today)");
+    await expect(jo).toContainText("+1 open");
+    await expect(jo).toContainText("14 / 20 · score 2.4 / 3.2");
+    const trades = jo.getByRole("progressbar", { name: "Jo's morning picks paper trades" });
+    await expect(trades).toHaveAttribute("aria-valuenow", "26");
+    await expect(trades).toHaveAttribute("aria-valuemax", "40");
+    const sessions = jo.getByRole("progressbar", { name: "Jo's morning picks completed sessions" });
+    await expect(sessions).toHaveAttribute("aria-valuenow", "14");
+    await expect(sessions).toHaveAttribute("aria-valuemax", "20");
+
+    const radar = card.getByTestId("proof-proving-radar_setup");
+    await expect(radar).toContainText("Graduated");
+    await expect(radar).toContainText("+$780");
+    const radarTrades = radar.getByRole("progressbar", { name: "Radar setup paper trades" });
+    await expect(radarTrades).toHaveAttribute("aria-valuenow", "40");
+    await expect(radarTrades).toHaveAttribute("aria-valuetext", "42 of 40");
+    const open = card.getByTestId("proof-proving-open_window");
+    await expect(open).toContainText("(2× spread −$90)");
+    await expect(open).toContainText("1 unresolved");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await card.screenshot({ path: test.info().outputPath(`proof-proving-${size}.png`) });
+  }
+});
+
+test("proving ground card handles off-with-zero-trades and error states", async ({ page }) => {
+  await page.route(PROVING_GROUND, async route => {
+    await expect(page.getByRole("region", { name: "Proving ground graduation" }).getByRole("status")).toHaveText("Loading proving ground…");
+    await route.fulfill({ json: PROVING_EMPTY });
+  }, { times: 1 });
+  await page.goto("/proof");
+  const card = page.getByRole("region", { name: "Proving ground graduation" });
+  await expect(card.getByText("Off", { exact: true })).toBeVisible();
+  await expect(card).toContainText("Proving ground is off; no closed paper trades yet.");
+  await expect(card).toContainText("currently off");
+
+  await page.route(PROVING_GROUND, route => route.fulfill({ status: 500 }));
+  await page.reload();
+  await expect(card.getByRole("status")).toHaveText("Proving ground could not load.");
 });
