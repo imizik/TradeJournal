@@ -44,7 +44,35 @@ export function marketWords(data: DeskSession | null): string | null {
   const word = data.phase === "regular" ? `Live ${hhmm(data.now)} ET` : data.phase === "pre" ? `Pre-market ${hhmm(data.now)} ET`
     : data.close !== null && data.now >= data.close ? `Closed ${hhmm(data.close)}` : "Market closed";
   const indices = data.indices.map(row => `${row.symbol} ${row.change_pct === null ? "—" : pct(row.change_pct)}`).join(" ");
-  return [word, indices].filter(Boolean).join(" · ");
+  const futures = data.phase === "pre" ? (data.futures?.rows ?? []).map(row => `${row.symbol} ${pct(row.change_pct)}`).join(" ") : "";
+  return [word, indices, futures].filter(Boolean).join(" · ");
+}
+
+const TONED = (value: number) => value > 0 ? "text-emerald-300" : value < 0 ? "text-rose-300" : "text-muted-foreground";
+
+/** The pre-market futures line above the morning brief: "Futures ES +0.38% NQ −0.24%", then "8:30 ET · Yahoo, delayed
+ * ~10 min". Each change against the prior session's close (the level on hover); the time is the oldest quote's, so a
+ * stale read shows its age. Nothing outside the pre-market or when Yahoo gave nothing. Display only. */
+export function FuturesLine({ data }: { data: DeskSession | null }) {
+  const futures = data?.phase === "pre" ? data.futures : null;
+  if (!futures?.rows.length) return null;
+  const at = Math.min(...futures.rows.map(row => row.at));
+  const level = (value: number) => value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return (
+    <div data-testid="futures-line" className="mb-2 px-1 text-xs text-muted-foreground"
+      title="Index futures against the prior session's close, from Yahoo's free quotes (delayed about ten minutes). Not a price to trade on.">
+      <p className="flex flex-wrap items-baseline gap-x-3">
+        <span className="text-[11px] font-medium uppercase tracking-wide">Futures</span>
+        {futures.rows.map(row => (
+          <span key={row.symbol} title={`${row.symbol} ${level(row.last)} · prior close ${level(row.previous_close)}`}>
+            <span className="font-semibold text-foreground">{row.symbol}</span>{" "}
+            <span className={cn("tabular-nums", TONED(row.change_pct))}>{pct(row.change_pct)}</span>
+          </span>
+        ))}
+      </p>
+      <p className="text-[11px]">{hhmm(at)} ET · {futures.source}</p>
+    </div>
+  );
 }
 
 const ROW = "flex min-h-11 w-full min-w-0 flex-col justify-center gap-0.5 rounded-md px-2.5 py-1.5 text-left hover:bg-secondary sm:min-h-10";

@@ -1065,7 +1065,12 @@ part adds "(continued)"). The Rate yesterday card that used to open Main chat wa
 did not rate from memory at the end of the day; the day report's How the pings did shows what followed instead). Its read,
 `GET /copilot/desk/to-rate`, still answers but nothing on the desk calls it.
 The morning brief card's **Ask about it →** puts the brief in today's Main chat's message box as context, unsent, so
-questions about it stay in the day's conversation. **Previous days** (beside the Main chat heading) opens earlier days that have at least one exchange; a day the Desk was
+questions about it stay in the day's conversation. Above the brief before the open, a **Futures** line shows ES and NQ
+against the prior session's close (the level on hover), with the oldest quote's time and its source. No connected
+provider carries futures, so `app/engine/futures_line.py` reads Yahoo's free front-month quotes (`ES=F`, `NQ=F`)
+through `yfinance`, delayed about ten minutes: display only, read only in the pre-market, kept a minute, five minutes
+after a failure. `GET /copilot/desk/session` returns it as `futures` (null otherwise); the status line's market words
+add it before the open. **Previous days** (beside the Main chat heading) opens earlier days that have at least one exchange; a day the Desk was
 only opened on is not listed. A busy day's full
 segment stays in history when opening Main starts its next part. Opening, switching or browsing history
 uses no model turn or automatic research job. Concurrent answers append separately, each beside its own question. A proposed trade plan opens in its own ticker thread for review and confirmation so it has a distinct place in Plans and its alerts link back to it. A blank conversation of its own is **New** (`?view=new`). In Main chat a proposed plan's

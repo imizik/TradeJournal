@@ -1219,6 +1219,16 @@ def _premarket_change(symbol: str, reference: float | None, moment: datetime) ->
     return copilot_extended.summary(bars, reference, range_=False).get("change_pct")
 
 
+def _futures(now: float) -> dict:
+    """ES and NQ before the open (``app/engine/futures_line.py``: Yahoo, delayed ~10 min, display only); off otherwise."""
+    from app.ai import copilot_extended
+    from app.engine import futures_line
+    if copilot_extended.phase(datetime.fromtimestamp(now, ET)) != "pre-market":
+        return {"state": "off"}
+    read = futures_line.rows(now)
+    return {"state": "ok", **read} if read["rows"] else {"state": "unavailable"}
+
+
 @router.get("/desk/minute")
 async def desk_minute(request: Request):
     """The desk's once-a-minute re-reads in one request (``app/engine/desk_minute.py``): ``read`` names each one (a path
@@ -1303,6 +1313,7 @@ def desk_session(db: Session = Depends(get_session)):
     # The index quotes and the Radar file's reads wait on a provider or a file, not the journal: they start first and
     # run beside the journal's sections, so the slowest holds none of the rest.
     indices_ahead = today._ahead("session indices", lambda: _indices(now))
+    futures_ahead = today._ahead("session futures", lambda: _futures(now))
     radar_ahead = today._ahead("session radar", lambda: _radar_events(day))
     hits_ahead = today._ahead("session radar to rate", lambda: _hits_to_rate(day))
     regular = today._section(db, "session hours", lambda: _regular(day))
@@ -1315,6 +1326,7 @@ def desk_session(db: Session = Depends(get_session)):
     alerts_due = today._section(db, "session alerts to answer", lambda: _alerts_to_answer(db, now))
     realized = today._section(db, "session realized", lambda: _realized_today(db, day))
     indices, radar, hits_due = indices_ahead.get(), radar_ahead.get(), hits_ahead.get()
+    futures = futures_ahead.get()
     from app.engine import day_journal
     try:
         hidden = day_journal.not_following(db)  # a ticker he does not follow is in no event (Since you looked counts these)
@@ -1332,12 +1344,14 @@ def desk_session(db: Session = Depends(get_session)):
         "prep": {"at": _epoch(written.get("at")), "line": (written.get("lines") or [None])[0], "lines": written.get("lines") or [],
                  "fallback": bool(written.get("fallback")), "path": written.get("path")} if written else None,
         "indices": indices.get("rows", []), "quote_issue": indices.get("issue"),
+        # Pre-market only; null otherwise or when Yahoo gave nothing.
+        "futures": {"source": futures["source"], "rows": futures["rows"]} if futures["state"] == "ok" else None,
         "realized_today": realized.get("usd") if realized["state"] == "ok" else None,
         "to_answer": {name: {"count": part["count"], "rows": part["rows"]} if part["state"] == "ok" else None
                       for name, part in (("alerts", alerts_due), ("radar", hits_due))},
         "sections": {name: part["state"] for name, part in (
             ("hours", regular), ("phase", phase), ("fills", fills), ("pings", pings), ("radar", radar),
-            ("decisions", decisions), ("time_stops", stops), ("prep", prep), ("indices", indices),
+            ("decisions", decisions), ("time_stops", stops), ("prep", prep), ("indices", indices), ("futures", futures),
             ("alerts_to_answer", alerts_due), ("radar_to_rate", hits_due), ("realized", realized))},
     }
 
