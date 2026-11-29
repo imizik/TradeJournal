@@ -4,13 +4,15 @@ No connected provider carries futures (Tradier and Alpaca are stocks and options
 front-month quotes (``ES=F``, ``NQ=F``) through ``yfinance``, already the source of the VIX/10Y gauges. Unofficial and
 delayed about ten minutes under CME's rules: display only, never a price to act on, record or alert from. Each row's
 ``at`` is the quote's own time, so a stale read shows its age. Read only in the pre-market (the desk's caller decides),
-kept a minute, and a failed read waits five before the next try. One failing symbol leaves the other.
+kept a minute, and a failed read waits five before the next try. Both symbols read at once, bounded by ``WAIT_SECONDS``;
+one failing or slow symbol leaves the other.
 """
 
 from __future__ import annotations
 
 import logging
 import math
+from concurrent.futures import ThreadPoolExecutor, wait
 import threading
 import time
 
@@ -20,7 +22,11 @@ SYMBOLS = (("ES", "ES=F"), ("NQ", "NQ=F"))
 SOURCE = "Yahoo, delayed ~10 min"
 KEEP_SECONDS = 60
 RETRY_SECONDS = 300
-TIMEOUT_SECONDS = 5
+TIMEOUT_SECONDS = 3
+# The whole line's wait, well under the desk minute's per-read deadline (desk_minute.py): a slow Yahoo omits the line,
+# never the session read. A read still running finishes on its worker and fills the cache for the next minute.
+WAIT_SECONDS = 3.5
+_pool = ThreadPoolExecutor(max_workers=len(SYMBOLS), thread_name_prefix="futures-line")
 
 _lock = threading.Lock()
 _kept: dict[str, tuple[float, dict | None]] = {}  # symbol -> (good until, row or None after a failure)
@@ -71,9 +77,11 @@ def _read(name: str, yahoo: str, now: float) -> dict | None:
 def rows(now: float | None = None) -> dict:
     """``{"source", "rows": [{"symbol", "last", "previous_close", "change_pct", "at"}]}``, only the symbols that read."""
     moment = time.time() if now is None else now
+    reads = [(name, _pool.submit(_read, name, yahoo, moment)) for name, yahoo in SYMBOLS]
+    wait([future for _, future in reads], timeout=WAIT_SECONDS)
     out = []
-    for name, yahoo in SYMBOLS:
-        row = _read(name, yahoo, moment)
+    for name, future in reads:
+        row = future.result() if future.done() else None
         if row:
             out.append({"symbol": name, **row})
     return {"source": SOURCE, "rows": out}

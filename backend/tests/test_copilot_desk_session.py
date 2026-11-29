@@ -139,6 +139,27 @@ def test_before_the_open_es_and_nq_from_yahoo_and_none_in_the_session(desk, quot
     assert body["futures"] is None and body["sections"]["futures"] == "unavailable"
 
 
+def test_a_slow_yahoo_omits_its_symbol_within_the_wait(monkeypatch):
+    """A Yahoo read slower than the line's wait is left out (the session read never waits past it); the other shows."""
+    import threading
+    import time
+    from app.engine import futures_line
+    release = threading.Event()
+
+    def quote(yahoo):
+        if yahoo == "NQ=F":
+            release.wait(5)
+        return {"last": 1.0, "previous_close": 1.0, "change_pct": 0.0, "at": 1}
+    monkeypatch.setattr(futures_line, "_quote", quote)
+    monkeypatch.setattr(futures_line, "WAIT_SECONDS", 0.3)
+    futures_line.clear()
+    started = time.monotonic()
+    assert [r["symbol"] for r in futures_line.rows(1000.0)["rows"]] == ["ES"]
+    assert time.monotonic() - started < 2
+    release.set()
+    futures_line.clear()
+
+
 def test_a_yahoo_quote_is_its_last_trade_against_the_prior_close(monkeypatch):
     import pandas as pd
     from app.engine import futures_line
