@@ -5275,7 +5275,17 @@ side and the ATR from the 5-minute chart context; the implied move from
 the nearest Friday) with each leg's bid-ask spread as a share of its mid;
 `get_catalysts` counted with its newest filing or halt and newest headline;
 peers up and down with SPY and QQQ; the owner's record in the symbol
-(`get_my_record`); and his open positions in it, a long option the cut-line
+(`get_my_record`); `like_now` (added 2026-11-29), his base rate for the entry
+he is weighing: closed long calls and puts on every ticker (Webull left out)
+whose first entry came in this time-of-day bucket (open to 10:00, mid to
+15:00, close to 16:00) and, in the session, on this side of VWAP (within 0.5%
+is "at"), from that fill's `FillMarketContext` at the current
+`CONTEXT_VERSION`; each side with its count, dollars, win rate and median
+return, split by days to expiry, beside his whole side. No win rate under 8
+trades. Off hours (by the market calendar, so holidays and early closes
+count; the clock when the calendar cannot answer) it is his record at the
+open, without VWAP. The trades are
+read in one query and kept 30 minutes; and his open positions in it, a long option the cut-line
 rule covers (`fill_interrupts.cut_line`) with its own trade's cut line (joined
 by trade, so the same contract in two accounts keeps two lines), the mark's
 distance from it and `short_dated_red` when it is 3 days or less to expiry
@@ -5338,7 +5348,19 @@ source still reading at the deadline is unavailable while the others stand. Titl
 timeline is marked simulated, and replay refuses it (a live read would mix in
 later filings). Offered to the desk, Telegram, the morning brief, the
 companion, the desk read and research jobs. The prompt reads it before
-searching the web for a cause. Tests: `backend/tests/test_copilot_catalysts.py`.
+searching the web for a cause.
+
+Each headline in the window says what backs it (`backed_by`, added
+2026-11-29): `sec_filing` when a filing other than an insider form landed
+within the hour either side, `halt` for a halt within 15 minutes, `tape` when
+its 15 minutes moved 1%+ or its first five minutes ran 3x the hour's volume,
+`too_early` while its window is still forming quietly, `none` when the
+filings were read and the tape stayed quiet (counted in
+`unbacked_headlines`, and said as unconfirmed), and nothing when no minute
+bars could tell. A headline after the stock had already moved 1.5%+ in the
+half hour before carries `moved_before_pct`: likely a write-up of the move,
+not its cause. The Deep read's Cause line says which. Tests:
+`backend/tests/test_copilot_catalysts.py`.
 
 ## Web search
 
@@ -5664,6 +5686,16 @@ days together (`backend/app/engine/copilot_scorecard.py`) and returns counts:
 - **latency** by kind over turns that did not fail: first text and total p50
   and p90, and the median longest silence.
 - **failed** by error code (`stopped`, `daily_budget`, `timeout`, …).
+- **deep_reads** (added 2026-11-29): each `get_fact_sheet` call a live turn
+  made without error (a Deep read or an in-the-moment question; failed and
+  simulated turns left out), by the symbol the call read (the turn's recorded
+  calls keep it; a call recorded before that stands for the turn's symbol),
+  against the trades that followed: a trade on that symbol opened within 60
+  minutes after a read follows it. `after_read` and
+  `other` (the window's remaining trades, Webull left out) each count trades,
+  closed, open, wins and closed dollars, with a win rate from three closed up.
+  It says what followed a read, never that the read caused it. The desk's
+  This week shows it as one line under the copilot's.
 - **timings**, over turns that did not fail and recorded them: by kind, the
   owner context read, the model's time in a round that asked for tools, those
   tools' wall clock, and the model's time in the answer round (on Sonnet the

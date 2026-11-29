@@ -96,7 +96,7 @@ def record_refused(*, kind: str, source: str, backend: str, code: str, symbol: s
                   kind=kind, source=source, error=code)
 
 
-CALL_KEYS = ("name", "status", "ms", "queue_ms", "feed_wait_ms", "feed_ms")  # copilot.call_metrics' row
+CALL_KEYS = ("name", "status", "ms", "queue_ms", "feed_wait_ms", "feed_ms", "symbol")  # copilot.call_metrics' row
 MAX_ROUNDS = 12
 
 
@@ -110,7 +110,7 @@ def timings_json(metrics: dict) -> str | None:
         return None
 
     def row(call: dict) -> dict:
-        return {k: (str(v)[:64] if k in ("name", "status") else v) for k, v in call.items() if k in CALL_KEYS and v is not None}
+        return {k: (str(v)[:64] if k in ("name", "status", "symbol") else v) for k, v in call.items() if k in CALL_KEYS and v is not None}
 
     pack = next((row(c) for c in calls if c.get("name") == "owner_context"), None)
     out = {"owner_context": pack, "rounds": [{k: r[k] for k in ("model_ms", "tools_ms") if r.get(k) is not None} for r in rounds][:MAX_ROUNDS],

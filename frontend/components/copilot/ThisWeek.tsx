@@ -6,7 +6,7 @@ import { REVIEW_WEEK, usePlanStreak, type PlanStreakEntry } from "@/components/P
 import { VERDICT, setupLine, useJson, type RadarProof } from "@/components/ProofView";
 import { EXIT_HABIT_VERDICT, type ExitHabitsBody } from "@/components/dashboard/ExitHabits";
 import { cn } from "@/lib/utils";
-import { unavailable, type AnswerScorecard, type BriefScorecard } from "@/lib/copilot";
+import { unavailable, type AnswerScorecard, type BriefScorecard, type TradeTally } from "@/lib/copilot";
 
 /*
  * This week on the desk (docs/copilot-lab.md § The desk), folded at the foot of the thread list's drawer: the copilot's
@@ -25,6 +25,8 @@ const WEEK_TILE: Record<PlanStreakEntry["state"], { mark: string; label: string;
 /** ``Tue 10:31`` by the New York clock. */
 const weekClock = (seconds: number) => new Date(seconds * 1000).toLocaleString("en-US",
   { timeZone: NY, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).replace(",", "");
+/** ``+$120`` / ``-$40``, whole dollars. */
+const money = (v: number) => `${v < 0 ? "-" : "+"}$${Math.abs(Math.round(v)).toLocaleString("en-US")}`;
 const Quiet = ({ children }: { children: ReactNode }) => <p className="text-sm text-muted-foreground">{children}</p>;
 
 /** This week's two proofs, as /proof reads them (``GET /analytics/exit-habits``, ``GET /radar/proof``): each label and
@@ -80,10 +82,20 @@ function WeekCopilot() {
       detail = <>Pushed back on <span className="tabular-nums">{a.pushback}</span> · <span className="tabular-nums">{a.follow_ups}</span> follow-up{a.follow_ups === 1 ? "" : "s"} · <span className="tabular-nums">{a.failed}</span> failed</>;
     }
   }
+  const deep = card.body?.deep_reads;
+  const tally = (t: TradeTally) => t.closed === 0 ? <>{t.trades} open</>
+    : <><span className="tabular-nums">{t.wins}</span> of <span className="tabular-nums">{t.closed}</span> won, <span className="tabular-nums">{money(t.total_pnl)}</span></>;
   return (
     <section aria-label="Copilot this week" data-testid="week-copilot" className="space-y-1 border-b pb-3 text-sm">
       <p data-testid="week-copilot-line" className="min-w-0 break-words"><span className="text-muted-foreground">Copilot: </span><span className="font-medium text-foreground">{line}</span></p>
       {detail && <p data-testid="week-copilot-detail" className="text-xs text-muted-foreground">{detail}</p>}
+      {deep && !unavailable(deep) && deep.reads > 0 && (
+        <p data-testid="week-copilot-deep" className="text-xs text-muted-foreground">
+          Deep reads <span className="tabular-nums">{deep.reads}</span> · <span className="tabular-nums">{deep.followed}</span> followed by a trade within the hour
+          {deep.after_read.trades > 0 && <> · those trades {tally(deep.after_read)}</>}
+          {deep.other.trades > 0 && <> · your other trades {tally(deep.other)}</>}
+        </p>
+      )}
     </section>
   );
 }

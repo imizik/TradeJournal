@@ -58,7 +58,7 @@ def test_a_desk_turn_writes_one_row_with_its_kind_tools_and_timings_and_the_done
     assert row.first_text_ms is not None and row.max_silence_ms is not None and row.cache_creation_input_tokens == 0
     assert row.effort == "medium" and row.evidence == "fixture" and row.error is None and row.billing == "none"
     timings = json.loads(row.timings)
-    assert timings["owner_context"]["name"] == "owner_context" and set(timings["owner_context"]) == set(copilot_spend.CALL_KEYS)
+    assert timings["owner_context"]["name"] == "owner_context" and set(timings["owner_context"]) == set(copilot_spend.CALL_KEYS) - {"symbol"}
     assert [c["name"] for c in timings["tools"]] == names and all(c["ms"] is not None for c in timings["tools"])
     assert len(timings["rounds"]) == row.rounds and "tools_ms" in timings["rounds"][0] and "tools_ms" not in timings["rounds"][-1]
     assert timings["prefetch"] == []
@@ -76,6 +76,16 @@ def test_timings_keep_the_split_bounded_and_none_when_nothing_ran():
     assert out["tools"][0] == {"name": "web_search", "status": "ok"}  # no query text, no null time
     assert len(out["tools"]) == copilot_spend.MAX_TOOL_NAMES and "extra" not in out["tools"][1]
     assert out["rounds"] == metrics["rounds_ms"] and out["prefetch"] == ["get_quotes"]
+
+
+
+def test_a_fact_sheet_call_keeps_the_symbol_it_read():
+    from app.ai import copilot
+    event = {"name": "get_fact_sheet", "status": "ok", "ms": 900, "input": {"symbol": "amd"}, "timing": {"queue_ms": 0}}
+    assert copilot.call_metrics(event) == {"name": "get_fact_sheet", "status": "ok", "ms": 900, "queue_ms": 0, "symbol": "AMD"}
+    assert "symbol" not in copilot.call_metrics({**event, "name": "get_quotes"})  # other reads keep no input
+    out = json.loads(copilot_spend.timings_json({"tool_calls": [copilot.call_metrics(event)]}))
+    assert out["tools"] == [{"name": "get_fact_sheet", "status": "ok", "ms": 900, "queue_ms": 0, "symbol": "AMD"}]
 
 
 @pytest.mark.parametrize("question,expected", [

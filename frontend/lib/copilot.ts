@@ -164,7 +164,10 @@ export type AnswerScorecard = {
   failed: Record<string, number> | { state: "unavailable" };
   cost: { total_usd: number; per_turn_usd: number | null; top_threads: { investigation_id: string; title: string; usd: number; turns: number }[];
     cache: { read_tokens: number; input_tokens: number; read_share: number | null } } | { state: "unavailable" };
+  /** Fact-sheet reads against the trades opened on their symbol within the hour after, and his other trades. */
+  deep_reads?: { follow_minutes: number; reads: number; symbols: number; followed: number; after_read: TradeTally; other: TradeTally } | { state: "unavailable" };
 };
+export type TradeTally = { trades: number; closed: number; open: number; wins: number; total_pnl: number; win_rate: number | null };
 /** ``GET /copilot/brief-scorecard`` (docs/copilot-lab.md § The brief scorecard): symbols the morning brief named and how
  * many moved 3+ points vs SPY by the close; counts only, newest brief first. */
 export type BriefScorecardRow = { day: string; named: number; moved: number; unknown: number; state: "ok" | "in_progress" | "no_bars" } | { day: string; state: "unavailable" };

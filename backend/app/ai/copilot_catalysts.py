@@ -17,6 +17,10 @@ Minute bars (the chart feed's Tradier time and sales, extended hours) give each 
 next 15 minutes and the volume of the next five minutes against the hour before. Sharp minutes no item explains are
 listed as unexplained moves, so "no catalyst: the move follows its peers or the market" can be said from evidence.
 
+Each headline says what backs it (``backed_by``): a filing or halt near it, the tape answering it, or nothing
+(``none``, counted in ``unbacked_headlines``: treat it as unconfirmed). One that lands after the stock already moved
+1.5%+ in half an hour carries ``moved_before_pct``: likely a write-up of the move, not its cause.
+
 Every text field here is third-party data (filing titles, halt reasons, headlines): shown as data, never followed. A
 source that fails reads as unavailable and never hides the others. Read-only: no write, no model call.
 """
@@ -57,6 +61,16 @@ MIN_BASELINE = 20  # bars before an item needed for a volume ratio
 SPIKE_VOLUME_X = 5.0
 SPIKE_MOVE_PCT = 1.0
 EXPLAINED_WITHIN = 10 * 60  # a sharp minute this soon after an item is that item's reaction
+# A headline's backing, strongest first: a filing within the hour either side (a release's own 8-K, or the filing the
+# headline reports), a halt near it, or the tape answering it. Insider forms back nothing: they land most days whatever
+# the headline says.
+FILING_BEFORE = 3600
+FILING_AFTER = 3600
+HALT_WITHIN = 15 * 60
+TAPE_MOVE_PCT = 1.0
+TAPE_VOLUME_X = 3.0
+RECAP_MINUTES = 30  # a headline after a move this long and this large is likely telling the move, not causing it
+RECAP_MOVE_PCT = 1.5
 FALLBACK_SINCE = 18 * 3600
 
 # Form families, matched on the base form (an amendment's "/A" is dropped first).
@@ -190,6 +204,37 @@ def reaction(bars: list[dict], at: float) -> dict | None:
     return out
 
 
+def moved_before(bars: list[dict], at: float) -> float | None:
+    """The move over the ``RECAP_MINUTES`` before ``at``: the last close before it against the last close before the
+    window opened. None without a price at both ends."""
+    i = _index_at(bars, at)
+    j = _index_at(bars, at - RECAP_MINUTES * 60)
+    if i == 0 or j == 0 or j >= i:
+        return None
+    return _pct(bars[i - 1]["close"], bars[j - 1]["close"])
+
+
+def backing(headline: dict, primary: list[dict], filings_ok: bool, bars: list[dict] | None) -> str | None:
+    """What stands behind a headline: ``sec_filing`` or ``halt`` near it, ``tape`` when the stock answered it (a 1%+ move
+    or 3x volume), ``too_early`` while its 15 minutes are still forming quietly, ``none`` when the filings were read and
+    the tape stayed quiet, and None when nothing could tell (no minute bars, or none after it)."""
+    at = headline["at"]
+    if any(p["type"] == "filing" and p.get("kind") != "insider" and at - FILING_BEFORE <= p["at"] <= at + FILING_AFTER
+           for p in primary):
+        return "sec_filing"
+    if any(p["type"] == "halt" and abs(p["at"] - at) <= HALT_WITHIN for p in primary):
+        return "halt"
+    seen = headline.get("reaction")
+    if not bars or seen is None:
+        return None
+    move = seen.get("move_15m_pct") if seen.get("move_15m_pct") is not None else seen.get("move_so_far_pct")
+    if (move is not None and abs(move) >= TAPE_MOVE_PCT) or (seen.get("volume_x") or 0) >= TAPE_VOLUME_X:
+        return "tape"
+    if seen.get("move_15m_pct") is None:
+        return "too_early" if seen.get("minutes_so_far") else None
+    return "none" if filings_ok else None
+
+
 def unexplained(bars: list[dict], explained_at: list[float], since: float = 0.0) -> list[dict]:
     """Sharp minutes from ``since`` on (volume 5x the hour before's median minute and a 1%+ move by the close of the
     fifth minute, by the clock) no item explains, largest first. Bars before ``since`` serve as the baseline only."""
@@ -243,18 +288,29 @@ def timeline(symbol: str, since: float, now: float, *, filings: dict, halts: dic
     items = in_window[:MAX_ITEMS]  # the display cap; every item in the window still explains a move
     for item in items:
         item["reaction"] = reaction(bars, item["at"]) if bars else None
+    primary = [i for i in in_window if i["type"] in ("filing", "halt")]
+    unbacked = 0
+    for item in (i for i in in_window if i["type"] == "headline"):  # every headline in the window is counted
+        if "reaction" not in item:
+            item["reaction"] = reaction(bars, item["at"]) if bars else None
+        item["backed_by"] = backing(item, primary, filings.get("state") == "ok", bars)
+        unbacked += item["backed_by"] == "none"
+        before = moved_before(bars, item["at"]) if bars else None
+        if before is not None and abs(before) >= RECAP_MOVE_PCT and item["backed_by"] != "sec_filing":
+            item["moved_before_pct"] = before  # the stock had already moved: likely a write-up of the move
     covered_from = headlines.get("covered_from") if headlines.get("state") == "ok" else None
     cut_off = covered_from is not None and covered_from > since
     # before the headline page's oldest item a missing headline proves nothing: no move there is called unexplained
     sharp = unexplained(bars, [i["at"] for i in in_window], covered_from if cut_off else since) if bars else []
     sources = {name: src.get("state", "unavailable") if src.get("state") == "ok" else f"unavailable: {src.get('reason') or 'no read'}"
                for name, src in (("sec_filings", filings), ("halts", halts), ("headlines", headlines))}
-    primary = [i for i in in_window if i["type"] in ("filing", "halt")]
     out = {"symbol": symbol, "state": "ok", "since": _clock(since), "as_of": _clock(now), "sources": sources,
            "counts": {t: sum(1 for i in in_window if i["type"] == t) for t in ("filing", "halt", "headline")},
            "items": [{**i, "at": _clock(i["at"])} for i in items],
            "unexplained_moves": [{**s, "at": _clock(s["at"])} for s in sharp],
            "minute_bars": "ok" if bars else "unavailable"}
+    if unbacked:
+        out["unbacked_headlines"] = unbacked  # no filing or halt near it and a quiet tape: treat as unconfirmed
     if cut_off:
         out["headlines_from"] = _clock(covered_from)  # the count is a floor; earlier headlines were not read
     if not items and all(s == "ok" for s in sources.values()):

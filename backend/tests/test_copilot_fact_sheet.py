@@ -32,9 +32,21 @@ BOOK = {"state": "ok", "positions": [
     {"symbol": "CRWV", "instrument": "stock", "direction": "long", "quantity": 10}]}
 
 
+
+def _entry(side, bucket, vs_vwap, dte, pnl):
+    return {"side": side, "time_bucket": bucket, "vs_vwap_pct": vs_vwap, "dte_bucket": dte, "pnl": pnl, "pct": pnl / 2}
+
+
+# Ten 0DTE calls at the open below VWAP (two won), one 1-3DTE call there, two puts there, and the rest elsewhere.
+HISTORY = ([_entry("call", "open", -1.5, "0dte", 50.0 if i < 2 else -80.0) for i in range(10)]
+           + [_entry("call", "open", -0.8, "1-3dte", 120.0), _entry("put", "open", -2.0, "0dte", 30.0),
+              _entry("put", "open", -0.6, "4-7dte", -10.0), _entry("call", "open", 1.0, "0dte", 500.0),
+              _entry("call", "mid", -1.5, "0dte", 900.0), _entry("call", None, None, None, -40.0)])
+
+
 def _sheet(**over):
     parts = dict(quotes=QUOTES, chart=CHART, forecast=FORECAST, premarket=None, catalyst=CATALYSTS, peer=PEERS, mine=RECORD,
-                 book=BOOK)
+                 book=BOOK, history=HISTORY)
     return fs.assemble("NBIS", NOW, **{**parts, **over})
 
 
@@ -183,12 +195,16 @@ def test_a_large_book_fits_the_result_with_the_risky_positions_first():
     book = {"state": "ok", "positions": [calm] * 14 + [risky]}
     long_title = "T" * 200
     catalyst = {**CATALYSTS, "items": [{"type": "headline", "title": long_title, "url": "https://x/" + "u" * 150,
-                                        "reaction": {"move_15m_pct": 1.0, "volume_x": 2.0}},
+                                        "reaction": {"move_15m_pct": 1.0, "volume_x": 2.0}, "backed_by": "none",
+                                        "moved_before_pct": -2.5},
                                        {"type": "filing", "form": "8-K", "title": long_title, "detail": "Item 2.02, Item 9.01",
                                         "url": "https://y/" + "u" * 150, "reaction": {"move_15m_pct": 1.0, "volume_x": 2.0}}],
                 "unexplained_moves": [{"at": "11-27 09:31 ET", "move_5m_pct": 2.0, "volume_x": 9.0}] * 3,
-                "note": "n" * 120, "headlines_from": "11-27 08:00 ET"}
-    out = _sheet(book=book, catalyst=catalyst, chart={**CHART, "delayed": True, "provider": "Alpaca SIP"})
+                "note": "n" * 120, "headlines_from": "11-27 08:00 ET", "unbacked_headlines": 12}
+    full = [_entry(side, "mid", -1.5, dte, -33.33 if i % 3 else 77.77) for side in ("call", "put") for dte in fs.DTE_ORDER
+            for i in range(9)]  # every days-to-expiry group on both sides
+    out = _sheet(book=book, catalyst=catalyst, chart={**CHART, "delayed": True, "provider": "Alpaca SIP"}, history=full)
+    assert len(out["like_now"]["calls"]["by_dte"]) == len(out["like_now"]["puts"]["by_dte"]) == 5
     text = copilot_tools.bounded(out)
     assert "[truncated]" not in text and len(text) <= copilot_tools.MAX_RESULT_CHARS
     assert len(out["position"]) == fs.MAX_POSITIONS_SHOWN and out["position"][0]["past_cut"] is True
@@ -217,3 +233,83 @@ def test_an_old_option_chain_is_marked_stale_with_its_age():
     near, friday = _sheet(forecast=forecast)["implied_move"]["expirations"]
     assert near["chain_age_min"] == 2 and "stale" not in near
     assert friday["chain_age_min"] == 60 and friday["stale"] is True
+
+
+def test_like_now_is_his_record_on_entries_at_this_time_and_side_of_vwap():
+    like = _sheet()["like_now"]  # 10:15 is "mid"; move the clock to the open to meet the history
+    assert like["entered"] == "mid" and like["vs_vwap"] == "below" and like["calls"]["trades"] == 1
+    like = fs.like_now(HISTORY, datetime(2026, 11, 27, 9, 45, tzinfo=ET), -2.17)
+    assert (like["entered"], like["vs_vwap"], like["for"]) == ("open", "below", "now")
+    calls = like["calls"]
+    assert (calls["trades"], calls["win_rate"], calls["total_pnl"], calls["median_return_pct"]) == (11, 0.27, -420, -40)
+    assert calls["by_dte"] == [{"dte": "0dte", "trades": 10, "total_pnl": -540, "win_rate": 0.2},  # not above VWAP
+                               {"dte": "1-3dte", "trades": 1, "total_pnl": 120}]  # too few for a win rate
+    assert calls["all_calls"] == {"trades": 14, "total_pnl": 940, "win_rate": 0.36}  # his whole side, context or not
+    assert like["puts"] == {"trades": 2, "total_pnl": 20, "by_dte": [{"dte": "0dte", "trades": 1, "total_pnl": 30},
+                                                                    {"dte": "4-7dte", "trades": 1, "total_pnl": -10}],
+                            "all_puts": {"trades": 2, "total_pnl": 20}}
+    assert "below VWAP" in like["note"]
+
+
+def test_off_hours_like_now_is_the_open_without_vwap():
+    like = fs.like_now(HISTORY, datetime(2026, 11, 27, 8, 0, tzinfo=ET), 3.0)
+    assert (like["entered"], like["for"]) == ("open", "the next open") and "vs_vwap" not in like
+    assert like["calls"]["trades"] == 12 and "VWAP" not in like["note"]
+    assert fs.like_now(HISTORY, datetime(2026, 11, 28, 11, 0, tzinfo=ET), 3.0)["for"] == "the next open"  # a Saturday
+    thanksgiving = fs.like_now(HISTORY, datetime(2026, 11, 26, 11, 0, tzinfo=ET), 3.0, session=False)  # the calendar's word
+    assert (thanksgiving["entered"], thanksgiving["for"]) == ("open", "the next open") and "vs_vwap" not in thanksgiving
+
+
+def test_the_live_sheet_asks_the_market_calendar_whether_the_session_is_open(monkeypatch):
+    from app.ai import copilot_extended
+    from app.engine.options_feed import options_feed
+    seen = {}
+    monkeypatch.setattr(options_feed, "forecast", lambda symbol, spot, _: None)  # no chain read from a test    monkeypatch.setattr(copilot_extended, "phase", lambda now: "closed")  # a weekday holiday at 11:00
+    monkeypatch.setattr(copilot_extended, "premarket_pace", lambda symbol, now: None)
+    monkeypatch.setattr(fs, "cached_history", lambda: HISTORY)
+    monkeypatch.setattr(fs, "live_book", lambda symbol: BOOK)
+    monkeypatch.setattr(fs, "assemble", lambda *a, **k: seen.update(k) or {})
+    evidence = FixtureEvidence()
+    fs.live_sheet(evidence, "NBIS")
+    assert seen["session"] is False and seen["history"] == HISTORY
+
+
+def test_like_now_reads_first_entries_of_closed_long_options(monkeypatch):
+    """One read: each closed long call or put by its first entry; a stale fill context counts as none, a first entry
+    that sells to open is left out, and Webull is left out."""
+    from datetime import date
+    from uuid import UUID
+    from sqlalchemy.pool import StaticPool
+    from sqlmodel import Session, SQLModel, create_engine
+    from app.engine.metric_versions import CONTEXT_VERSION
+    from app.models import Account, Fill, FillMarketContext
+    from app.routers.fills import _rebuild_trades
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine)
+    rh, wb = UUID(int=1), UUID(int=2)
+    opt = {"instrument_type": "option", "strike": 95, "expiration": date(2026, 11, 20)}
+
+    def fill(n, account, ticker, side, price, minute, option_type="call", contracts=1):
+        return Fill(id=UUID(int=n), account_id=account, ticker=ticker, side=side, price=price, option_type=option_type,
+                    contracts=contracts, executed_at=datetime(2026, 11, 20, 9, 30 + minute), raw_email_id=f"lk:{n}", **opt)
+
+    def ctx(n, version, vs_vwap):
+        return FillMarketContext(fill_id=UUID(int=n), data_source="alpaca_sip", fetched_at=datetime(2026, 11, 21),
+                                 calculation_version=version, entry_time_bucket="open", entry_vs_vwap_pct=vs_vwap,
+                                 dte_bucket="0dte")
+    with Session(engine) as db:
+        db.add(Account(id=rh, name="Robinhood 1111", type="individual", last4="1111", broker=None))
+        db.add(Account(id=wb, name="Webull", type="individual", last4="2222", broker="webull"))
+        db.add_all([fill(10, rh, "NBIS", "buy_to_open", 2.0, 1), fill(11, rh, "NBIS", "buy_to_open", 1.0, 5),
+                    fill(12, rh, "NBIS", "sell_to_close", 3.0, 20, contracts=2),  # +$3 on two contracts bought at $2 and $1 (fills store dollars per contract)
+                    fill(20, rh, "AMD", "buy_to_open", 2.0, 2, "put"), fill(21, rh, "AMD", "sell_to_close", 1.0, 10, "put"),
+                    fill(30, wb, "TSLA", "buy_to_open", 2.0, 2), fill(31, wb, "TSLA", "sell_to_close", 5.0, 10),
+                    ctx(10, CONTEXT_VERSION, -1.2), ctx(11, CONTEXT_VERSION, 3.0), ctx(20, "entry-context-v1", -1.0),
+                    ctx(30, CONTEXT_VERSION, -1.0)])
+        db.commit()
+        _rebuild_trades(db, "test")
+        db.commit()
+        rows = sorted(fs.entry_history(db), key=lambda r: r["side"])
+    engine.dispose()
+    assert rows == [{"side": "call", "time_bucket": "open", "vs_vwap_pct": -1.2, "dte_bucket": "0dte", "pnl": 3.0, "pct": 100.0},
+                    {"side": "put", "time_bucket": None, "vs_vwap_pct": None, "dte_bucket": None, "pnl": -1.0, "pct": -50.0}]
