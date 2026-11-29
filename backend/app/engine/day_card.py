@@ -114,13 +114,19 @@ def fast_bars() -> Callable:
     return read
 
 
-def _clock(moment) -> str | None:
-    """A row's time as the New York clock: the cut line's cross is a naive New York minute, a ping's an epoch."""
+def _epoch(moment) -> float | None:
+    """A row's moment as an epoch: the cut line's cross is a naive New York minute, a ping's already an epoch."""
     if moment is None:
         return None
-    if isinstance(moment, datetime):
-        return moment.strftime("%H:%M")
-    return datetime.fromtimestamp(moment, ET).strftime("%H:%M")
+    return moment.replace(tzinfo=ET).timestamp() if isinstance(moment, datetime) else float(moment)
+
+
+def _clock(at: float | None, day: date) -> str | None:
+    """The New York clock, with the weekday when it is not ``day`` (a cut line crossed before an overnight hold)."""
+    if at is None:
+        return None
+    local = datetime.fromtimestamp(at, ET)
+    return local.strftime("%H:%M") if local.date() == day else local.strftime("%a %H:%M")
 
 
 def review(db: Session, day: date, bars_for: Callable | None = None) -> dict:
@@ -134,11 +140,13 @@ def review(db: Session, day: date, bars_for: Callable | None = None) -> dict:
     positions; ``leak`` is the day's leak-rule bill (``trades`` judged, ``broke``, ``saved``, ``unpriced``)."""
     from app.engine import leak_bill
     bill = leak_bill.week_bill(db, day, day, bars_for or _bars)
-    rows = [{"kind": "cut_line", "label": "Cut line", "position": r["position"], "contract": r["contract"], "time": _clock(r["at"]), "state": r["state"],
-             "usd": r["usd"]} for r in bill["cut_line"]["rows"] if r["state"] in ("acted", "ignored")]
-    rows += [{"kind": k["kind"], "label": k["kind_label"], "position": r["position"], "contract": r["contract"], "time": _clock(r["at"]), "state": r["state"],
-              "usd": r["usd"]} for k in bill["pings"] for r in k["rows"]]
-    rows.sort(key=lambda r: r["time"] or "")
+    rows = [{"kind": "cut_line", "label": "Cut line", "position": r["position"], "contract": r["contract"], "at": _epoch(r["at"]),
+             "state": r["state"], "usd": r["usd"]} for r in bill["cut_line"]["rows"] if r["state"] in ("acted", "ignored")]
+    rows += [{"kind": k["kind"], "label": k["kind_label"], "position": r["position"], "contract": r["contract"], "at": _epoch(r["at"]),
+              "state": r["state"], "usd": r["usd"]} for k in bill["pings"] for r in k["rows"]]
+    rows.sort(key=lambda r: r["at"] if r["at"] is not None else float("inf"))  # the full moment: a cross can be days back
+    for r in rows:
+        r["time"] = _clock(r["at"], day)
     once: dict = {}
     for r in rows:  # oldest first
         if r["state"] == "ignored" and r["usd"] is not None:
@@ -219,6 +227,9 @@ def review_lines(c: dict) -> list[str]:
         saved = leak["saved"]
         what = f"cost ${saved:,.0f}" if saved > 0.5 else f"paid ${-saved:,.0f}" if saved < -0.5 else "came out even"
         lines.append(f"Leak rules: {leak['broke']} of {leak['trades']} option trades broke one, {what} (in Sunday's bill).")
+    if leak.get("unpriced"):
+        n = leak["unpriced"]
+        lines.append(f"{n} short-dated trade{'' if n == 1 else 's'} held past an hour had no minute prices: not in the leak number.")
     return lines
 
 

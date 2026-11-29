@@ -228,6 +228,11 @@ function Headline({ card }: { card: NonNullable<Report["card"]> }) {
           <span className="text-muted-foreground"> (in Sunday&apos;s bill)</span>
         </p>
       )}
+      {card.review && card.review.leak.unpriced > 0 && (
+        <p data-testid="day-card-unpriced" className="text-xs text-muted-foreground">
+          {card.review.leak.unpriced} short-dated trade{card.review.leak.unpriced === 1 ? "" : "s"} held past an hour had no minute prices: not in the leak number.
+        </p>
+      )}
       {card.expiring.length > 0 && (
         <p data-testid="day-card-expiring" className="text-sm">
           <span className="text-muted-foreground">Expires {nextLabel(card.day, card.next_day)}: </span>

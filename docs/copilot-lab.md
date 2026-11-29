@@ -4647,7 +4647,8 @@ all hit one position within minutes. Jo's senders (Codex) are not gated.
   or 1 PM ping sent today, acted or ignored as the alert scorecard counts it and, once
   closed, what ignoring it did against selling at the ping; the "Ignoring them cost"
   total counts each position once, from its earliest priced ignored ping; at most five rows, then
-  "and N more"; and the day's leak-rule dollars when a rule was broken; the long
+  "and N more"; and the day's leak-rule dollars when a rule was broken, naming any
+  short-dated trade held past the hour that had no minute prices; the long
   options expiring the next trading day with their cut line). No to-do list and no
   held-ping tally. It opens `/copilot-lab`, whose after-close day report leads with
   the same card (kind `evening_review`, never held by the policy). The desk's

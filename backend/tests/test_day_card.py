@@ -75,6 +75,8 @@ def test_the_card_says_the_close_the_cut_pings_and_what_expires_next_session(eng
     assert day_card.card_lines(card) == ("Today -$120", "1 trade closed, -$120 realized.\nCut pings: acted on 2 of 2.\n"
                                                          "· 10:40 NBIS 10/23/26 100C, held an hour: acted.\n"
                                                          "· 10:50 NBIS 10/23/26 100C, same-day option at 1 PM: acted.\n"
+                                                         "1 short-dated trade held past an hour had no minute prices: "
+                                                         "not in the leak number.\n"  # APLD, no bars here
                                                          "Expires Fri: NBIS 10/23/26 100C ×2, cut line $2.17.")  # Thursday shut: not "tomorrow"
 
 
@@ -89,7 +91,7 @@ def test_the_review_names_each_cut_ping_followed_or_not_and_what_ignoring_it_cos
     sell(engine, 501, 500, 150)  # sold both at $1.50 at 11:30
     buy(engine, 502, "CRWV")
     sell(engine, 503, 502, 300, symbol="CRWV")  # its line never traded through: not a row
-    bars = {"NBIS": [bar("10:06", 3.00), bar("10:10", 2.00), bar("11:10", 1.90), bar("11:20", 1.70)], "CRWV": [bar("10:30", 3.00)]}
+    bars = {"NBIS": [bar("10:06", 3.00), bar("10:10", 2.00), bar("11:10", 1.90), bar("11:20", 1.70)], "CRWV": [bar("10:30", 3.00), bar("11:10", 3.00)]}
     with Session(engine) as db:
         for n, symbol in ((500, "NBIS"), (502, "CRWV")):
             db.add(FillInterrupt(account_id=ROTH, fill_key=f"gmail:{n}", position_key=f"gmail:{n}", trade_id=UUID(int=n), ticker=symbol,
@@ -117,6 +119,22 @@ def test_the_review_names_each_cut_ping_followed_or_not_and_what_ignoring_it_cos
         "Ignoring them cost $100 today.",  # one position: the cross and the hour ping price the same contracts, counted once
         "Leak rules: 1 of 2 option trades broke one, cost $80 (in Sunday's bill).",
     ]
+
+
+def test_an_overnight_cross_is_the_earliest_ping_and_unpriced_trades_are_named(engine, monkeypatch):  # noqa: F811
+    from app.engine import leak_bill
+    tue = datetime(2026, 10, 20, 15, 0)  # yesterday 15:00 New York, before today's 10:00 hour ping
+    bill = {"trades": 2, "broke": 0, "saved": 0.0, "unpriced": 1,
+            "cut_line": {"rows": [{"position": "p", "contract": "NBIS", "at": tue, "state": "ignored", "usd": 100.0}]},
+            "pings": [{"kind": "hold_hour", "kind_label": "Held an hour", "rows": [
+                {"position": "p", "contract": "NBIS", "at": at("10:00"), "state": "ignored", "usd": 80.0}]}]}
+    monkeypatch.setattr(leak_bill, "week_bill", lambda db, a, b, bars: bill)
+    with Session(engine) as db:
+        looked = day_card.review(db, WED, lambda t: None)
+    assert [r["time"] for r in looked["rows"]] == ["Tue 15:00", "10:00"]
+    assert looked["ignored_cost"] == 100.0  # the earliest ping's, not the later one's
+    lines = day_card.review_lines({"cut": {"pings": 2, "acted": 0}, "review": looked})
+    assert lines[-1] == "1 short-dated trade held past an hour had no minute prices: not in the leak number."
 
 
 def test_the_day_report_reads_bars_once_with_no_waits_inside_a_budget(monkeypatch):
