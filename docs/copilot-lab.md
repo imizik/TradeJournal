@@ -327,7 +327,7 @@ untouched, except that a confirmed memory is saved as one of Jo's memories
   (`backend/app/access_manifest.py`), and `frontend/lib/backendProxy.ts`
   refuses `copilot` for the assistant profile.
 - One turn (`backend/app/ai/copilot.py`) streams the answer and lets the model
-  call twenty-five read-only tools (`backend/app/ai/copilot_tools.py`): Radar group
+  call twenty-nine read-only tools (`backend/app/ai/copilot_tools.py`): Radar group
   comparison, peer moves, symbol news, earnings dates (with the next dividend
   and recent splits), quotes (last, day change, volume), the market regime and
   Radar today, the symbol profile and the proof read-out, macro series and

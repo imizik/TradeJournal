@@ -244,7 +244,9 @@ and writes a tags file beside the history file; add rows now carry the same hash
 Both tools take an optional `setup` (Isaac's own name for it, matched to a tag name only
 when exactly one fits) and return `setup_record` beside the answer: in `pre_trade_check`
 the record of the named setup, or of trades tagged no clear setup when he names none,
-the chase-tagged record when price is 2.5% or more past VWAP in the trade's direction,
+when price is 2.5% or more past VWAP in the trade's direction, the record of his
+chase-shaped entries measured from prices at each fill (not the after-the-fact chase tag,
+which mostly marked losers) beside his other entries,
 the VWAP-reclaim record on a fresh reclaim, and how his similar entries were tagged; in
 `add_check` the named setup's record, his adds below cost on it, and how many tagged
 positions where he added below cost in the same short/longer-dated group broke the cut
