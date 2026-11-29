@@ -87,31 +87,35 @@ def bar(hhmm: str, close: float) -> dict:
 def test_the_review_names_each_cut_ping_followed_or_not_and_what_ignoring_it_cost(engine):  # noqa: F811
     buy(engine, 500)  # 2 NBIS 100C at $3.10, 10:05, expiring Friday: the cut line is $2.17
     sell(engine, 501, 500, 150)  # sold both at $1.50 at 11:30
-    bars = [bar("10:06", 3.00), bar("10:10", 2.00), bar("11:10", 1.90), bar("11:20", 1.70)]
+    buy(engine, 502, "CRWV")
+    sell(engine, 503, 502, 300, symbol="CRWV")  # its line never traded through: not a row
+    bars = {"NBIS": [bar("10:06", 3.00), bar("10:10", 2.00), bar("11:10", 1.90), bar("11:20", 1.70)], "CRWV": [bar("10:30", 3.00)]}
     with Session(engine) as db:
-        db.add(FillInterrupt(account_id=ROTH, fill_key="gmail:500", position_key="gmail:500", trade_id=UUID(int=500), ticker="NBIS",
-                             contract="NBIS 10/23/26 100C", kinds="cut_line", title="Cut line", body="", executed_at=datetime(2026, 10, 21, 10, 5),
-                             detected_at=datetime(2026, 10, 21, 14, 6), delivery="sent"))  # 10:06 New York
+        for n, symbol in ((500, "NBIS"), (502, "CRWV")):
+            db.add(FillInterrupt(account_id=ROTH, fill_key=f"gmail:{n}", position_key=f"gmail:{n}", trade_id=UUID(int=n), ticker=symbol,
+                                 contract=f"{symbol} 10/23/26 100C", kinds="cut_line", title="Cut line", body="",
+                                 executed_at=datetime(2026, 10, 21, 10, 5), detected_at=datetime(2026, 10, 21, 14, 6), delivery="sent"))  # 10:06
         nbis = db.exec(select(Trade).where(Trade.ticker == "NBIS")).one()
         db.add(PositionAlert(account_id=ROTH, source_key="gmail:500", kind="hold_hour", generation=0, trade_id=nbis.id,
                              contract="NBIS 10/23/26 100C", contracts=2, avg_cost=310, bid=190, mark=195, delivery="sent",
                              detected_at=datetime(2026, 10, 21, 15, 6)))  # 11:06 New York, sold 24 minutes later: ignored
         db.commit()
-        card = day_card.card(db, at("16:30"), Calendar(), lambda t: bars)
+        card = day_card.card(db, at("16:30"), Calendar(), lambda t: bars[t.ticker])
     looked = card["review"]
     assert [(r["kind"], r["time"], r["state"], r["usd"]) for r in looked["rows"]] == [
         ("cut_line", "10:10", "ignored", 100.0),  # 2 x $2.00 at the cross, against 2 x $1.50
         ("hold_hour", "11:06", "ignored", 80.0)]  # 2 x $1.90 bid at the ping, against 2 x $1.50
-    assert (looked["ignored_cost"], looked["leak"]["broke"], looked["leak"]["saved"]) == (180.0, 1, 80.0)  # cut at 11:10, $1.90
+    assert (looked["ignored_cost"], looked["leak"]["broke"], looked["leak"]["saved"]) == (180.0, 1, 80.0)
+    assert looked["leak"]["trades"] == 2  # cut at 11:10, $1.90
     assert card["cut"] == {"pings": 2, "acted": 0}
     title, body = day_card.card_lines(card)
-    assert title == "Today -$320"
+    assert title == "Today -$340"
     assert body.splitlines()[1:] == [
         "Cut pings: acted on 0 of 2.",
         "· 10:10 NBIS 10/23/26 100C, cut line: ignored, cost $100.",
         "· 11:06 NBIS 10/23/26 100C, held an hour: ignored, cost $80.",
         "Ignoring them cost $180 today.",
-        "Leak rules: 1 of 1 option trades broke one, cost $80 (in Sunday's bill).",
+        "Leak rules: 1 of 2 option trades broke one, cost $80 (in Sunday's bill).",
     ]
 
 
