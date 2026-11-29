@@ -214,7 +214,7 @@ function RadarVerdictCard({ body, error }: { body: RadarProof | null; error: boo
   </DashboardCard>;
 }
 
-function ProgressBar({ label, value, max, detail, graduated }: { label: string; value: number; max: number; detail?: string; graduated?: boolean }) {
+function ProgressBar({ label, name, value, max, detail, graduated }: { label: string; name: string; value: number; max: number; detail?: string; graduated?: boolean }) {
   const pct = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
   return <div className="space-y-1">
     <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-xs tabular-nums">
@@ -224,7 +224,7 @@ function ProgressBar({ label, value, max, detail, graduated }: { label: string; 
         <span className="text-muted-foreground"> / {max}{detail ? ` ${detail}` : ""}</span>
       </span>
     </div>
-    <div role="progressbar" aria-label={label} aria-valuenow={Math.min(value, max)} aria-valuemin={0} aria-valuemax={max}
+    <div role="progressbar" aria-label={name} aria-valuenow={Math.min(value, max)} aria-valuemin={0} aria-valuemax={max}
       aria-valuetext={value > max ? `${value} of ${max}` : undefined}
       className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
       <div className={`h-full rounded-full ${graduated ? "bg-emerald-400" : "bg-foreground/70"}`} style={{ width: `${pct}%` }} />
@@ -279,9 +279,9 @@ function ProvingGroundCard() {
             </div>
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <ProgressBar label={`${r.name} paper trades`} value={counted} max={body.graduate_trades}
+            <ProgressBar label="Paper trades" name={`${r.name} paper trades`} value={counted} max={body.graduate_trades}
               detail={todayClosed > 0 ? `(+${todayClosed} today)` : undefined} graduated={r.graduated} />
-            <ProgressBar label={`${r.name} completed sessions`} value={r.days} max={body.graduate_days}
+            <ProgressBar label="Completed sessions" name={`${r.name} completed sessions`} value={r.days} max={body.graduate_days}
               detail={r.score != null ? `· score ${r.score.toFixed(1)} / ${body.graduate_score.toFixed(1)}` : undefined} graduated={r.graduated} />
           </div>
         </li>;
