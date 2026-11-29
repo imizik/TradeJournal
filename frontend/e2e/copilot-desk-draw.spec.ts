@@ -233,7 +233,7 @@ test("a drawn line's menu sets an alert on it, plans from it and deletes it; the
   await list.getByRole("button", { name: "Move alert: Crosses above 97.50", exact: true }).click();
   await list.getByRole("textbox", { name: "New price for Crosses above 97.50" }).fill("98.25");
   await list.getByRole("button", { name: "Move", exact: true }).click();
-  await expect(status).toContainText("Alert moved: Crosses above 98.25.");
+  await expect(status).toContainText("Alert moved: Crosses above 98.25 · re-armed.");
   const moved = posted.at(-1)!;
   expect(new URL(moved.url()).pathname).toMatch(/\/charts\/alerts\/alert-1\/rearm$/);
   expect(moved.postDataJSON()).toMatchObject({ price: 98.25 });

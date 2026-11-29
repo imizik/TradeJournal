@@ -1218,7 +1218,19 @@ The cockpit's panes in detail:
     plan form's deep link, the level in its unsent message and, for an invalidation, as the drawn plan the plan card
     compares with; nothing is saved), and **Ask the copilot about this level** (the copilot on the symbol, its own
     conversation when it has one, with the level, where price is against it and when in the question's context line,
-    unsent). A short tap or a swipe opens nothing. Dragging a plan's line is not built.
+    unsent). A short tap or a swipe opens nothing.
+  - **Dragging a line** (`lib/deskLineDrag.ts`). The plan's entry, invalidation and target lines and his own alerts
+    move by dragging them on the candles, as in TradingView: a mouse grabs one within a few pixels (the cursor turns to
+    a resize arrow over it); a finger holds the line still for under half a second (a small buzz where the phone has
+    one), then drags; a finger that moves first pans as before, and a hold lifted without moving opens the line's
+    level menu. The press never reaches the chart, so it does not pan under the line. On the drop: an entry or stop is
+    its alert armed again there (`POST /charts/alerts/{id}/rearm`, which side judged from the live price when fresh,
+    else the chart's last), a target is the plan's saved target (`PUT /copilot/plans/{id}/target`, the thread from the
+    read's `plan`), and an alert is armed again; each says so ("Stop moved to 412.50 · alert re-armed") with **Undo**,
+    and the desk's panels read again. A long's stop dragged above the price (a short's below) would fire at once, so it
+    is refused and the line goes back; Esc mid-drag puts it back unsaved. Another plan's alert, guides, walls, the
+    reference lines and the option's cut line (on the Contract chart) do not drag: the cut line stays a fixed rule.
+    Nothing drags while the pencil is on.
   - **Drawings.** His Charts levels and drawings (horizontal levels, rays, trend lines, zones, notes; hidden ones and
     hidden groups stay hidden) draw on the desk chart from the same shared chart settings (`useChartSettings`,
     `GET`/`PUT /charts/settings` with its revision merge), on Charts' drawing layer (`lib/drawings.ts`); placing,

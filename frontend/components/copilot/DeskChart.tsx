@@ -12,6 +12,9 @@ import { alertText, createAlert, rearmAlert, removeAlert, type AlertsPayload } f
 import { DrawingLayer, MOUSE_SLOP, Timeline, TOUCH_SLOP, type Drawing } from "@/lib/drawings";
 import { drawingGestures, type DrawingGestures, type GestureActions } from "@/lib/drawingGestures";
 import { drawnPlan, pairLevels, planMessage, planSource } from "@/lib/drawPlan";
+import { lineDrag, type DragLine, type LineDrag } from "@/lib/deskLineDrag";
+import { putTarget } from "@/lib/deskPosition";
+import { DESK_CHANGED_EVENT } from "@/lib/deskAction";
 import type { PriceLevel } from "@/lib/charts";
 import { DrawBar, PencilButton, itemName, useDeskDrawings, useDrawKeys, type DeskTool } from "@/components/copilot/DeskDraw";
 import { AlertList, AlertsButton } from "@/components/copilot/DeskAlerts";
@@ -433,6 +436,7 @@ type Parts = {
   chart: IChartApi; candles: ISeriesApi<"Candlestick">; volume: ISeriesApi<"Histogram"> | null; markers: ISeriesMarkersPluginApi<Time>;
   shade: SessionShade; stop: TimeStopLine; lines: IPriceLine[]; studies: Record<LineKey, ISeriesApi<"Line">>;
   layer: DrawingLayer; timeline: Timeline; gestures: DrawingGestures; band: ExpectedBand; wallLines: IPriceLine[]; momentum: MomentumBand;
+  drag: LineDrag;
 };
 type Hover = { bar: Bar; marks: DeskChartMark[]; x: number; width: number };
 
@@ -472,7 +476,8 @@ function defaultRange(parts: Parts, data: DeskChartData, host: HTMLElement | nul
 type Read = { key: string; at?: number; data: DeskChartData } | { key: string; at?: number; error: string };
 const good = (read: Read) => "data" in read && read.data.state === "ok" && read.data.bars.length > 0;
 /** What the chart shows now, for the crosshair and the primitives; ``applied`` is the key last painted. */
-type Painted = { shown: DeskChartData | null; byCandle: Map<number, DeskChartMark[]>; applied: string | null; timeline: ChartBar[]; guides: DeskGuide[] };
+/** ``drag``: the lines that move by dragging them (the plan's entry, invalidation and target, and his own alerts). */
+type Painted = { shown: DeskChartData | null; byCandle: Map<number, DeskChartMark[]>; applied: string | null; timeline: ChartBar[]; guides: DeskGuide[]; drag: DragLine[] };
 /** A thin reference line handed in by the desk (a Scanner row's levels): drawn under the plan's lines, never saved. */
 export type DeskGuide = { price: number; label: string };
 
@@ -519,6 +524,7 @@ function paint(current: Parts, read: Read, state: Painted, host: HTMLElement | n
   state.guides = guides;
   for (const line of current.lines) current.candles.removePriceLine(line);
   current.lines = [];
+  state.drag = [];
   const offers = (key: StudyKey) => !!next && STUDIES[next.timeframe].includes(key) && shown(key);
   for (const key of LINES) {
     current.studies[key].setData(next && offers(key) ? studyPoints(next.bars, next.studies?.[key as DeskStudySeries], key) : []);
@@ -537,15 +543,24 @@ function paint(current: Parts, read: Read, state: Painted, host: HTMLElement | n
       price: line.price, color: COLOR.reference, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: REFERENCE_TITLE[line.key],
     })));
   }
-  current.lines.push(...alerts.map(alert => current.candles.createPriceLine({
-    price: alert.price, color: COLOR.alert, lineWidth: 1, lineStyle: LineStyle.SparseDotted, axisLabelVisible: false, title: "Alert",
-  })));
+  for (const alert of alerts) {
+    const line = current.candles.createPriceLine({
+      price: alert.price, color: COLOR.alert, lineWidth: 1, lineStyle: LineStyle.SparseDotted, axisLabelVisible: false, title: "Alert",
+    });
+    current.lines.push(line);
+    // Another plan's own alert is moved from that plan, not dragged here.
+    if (alert.removable) state.drag.push({ kind: "alert", id: alert.id, price: alert.price, word: "Alert", line, width: 1 });
+  }
   current.lines.push(...guides.map(guide => current.candles.createPriceLine({
     price: guide.price, color: COLOR.guide, lineWidth: 1, lineStyle: LineStyle.LargeDashed, axisLabelVisible: true, title: guide.label,
   })));
-  current.lines.push(...next.levels.map(level => current.candles.createPriceLine({
-    price: level.price, color: COLOR[level.role], lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: level.label,
-  })));
+  for (const level of next.levels) {
+    const line = current.candles.createPriceLine({
+      price: level.price, color: COLOR[level.role], lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: level.label,
+    });
+    current.lines.push(line);
+    if (level.id && next.plan) state.drag.push({ kind: level.role, id: level.id, price: level.price, word: level.label.replace(/\s[\d,.]+$/, ""), line, width: 2 });
+  }
   if (pick !== null) {
     current.lines.push(current.candles.createPriceLine({ price: pick, color: COLOR.pick, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "" }));
   }
@@ -567,6 +582,8 @@ type Status = { text: string; tone: "ok" | "error"; undo?: () => void } | null;
 type Press = { x: number; y: number; price: number; axis: boolean; touch: boolean; clientX: number; clientY: number; at: number; timer: number | null };
 
 const cents = (value: number) => Math.round(value * 100) / 100;
+/** A dragged plan line's name in what the desk says ("Stop moved to 412.50"). */
+const LEVEL_WORD: Record<"entry" | "invalidation" | "target", string> = { entry: "Entry", invalidation: "Stop", target: "Target" };
 const MENU_W = 240;
 const LONG_PRESS_MS = 500;
 const SLOP_PX = 8;
@@ -659,7 +676,12 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
 }) {
   const host = useRef<HTMLDivElement>(null);
   const parts = useRef<Parts | null>(null);
-  const painted = useRef<Painted>({ shown: null, byCandle: new Map(), applied: null, timeline: [], guides: [] });
+  const painted = useRef<Painted>({ shown: null, byCandle: new Map(), applied: null, timeline: [], guides: [], drag: [] });
+  // The line drag's hands into the component's state (set each render; the chart's listeners are made once).
+  const dropRef = useRef<(item: DragLine, to: number) => void>(() => {});
+  const holdRef = useRef<(item: DragLine) => void>(() => {});
+  const armRef = useRef<() => void>(() => {});
+  const referenceRef = useRef<number | null>(null);  // the price a drop or its Undo judges sides from: live when fresh
   const latest = useRef<Read | null>(null);
   const [rawRead, setRead] = useState<Read | null>(null);
   const [tick, setTick] = useState(0);
@@ -750,15 +772,28 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     layer.setInteractive(false);
     const probes = (window as typeof window & { __tjDrawings?: Map<string, DrawingLayer> }).__tjDrawings;  // browser tests find lines by it
     probes?.set("desk", layer);
+    // Browser tests find a plan line or alert's height by it (``e2e/copilot-desk-line-drag.spec.ts``).
+    const lineProbe = (window as typeof window & { __tjDeskLineY?: Map<string, (value: number) => number | null> }).__tjDeskLineY;
+    lineProbe?.set("desk", (value) => candles.priceToCoordinate(value));
     const gestures = drawingGestures({ element, chart, candles, layer, timeline, actions: () => drawActions.current, onSecond: setSecond });
-    const onMouseDown = (event: MouseEvent) => gestures.mouseDown(event);
-    const onTouchStart = (event: TouchEvent) => {
-      if (gestures.dragging() || event.touches.length !== 1) { gestures.cancel(); return; }
-      if (gestures.touchStart(event.touches[0])) event.stopPropagation();
+    // The plan's lines and his alerts drag only while not drawing (the pencil's gestures own the press then).
+    const drag = lineDrag({ element, chart, candles, lines: () => painted.current.drag,
+      enabled: () => !!painted.current.shown && drawActions.current.pending && !drawActions.current.tool,
+      onDrop: (item, to) => dropRef.current(item, to), onHold: (item) => holdRef.current(item), onArm: () => armRef.current() });
+    const onMouseDown = (event: MouseEvent) => {
+      gestures.mouseDown(event);
+      if (!gestures.dragging()) drag.mouseDown(event);
     };
-    const onTouchMove = (event: TouchEvent) => { gestures.touchMove(event); };
-    const onTouchEnd = (event: TouchEvent) => gestures.touchEnd(event);
+    const onHover = (event: MouseEvent) => drag.hover(event);
+    const onTouchStart = (event: TouchEvent) => {
+      if (gestures.dragging() || event.touches.length !== 1) { gestures.cancel(); drag.cancel(); return; }
+      if (gestures.touchStart(event.touches[0])) { event.stopPropagation(); return; }
+      drag.touchStart(event.touches[0]);
+    };
+    const onTouchMove = (event: TouchEvent) => { if (!drag.touchMove(event)) gestures.touchMove(event); };
+    const onTouchEnd = (event: TouchEvent) => { if (!drag.touchEnd(event)) gestures.touchEnd(event); };
     element.addEventListener("mousedown", onMouseDown, true);
+    element.addEventListener("mousemove", onHover);
     element.addEventListener("touchstart", onTouchStart, { capture: true, passive: true });
     element.addEventListener("touchmove", onTouchMove, { capture: true, passive: false });
     element.addEventListener("touchend", onTouchEnd, true);
@@ -770,7 +805,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
       const hit = event.point && (event.paneIndex ?? 0) === 0 ? layer.hit(event.point.x, event.point.y, touched.current ? TOUCH_SLOP : MOUSE_SLOP) : null;
       now.onSelect?.(hit?.id ?? null);
     });
-    parts.current = { chart, candles, volume: null, markers, shade, stop, lines: [], studies, layer, timeline, gestures, band, wallLines: [], momentum };
+    parts.current = { chart, candles, volume: null, markers, shade, stop, lines: [], studies, layer, timeline, gestures, band, wallLines: [], momentum, drag };
     setChartApi(chart);
     painted.current.applied = null;  // a new chart starts from the default view
     if (latest.current) paint(parts.current, latest.current, painted.current, host.current, () => true, [], null, painted.current.guides);
@@ -793,12 +828,15 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     });
     return () => {
       gestures.detach();
+      drag.cancel();
       element.removeEventListener("mousedown", onMouseDown, true);
+      element.removeEventListener("mousemove", onHover);
       element.removeEventListener("touchstart", onTouchStart, true);
       element.removeEventListener("touchmove", onTouchMove, true);
       element.removeEventListener("touchend", onTouchEnd, true);
       element.removeEventListener("touchcancel", onTouchEnd, true);
       probes?.delete("desk");
+      lineProbe?.delete("desk");
       parts.current = null; setChartApi(null); chart.remove();
     };
   }, []);
@@ -969,6 +1007,8 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     if ((event.target as HTMLElement).closest?.('[data-testid="desk-chart-event"], [data-desk-news]')) return;  // an event chip or a headline: its own tooltip
     const spot = at(event.clientX, event.clientY, event.pointerType === "touch");
     if (!spot) return;
+    // On a line that drags, the hold is the drag's (held still and lifted, it opens this menu itself).
+    if (!spot.axis && parts.current?.drag.near(event.clientX, event.clientY, event.pointerType === "touch")) return;
     press.current = { ...spot, clientX: event.clientX, clientY: event.clientY, at: Date.now(),
       // A line held still for its menu does not drag on under it (as in Charts): the grab is dropped, unsaved.
       timer: spot.axis ? null : window.setTimeout(() => { press.current = null; parts.current?.gestures.cancel(); openMenu(spot); }, LONG_PRESS_MS) };
@@ -1039,19 +1079,79 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
       } });
     }).catch(fail);
   };
-  const moveOne = (alert: DeskChartAlert, to: number) => {
+  const moveOne = (alert: DeskChartAlert, to: number, at?: number) => {
     if (!data || lastPrice === null) return;
-    const symbol = data.symbol, reference = lastPrice, from = alert.price;
+    const symbol = data.symbol, reference = at ?? lastPrice, from = alert.price;
     setStatus({ text: "Moving the alert…", tone: "ok" });
     rearmAlert(alert.id, to, reference).then(listing => {
       show(listing, symbol);
       const moved = listing.alerts.find(a => a.id === alert.id);
-      setStatus({ text: `Alert moved: ${moved ? alertText(moved, moved.price) : to.toFixed(2)}.`, tone: "ok", undo: () => {
+      setStatus({ text: `Alert moved: ${moved ? alertText(moved, moved.price) : to.toFixed(2)} · re-armed.`, tone: "ok", undo: () => {
         setStatus({ text: "Moving it back…", tone: "ok" });
         rearmAlert(alert.id, from, reference).then(again => { show(again, symbol); setStatus({ text: `Alert back at ${from.toFixed(2)}.`, tone: "ok" }); }).catch(fail);
       } });
-    }).catch(fail);
+    }).catch(failure => { setTick(n => n + 1); fail(failure); });  // a dragged line goes back where it was
   };
+  // ---- a plan line or an alert dragged on the chart (``lib/deskLineDrag.ts``): saved on the drop, with Undo
+  const reread = () => { setTick(n => n + 1); window.dispatchEvent(new CustomEvent(DESK_CHANGED_EVENT, { detail: {} })); };
+  /** Moves a plan's entry or stop (its alert, armed again from ``reference``) or its target (a line) to ``to``. */
+  const movePlanLine = async (item: DragLine, to: number, reference: number, planId: string) => {
+    if (item.kind === "target") await putTarget(planId, to);
+    else await rearmAlert(item.id, to, reference);
+  };
+  /** Why a plan's stop can't go to ``to`` with the price at ``reference``: through the price it would fire the moment it
+   * is armed, and past the plan's target it would leave the target on the losing side. Null when it can. */
+  const stopProblem = (to: number, reference: number): string | null => {
+    const direction = data?.plan?.direction;
+    if (!direction) return null;
+    const long = direction === "long";
+    if (long ? to >= reference : to <= reference) return `A ${direction}'s stop goes ${long ? "below" : "above"} the price (${price(reference)} now), so ${price(to)} was not saved.`;
+    const target = data?.levels.find(l => l.role === "target")?.price;
+    if (target !== undefined && (long ? to >= target : to <= target)) return `A ${direction}'s stop stays ${long ? "below" : "above"} its target ${price(target)}, so ${price(to)} was not saved.`;
+    return null;
+  };
+  const dropLine = (item: DragLine, to: number) => {
+    if (!data || lastPrice === null) return;
+    // The live price when it is fresh (the alert's side is judged from it), else the chart's last.
+    const reference = referenceRef.current ?? lastPrice;
+    if (item.kind === "alert") {
+      const alert = alerts.find(a => a.id === item.id);
+      if (alert) moveOne(alert, to, reference);
+      return;
+    }
+    const plan = data.plan;
+    if (!plan) return;
+    const from = item.price, word = LEVEL_WORD[item.kind];
+    const problem = item.kind === "invalidation" ? stopProblem(to, reference) : null;
+    if (problem) { setStatus({ text: problem, tone: "error" }); reread(); return; }  // refused: the line goes back
+    setStatus({ text: `Moving the ${word.toLowerCase()}…`, tone: "ok" });
+    movePlanLine(item, to, reference, plan.id).then(() => {
+      reread();
+      const rearmed = item.kind === "target" ? "" : " · alert re-armed";
+      setStatus({ text: `${word} moved to ${price(to)}${rearmed}.`, tone: "ok", undo: () => {
+        // Judged again from the price now: the old stop may be through it by the time Undo is pressed.
+        const now_ = referenceRef.current ?? reference;
+        const again = item.kind === "invalidation" ? stopProblem(from, now_) : null;
+        if (again) { setStatus({ text: again.replace("was not saved", "was not put back"), tone: "error" }); return; }
+        setStatus({ text: `Moving the ${word.toLowerCase()} back…`, tone: "ok" });
+        movePlanLine(item, from, now_, plan.id)
+          .then(() => { reread(); setStatus({ text: `${word} back at ${price(from)}${rearmed}.`, tone: "ok" }); })
+          .catch(fail);
+      } });
+    }).catch(failure => { reread(); fail(failure); });
+  };
+  const holdLine = (item: DragLine) => {  // held still and lifted: the line's menu, at its price
+    const current = parts.current;
+    const y = current?.candles.priceToCoordinate(item.price);
+    if (!current || y === null || y === undefined) return;
+    openMenu({ x: current.chart.timeScale().width() / 2, y, price: item.price, axis: false, touch: true });
+  };
+  useEffect(() => {  // the chart's listeners are made once: they reach this render's handlers through refs
+    dropRef.current = dropLine;
+    holdRef.current = holdLine;
+    armRef.current = () => { clearPress(); setMenu(null); };
+    referenceRef.current = now && !now.stale ? now.last : lastPrice;
+  });
   const planHere = (level: number, role: "entry" | "invalidation") => {
     if (!data) return;
     const line = menu?.item ? draw.find(menu.item.id) : null;
@@ -1210,6 +1310,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
           if (menuBox.current?.contains(event.target as Node)) { event.preventDefault(); return; }
           if ((event.target as HTMLElement).closest?.("[data-desk-news]")) return;  // a headline keeps the browser's menu (copy link)
           if (drawActions.current.tool) { event.preventDefault(); return; }  // an armed tool: no menu
+          if (parts.current?.drag.dragging()) { event.preventDefault(); return; }  // a phone's long-press while a line is held
           const spot = at(event.clientX, event.clientY, touched.current);
           if (!spot) return;  // the volume pane and the time axis keep the browser's own menu
           event.preventDefault();
