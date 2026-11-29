@@ -116,7 +116,8 @@ async function stopAlert(plan: PanelPlan): Promise<string> {
   return found.id;
 }
 
-async function putTarget(investigationId: string, target: number | null) {
+/** Saves (or with null clears) a real plan's target: the plan card's price, a line with no alert. */
+export async function putTarget(investigationId: string, target: number | null) {
   const response = await fetch(apiUrl(`/copilot/plans/${encodeURIComponent(investigationId)}/target`), {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target }) });
   const reply = await response.json().catch(() => null);

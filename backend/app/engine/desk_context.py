@@ -672,7 +672,7 @@ def chart(db: Session, inv: CopilotInvestigation | SymbolThread | None, now: flo
     No bars, a failed read or a run past the budget is ``state`` "unavailable" with the reason."""
     symbol = MARKET if inv is None else inv.symbol
     base = {"symbol": symbol, "timeframe": timeframe, "step": STEP.get(timeframe), "as_of": int(now), "live": _live(now),
-            "bars": [], "studies": {}, "reference": [], "reading": None, "levels": [], "alerts": [], "marks": [], "time_stop": None,
+            "bars": [], "studies": {}, "reference": [], "reading": None, "levels": [], "plan": None, "alerts": [], "marks": [], "time_stop": None,
             "events": {"earnings": None, "macro": [], "note": None}}
     if not symbol:
         return {**base, "state": "unavailable", "reason": "This thread has no symbol, so there is no chart."}
@@ -687,8 +687,11 @@ def chart(db: Session, inv: CopilotInvestigation | SymbolThread | None, now: flo
              for e in events if e.get("at") is not None and e["kind"] in ("fill", "ping", "radar", "tradingview")]
     levels: list[dict] = []
     time_stop = None
+    owner = None
     if inv is not None:
         found = plan(db, str(inv.id)) if inv.id else None
+        if found:  # whose plan the lines are, so the desk can move them (rearm, or PUT /copilot/plans/{id}/target)
+            owner = {"id": str(inv.id), "direction": found["direction"]}
         for alert in (found["entry"], found["invalidation"]) if found else ():
             if alert is not None:
                 levels.append({"role": alert.plan_role, "price": float(alert.price), "id": str(alert.id),
@@ -712,7 +715,7 @@ def chart(db: Session, inv: CopilotInvestigation | SymbolThread | None, now: flo
             log.warning("desk chart: paper marks unavailable for %s", symbol, exc_info=True)
     marks = sorted((m for m in marks if m["at"] is not None and m["at"] >= shown[0]["time"]), key=lambda m: m["at"])[-MAX_MARKS:]
     alerts = _alerts(db, symbol, {level["id"] for level in levels})
-    return {**base, **read, "state": "ok", "reason": None, "levels": levels, "alerts": alerts, "marks": marks,
+    return {**base, **read, "state": "ok", "reason": None, "levels": levels, "plan": owner, "alerts": alerts, "marks": marks,
             "time_stop": time_stop, "events": _events(symbol, now, shown, read.get("reading"))}
 
 

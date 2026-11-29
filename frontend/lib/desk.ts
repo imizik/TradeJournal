@@ -585,6 +585,8 @@ export type DeskChartData = {
    * close, and the RTH VWAP and RVol as of the newest regular-session minute. */
   reading: { last: number; at: number; daily: boolean; prev_close: number | null; vwap: number | null; vwap_at: number | null; rvol: number | null } | null;
   levels: { role: "entry" | "invalidation" | "target"; price: number; label: string; id?: string }[];
+  /** Whose plan ``levels`` are (its thread, for ``PUT /copilot/plans/{id}/target``) and which way it trades; null without one. */
+  plan?: { id: string; direction: "long" | "short" | null } | null;
   /** The symbol's other armed level alerts; one from a plan is not removable here. */
   alerts: DeskChartAlert[];
   marks: DeskChartMark[];

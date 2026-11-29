@@ -311,6 +311,7 @@ def test_the_chart_is_todays_candles_with_the_plan_lines_fills_pings_radar_and_t
     assert [{k: v for k, v in level.items() if k != "id"} for level in body["levels"]] == [
         {"role": "entry", "price": 95.9, "label": "Entry 95.90"}, {"role": "invalidation", "price": 92.3, "label": "Invalidation 92.30"}]
     assert body["alerts"] == []  # the plan's own alerts are its lines, not extra alert lines
+    assert body["plan"] == {"id": NBIS, "direction": "long"}  # whose lines they are, so the desk can drag them
     assert body["time_stop"] == {"at": int(epoch(T0 + timedelta(minutes=330))), "text": "out by 15:30"}
     assert [(m["kind"], m["at"], m["price"], m["side"]) for m in body["marks"]] == [
         ("fill", int(epoch(T0 + timedelta(minutes=5))), None, "buy"),
