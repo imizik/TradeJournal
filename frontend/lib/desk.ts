@@ -663,6 +663,9 @@ export type DeskSession = {
    * and the raw facts stand in, and the path of its thread. */
   prep: { at: number | null; line: string | null; lines?: string[]; fallback?: boolean; path?: string | null } | null;
   indices: { symbol: string; last: number | null; change_pct: number | null }[]; quote_issue: string | null;
+  /** ES and NQ before the open (Yahoo, delayed about ten minutes; ``at`` is each quote's own time). Null outside the
+   * pre-market or when Yahoo gave nothing; absent from an older backend. */
+  futures?: { source: string; rows: { symbol: string; last: number; previous_close: number; change_pct: number; at: number }[] } | null;
   /** Realized P&L of the trades closed today (New York); null when unread, absent from an older backend. */
   realized_today?: number | null;
   /** What waits on the owner's answer for /proof: ``count`` in the proof's scope, ``rows`` today's then the newest waiting.

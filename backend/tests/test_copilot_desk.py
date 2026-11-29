@@ -29,6 +29,9 @@ def desk(engine, quotes, marks, clock, monkeypatch):  # noqa: F811
     monkeypatch.delenv("RADAR_ENABLED", raising=False)
     monkeypatch.setattr(copilot_desk.copilot, "settings", lambda: SimpleNamespace(enabled=True))
     monkeypatch.setattr(copilot_desk, "_hours", lambda day: {"status": "open", "open": 570, "close": 960})
+    from app.engine import futures_line
+    monkeypatch.setattr(futures_line, "_quote", lambda yahoo: None)  # no network: Yahoo's futures read nothing
+    futures_line.clear()
     app = FastAPI()
     app.include_router(copilot_desk.router, prefix="/copilot")
 

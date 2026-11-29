@@ -109,6 +109,59 @@ def test_the_days_events_in_time_order_and_the_time_stops_ahead(desk, engine, tm
     assert [e["symbol"] for e in read(desk)["events"]] == ["MU"]
 
 
+def test_before_the_open_es_and_nq_from_yahoo_and_none_in_the_session(desk, quotes, clock, monkeypatch):  # noqa: F811
+    """The pre-market futures line: ES and NQ from Yahoo's delayed quotes, only before the open; one failing symbol leaves
+    the other, none is null (never zeros), and a read is kept a minute."""
+    from app.engine import futures_line
+    calls = []
+    got = {"ES=F": {"last": 6012.5, "previous_close": 5990.0, "change_pct": 0.38, "at": 1},
+           "NQ=F": {"last": 21050.25, "previous_close": 21100.0, "change_pct": -0.24, "at": 2}}
+
+    def quote(yahoo):
+        calls.append(yahoo)
+        return got[yahoo]
+    monkeypatch.setattr(futures_line, "_quote", quote)
+    assert read(desk)["futures"] is None  # 14:49: the session is open
+    assert calls == []
+    clock["t"] = int(datetime(2026, 10, 21, 12, 30, tzinfo=UTC).timestamp())  # 8:30 New York
+    body = read(desk)
+    assert body["futures"] == {"source": "Yahoo, delayed ~10 min", "rows": [
+        {"symbol": "ES", "last": 6012.5, "previous_close": 5990.0, "change_pct": 0.38, "at": 1},
+        {"symbol": "NQ", "last": 21050.25, "previous_close": 21100.0, "change_pct": -0.24, "at": 2}]}
+    read(desk)
+    assert calls == ["ES=F", "NQ=F"]  # kept a minute
+    futures_line.clear()
+    got["NQ=F"] = None
+    assert [r["symbol"] for r in read(desk)["futures"]["rows"]] == ["ES"]
+    futures_line.clear()
+    got["ES=F"] = None
+    body = read(desk)
+    assert body["futures"] is None and body["sections"]["futures"] == "unavailable"
+
+
+def test_a_yahoo_quote_is_its_last_trade_against_the_prior_close(monkeypatch):
+    import pandas as pd
+    from app.engine import futures_line
+
+    class Ticker:
+        def __init__(self, symbol):
+            self.history_metadata = {}
+
+        def history(self, **kwargs):
+            assert kwargs["timeout"] == futures_line.TIMEOUT_SECONDS
+            self.history_metadata = meta
+            return bars
+    import yfinance
+    monkeypatch.setattr(yfinance, "Ticker", Ticker)
+    bars = pd.DataFrame({"Close": [6000.0, 6006.0]}, index=pd.to_datetime([1_800_000_000, 1_800_000_060], unit="s", utc=True))
+    meta = {"regularMarketPrice": 6010.0, "regularMarketTime": 1_800_000_100, "previousClose": 5980.0}
+    assert futures_line._quote("ES=F") == {"last": 6010.0, "previous_close": 5980.0, "change_pct": 0.5, "at": 1_800_000_100}
+    meta = {"chartPreviousClose": 6006.0}  # no market price: the last minute's close and time
+    assert futures_line._quote("ES=F") == {"last": 6006.0, "previous_close": 6006.0, "change_pct": 0.0, "at": 1_800_000_060}
+    meta = {"regularMarketPrice": 6010.0, "regularMarketTime": 1}  # no prior close: nothing, never a zero change
+    assert futures_line._quote("ES=F") is None
+
+
 def test_before_the_open_and_a_closed_day(desk, clock, monkeypatch):  # noqa: F811
     clock["t"] = datetime(2026, 10, 21, 12, 30, tzinfo=UTC).timestamp()  # 8:30 New York
     body = read(desk)
