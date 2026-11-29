@@ -251,7 +251,7 @@ def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[di
     Acted: a closing fill of the position within ``ACT_MINUTES`` of the ping (fills carry minutes only), or an Exiting
     decision logged after it that New York day. Ignored: neither. For the ignored ones that have closed,
     ``ignored_vs_alert_usd`` is what they fetched against selling at the ping (``_outcome``): negative means ignoring
-    the ping cost that much. ``rows`` names each pinged position (the daily review lists them): ``contract``, ``at`` (the
+    the ping cost that much. ``rows`` names each pinged position (the daily review lists them): ``position`` (account and source key), ``contract``, ``at`` (the
     ping, epoch), ``state`` (``acted``; ``ignored`` once closed; else ``open`` or ``not_measured``) and ``usd``, what
     ignoring it cost against selling at the ping (positive: it cost that much; None unless ignored and closed). The no-exit-order ping asks for an exit order, not a sale, so it is left out (``NOT_SCORED``).
     Types with no ping in the window are left out; the rest come in ``KIND`` order."""
@@ -282,12 +282,13 @@ def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[di
             sold = any(after <= f.executed_at <= after + timedelta(minutes=ACT_MINUTES) for f in _fills(db, trade.id, "exit"))
         if decided or sold:
             row["acted"] += 1
-            row["rows"].append({"contract": alert.contract, "at": _epoch_utc(alert.detected_at), "state": "acted", "usd": None})
+            row["rows"].append({"position": f"{alert.account_id}:{alert.source_key}", "contract": alert.contract,
+                                "at": _epoch_utc(alert.detected_at), "state": "acted", "usd": None})
             continue
         row["ignored"] += 1
         outcome = _outcome(db, alert, trade)
-        row["rows"].append({"contract": alert.contract, "at": _epoch_utc(alert.detected_at),
-                            "state": "ignored" if outcome["state"] == "closed" else outcome["state"],
+        row["rows"].append({"position": f"{alert.account_id}:{alert.source_key}", "contract": alert.contract,
+                            "at": _epoch_utc(alert.detected_at), "state": "ignored" if outcome["state"] == "closed" else outcome["state"],
                             "usd": round(-outcome["vs_alert_usd"], 2) if outcome["state"] == "closed" else None})
         if outcome["state"] == "closed":
             row["ignored_closed"] += 1

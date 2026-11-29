@@ -1925,7 +1925,8 @@ def desk_day_report(db: Session = Depends(get_session)):
     tally); ``card``, the headline (``app/engine/day_card.py``: realized P&L, cut pings followed, what expires the next
     session, and the daily review of each cut ping today), the same card the 4:30 ping sends. Facts and counts: "not
     measured" when a stored price is missing, nothing to answer; the only provider read is the card's minute bars for a
-    cut-line-pinged or short-dated trade closed today (``day_card._bars``, held ten minutes). Tickers he does not follow are left out of entries and checks. Each part fails on
+    cut-line-pinged or short-dated trade closed today (``day_card.fast_bars``: one try each, no waits, five seconds in
+    all; what the 4:30 ping read is reused). Tickers he does not follow are left out of entries and checks. Each part fails on
     its own. Read-only, owner-only, refused while the lab is
     off."""
     if not copilot.settings().enabled:
@@ -1937,7 +1938,7 @@ def desk_day_report(db: Session = Depends(get_session)):
     entries = today._section(db, "day report entries", lambda: day_report.entries_today(db, day, hidden))
     checks = today._section(db, "day report checks", lambda: day_report.checks_report(db, day, now, hidden))
     from app.engine import day_card
-    card = today._section(db, "day report card", lambda: {**day_card.card(db, now), "state": "ok"})
+    card = today._section(db, "day report card", lambda: {**day_card.card(db, now, bars_for=day_card.fast_bars()), "state": "ok"})
     return {"day": day.isoformat(), "as_of": today._iso(now),
             "entries": entries if entries["state"] == "ok" else None, "checks": checks if checks["state"] == "ok" else None,
             "card": {k: v for k, v in card.items() if k != "state"} if card["state"] == "ok" else None,

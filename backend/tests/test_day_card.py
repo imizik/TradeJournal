@@ -105,7 +105,7 @@ def test_the_review_names_each_cut_ping_followed_or_not_and_what_ignoring_it_cos
     assert [(r["kind"], r["time"], r["state"], r["usd"]) for r in looked["rows"]] == [
         ("cut_line", "10:10", "ignored", 100.0),  # 2 x $2.00 at the cross, against 2 x $1.50
         ("hold_hour", "11:06", "ignored", 80.0)]  # 2 x $1.90 bid at the ping, against 2 x $1.50
-    assert (looked["ignored_cost"], looked["leak"]["broke"], looked["leak"]["saved"]) == (180.0, 1, 80.0)
+    assert (looked["ignored_cost"], looked["leak"]["broke"], looked["leak"]["saved"]) == (100.0, 1, 80.0)
     assert looked["leak"]["trades"] == 2  # cut at 11:10, $1.90
     assert card["cut"] == {"pings": 2, "acted": 0}
     title, body = day_card.card_lines(card)
@@ -114,9 +114,28 @@ def test_the_review_names_each_cut_ping_followed_or_not_and_what_ignoring_it_cos
         "Cut pings: acted on 0 of 2.",
         "· 10:10 NBIS 10/23/26 100C, cut line: ignored, cost $100.",
         "· 11:06 NBIS 10/23/26 100C, held an hour: ignored, cost $80.",
-        "Ignoring them cost $180 today.",
+        "Ignoring them cost $100 today.",  # one position: the cross and the hour ping price the same contracts, counted once
         "Leak rules: 1 of 2 option trades broke one, cost $80 (in Sunday's bill).",
     ]
+
+
+def test_the_day_report_reads_bars_once_with_no_waits_inside_a_budget(monkeypatch):
+    from types import SimpleNamespace
+    from app.engine import leak_bill
+    calls = []
+
+    def fetch(trade, fast=False):
+        calls.append((trade.id, fast))
+        return None if trade.id == "miss" else [{"t": "x", "c": 1}]
+    monkeypatch.setattr(leak_bill, "_bars", fetch)
+    monkeypatch.setattr(day_card, "_bars_memo", {})
+    hit, miss = SimpleNamespace(id="hit", closed_at=1), SimpleNamespace(id="miss", closed_at=1)
+    read = day_card.fast_bars()
+    assert read(hit) and read(hit) and calls == [("hit", True)]  # kept: the second read is the memo
+    assert read(miss) is None and read(miss) is None and calls[1:] == [("miss", True), ("miss", True)]  # a miss is not kept
+    monkeypatch.setattr(day_card, "FAST_BUDGET_SECONDS", 0.0)
+    assert day_card.fast_bars()(miss) is None and len(calls) == 3  # the budget spent: no read at all
+    assert day_card.fast_bars()(hit)  # what was read before still serves
 
 
 def test_a_quiet_day_has_no_card(engine):  # noqa: F811

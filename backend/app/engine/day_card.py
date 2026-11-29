@@ -5,7 +5,8 @@ report (``GET /copilot/desk/day-report``): today's realized P&L over the trades 
 followed today and what each cost (``review``: the Sunday leak bill's own ``week_bill`` over one day, so the cut-line
 crosses, the held-an-hour and 1 PM pings and the leak-rule dollars mean the same thing in both; November 29, 2026), and
 what expires the next trading day. The cut-line part reads each pinged trade's minute bars (``leak_bill._bars``, held
-``BARS_SECONDS`` here); a trade with none is left out of the rows, never priced as zero. ``holdings`` is what the 9:25 morning glance lists (``MorningGlance``): each open long
+``BARS_SECONDS`` here; the day report reads them ``fast_bars``: one try each, no waits, ``FAST_BUDGET_SECONDS`` in all);
+a trade with none is left out of the rows, never priced as zero. ``holdings`` is what the 9:25 morning glance lists (``MorningGlance``): each open long
 option with its expiry and, where the owner's cut-line rule applies (``fill_interrupts.cut_line``: a short-dated first
 buy), the line itself.
 
@@ -80,20 +81,37 @@ def holdings(db: Session) -> list[dict]:
 
 
 REVIEW_ROWS = 5  # the ping's per-ping lines; the rest are counted
-BARS_SECONDS = 600  # the day report reuses a trade's minute bars this long (the provider cache keeps a closed day only after 20:05)
+BARS_SECONDS = 600  # a trade's minute bars are reused this long (the provider cache keeps a closed day only after 20:05)
+FAST_BUDGET_SECONDS = 5.0  # the day report's whole provider budget; trades past it are left unpriced
 _bars_memo: dict = {}
 
 
-def _bars(trade) -> list[dict] | None:
-    """``leak_bill._bars`` held a few minutes per trade, so reopening the day report does not fetch again."""
+def _bars(trade, fast: bool = False) -> list[dict] | None:
+    """``leak_bill._bars`` held ``BARS_SECONDS`` per trade, so the 4:30 ping's read serves the desk after it. ``fast`` (the
+    day report's request path) tries once with no waits; a miss is not kept, so the next read tries again."""
     from app.engine.leak_bill import _bars as fetch
     key, now = (trade.id, trade.closed_at), time.time()
     hit = _bars_memo.get(key)
-    if hit is None or now - hit[0] > BARS_SECONDS:
-        for stale in [k for k, (at, _) in _bars_memo.items() if now - at > BARS_SECONDS]:
-            del _bars_memo[stale]
-        hit = _bars_memo[key] = (now, fetch(trade))
-    return hit[1]
+    if hit is not None and now - hit[0] <= BARS_SECONDS:
+        return hit[1]
+    for stale in [k for k, (at, _) in _bars_memo.items() if now - at > BARS_SECONDS]:
+        del _bars_memo[stale]
+    bars = fetch(trade, fast=fast)
+    if bars is not None or not fast:
+        _bars_memo[key] = (now, bars)
+    return bars
+
+
+def fast_bars() -> Callable:
+    """The day report's bars: ``_bars`` with ``fast``, and none at all once ``FAST_BUDGET_SECONDS`` are spent."""
+    deadline = time.monotonic() + FAST_BUDGET_SECONDS
+
+    def read(trade):
+        hit = _bars_memo.get((trade.id, trade.closed_at))
+        if hit is not None and time.time() - hit[0] <= BARS_SECONDS:
+            return hit[1]
+        return _bars(trade, fast=True) if time.monotonic() < deadline else None
+    return read
 
 
 def _clock(moment) -> str | None:
@@ -110,17 +128,22 @@ def review(db: Session, day: date, bars_for: Callable | None = None) -> dict:
     ``rows``, oldest first: each cut-line ping traded through on a trade closed today (``follow``: sold within
     ``ACT_MINUTES`` or ignored, and what holding past it did) and each held-an-hour or 1 PM ping sent today
     (``alert_scorecard.week_by_kind``: acted, ignored once closed, or still ``open``); ``usd`` is what ignoring it cost
-    against selling at the ping or cross (negative: holding paid), None when not priced. ``ignored_cost`` sums the priced
-    ignored ones; ``leak`` is the day's leak-rule bill (``trades`` judged, ``broke``, ``saved``, ``unpriced``)."""
+    against selling at the ping or cross (negative: holding paid), None when not priced. ``ignored_cost`` counts each
+    position once, from its earliest priced ignored ping (several pings on one position price the same contracts, so
+    their dollars are alternatives, never added; as ``alert_scorecard`` reads them); ``ignored_priced`` is those
+    positions; ``leak`` is the day's leak-rule bill (``trades`` judged, ``broke``, ``saved``, ``unpriced``)."""
     from app.engine import leak_bill
     bill = leak_bill.week_bill(db, day, day, bars_for or _bars)
-    rows = [{"kind": "cut_line", "label": "Cut line", "contract": r["contract"], "time": _clock(r["at"]), "state": r["state"],
+    rows = [{"kind": "cut_line", "label": "Cut line", "position": r["position"], "contract": r["contract"], "time": _clock(r["at"]), "state": r["state"],
              "usd": r["usd"]} for r in bill["cut_line"]["rows"] if r["state"] in ("acted", "ignored")]
-    rows += [{"kind": k["kind"], "label": k["kind_label"], "contract": r["contract"], "time": _clock(r["at"]), "state": r["state"],
+    rows += [{"kind": k["kind"], "label": k["kind_label"], "position": r["position"], "contract": r["contract"], "time": _clock(r["at"]), "state": r["state"],
               "usd": r["usd"]} for k in bill["pings"] for r in k["rows"]]
     rows.sort(key=lambda r: r["time"] or "")
-    ignored = [r["usd"] for r in rows if r["state"] == "ignored" and r["usd"] is not None]
-    return {"rows": rows, "ignored_cost": round(sum(ignored), 2), "ignored_priced": len(ignored),
+    once: dict = {}
+    for r in rows:  # oldest first
+        if r["state"] == "ignored" and r["usd"] is not None:
+            once.setdefault(r["position"], r["usd"])
+    return {"rows": rows, "ignored_cost": round(sum(once.values()), 2), "ignored_priced": len(once),
             "leak": {k: bill[k] for k in ("trades", "broke", "saved", "unpriced")}}
 
 

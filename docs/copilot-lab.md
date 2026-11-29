@@ -4645,7 +4645,8 @@ all hit one position within minutes. Jo's senders (Codex) are not gated.
   through on a trade closed today, sold within 15 minutes or ignored and what holding
   past the line did (the trade's minute bars, `leak_bill.follow`), and each held-an-hour
   or 1 PM ping sent today, acted or ignored as the alert scorecard counts it and, once
-  closed, what ignoring it did against selling at the ping; at most five rows, then
+  closed, what ignoring it did against selling at the ping; the "Ignoring them cost"
+  total counts each position once, from its earliest priced ignored ping; at most five rows, then
   "and N more"; and the day's leak-rule dollars when a rule was broken; the long
   options expiring the next trading day with their cut line). No to-do list and no
   held-ping tally. It opens `/copilot-lab`, whose after-close day report leads with
