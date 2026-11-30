@@ -122,6 +122,14 @@ monitor's loop (``level_alert_monitor.py``), at most every ``RUN_SECONDS``:
   Once per position (generation 0). It is a prompt to set an exit, not an exit, so the alert scorecard's
   sell-at-the-alert measure leaves it out.
 
+- **Only a take-profit set.** Also off unless ``POSITION_NO_STOP_ALERTS=true``. A short-dated long option (one with a
+  cut line, the mark still above it) whose only working Robinhood sells are limits ``FAR_PCT`` or more over the mark looks protected on the
+  orders list and is not: nothing sells on the way down, which is where the edge audit's money leaked. When the
+  order-history read (the no-exit check's) is current and whole, one alert per position says so and names the cut line
+  as the stop. Robinhood holds the contracts for one sell order, so the words say to swap the take-profit for the stop
+  (or split them, with two or more). At send time the orders are read again: a stop set since, or the take-profit
+  gone, and it is not sent. A prompt to set a stop, not to sell, so the alert scorecard leaves it out.
+
 An already-qualified alert also freezes optional same-session Radar entry context.
 This does not participate in judging or delivery eligibility. Missing/stale context
 never suppresses an alert; retries reuse the saved observations, not newer data.
@@ -186,13 +194,15 @@ NO_EXIT_MINUTES = 5
 NO_EXIT_GRACE = 10
 RECORD_MIN_TRADES = 5  # per side of the record, or the message leaves it out
 QUICK_MINUTES, LONG_MINUTES = 30, 120
+FAR_PCT = 0.10  # a working sell limit this far over the mark is a take-profit: it does not sell on the way down
 RATCHET_PCT = 0.20  # of cost: an armed winner this far up gets the breakeven-stop alert (``POSITION_RATCHET_PING``)
 DEEP_RED_PCT = -0.30  # of cost: the one-hour alert's own words for a short-dated option down this much or more
 SHORT_DATED_DAYS = 3  # calendar days to expiry
 MORNING_END = 12 * 60  # a same-day option first bought before noon New York...
 AFTERNOON_MINUTE = 13 * 60  # ...and still open at 13:00 gets the 1 PM alert
 INDEX_UNDERLYING = {"SPXW": "SPY", "SPX": "SPY", "XSP": "SPY", "NDX": "QQQ", "NDXP": "QQQ"}
-KINDS = ("giveback", "expiry_first", "expiry_final", "expiry_eve", "hold_hour", "wrong_way", "no_exit", "same_day_1pm", "cut_cross", "ratchet")
+KINDS = ("giveback", "expiry_first", "expiry_final", "expiry_eve", "hold_hour", "wrong_way", "no_exit", "same_day_1pm", "cut_cross", "ratchet",
+         "no_stop")
 # The pings that ask for the cut by the owner's plain rule: Cut it / Holding +15m on Telegram, no Claude "Why?" (the Nov 27,
 # 2026 leak replay: Claude's cut-or-hold calls lost to always cutting).
 CUT_KINDS = frozenset({"cut_cross", "hold_hour", "same_day_1pm"})
@@ -201,6 +211,7 @@ CUT_KINDS = frozenset({"cut_cross", "hold_hour", "same_day_1pm"})
 # selling at the wrong-way alert would have cost more than holding.
 NOT_SENT = {"expiry_first": "Not sent: the 90-minute last-day alert was retired; the 1 PM and 30-minute alerts cover the day.",
             "wrong_way": "Not sent: the wrong-way alert was retired; selling at it would have cost more than holding."}
+NO_STOP_NOT_SENT = "Not sent: by the time it went out a stop was set, or the take-profit was gone (or the orders could not be read)."
 HOUR_NOT_SENT = ("Not sent: the one-hour alert goes out only for an option with 3 days or less to expiry that is down 30% or "
                  "more. Small red at the hour recovered; that did not.")
 
@@ -253,6 +264,26 @@ def position_cut(position: dict) -> float | None:
     if not first:
         return None
     return cut_line({**first, "instrument_type": "option", "expiration": position["expiration"]}, [])
+
+
+def no_stop_enabled() -> bool:
+    return enabled() and os.environ.get("POSITION_NO_STOP_ALERTS", "").lower() == "true"
+
+
+def only_take_profit(orders: list[dict], last4: str | None, trade: Trade, mark: float | None) -> float | None:
+    """The lowest take-profit limit (a share's price, as Robinhood quotes it) when every working ``sell_to_close`` for
+    this contract in this account is a limit at least ``FAR_PCT`` over ``mark`` (dollars a contract), and there is at
+    least one; else None (no sell working, a stop or a market sell working, a limit near or under the mark, no mark)."""
+    from app.engine import robinhood_book as rb
+    if mark is None or mark <= 0 or trade.expiration is None:
+        return None
+    key = rb.contract_key(trade.ticker, "option", trade.option_type, trade.strike, trade.expiration.isoformat())
+    sells = [o for o in orders if key is not None and o["working"] and o["action"] == "sell_to_close" and o["last4"] == last4
+             and rb.contract_key(o["symbol"], o["instrument"], o["option_type"], o["strike"], o["expiry"]) == key]
+    if not sells or any(o["price_kind"] != "limit" or o["limit"] is None for o in sells):
+        return None
+    lowest = min(float(o["limit"]) for o in sells)
+    return lowest if lowest * 100 >= mark * (1 + FAR_PCT) - 1e-9 else None
 
 
 def ratchet_enabled() -> bool:
@@ -481,6 +512,8 @@ def not_sent(alert: PositionAlert, facts: dict | None) -> str | None:
     short-dated, deep-red words (``hold_facts`` found the days to expiry)."""
     if alert.kind == "hold_hour" and (facts or {}).get("days") is None:
         return HOUR_NOT_SENT
+    if alert.kind == "no_stop" and (facts or {}).get("take_profit") is None:
+        return NO_STOP_NOT_SENT
     return NOT_SENT.get(alert.kind)
 
 
@@ -760,6 +793,13 @@ def _base_message(alert: PositionAlert, close_label: str | None = None, minutes_
         return (f"{name}: no sell order set, {pnl}",
                 _lines(f"Bought {NO_EXIT_MINUTES} min ago, {held}. Nothing working on Robinhood: set your stop and target "
                        f"now, while it is calm."), 4)
+    if alert.kind == "no_stop":
+        cut, tp = facts.get("cut"), facts.get("take_profit")
+        stop = f"a stop at your cut line ${cut / 100:,.2f}" if cut is not None else "a stop"
+        split = " (or split: keep it on some, stop the rest)" if alert.contracts >= 2 else ""
+        return (f"{name} {pnl}: only a take-profit{f' at ${tp:,.2f}' if tp is not None else ''} is set",
+                _lines(f"Nothing sells if it drops. Robinhood holds your contracts for one sell: swap it for {stop}{split}. "
+                       f"{held}."), 4)
     if alert.kind == "hold_hour":
         if facts.get("days") is not None and alert.gain_pct is not None:
             days = facts["days"]
@@ -952,6 +992,8 @@ class PositionAlerts:
                     found.append(self._alert(position, "expiry_eve", 0, mark, *self._gain(position, mark), None, now))
             if no_exit_enabled():
                 found.extend(self._no_exit(db, positions, marks, today, minute, regular, now))
+            if no_stop_enabled():
+                found.extend(self._no_stop(db, positions, marks, now))
             db.commit()
         for alert in found:
             self._record(alert, regular=regular)
@@ -1053,6 +1095,46 @@ class PositionAlerts:
             found.append(self._alert(position, "no_exit", 0, mark, *self._gain(position, mark), None, now))
         return found
 
+    def _no_stop(self, db: Session, positions: list[dict], marks: dict, now: float) -> list[PositionAlert]:
+        """Short-dated long options (a cut line) whose only working sells are far take-profits: one alert each, ever."""
+        # Only above the cut line: under it a stop there is above the market, and the cut-line cross says what to do.
+        covered = [p for p in positions if (cut := position_cut(p)) is not None and marks.get(p["occ"])
+                   and marks[p["occ"]]["mark"] is not None and marks[p["occ"]]["mark"] > cut]
+        if not covered:
+            return []
+        read = self.orders(now)
+        if read is None:
+            return []
+        orders, _read_at = read
+        last4 = self._last4(db, {p["account_id"] for p in covered})
+        found = []
+        for position in covered:
+            mark = marks[position["occ"]]
+            if position["account_id"] in last4 and only_take_profit(orders, last4[position["account_id"]], position["trade"], mark["mark"]) is not None:
+                found.append(self._alert(position, "no_stop", 0, mark, *self._gain(position, mark), None, now))
+        return found
+
+    @staticmethod
+    def _last4(db: Session, account_ids: set) -> dict:
+        from app.models import Account
+        return {a.id: a.last4 for a in db.exec(select(Account).where(Account.id.in_(account_ids))).all()
+                if (a.broker or "robinhood") == "robinhood"}  # Robinhood's order history (its accounts leave broker empty)
+
+    def _no_stop_facts(self, db: Session, alert: PositionAlert, now: float) -> dict:
+        """The cut line and the take-profit for a ``no_stop`` message, from the orders read again now; no
+        ``take_profit`` (and so not sent) when the read is gone or the position is protected since."""
+        facts = cut_facts(db, alert)
+        try:
+            read = self.orders(now)
+            trade = db.get(Trade, alert.trade_id)
+            last4 = self._last4(db, {alert.account_id}).get(alert.account_id)
+            above = facts.get("cut") is not None and alert.mark is not None and alert.mark > facts["cut"]
+            if above and read is not None and trade is not None and last4 is not None:
+                facts["take_profit"] = only_take_profit(read[0], last4, trade, alert.mark)
+        except Exception:  # noqa: BLE001 - unreadable reads as protected: silence, never a guess
+            log.warning("No-stop facts skipped", exc_info=True)
+        return facts
+
     def _alert(self, position: dict, kind: str, generation: int, mark: dict | None, gain, gain_pct, watch, now: float) -> PositionAlert:
         cost, held = position["avg_cost"], position["contracts"]
         peak = watch.peak_mark if watch else None
@@ -1144,7 +1226,8 @@ class PositionAlerts:
                      else giveback_facts(db) if alert.kind == "giveback"
                      else hold_facts(db, alert, _epoch(alert.detected_at)) if alert.kind == "hold_hour"
                      else morning_facts(db, alert) if alert.kind == "same_day_1pm"
-                     else cut_facts(db, alert) if alert.kind == "cut_cross" else None)
+                     else cut_facts(db, alert) if alert.kind == "cut_cross"
+                     else self._no_stop_facts(db, alert, now) if alert.kind == "no_stop" else None)
             if (reason := not_sent(alert, facts)) is not None:
                 alert.delivery, alert.last_error = "held", reason
                 db.commit()

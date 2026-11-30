@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
-import { levelsProblem, markNow, panelCloseTicket, paperBreakEven, planSide } from "../lib/deskPosition";
+import { cutStopText, levelsProblem, markNow, onlyTakeProfit, panelCloseTicket, paperBreakEven, planSide, stopWorking } from "../lib/deskPosition";
+import type { DeskOrder } from "../lib/desk";
 import type { DeskThread } from "../lib/desk";
 
 // The Position panel (docs/copilot-lab.md § Where a held option stands): one panel under the chart for the selected
@@ -64,6 +65,28 @@ test("Trim and Close tickets: contracts × 100 a share's mark, from the row's ow
   expect(panelCloseTicket(row, ticksOf({}), 4)).toBeNull();
   expect(panelCloseTicket(row, ticksOf({}), 0)).toBeNull();
   expect(panelCloseTicket(optionRow({ ...ORCL_BOOK, option: { ...ORCL_BOOK.option, direction: "short" } }), ticksOf({}), 1)).toBeNull();
+});
+
+const sell = (o: Partial<DeskOrder>): DeskOrder => ({ contract: "ORCL 11/20/26 250C", symbol: "ORCL", instrument: "option", action: "Sell to close",
+  working: true, quantity: 2, filled: 0, price_kind: "limit", limit: 6, avg: null, placed_at: null, filled_at: null,
+  account: { label: "Roth IRA", masked: "••8267" }, pairing: null, ...o });
+
+test("only a far take-profit working is no protection; a stop, a near limit or a market sell is", () => {
+  expect(onlyTakeProfit([sell({ limit: 6 }), sell({ limit: 5 })], 4.1)).toBe(5);
+  expect(onlyTakeProfit([sell({ limit: 4.4 })], 4.1)).toBeNull(); // under 10% over the price: about to fill
+  expect(onlyTakeProfit([sell({ limit: 6 }), sell({ price_kind: "stop", limit: 3 })], 4.1)).toBeNull();
+  expect(onlyTakeProfit([sell({ price_kind: "market", limit: null })], 4.1)).toBeNull();
+  expect(onlyTakeProfit([], 4.1)).toBeNull();
+  expect(onlyTakeProfit([sell({ working: false })], 4.1)).toBeNull();
+  expect(onlyTakeProfit([sell({ action: "Buy to open" })], 4.1)).toBeNull();
+  expect(onlyTakeProfit([sell({})], null)).toBeNull();
+  expect(stopWorking([sell({ price_kind: "stop", limit: 3 })])).toBe(true);
+  expect(stopWorking([sell({})])).toBe(false);
+  // The copied cut-line stop: a stop at the line, a limit 5% under it, and the swap said when a take-profit holds the contracts.
+  const stop = cutStopText("ORCL", "11/20/26 250C", 2, 3, true);
+  expect(stop.text).toBe("Sell to close 2 ORCL 11/20/26 250C\nStop limit: stop $3.00, limit $2.85");
+  expect(stop.said).toContain("Cancel the take-profit first");
+  expect(cutStopText("ORCL", "ORCL 11/20/26 250C", 1, 3).said).not.toContain("take-profit");
 });
 
 test("a paper option's break-even: the strike plus the premium paid for a call, less it for a put", () => {
@@ -230,6 +253,18 @@ test("a winner that fell back under its floor shows it and offers no stop above 
   const p = panel(page);
   await expect(p.getByTestId("position-breakeven")).toContainText("Cost floor 6.20 · under it");
   await expect(p.getByTestId("position-breakeven-stop")).toHaveCount(0);
+});
+
+test("a short-dated position above its cut line copies a cut-line stop, sending nothing", async ({ page }) => {
+  // Cut line 3.00 a share; the quote is 4.10, so the stop is offered.
+  const short = { ...ORCL, investigation_id: null, book: { ...ORCL.book, state: null, planned: false, plan_levels: null, cut_line: 300 } };
+  const writes = await open(page, { threads: { ...THREADS, threads: [short] } });
+  const p = panel(page);
+  await expect(p.getByTestId("position-no-stop")).toHaveCount(0); // no orders read: nothing to call a take-profit
+  const before = writes.length;
+  await p.getByTestId("position-cut-stop").click();
+  await expect(p.getByTestId("position-said")).toContainText("stop $3.00 (your cut line), limit $2.85");
+  expect(sent(writes, before)).toEqual([]);
 });
 
 test("Stop / target re-arms the plan's stop alert at the new price from a fresh quote and saves the target", async ({ page }) => {
