@@ -445,7 +445,8 @@ const ALTS: [string, string][] = [["spread", "Debit spread"], ["deeper", "Deeper
 export function spreadLine(e: Expressions): string {
   if (!e.recording) return e.enabled ? "On. Nothing recorded yet." : "Off. Switch: EXPRESSION_RECORDER_ENABLED.";
   const s = e.all?.spread;
-  if (!s?.positions) return `${plural(e.positions ?? 0, "position")} recorded; none closed and counted yet.`;
+  if (!e.counted) return `${plural(e.positions ?? 0, "position")} recorded; none closed and counted yet.`;
+  if (!s?.positions) return `${plural(e.counted, "closed position")} counted; no spread could be built for any of them yet.`;
   const across = `across ${plural(s.positions, "closed position")} (better on ${s.alternative_did_better})`;
   const v = s.difference;
   return v > 0 ? `A debit spread would have made ${dollars(v)} more than your contract ${across}.`

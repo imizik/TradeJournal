@@ -360,3 +360,14 @@ test("the spread comparison names its switch while the recorder is off", async (
   await expect(page.getByTestId("expressions-line")).toHaveText("Off. Switch: EXPRESSION_RECORDER_ENABLED.");
   await expect(page.getByTestId("expressions-table")).toHaveCount(0);
 });
+
+test("the spread line says when counted positions had no spread to build", async ({ page }) => {
+  await page.route("**/analytics/expressions", route => route.fulfill({ json: { enabled: true, recording: true, positions: 2, counted: 2,
+    left_out: {}, all: { spread: alt(0, 0, 0), deeper: alt(2, 30, 1), later: alt(0, 0, 0), shares: alt(0, 0, 0) },
+    "same session": { positions: 2, spread: alt(0, 0, 0), deeper: alt(2, 30, 1), later: alt(0, 0, 0), shares: alt(0, 0, 0) },
+    "past the entry session": { positions: 0, spread: alt(0, 0, 0), deeper: alt(0, 0, 0), later: alt(0, 0, 0), shares: alt(0, 0, 0) },
+    recent: [] } }));
+  await page.goto("/proof");
+  await expect(page.getByTestId("expressions-line")).toHaveText("2 closed positions counted; no spread could be built for any of them yet.");
+  await expect(page.getByTestId("expressions-deeper")).toContainText("+$30");
+});
