@@ -1793,3 +1793,13 @@ def test_it_is_not_sent_once_a_stop_is_set_and_never_without_its_switch(engine, 
 def test_the_scorecard_leaves_the_no_stop_alert_out():
     from app.engine import alert_scorecard
     assert "no_stop" in alert_scorecard.NOT_SCORED
+
+
+def test_a_holding_already_under_its_cut_line_gets_no_stop_advice(engine, exits, no_stop_on):
+    clock, quotes, orders, watcher = exits
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T10:00")  # cut line $2.80
+    quotes.set(2.00)  # under the line: a stop at $2.80 would be above the market
+    orders.sell(limit=6.00)
+    run_at(clock, watcher, WED, "10:01", "10:02")
+    assert kinds(engine) == []

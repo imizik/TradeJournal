@@ -123,7 +123,7 @@ monitor's loop (``level_alert_monitor.py``), at most every ``RUN_SECONDS``:
   sell-at-the-alert measure leaves it out.
 
 - **Only a take-profit set.** Also off unless ``POSITION_NO_STOP_ALERTS=true``. A short-dated long option (one with a
-  cut line) whose only working Robinhood sells are limits ``FAR_PCT`` or more over the mark looks protected on the
+  cut line, the mark still above it) whose only working Robinhood sells are limits ``FAR_PCT`` or more over the mark looks protected on the
   orders list and is not: nothing sells on the way down, which is where the edge audit's money leaked. When the
   order-history read (the no-exit check's) is current and whole, one alert per position says so and names the cut line
   as the stop. Robinhood holds the contracts for one sell order, so the words say to swap the take-profit for the stop
@@ -1097,7 +1097,9 @@ class PositionAlerts:
 
     def _no_stop(self, db: Session, positions: list[dict], marks: dict, now: float) -> list[PositionAlert]:
         """Short-dated long options (a cut line) whose only working sells are far take-profits: one alert each, ever."""
-        covered = [p for p in positions if position_cut(p) is not None and marks.get(p["occ"])]
+        # Only above the cut line: under it a stop there is above the market, and the cut-line cross says what to do.
+        covered = [p for p in positions if (cut := position_cut(p)) is not None and marks.get(p["occ"])
+                   and marks[p["occ"]]["mark"] is not None and marks[p["occ"]]["mark"] > cut]
         if not covered:
             return []
         read = self.orders(now)
@@ -1126,7 +1128,8 @@ class PositionAlerts:
             read = self.orders(now)
             trade = db.get(Trade, alert.trade_id)
             last4 = self._last4(db, {alert.account_id}).get(alert.account_id)
-            if read is not None and trade is not None and last4 is not None:
+            above = facts.get("cut") is not None and alert.mark is not None and alert.mark > facts["cut"]
+            if above and read is not None and trade is not None and last4 is not None:
                 facts["take_profit"] = only_take_profit(read[0], last4, trade, alert.mark)
         except Exception:  # noqa: BLE001 - unreadable reads as protected: silence, never a guess
             log.warning("No-stop facts skipped", exc_info=True)

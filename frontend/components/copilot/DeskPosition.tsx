@@ -199,7 +199,8 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
   const floorStop = floor != null && held && closeAll && mark && mark.share > floor ? breakevenStopText(symbol, contract, held, floor) : null;
   // A short-dated long option's stop at its cut line, while above it and with no stop already working; and whether his only
   // working sell is a take-profit far over the price (it looks like protection and is not).
-  const takeProfit = book.option?.direction === "long" && mark ? onlyTakeProfit(working, mark.share) : null;
+  // Under the cut line a stop there would be above the market: the cut line itself says what to do.
+  const takeProfit = book.option?.direction === "long" && mark && !(cut != null && mark.share <= cut) ? onlyTakeProfit(working, mark.share) : null;
   const cutStop = cut != null && cut > 0 && held && closeAll && mark && mark.share > cut && !stopWorking(working)
     ? cutStopText(symbol, contract, held, cut, takeProfit != null) : null;
   // Time left where the option's standing below does not already say it.
