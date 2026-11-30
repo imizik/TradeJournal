@@ -935,6 +935,8 @@ class PositionAlerts:
         regular = next((w for w in session_windows(today, hours) if w[0] == "regular"), None)
         if regular is None or not regular[1] <= minute < regular[2]:
             return
+        from app.engine import provisional_alerts
+        provisional_alerts.reanchor(self.engine, now)  # an early ping joins its journal position before anything is judged
         with Session(self.engine) as db:
             positions = open_positions(db)
         if not positions:

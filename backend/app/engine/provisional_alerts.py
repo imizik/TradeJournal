@@ -24,7 +24,9 @@ this module's delivered ping of that kind for the same account and contract whos
 ``robinhood_fills.WINDOW`` (5 minutes) of the position's first entry fill, the order history's own pairing rule. When
 it finds one, the regular row is written as already sent at that ping's delivery time (no second message), and the ping
 is re-anchored to the journal position, so the quiet window, the scorecards, the leak bill and the follow-through
-judging see one ping on one position. A provisional ping the policy held, or whose send failed, is not adopted: the
+judging see one ping on one position. A ping already adopted by one position is never taken by another (a close and
+reopen minutes apart). ``reanchor`` (each pass here and in ``position_alerts``) also moves a delivered ping to its
+journal position once the email is in, even when the regular sender never fires that ping. A provisional ping the policy held, or whose send failed, is not adopted: the
 regular sender sends its own.
 
 What it skips: an order whose email is in (the order history pairs it ``matched``, or the journal holds a fill in that
@@ -56,7 +58,7 @@ from app.engine import fill_interrupts, notification_policy, phone, position_ale
 from app.engine.chart_journal import contract_label
 from app.engine.chart_math import ET, session_windows
 from app.engine.occ import occ_symbol
-from app.models import Account, Fill, PhonePing, PositionAlert, RobinhoodExecution, Trade
+from app.models import Account, Fill, PhonePing, PositionAlert, RobinhoodExecution, Trade, TradeFill
 
 log = logging.getLogger(__name__)
 
@@ -118,27 +120,32 @@ def buys(db: Session, lines: list[dict], now: float) -> list[Buy]:
     """The provisional first buys among the order history's filled lines (``robinhood_fills.Poller.filled``)."""
     today = datetime.fromtimestamp(now, ET).date()
     accounts = {a.last4: a for a in db.exec(select(Account)).all() if (a.broker or "robinhood") == "robinhood"}
-    sold: dict[tuple, list[tuple[float, float]]] = {}
-    first: dict[tuple, dict] = {}
+    events: dict[tuple, list[dict]] = {}
     for o in lines:
         if o.get("instrument") != "option" or o.get("legs", 1) != 1 or not o.get("filled") or o.get("filled_at") is None:
             continue
         if _wall(o["filled_at"]).date() != today or o.get("last4") not in accounts:
             continue
-        key = (o["last4"], *_key(o["symbol"], o["option_type"], o["strike"], o["expiry"]))
-        if o["action"] == "sell_to_close":
-            sold.setdefault(key, []).append((o["filled_at"], float(o["filled"])))
-        elif o["action"] == "buy_to_open" and o.get("pairing") in (None, "provisional") and o.get("avg") is not None:
-            if now - o["filled_at"] <= MAX_AGE.total_seconds() and (key not in first or o["filled_at"] < first[key]["filled_at"]):
-                first[key] = o
+        if o["action"] == "sell_to_close" or (o["action"] == "buy_to_open" and o.get("avg") is not None):
+            events.setdefault((o["last4"], *_key(o["symbol"], o["option_type"], o["strike"], o["expiry"])), []).append(o)
     out = []
-    for key, o in first.items():
+    for rows in events.values():
+        # Today's round trips on Robinhood, in order: the held position starts at the first buy after it was last flat.
+        net, start = 0.0, None
+        for o in sorted(rows, key=lambda o: (o["filled_at"], o["action"] != "buy_to_open")):
+            if o["action"] == "buy_to_open":
+                start = o if net <= 1e-9 else start
+                net += float(o["filled"])
+            else:
+                net = max(0.0, net - float(o["filled"]))
+        if net <= 1e-9 or start is None or start.get("pairing") not in (None, "provisional"):
+            continue  # flat on Robinhood, or the held position's first buy is already paired with its email
+        if now - start["filled_at"] > MAX_AGE.total_seconds():
+            continue
+        o = start
         account = accounts[o["last4"]]
-        held = float(o["filled"]) - sum(q for at, q in sold.get(key, []) if at >= o["filled_at"])
-        if held <= 1e-9:
-            continue  # sold on Robinhood already
         buy = Buy(account, o["order_id"], o["symbol"].upper(), o["option_type"], float(o["strike"]),
-                  date.fromisoformat(o["expiry"][:10]), held, round(float(o["avg"]) * 100, 4), _wall(o["filled_at"]))
+                  date.fromisoformat(o["expiry"][:10]), net, round(float(o["avg"]) * 100, 4), _wall(o["filled_at"]))
         if not _in_journal(db, buy):
             out.append(buy)
     return out
@@ -206,6 +213,7 @@ class ProvisionalAlerts:
                                     position_alerts.no_exit_enabled())
         if not (cut_ping or cross or no_exit):
             return
+        reanchor(self.engine, now)
         lines = self.filled(now)
         if not lines:
             return
@@ -315,19 +323,15 @@ def adopt(engine, kind: str, account_id: uuid.UUID, source_key: str, trade_id: u
                 return None
             pings = db.exec(select(PhonePing).where(PhonePing.sender == SENDER, PhonePing.kind == kind, PhonePing.symbol == first.ticker,
                                                     PhonePing.decision == "sent", PhonePing.delivered_at.is_not(None))).all()
-            want = (account.last4, *_key(first.ticker, first.option_type, first.strike, first.expiration))
+            target = notification_policy.anchor(account_id, source_key)
             for ping in sorted(pings, key=lambda p: p.decided_at):
-                order_id = ping.source_id.rsplit(":", 1)[0]
-                execs = db.exec(select(RobinhoodExecution).where(RobinhoodExecution.order_id == order_id)).all()
-                if not execs:
+                # Unclaimed, or already this position's: a ping another position adopted (a close and reopen minutes
+                # apart) stays with it.
+                if ping.anchor != target and f":{PREFIX}" not in (ping.anchor or ""):
                     continue
-                e = execs[0]
-                if (e.account_last4, *_key(e.ticker, e.option_type, e.strike, e.expiration)) != want:
+                if not _same_buy(db, ping, account.last4, first):
                     continue
-                at = min(x.executed_at for x in execs), max(x.executed_at for x in execs)
-                if not (at[0] - MATCH <= first.executed_at <= at[1] + MATCH):
-                    continue
-                ping.anchor = notification_policy.anchor(account_id, source_key)
+                ping.anchor = target
                 ping.trade_id = trade_id
                 db.add(ping)
                 db.commit()
@@ -337,6 +341,49 @@ def adopt(engine, kind: str, account_id: uuid.UUID, source_key: str, trade_id: u
     except Exception:  # noqa: BLE001
         log.warning("Provisional fill ping adoption failed for %s", kind, exc_info=True)
     return None
+
+
+def _same_buy(db: Session, ping: PhonePing, last4: str, first: Fill) -> bool:
+    """The ping's order is this journal fill's: same account and contract, its minute within ``MATCH`` of the order's
+    executions (the order history's own pairing rule)."""
+    execs = db.exec(select(RobinhoodExecution).where(RobinhoodExecution.order_id == ping.source_id.rsplit(":", 1)[0])).all()
+    if not execs:
+        return False
+    e = execs[0]
+    if (e.account_last4, *_key(e.ticker, e.option_type, e.strike, e.expiration)) != (
+            last4, *_key(first.ticker, first.option_type, first.strike, first.expiration)):
+        return False
+    return min(x.executed_at for x in execs) - MATCH <= first.executed_at <= max(x.executed_at for x in execs) + MATCH
+
+
+def reanchor(engine, now: float) -> None:
+    """Move every delivered early ping still on its order's anchor to its journal position once the email is in, whether
+    or not the regular sender fires the same ping, so the quiet window and the follow-through judging see one position.
+    Never raises."""
+    try:
+        with Session(engine) as db:
+            pings = [p for p in db.exec(select(PhonePing).where(PhonePing.sender == SENDER, PhonePing.decision == "sent",
+                                                                PhonePing.delivered_at.is_not(None),
+                                                                PhonePing.decided_at >= notification_policy._utc(now - 2 * 86400))).all()
+                     if f":{PREFIX}" in (p.anchor or "")]
+            for ping in pings:
+                account = db.get(Account, uuid.UUID(ping.anchor.split(":", 1)[0]))
+                if account is None:
+                    continue
+                candidates = db.exec(select(Fill).where(Fill.account_id == account.id, Fill.ticker == ping.symbol,
+                                                        Fill.instrument_type == "option", Fill.side == "buy_to_open")).all()
+                found = next((f for f in sorted(candidates, key=lambda f: f.executed_at) if _same_buy(db, ping, account.last4, f)), None)
+                if found is None:
+                    continue
+                link = db.exec(select(TradeFill.trade_id).where(TradeFill.fill_id == found.id)).first()
+                anchor = notification_policy.position_anchor(db, link) if link else None
+                if anchor is None:
+                    continue
+                ping.anchor, ping.trade_id = anchor, link
+                db.add(ping)
+            db.commit()
+    except Exception:  # noqa: BLE001
+        log.warning("Provisional fill ping re-anchoring failed", exc_info=True)
 
 
 def early_note(ping: PhonePing) -> str:

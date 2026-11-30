@@ -304,3 +304,68 @@ def test_a_held_or_failed_early_ping_is_left_to_the_email_path(engine, world, re
 def test_off_by_default(monkeypatch):
     monkeypatch.delenv("PROVISIONAL_FILL_ALERTS")
     assert not provisional_alerts.enabled()
+
+
+# ------------------------------------------------------------------ review follow-ups
+
+def sell_fill(engine, when, qty=2, price=380):
+    i = next(n)
+    with Session(engine) as db:
+        db.add(Fill(id=UUID(int=i), account_id=ROTH, ticker="SNDK", instrument_type="option", side="sell_to_close", contracts=qty,
+                    price=price, executed_at=datetime.fromisoformat(when), raw_email_id=f"gmail:{i}", option_type="call",
+                    strike=230, expiration=FRI))
+        db.commit()
+        _rebuild_trades(db, "test")
+        db.commit()
+
+
+def test_after_a_round_trip_on_robinhood_the_reopening_is_the_held_buy(engine, world):
+    clock, book, quotes, sent, early = world
+    book.buy("10:00", order="o-1")
+    book.buy("10:02", order="o-2", action="sell_to_close")
+    book.buy("10:04", qty=3, avg=3.50, order="o-3")
+    with Session(engine) as db:
+        [buy] = provisional_alerts.buys(db, book.filled(at("10:05")), at("10:05"))
+    assert (buy.order_id, buy.contracts, buy.price) == ("o-3", 3, 350)
+
+
+def test_a_ping_one_position_adopted_is_not_taken_by_a_reopening_minutes_later(engine, world, regular_sends):
+    clock, book, quotes, sent, early = world
+    early.started_at = at("09:00")
+    book.buy("10:00")
+    run_at(clock, early, "10:01")
+    email_fill(engine, "2026-10-21T10:00")
+    interrupts = FillInterrupts(engine, Calendar(), clock=clock)
+    interrupts.started_at = at("09:00")
+    run_at(clock, interrupts, "10:02")
+    interrupts.deliver()
+    sell_fill(engine, "2026-10-21T10:02")
+    email_fill(engine, "2026-10-21T10:04")  # reopened, the new buy's email
+    run_at(clock, interrupts, "10:05")
+    interrupts.deliver()
+    with Session(engine) as db:
+        rows = db.exec(select(FillInterrupt).order_by(FillInterrupt.executed_at)).all()
+    assert [(r.kinds, r.delivery, r.last_error is None) for r in rows] == [("cut_line", "sent", False),
+                                                                                ("cut_line,quick_reentry", "sent", True)]
+    assert [t for t, _ in regular_sends] == ["Cut line $2.80: SNDK 230C"]  # the reopening got its own
+    [ping] = pings(engine)
+    assert ping.anchor == f"{ROTH}:{rows[0].position_key}"
+
+
+def test_an_early_cross_joins_the_journal_position_even_when_the_cross_does_not_fire_again(engine, world, regular_sends, monkeypatch):
+    monkeypatch.setenv("CUT_LINE_PINGS", "false")
+    clock, book, quotes, sent, early = world
+    book.buy("10:00")
+    quotes.bid = 2.70
+    run_at(clock, early, "10:01")
+    assert [p.kind for p in pings(engine)] == ["cut_cross"]
+    email_fill(engine, "2026-10-21T10:00")  # in at 10:04, the quote back above the line
+    quotes.bid = 3.50
+    watcher = PositionAlerts(engine, Calendar(), clock=clock, quotes=quotes, underlying=lambda s: {}, orders=book.orders)
+    run_at(clock, watcher, "10:05")
+    watcher.deliver()
+    with Session(engine) as db:
+        rows = {a.kind: (a.delivery, a.source_key) for a in db.exec(select(PositionAlert)).all()}
+    assert rows["no_exit"][0] == "held"  # the quiet window sees the early cross on the same position
+    assert "cut_cross" not in rows and regular_sends == []
+    assert pings(engine)[0].anchor == f"{ROTH}:{rows['no_exit'][1]}"
