@@ -13,7 +13,7 @@ export type DeskNote = { id: string; text: string; at: number | null };
 export type DeskNotes = { trades: Record<string, DeskNote[]>; fills: Record<string, string | null> };
 export type NoteTarget = { trade_id: string } | { symbol: string; contract: string };
 
-export const NOTE_MAX = 300;
+export const NOTE_MAX = 1000; // app/engine/trade_notes.py MAX: a spoken note runs longer than a typed one
 /** A note saved away from the book row's pen (the copilot's note card): ``{ trade_id, note }``, added to the book's notes
  * in place. */
 export const NOTE_SAVED_EVENT = "tradejournal:desk-note-saved";

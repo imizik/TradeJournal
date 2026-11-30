@@ -22,7 +22,7 @@ from app.engine.captures import CaptureError, epoch
 from app.engine.chart_journal import contract_label
 from app.models import Account, CaptureLink, Fill, Trade, TradeCaptureNote, TradeFill
 
-MAX = 300  # one line
+MAX = 1000  # one line; a spoken note runs longer than a typed one
 RECENT_TRADES = 50  # a fill's contract is looked for among the ticker's newest trades
 
 

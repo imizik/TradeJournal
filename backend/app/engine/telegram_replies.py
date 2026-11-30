@@ -57,6 +57,11 @@ in the entry's ``context_json``. The reply is one line, "Saved." (a voice note's
 call but the transcription. A typed note is saved even while a turn runs; a voice note then gets the busy reply, as any
 voice note does, since it is only read once transcribed. ``engine/note_digest.py`` sends them back on Sundays.
 
+A typed message or voice note sent as a reply to a voice journal close ping (``engine/voice_journal.py``: its Open link's
+``note=``, else its title) is a note on that closed trade, no prefix needed: saved as a desk note
+(``voice_journal.save_reply``) on the trade that holds the position's first entry fill now. The reply is "Saved on the
+trade." (a voice note's carries the heard words). No model call here but the transcription; the note is tagged later.
+
 A typed message is otherwise a question for copilot: one bounded turn, as Why? runs, answered as a reply to it. Sent as a
 reply to a ping, the ping is its context: a position alert's (found from the ping's ``fb:``/``why:``/``done:`` button) is
 ``ask_context`` on that alert, any other ping's is its text, with the symbol it is about (``ping_symbol``: from the row
@@ -154,6 +159,7 @@ CONDITION = {"touches": "touches", "crosses": "crosses", "closes_beyond": "close
 NOTE = re.compile(r"^(note|idea)(?=$|[\s:,.;!–—])[\s:,.;!–—]*", re.I)  # "note ...", "Idea: ...": saved; "Idea?", "note-worthy" asked
 NOTE_SAVED = "Saved."
 NOTE_EMPTY = "Say the thought after note or idea, in the same message."
+TRADE_NOTE_SAVED = "Saved on the trade."  # voice_journal.SAVED
 # The kind of ping a note replied to, from its buttons when it has no ``ask:<kind>``.
 PING_VERBS = {"fb": "position_alert", "cx": "position_alert", "why": "position_alert", "rr": "radar", "rp": "radar_setup", "pc": "companion",
               "pu": "companion", "pl": "plan", "hd": "copilot_answer", "cc": "call_check", "pp": "paper"}
@@ -335,6 +341,9 @@ class Replies:
                 return "help"
             if (note := note_words(text)) is not None:  # saved even while a turn runs: no model call
                 await asyncio.to_thread(self._reply, message, await asyncio.to_thread(self._save_note, *note, message))
+                return "note"
+            if (anchor := await asyncio.to_thread(self._close_anchor, message)) is not None:  # a reply to a close ping
+                await asyncio.to_thread(self._reply, message, await asyncio.to_thread(self._save_trade_note, anchor, text))
                 return "note"
             from app.engine import call_check
             call, said = call_check.classify(text, replying=bool(message.get("reply_to_message")))
@@ -572,6 +581,9 @@ class Replies:
         else:
             if not heard:
                 answer = "No words were heard in that voice note."
+            elif (anchor := await asyncio.to_thread(self._close_anchor, message)) is not None:
+                saved = await asyncio.to_thread(self._save_trade_note, anchor, heard)
+                answer = f"Saved on the trade: {heard}" if saved == TRADE_NOTE_SAVED else saved  # the heard words, to catch a mishearing
             elif (note := note_words(heard)) is not None:
                 saved = await asyncio.to_thread(self._save_note, *note, message)
                 answer = f"Saved: {note[1]}" if saved == NOTE_SAVED else saved  # the heard words, to catch a mishearing
@@ -609,6 +621,25 @@ class Replies:
             log.exception("Telegram note not saved")
             return "The note could not be saved."
         return NOTE_SAVED
+
+    def _close_anchor(self, message: dict) -> str | None:
+        """The position a message answers when it is a reply to a voice journal close ping (``engine/voice_journal.py``)."""
+        from app.engine import voice_journal
+        replied = message.get("reply_to_message")
+        if not replied:
+            return None
+        with Session(self.engine) as db:
+            return voice_journal.anchor_in(db, replied)
+
+    def _save_trade_note(self, anchor: str, text: str) -> str:
+        """A reply to a close ping, saved on its trade as a desk note; the line to reply with."""
+        from app.engine import voice_journal
+        try:
+            with Session(self.engine) as db:
+                return voice_journal.save_reply(db, anchor, text)
+        except Exception:  # noqa: BLE001 - the owner hears that it was not saved, never silence
+            log.exception("Telegram trade note not saved")
+            return "The note could not be saved."
 
     def _transcribe(self, data: bytes, extension: str) -> str:
         """The words in a clip, spoken tickers written as symbols, primed as the composer's hold-to-talk is."""

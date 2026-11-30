@@ -2547,10 +2547,12 @@ place with **Save** and **Cancel** beside it (thumb-sized, 44 px, on a phone): S
 saving nothing) closes, and the desk's keys do nothing while typing there. The dock's Notes tab has the same line. Saved notes show
 as short grey lines under the row with their time ("10:42" today, "11/12 10:42" before), newest last, three at most
 with "N earlier" above. A fill on a position's own row is that row's trade, so the row's pen covers it. A Robinhood-only
-row or a fill whose email is not in yet has no pen until the journal has the trade. Voice is the phone keyboard's own.
+row or a fill whose email is not in yet has no pen until the journal has the trade. The line has the composer's
+hold-to-talk mic beside Save (the server's transcriber, else the browser's own recognition): hold, say it, let go, and
+with auto-send on (the default) the heard words are saved at once; with it off they wait in the line.
 
 - **Saved with the trade, never as a plan.** `POST /copilot/desk/notes` (`backend/app/engine/trade_notes.py`) writes one
-  `TradeCaptureNote` (kind `note`, one line, at most 300 characters) anchored as a capture link is: the account and the
+  `TradeCaptureNote` (kind `note`, one line, at most 1,000 characters: a spoken note runs long) anchored as a capture link is: the account and the
   `raw_email_id` of the trade's first entry fill, resolved through the trade's fills on every read, so a rebuild keeps
   it with its trade. When the trade has a plan linked, the note is that plan's too (its `capture_id`), so the plan
   sheets and the Journal show it as any later note; it stays with the trade it was written on if the plan is later
@@ -2570,6 +2572,28 @@ row or a fill whose email is not in yet has no pen until the journal has the tra
 The anchor is two nullable columns on `trade_capture_note` (`account_id`, `source_key`), and its `capture_id` may now
 be empty (additive migration `e2c6a8f4b1d9`, no backfill). Proof: `backend/tests/test_desk_trade_notes.py`,
 `frontend/e2e/copilot-desk-notes.spec.ts`.
+
+**Voice journal** (`backend/app/engine/voice_journal.py`, off unless `VOICE_JOURNAL_ENABLED=true`; November 30, 2026):
+a note on each closed trade at almost no effort, read back once a week against the fills.
+
+- **Close ping.** Each long option trade (every entry a buy to open, Webull left out) gets one silent ping within the
+  hour it closes: "Closed MU 11/18/26 100C · -$280", its percent and hold time, and the ask. On Telegram, reply to it
+  with a voice note or a line: no `note` prefix needed, the app's own Whisper transcribes, and it is saved on that trade
+  as a desk note ("Saved on the trade: <heard words>"). On ntfy the tap opens the desk on the ticker, whose closing fill
+  carries the pen and its mic. The ping's Open link carries the position's anchor (`note=`), else the reply is matched
+  by the ping's title, so a rebuild between the close and the reply does not lose the trade. Its own ping kind,
+  `close_note`, 12 a day, once per position (`new_only`), never held by the quiet window after a cut ping.
+- **Tags.** Every desk note on a trade from the last 7 days (the reply, the pen, the mic) is read once by Haiku
+  (`api_runner.ask`, the monthly API cap applies; well under a cent a note) with the trade's facts and the most used
+  setups and mistakes of the Opus trade tags: `setup`, the `mistakes` the note names, `cut_rule` (followed, broke or
+  not said), `why_out` and `lesson`, stored on the note (`trade_capture_note.tags_json`, additive migration
+  `a9c4e6f2b8d1`). A failed read stores its error and is never retried.
+- **What you said vs what you did.** The Sunday leak bill ends with the week's tagged notes against the rules each
+  trade's own fills broke: how often he said he stuck to the cut and the fills agree (naming the ones they don't), the
+  breaks he owned, the breaks the note never mentioned, and the mistakes he named. Nothing when no trade has a tagged
+  note.
+
+Proof: `backend/tests/test_voice_journal.py`, `backend/tests/test_telegram_notes.py`.
 
 ### Real, paper and replay
 
@@ -5588,6 +5612,7 @@ time) is at or before the frozen moment. Fixture mode returns none.
 | `PREMARKET_PREP_ENABLED` | unset (off) | `true` sends the [morning brief](#pre-market-prep) ping on trading mornings (needs `COPILOT_ENABLED` and `NTFY_URL`). `PREMARKET_PREP_AT` (`HH:MM` New York, default `09:00`) sets its time. |
 | `WEEK_REVIEW_AUTO_ENABLED` | unset (off) | `true` runs [Review my week](#review-my-week) by itself once a week and pings it (needs `COPILOT_ENABLED` and `NTFY_URL`). `WEEK_REVIEW_AUTO_AT` (`HH:MM` New York, default `16:45`) sets its time on the week's last trading day. |
 | `EVENING_REVIEW_PING_ENABLED` | unset (off) | `true` sends the [evening review ping](#phone-ping-policy), the day card, on a trading day with something to say (needs `COPILOT_ENABLED` and `NTFY_URL`). `EVENING_REVIEW_PING_AT` (`HH:MM` New York, default `16:30`, not before 16:00) sets its time. |
+| `VOICE_JOURNAL_ENABLED` | unset (off) | `true` runs the [voice journal](#notes-on-a-trade): a silent ping asking for a note on each closed long option, a Telegram reply to it saved on the trade, Haiku tags on trade notes, and the leak bill's "what you said vs what you did". |
 | `MORNING_GLANCE_PINGS` | unset (off) | `true` sends the 09:25 [morning glance](#phone-ping-policy) on a trading day with a long option open: each one's expiry and cut line. |
 | `POSITION_COMPANION_ENABLED` | unset (off) | `true` runs the [position companion](#position-companion): unplanned long options are adopted with a drafted plan, updated and closed in one Telegram thread (needs `COPILOT_ENABLED` and Telegram). `COMPANION_MODEL` (default: `COPILOT_MODEL`), `COMPANION_MOVE_PCT` (3), `COMPANION_MAX_UPDATES` (4 a position a day), `COMPANION_MAX_POSITIONS` (6 watched at once). |
 | `DAY_REPLAY_ENABLED` | unset (off) | `true` builds [Watch your day](#watch-your-day) at 16:20 New York on a trading day with a fill and pings it (needs `NTFY_URL`; not the lab). |

@@ -151,3 +151,39 @@ test("a failed save keeps the words and says why", async ({ page }) => {
   await expect(shelf.getByRole("alert")).toHaveText("Write a note of 1 to 300 characters.");
   await expect(shelf.getByTestId("desk-note-input")).toHaveValue("x");
 });
+
+test("a spoken note on the closing fill: hold the mic, let go, and it is saved with the trade", async ({ page }) => {
+  // The browser's own recognition (no transcriber on this server) hears one sentence when the mic is let go.
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    delete w.SpeechRecognition;
+    w.webkitSpeechRecognition = class {
+      lang = ""; continuous = false; interimResults = false;
+      onresult: ((event: unknown) => void) | null = null; onerror: ((event: unknown) => void) | null = null;
+      onend: (() => void) | null = null; onstart: (() => void) | null = null;
+      start() { setTimeout(() => this.onstart?.(), 0); }
+      stop() {
+        this.onresult?.({ resultIndex: 0, results: [Object.assign([{ transcript: "Sold when it lost VWAP, held too long" }], { isFinal: true })] });
+        setTimeout(() => this.onend?.(), 0);
+      }
+      abort() { setTimeout(() => this.onend?.(), 0); }
+    };
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const posts = await open(page);
+  const group = page.getByTestId("desk-book").getByTestId("book-orders");
+  await group.getByRole("listitem").filter({ hasText: "MU 11/13/26 835C" }).getByRole("button", { name: "Note on this fill" }).click();
+  const mic = group.getByTestId("desk-note-mic");
+  await expect(mic).toBeVisible();
+  expect((await mic.boundingBox())!.height).toBeGreaterThanOrEqual(31);
+  const box = (await mic.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect(group.getByTestId("copilot-voice-status")).toContainText("release to transcribe");
+  await page.waitForTimeout(600);
+  await page.mouse.up();
+  await expect(group.getByTestId("desk-note-input")).toHaveCount(0);
+  expect(posts[0].postDataJSON()).toEqual({ trade_id: CLOSED, text: "Sold when it lost VWAP, held too long" });
+  await expect(group.getByTestId("desk-note")).toContainText("Sold when it lost VWAP, held too long");
+  await page.getByTestId("desk-book").screenshot({ path: test.info().outputPath("desk-note-spoken-1440.png") });
+});

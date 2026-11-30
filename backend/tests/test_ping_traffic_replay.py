@@ -74,6 +74,9 @@ def traffic():
     # The Sunday leak bill has its own budget of one too.
     for i, hhmm in enumerate(("18:00", "18:05")):
         add(hhmm, "leak_bill", f"leak-bill-{i}")
+    # The voice journal's close pings have their own budget of twelve: the thirteenth that day is held.
+    for i in range(13):
+        add(f"15:{10 + i}", "close_note", f"close-note-{i}")
     return sorted(events, key=lambda event: event["now"])
 
 
@@ -150,6 +153,7 @@ def test_gap_day_budgets_quiet_window_and_retry_ledger(replay):
     spent = Counter(policy.canonical(row.kind) for row in rows if row.decision == "sent")
     assert spent["companion_update"] == policy.budget("companion_update")
     assert spent["paper_review"] == 1 and spent["self_check"] == 1 and spent["note_digest"] == 1 and spent["radar_event"] == policy.budget("radar_event")
+    assert spent["close_note"] == policy.budget("close_note") == 12
     for kind in policy.BUDGETS:
         assert spent[kind] <= policy.budget(kind)
     preopen = [row for row in rows if row.decided_at < utc(at("09:30")) and row.decision == "sent"]

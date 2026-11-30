@@ -1228,6 +1228,9 @@ class TradeCaptureNote(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow)
     account_id: Optional[uuid.UUID] = None  # a desk note's trade anchor (with source_key); None on a plan's own note
     source_key: Optional[str] = Field(default=None, index=True)  # Fill.raw_email_id of the trade's first entry
+    # The voice journal's read of a desk note (engine/voice_journal.py): setup, mistakes, cut_rule, why_out, lesson, or
+    # its error; None while unread.
+    tags_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
 
 
 class TradeAiTag(SQLModel, table=True):
