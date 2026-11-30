@@ -58,3 +58,9 @@ export function placeFromWords(text: string, known: ReadonlySet<string>): { plac
   }
   return null;
 }
+
+/** A place under the book (DeskPractice.tsx): a Practice line, or the rules-and-goals line. */
+export type DeskPlace = "paper" | "overnight" | "momentum" | "replay" | "daily" | "saved-decisions" | "scalp" | "decision-replay" | "rules";
+export const DESK_PLACE_EVENT = "desk-open-place";
+/** Opens a place in place (⌘K, a desk key); the caller scrolls to it once it shows. */
+export const openDeskPlace = (place: DeskPlace) => window.dispatchEvent(new CustomEvent<DeskPlace>(DESK_PLACE_EVENT, { detail: place }));

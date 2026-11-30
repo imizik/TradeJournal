@@ -4,9 +4,14 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { X } from "lucide-react";
 import { api, type ScannerDay } from "@/lib/api";
-import ScannerDayContent, { nyDate } from "@/components/ScannerDayContent";
-import RadarFeedView, { type RadarFeedInitial } from "@/components/RadarFeedView";
-import ShadowBookView from "@/components/ShadowBookView";
+import dynamic from "next/dynamic";
+import type { RadarFeedInitial } from "@/components/RadarFeedView";
+import { nyDay as nyDate } from "@/lib/desk";
+
+// The logs' code loads the first time one opens, not with the desk.
+const ScannerDayContent = dynamic(() => import("@/components/ScannerDayContent"), { ssr: false });
+const RadarFeedView = dynamic(() => import("@/components/RadarFeedView"), { ssr: false });
+const ShadowBookView = dynamic(() => import("@/components/ShadowBookView"), { ssr: false });
 
 const DESK_LOG_EVENT = "copilot:desk-log";
 

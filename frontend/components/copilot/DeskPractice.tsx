@@ -15,10 +15,14 @@ import { RulesEditor, RulesSplitLine } from "./DeskRules";
 import { Fold } from "./DeskUse";
 import ModeMark, { type Mode } from "./ModeMark";
 import WhatsWorking from "./WhatsWorking";
-import PersonalReplay from "@/components/PersonalReplay";
-import PracticeDecisions from "@/components/PracticeDecisions";
-import PracticeRoutine from "@/components/PracticeRoutine";
-import ScalpShortlistPanel from "@/components/ScalpShortlistPanel";
+import dynamic from "next/dynamic";
+import { DESK_PLACE_EVENT as OPEN_EVENT, type DeskPlace } from "@/lib/deskPlaces";
+
+// Practice's longer sections load the first time one opens, not with the desk.
+const PersonalReplay = dynamic(() => import("@/components/PersonalReplay"), { ssr: false });
+const PracticeDecisions = dynamic(() => import("@/components/PracticeDecisions"), { ssr: false });
+const PracticeRoutine = dynamic(() => import("@/components/PracticeRoutine"), { ssr: false });
+const ScalpShortlistPanel = dynamic(() => import("@/components/ScalpShortlistPanel"), { ssr: false });
 
 /**
  * The lower half of the desk's left column (docs/copilot-lab.md § The desk), under the book, Watching and the day's block:
@@ -34,12 +38,6 @@ import ScalpShortlistPanel from "@/components/ScalpShortlistPanel";
 
 const LABEL = "text-[11px] font-medium uppercase tracking-wide text-muted-foreground";
 const KEPT = "desk.practice.v1";
-const OPEN_EVENT = "desk-open-place";
-
-/** A place under the book: a Practice line, or the rules-and-goals line. */
-export type DeskPlace = "paper" | "overnight" | "momentum" | "replay" | "daily" | "saved-decisions" | "scalp" | "decision-replay" | "rules";
-/** Opens a place in place (⌘K, a desk key); the caller scrolls to it once it shows. */
-export const openDeskPlace = (place: DeskPlace) => window.dispatchEvent(new CustomEvent<DeskPlace>(OPEN_EVENT, { detail: place }));
 function useOpenPlace(open: (place: DeskPlace) => void) {
   useEffect(() => {
     const on = (event: Event) => open((event as CustomEvent<DeskPlace>).detail);

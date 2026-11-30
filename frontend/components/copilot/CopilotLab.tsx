@@ -9,16 +9,12 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import { ArrowLeft, Briefcase, CalendarCheck, ChartCandlestick, Ellipsis, LayoutGrid, ListChecks, Menu, MessageCircle, MessagesSquare, Moon, PanelLeft, Search, Sunrise, TableProperties, X } from "lucide-react";
 import { openNavMenu, useDeskTabSlot, useFoldedNav } from "@/components/Nav";
-import CheckACall from "@/components/copilot/CheckACall";
 import ClosePass, { closeSteps } from "@/components/copilot/ClosePass";
 import CommandPalette, { KBD, useJumpKey, type PaletteCommand } from "@/components/copilot/CommandPalette";
 import DeskChain, { type ChainPick } from "@/components/copilot/DeskChain";
 import { usePaperBook } from "@/components/copilot/DeskPaper";
 import { PositionNotes } from "@/components/copilot/DeskNotes";
-import { HowImDoing, Practice, RulesAndGoals, openDeskPlace, type DeskPlace } from "@/components/copilot/DeskPractice";
-import DeskReplay from "@/components/copilot/DeskReplay";
 import ReplayLiveLine from "@/components/copilot/ReplayLiveLine";
-import PaperReviewCard from "@/components/copilot/PaperReview";
 import DeskTicket, { TICKET_EVENT, openClosingTicket, openTicket, useTicketPlans, type TicketPick } from "@/components/copilot/DeskTicket";
 const DeskRoll = dynamic(() => import("@/components/copilot/DeskRoll"), { ssr: false });
 import type { RollFrom } from "@/lib/rollTicket";
@@ -34,14 +30,12 @@ import DayReport from "@/components/copilot/DayReport";
 import WatchDayLink from "@/components/replay/WatchDayLink";
 import { planContext } from "@/components/copilot/PlanATrade";
 import { WEEK_REVIEW_CONTEXT } from "@/components/copilot/ReviewMyWeek";
-import ArmChecklist from "@/components/copilot/ArmChecklist";
-import DayChecklist from "@/components/copilot/DayChecklist";
 import DayPlanCard from "@/components/copilot/DayPlanCard";
 import DeskFeed, { feedQuestion, useDeskFeed, useFeedNew, type FeedItem } from "@/components/copilot/DeskFeed";
 import { useDeskUnusual } from "@/components/copilot/DeskUnusual";
 import { scannerGuides, useDeskScanner, type DeskScannerRow } from "@/components/copilot/DeskScanner";
 import { FuturesLine, marketWords, useDeskSession } from "@/components/copilot/SessionTape";
-import { Book, CentreChart, DayFacts, NeedsStrip, RiskWord, SinceYouLooked, dayMoneyWords, pastCut, positionRows, rowNow, useSparks } from "@/components/copilot/Cockpit";
+import { Book, CentreChart, DayFacts, warmCharts, NeedsStrip, RiskWord, SinceYouLooked, dayMoneyWords, pastCut, positionRows, rowNow, useSparks } from "@/components/copilot/Cockpit";
 import { closable, heldContracts, panelCloseTicket } from "@/lib/deskPosition";
 import { useDeskTicks } from "@/lib/deskTicks";
 import type { DeskChartActions, DeskGuide } from "@/components/copilot/DeskChart";
@@ -49,9 +43,7 @@ import MorningBrief from "@/components/copilot/MorningBrief";
 import Watching, { useWatching } from "@/components/copilot/Watching";
 import { useDeskEvents } from "@/components/copilot/EarningsTag";
 import { MovingStrip } from "@/components/copilot/MovingStrip";
-import PreviousDays from "@/components/copilot/PreviousDays";
 import ThreadRail from "@/components/copilot/ThreadRail";
-import ThisWeek from "@/components/copilot/ThisWeek";
 import { ScalpShortlistNudge } from "@/components/ScalpShortlistPanel";
 import DeskThreadTop, { HorizonPick } from "@/components/copilot/ThreadHead";
 import { useCopilotOn } from "@/components/copilot/useCopilotOn";
@@ -71,11 +63,24 @@ import { ModeSwitch, PaperValue, setDeskMode, useDeskMode } from "@/components/c
 import ModeMark, { type Mode } from "@/components/copilot/ModeMark";
 import { DeskUseRoot, Fold, FoldMore, FoldSuggestion, useCountOpen, useDeskUse } from "@/components/copilot/DeskUse";
 import { PIECE, countOpen, countTap } from "@/lib/deskUse";
-import { DESK_PLACES, PLACE, placeFromWords, type DeskPlaceId } from "@/lib/deskPlaces";
+import { DESK_PLACES, PLACE, openDeskPlace, placeFromWords, type DeskPlace, type DeskPlaceId } from "@/lib/deskPlaces";
 import styles from "./CopilotLab.module.css";
 
 // The Grid's code loads the first time its tab opens.
 const DeskGrid = dynamic(() => import("@/components/copilot/DeskGrid"), { ssr: false });
+// The left column's lower half (scorecard, rules, Practice) loads after the book; a phone keeps it under More.
+const HowImDoing = dynamic(() => import("@/components/copilot/DeskPractice").then(m => m.HowImDoing), { ssr: false });
+const Practice = dynamic(() => import("@/components/copilot/DeskPractice").then(m => m.Practice), { ssr: false });
+const RulesAndGoals = dynamic(() => import("@/components/copilot/DeskPractice").then(m => m.RulesAndGoals), { ssr: false });
+// Replay (a past day, bar by bar) loads when it opens.
+const DeskReplay = dynamic(() => import("@/components/copilot/DeskReplay"), { ssr: false });
+// Pieces that show only once asked for: the dock's Check a call, the week's list, earlier days' chats, the day checklists.
+const CheckACall = dynamic(() => import("@/components/copilot/CheckACall"), { ssr: false });
+const ThisWeek = dynamic(() => import("@/components/copilot/ThisWeek"), { ssr: false });
+const PreviousDays = dynamic(() => import("@/components/copilot/PreviousDays"), { ssr: false });
+const ArmChecklist = dynamic(() => import("@/components/copilot/ArmChecklist"), { ssr: false });
+const DayChecklist = dynamic(() => import("@/components/copilot/DayChecklist"), { ssr: false });
+const PaperReviewCard = dynamic(() => import("@/components/copilot/PaperReview"), { ssr: false });
 
 /** The close pass in progress (its New York day), kept for this tab: a thread with no conversation opens by its link. */
 const CLOSING_KEY = "desk.closing.v1";
@@ -403,6 +408,13 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const [chartShown, setChartShown] = useState(false);
   const chartNow = hydrated && (!phone || phoneView === "ticker" || phoneView === "chain");
   useEffect(() => { if (chartNow) setChartShown(true); }, [chartNow]); // eslint-disable-line react-hooks/set-state-in-effect -- latches once
+  // Once the book is on screen, a phone fetches the charts' code in the background (nothing is drawn), so the first tap
+  // on a position waits only for its chart's read.
+  useEffect(() => {
+    if (!phone || chartShown || !rowsRead) return;
+    const timer = window.setTimeout(warmCharts, 1000);
+    return () => window.clearTimeout(timer);
+  }, [phone, chartShown, rowsRead]);
   // How he uses the desk: quiet counts, and the pieces he folded away on this device size (DeskUse.tsx).
   const use = useDeskUse(on);
   // The account line folded away: a narrowed book would hide the other accounts with nothing on screen saying so.

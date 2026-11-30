@@ -1035,6 +1035,11 @@ ping's `?symbol=`) opens on the Chart view, under the copilot's sheet; `?feed=` 
 view's Ticket; `?close=1` starts the close pass. A book or Watching row, a What's moving tile, a Feed row's chart and
 a closing ticket go to the Chart view. Positions starts at the page's top; the other views start right under the top
 row. The chart sets its default view again when it is first laid out (it had no width while another view showed).
+What loads first (since 2026-11-30): the book's code. The chart is drawn only once the Chart or Chain view shows, but its
+code (and the contract chart's) is fetched in the background a second after the book reads, so the first tap on a
+position waits only for its chart's read. Practice, the scorecard and rules, Replay, the research and log drawers'
+contents, Check a call, This week, earlier days and the day checklists load after the book or when opened
+(`next/dynamic`), on every width.
 Installed on the home screen it runs full screen: the desk's top clears the notch and the status bar, and the sheet's
 message box clears the home indicator (`env(safe-area-inset-*)`). Behind the closed sheet the copilot never scrolls the
 page: tapping a position keeps its chart in view while the copilot opens its conversation. Open, the sheet follows a
