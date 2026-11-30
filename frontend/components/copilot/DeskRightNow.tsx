@@ -6,18 +6,25 @@
  * is true now (past its cut line or stop, near its stop, expiring today or tomorrow, giving back) and one question to
  * ask about it. The line opens the position on the desk; the button asks the copilot. With nothing needing him, one
  * quiet line says so; a cut line with no price yet is never called clear. It reads nothing of its own: the thread list's rows and the shared live prices, as the book does.
- * Nothing here tells him to buy, sell or hold.
+ * Past a cut line or stop there is no question for Claude (the Nov 27, 2026 leak replay: Claude's cut-or-hold calls lost
+ * to always cutting, so the cut stays a plain rule): the closing ticket (copy only), Robinhood, and Cut it / Holding
+ * +15m, each saved as a ``decision`` day-journal entry. Nothing here places an order.
  */
 
 import { needRank, overCut, pastCut, positionRows, rowNow } from "@/components/copilot/Cockpit";
-import { daysTo, type DeskThread } from "@/lib/desk";
+import { useState } from "react";
+import { daysTo, saveCutDecision, type DeskThread } from "@/lib/desk";
 import { closable } from "@/lib/deskPosition";
 import { useDeskTicks } from "@/lib/deskTicks";
 import { cn } from "@/lib/utils";
 
+const SMALL = "inline-flex min-h-11 shrink-0 items-center rounded-md border px-2.5 text-xs font-medium text-foreground hover:bg-secondary sm:min-h-8";
 const premium = (value: number) => `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-type Item = { row: DeskThread; rank: number; risk: boolean; what: string; ask: string; button: string };
+/** ``cut``: past its cut line or plan stop, answered by the plain rule (no question for the copilot). */
+type Item = { row: DeskThread; rank: number; risk: boolean; cut: boolean; what: string; ask: string; button: string };
+
+const clock = (at: number) => new Date(at).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
 
 /** What is true now about one position, in words, and the question it raises; null when nothing about it needs a look. */
 export function rightNowItem(row: DeskThread, day: string, ticks: ReturnType<typeof useDeskTicks>): Item | null {
@@ -30,18 +37,17 @@ export function rightNowItem(row: DeskThread, day: string, ticks: ReturnType<typ
   const now = rowNow(book, ticks).price;
   const parts: string[] = [];
   let risk = false;
+  let cut = false;
   let ask: string;
-  let button = "Ask";
+  const button = "Ask";
   if (pastCut(book, ticks)) {
-    risk = true;
+    risk = cut = true;
     parts.push(`past cut ${premium(book.cut_line! / 100)}${now != null ? ` · now ${premium(now)}` : ""}`);
-    ask = `${contract} is past my cut line ${premium(book.cut_line! / 100)}${now != null ? ` at ${premium(now)}` : ""}. Cut or hold?`;
-    button = "Cut or hold?";
+    ask = `Past cut line ${premium(book.cut_line! / 100)}${now != null ? ` at ${premium(now)}` : ""} on the desk`;
   } else if (book.state === "past_stop") {
-    risk = true;
+    risk = cut = true;
     parts.push("past its stop");
-    ask = `${contract} is past its plan's stop. Cut or hold?`;
-    button = "Cut or hold?";
+    ask = "Past its plan's stop on the desk";
   } else if (book.state === "near_stop") {
     risk = true;
     parts.push(book.stop_pct != null ? `${Math.abs(book.stop_pct).toFixed(1)}% to stop` : "near its stop");
@@ -54,7 +60,7 @@ export function rightNowItem(row: DeskThread, day: string, ticks: ReturnType<typ
     ask = `${contract} ${expiring}. What are my choices before the close?`;
   } else return null;
   if (expiring) parts.push(expiring);
-  return { row, rank: needRank(row, day, ticks), risk, what: parts.join(" · "), ask, button };
+  return { row, rank: needRank(row, day, ticks), risk, cut, what: parts.join(" · "), ask, button };
 }
 
 export function DeskRightNow({ rows, day, onOpen, onAsk, onClose, onlyNeeds = false }: {
@@ -65,6 +71,19 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onClose, onlyNeeds = fa
   onlyNeeds?: boolean;
 }) {
   const open = positionRows(rows).filter(r => !r.hidden && r.book);
+  const [said, setSaid] = useState<Record<string, string>>({});
+  const [failed, setFailed] = useState<Record<string, boolean>>({});
+  const decide = async (item: Item, choice: "Exiting" | "Holding") => {
+    const at = Date.now() + 15 * 60_000;
+    const what = choice === "Exiting" ? `${item.ask}; said Cut it` : `${item.ask}; holding, check again at ${clock(at)}`;
+    setFailed(f => ({ ...f, [item.row.key]: false }));
+    try {
+      await saveCutDecision(item.row.symbol!, choice, what);
+      setSaid(s => ({ ...s, [item.row.key]: choice === "Exiting" ? "Saved: cutting it. Sell it in Robinhood." : `Holding. Check again at ${clock(at)}.` }));
+    } catch {
+      setFailed(f => ({ ...f, [item.row.key]: true }));  // the buttons stay, to try again
+    }
+  };
   const ticks = useDeskTicks(open.flatMap(r => [r.book?.tick?.quote, r.symbol]));
   if (!open.length) return null;
   const items = open.flatMap(r => rightNowItem(r, day, ticks) ?? [])
@@ -84,23 +103,35 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onClose, onlyNeeds = fa
       {items.length ? (
         <ul>
           {items.map(item => (
-            <li key={item.row.key} data-testid="right-now-item" className="flex items-center gap-2 border-t px-3 py-2">
+            <li key={item.row.key} data-testid="right-now-item" className={cn("flex items-center gap-2 border-t px-3 py-2", item.cut && "flex-wrap")}>
+              {/* Past a cut line or stop: its actions on their own line, under the whole contract and what is true. */}
               <button type="button" onClick={() => onOpen(item.row)} aria-label={`Open ${item.row.title}`}
-                className="min-w-0 flex-1 text-left hover:underline">
+                className={cn("min-w-0 flex-1 text-left hover:underline", item.cut && "basis-full")}>
                 <span className="block truncate text-sm font-semibold text-foreground">{item.row.title}</span>
                 <span data-testid="right-now-what" className={cn("block text-xs tabular-nums", item.risk ? "text-rose-300" : "text-muted-foreground")}>{item.what}</span>
               </button>
-              {item.risk && item.button === "Cut or hold?" && onClose && closable(item.row, rows) && (
+              {item.cut && onClose && closable(item.row, rows) && (
                 <button type="button" data-testid="right-now-close" onClick={() => onClose(item.row)}
                   title="A closing ticket for all of it at the mark now, to copy into Robinhood. Nothing is sent."
                   className="inline-flex min-h-11 shrink-0 items-center rounded-md border border-rose-400 bg-rose-500 px-2.5 text-xs font-semibold text-white hover:bg-rose-500/90 sm:min-h-8">
                   Close ticket
                 </button>
               )}
-              <button type="button" data-testid="right-now-ask" onClick={() => onAsk(item.ask)}
-                className="inline-flex min-h-11 shrink-0 items-center rounded-md border px-2.5 text-xs font-medium text-foreground hover:bg-secondary sm:min-h-8">
-                {item.button}
-              </button>
+              {item.cut && item.row.book?.robinhood_url && (
+                <a href={item.row.book.robinhood_url} target="_blank" rel="noreferrer" data-testid="right-now-robinhood"
+                  className={SMALL}>Robinhood</a>
+              )}
+              {item.cut ? (said[item.row.key] ? (
+                <span role="status" data-testid="right-now-said" className="shrink-0 text-xs text-emerald-300">{said[item.row.key]}</span>
+              ) : item.row.symbol ? <>
+                <button type="button" data-testid="right-now-cut" onClick={() => void decide(item, "Exiting")} className={SMALL}>Cut it</button>
+                <button type="button" data-testid="right-now-hold" onClick={() => void decide(item, "Holding")} className={SMALL}>Holding +15m</button>
+                {failed[item.row.key] && <span role="alert" data-testid="right-now-not-saved" className="shrink-0 text-xs text-amber-300">Not saved. Try again.</span>}
+              </> : null) : (
+                <button type="button" data-testid="right-now-ask" onClick={() => onAsk(item.ask)} className={SMALL}>
+                  {item.button}
+                </button>
+              )}
             </li>
           ))}
         </ul>

@@ -93,6 +93,17 @@ monitor's loop (``level_alert_monitor.py``), at most every ``RUN_SECONDS``:
   re-decision and suggests no order; no bars means no alert. Once per position (generation 0); due at or after the close
   or more than ``WRONG_WAY_GRACE`` minutes late, it is skipped.
 
+- **Crossed the cut line.** Also off unless ``POSITION_CUT_LINE_ALERTS=true``. The owner's cut line
+  (``fill_interrupts.cut_line``: 30% under a long option's first buy, for one bought with 3 calendar days or less to
+  expiry; the line the desk shows and the at-entry cut-line ping states) used to show only on the desk once crossed. The
+  first pass that sees the position's judged mark at or under that line sends one alert (kind ``cut_cross``, once per
+  position: generation 0, so an add does not re-arm it; a position already under its line at switch-on fires on the
+  first pass). The message names the line, the mark and what it is down; no Claude call, no "Why?": the November 27, 2026 leak
+  replay found Claude's cut-or-hold calls lost to always cutting, so the cut stays a plain rule. On Telegram the reply
+  buttons are Cut it and Holding +15m (``telegram_replies.cut_buttons``), and the tap opens the desk's ping card (close
+  ticket, Robinhood). The leak bill already scores the cross itself (``leak_bill.follow``), so this kind stays out of
+  its ``PING_KINDS``.
+
 - **No exit order at 5 minutes.** Also off unless ``POSITION_NO_EXIT_ALERTS=true``. From 2026-10-25 to 11-23, ten
   long options were left to expire worthless for -$8,445, six of them bought the same day, while the expiry and
   one-hour alerts were live: telling him late in the trade did not change the exit. This moves the decision to the
@@ -174,7 +185,10 @@ SHORT_DATED_DAYS = 3  # calendar days to expiry
 MORNING_END = 12 * 60  # a same-day option first bought before noon New York...
 AFTERNOON_MINUTE = 13 * 60  # ...and still open at 13:00 gets the 1 PM alert
 INDEX_UNDERLYING = {"SPXW": "SPY", "SPX": "SPY", "XSP": "SPY", "NDX": "QQQ", "NDXP": "QQQ"}
-KINDS = ("giveback", "expiry_first", "expiry_final", "expiry_eve", "hold_hour", "wrong_way", "no_exit", "same_day_1pm")
+KINDS = ("giveback", "expiry_first", "expiry_final", "expiry_eve", "hold_hour", "wrong_way", "no_exit", "same_day_1pm", "cut_cross")
+# The pings that ask for the cut by the owner's plain rule: Cut it / Holding +15m on Telegram, no Claude "Why?" (the Nov 27,
+# 2026 leak replay: Claude's cut-or-hold calls lost to always cutting).
+CUT_KINDS = frozenset({"cut_cross", "hold_hour", "same_day_1pm"})
 # Recorded for the trade page, never sent (the November 25, 2026 ping review, from the edge audit's replay of each rule):
 # positions carried into expiry day had lost nearly all they would by 11:00, and the 30-minute final still goes out;
 # selling at the wrong-way alert would have cost more than holding.
@@ -218,6 +232,20 @@ def wrong_way_enabled() -> bool:
 
 def no_exit_enabled() -> bool:
     return enabled() and os.environ.get("POSITION_NO_EXIT_ALERTS", "").lower() == "true"
+
+
+def cut_cross_enabled() -> bool:
+    return enabled() and os.environ.get("POSITION_CUT_LINE_ALERTS", "").lower() == "true"
+
+
+def position_cut(position: dict) -> float | None:
+    """The position's cut line (per contract, ``fill_interrupts.cut_line`` on its first buy), or None when the rule does
+    not cover it (more than 3 days to expiry at the first buy, or no first buy)."""
+    from app.engine.fill_interrupts import cut_line  # fill_interrupts reads this module's helpers
+    first = position.get("first_entry")
+    if not first:
+        return None
+    return cut_line({**first, "instrument_type": "option", "expiration": position["expiration"]}, [])
 
 
 def _utc(stamp: float) -> datetime:
@@ -492,6 +520,17 @@ def wrong_way_facts(db: Session, alert: PositionAlert) -> dict:
     return facts
 
 
+def cut_facts(db: Session, alert: PositionAlert) -> dict:
+    """The cut line a ``cut_cross`` alert crossed, from its position's first buy (its anchor), for the message."""
+    from app.engine.fill_interrupts import cut_line
+    first = db.exec(select(Fill).where(Fill.account_id == alert.account_id, Fill.raw_email_id == alert.source_key)).first()
+    if first is None or first.expiration is None:
+        return {}
+    cut = cut_line({"side": first.side, "price": float(first.price), "executed_at": first.executed_at,
+                    "instrument_type": "option", "expiration": first.expiration}, [])
+    return {} if cut is None else {"cut": cut}
+
+
 def giveback_record(db: Session) -> str | None:
     """The owner's closed long option trades (``exit_habits.long_rows``, as /proof reads them) whose option path peaked
     at the give-back arming rule (``ARM_PCT`` of cost and ``ARM_DOLLARS``), split into closed green and closed red. Trades
@@ -564,7 +603,7 @@ def open_positions(db: Session) -> list[dict]:
             "occ": occ_symbol(trade.ticker, trade.expiration, trade.option_type or "", float(trade.strike)),
             "contracts": lots["open"], "avg_cost": lots["avg_cost"], "expiration": trade.expiration,
             "sold": sum(float(f.contracts) for f in fills if f.role == "exit"),  # read by the paper auto-exit (paper_cut)
-            # The first buy, for the cut line (``fill_interrupts.cut_line``) the morning glance names; no alert reads it.
+            # The first buy, for the cut line (``fill_interrupts.cut_line``) the morning glance and the cut-line cross read.
             "first_entry": {"side": entries[0].side, "price": float(entries[0].price), "executed_at": entries[0].executed_at},
         })
     return out
@@ -685,6 +724,10 @@ def _base_message(alert: PositionAlert, close_label: str | None = None, minutes_
                 _lines(at_expiry(alert, facts.get("underlying"), f"at expiry {when}"), held + ".", risk, mine), 4)
     if alert.kind == "same_day_1pm":
         return f"{name} {pnl} at 1 PM, expires today. Cut?", _lines(expiry, held + ". Bought this morning.", record), 4
+    if alert.kind == "cut_cross":
+        cut = facts.get("cut")
+        line = f"past your cut line ${cut / 100:,.2f}" if cut is not None else "past your cut line"
+        return f"{name} {pnl}, {line}. Cut it.", _lines(held + ".", "Your rule: 30% under the first buy is out."), 4
     if alert.kind == "no_exit":
         return (f"{name}: no sell order set, {pnl}",
                 _lines(f"Bought {NO_EXIT_MINUTES} min ago, {held}. Nothing working on Robinhood: set your stop and target "
@@ -750,7 +793,8 @@ def desk_path(db: Session, alert: PositionAlert) -> str:
 
 ASK_KIND = {"giveback": "Give-back alert", "hold_hour": "One-hour alert", "expiry_first": "Expires-today alert",
             "expiry_final": "30-minutes-left alert", "expiry_eve": "Day-before-expiry alert", "wrong_way": "Wrong-way alert",
-            "no_exit": "No-exit-order alert", "same_day_1pm": "1 PM same-day alert"}
+            "no_exit": "No-exit-order alert", "same_day_1pm": "1 PM same-day alert",
+            "cut_cross": "Cut-line alert"}
 
 
 def ask_context(alert: PositionAlert) -> str:
@@ -801,21 +845,25 @@ def robinhood_link(db: Session, alert: PositionAlert) -> tuple[str, str] | None:
     Nov 24, 2026 (docs/robinhood-read-feed.md). Otherwise its stock's page (``robinhood.com/stocks/<ticker>``), where
     the option position is listed. Both open in the Robinhood app when installed. Only for a Robinhood account (its
     ``broker`` is empty or ``robinhood``); an index option (SPXW) has no stock page, so it gets only the contract link."""
-    from app.engine import robinhood_book
     from app.models import Account, Trade
-    ticker = (alert.contract or "").split(" ")[0]
-    account = db.get(Account, alert.account_id)
+    url = robinhood_url(db.get(Account, alert.account_id), db.get(Trade, alert.trade_id), (alert.contract or "").split(" ")[0])
+    return ("Robinhood", url) if url else None
+
+
+def robinhood_url(account, trade, ticker: str) -> str | None:
+    """``robinhood_link``'s address for a position in ``account`` (``trade`` may be None), also the desk's Right now
+    Robinhood link."""
+    from app.engine import robinhood_book
     if account is None or (account.broker or "robinhood") != "robinhood" or not TICKER.fullmatch(ticker):
         return None
-    trade = db.get(Trade, alert.trade_id)
     if trade is not None and trade.instrument_type == "option":
         url = robinhood_book.option_link(account.last4, trade.ticker, trade.option_type, trade.strike,
                                          trade.expiration.isoformat() if trade.expiration else None)
         if url:
-            return "Robinhood", url
+            return url
     if ticker in INDEX_UNDERLYING:
         return None
-    return "Robinhood", f"https://robinhood.com/stocks/{ticker}"
+    return f"https://robinhood.com/stocks/{ticker}"
 
 
 def _minute_of(stamp: float) -> int:
@@ -938,6 +986,8 @@ class PositionAlerts:
             due = hold_due(position["opened_at"], today, regular, position["expiration"] == today)
             if due is not None and due <= minute < due + FIRST_GRACE_MINUTES:
                 found.append(self._alert(position, "hold_hour", watch.generation, mark, gain, gain_pct, watch, now))
+        if cut_cross_enabled() and price is not None and (cut := position_cut(position)) is not None and price <= cut:
+            found.append(self._alert(position, "cut_cross", 0, mark, gain, gain_pct, watch, now))  # once: _record dedups
         if wrong_way_enabled():
             due = wrong_way_due(position["opened_at"], today, regular)
             if due is not None and due <= minute < due + WRONG_WAY_GRACE and db.exec(select(PositionAlert.id).where(
@@ -1060,7 +1110,8 @@ class PositionAlerts:
             facts = (wrong_way_facts(db, alert) if alert.kind == "wrong_way" else self._eve_facts(db, alert, now) if alert.kind == "expiry_eve"
                      else giveback_facts(db) if alert.kind == "giveback"
                      else hold_facts(db, alert, _epoch(alert.detected_at)) if alert.kind == "hold_hour"
-                     else morning_facts(db, alert) if alert.kind == "same_day_1pm" else None)
+                     else morning_facts(db, alert) if alert.kind == "same_day_1pm"
+                     else cut_facts(db, alert) if alert.kind == "cut_cross" else None)
             if (reason := not_sent(alert, facts)) is not None:
                 alert.delivery, alert.last_error = "held", reason
                 db.commit()
@@ -1087,10 +1138,12 @@ class PositionAlerts:
                                             path=path, direct_click=True, more=more, broker_link=robinhood_link(db, alert),
                                             # A day-before-expiry alert on a green position is a reminder, not a risk: no sound.
                                             sound=False if alert.kind == "expiry_eve" and alert.gain is not None and alert.gain >= 0 else None,
-                                            # With the desk on: Cut it, Holding and Why? as reply buttons, then Open and
-                                            # Robinhood. Without it: the four answers (ntfy keeps ANSWER_ACTIONS).
-                                            **({"buttons": telegram_replies.cut_buttons(alert.id)} if path.startswith("/copilot-lab")
-                                               else {"buttons": telegram_replies.feedback_buttons(alert.id)}))
+                                            # With the desk on: Cut it, Holding and Why? as reply buttons (a cut ping:
+                                            # Cut it and Holding +15m, no Why?), then Open and Robinhood. Without it: the
+                                            # four answers (ntfy keeps ANSWER_ACTIONS).
+                                            **({"buttons": telegram_replies.cut_buttons(alert.id, cut=alert.kind in CUT_KINDS)}
+                                               if path.startswith("/copilot-lab")
+                                               else {"buttons": telegram_replies.feedback_buttons(alert.id, why=alert.kind not in CUT_KINDS)}))
             except phone.SendError as exc:
                 if not _surely_unsent(exc):
                     alert.delivery, alert.last_error = "unknown", f"{exc} It may have reached the phone, so it was not resent."
@@ -1145,7 +1198,8 @@ class PositionAlerts:
 
 PICTURE_TITLE = {"giveback": "gave back", "hold_hour": "held 1h", "expiry_first": "expires today", "expiry_final": "expires today",
                  "expiry_eve": "expires next session",
-                 "wrong_way": "wrong way 30m", "no_exit": "no exit order", "same_day_1pm": "0DTE at 1 PM"}
+                 "wrong_way": "wrong way 30m", "no_exit": "no exit order", "same_day_1pm": "0DTE at 1 PM",
+                 "cut_cross": "past cut line"}
 
 
 def _picture(db: Session, alert: PositionAlert, now: float):
