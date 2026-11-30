@@ -12,6 +12,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { NOTE_MAX, NOTE_SAVED_EVENT, addDeskNote, getDeskNotes, rowTrade, type DeskNote, type DeskNotes, type NoteTarget } from "@/lib/deskNotes";
 import type { DeskThread } from "@/lib/desk";
 import ModeMark from "@/components/copilot/ModeMark";
+import { useVoiceInput } from "@/components/copilot/VoiceInput";
+import { copilotStatus, type CopilotStatus } from "@/lib/copilot";
 import { cn } from "@/lib/utils";
 
 const ET = "America/New_York";
@@ -82,15 +84,28 @@ export function NoteButton({ notes, id, label, className }: { notes: DeskNotesSt
   );
 }
 
-/** One text line with Save and Cancel beside it (thumb-sized on a phone): Enter or Save saves, Esc or Cancel (or saving
- * nothing) closes. The desk's keys never fire while typing here. */
+/** One text line with the mic, Save and Cancel beside it (thumb-sized on a phone): Enter or Save saves, Esc or Cancel (or
+ * saving nothing) closes. Hold the mic to say the note (the composer's hold-to-talk); with auto-send on, as by default,
+ * what was heard is saved at once, else it waits in the line. The desk's keys never fire while typing here. */
 function NoteInput({ label, onSave, onClose, autoFocus = true }: { label: string; onSave(text: string): Promise<void>; onClose(): void; autoFocus?: boolean }) {
   const [text, setText] = useState("");
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  const [status, setStatus] = useState<CopilotStatus | null>(null);
+  useEffect(() => {
+    let live = true;
+    copilotStatus().then(found => { if (live) setStatus(found); }).catch(() => { /* no mic: the line still types */ });
+    return () => { live = false; };
+  }, []);
   const lock = useRef(false);
-  const submit = async () => {
-    const words = text.trim();
+  const voice = useVoiceInput({ status, disabled: saving, testId: "desk-note-mic", buttonClassName: "sm:min-h-8 sm:min-w-8",
+    onText: (spoken, now) => {
+      const next = `${text}${text && !/\s$/.test(text) ? " " : ""}${spoken}`.slice(0, NOTE_MAX);
+      setText(next); // kept in the line, so a failed save can be tried again
+      if (now) void submit(next);
+    } });
+  const submit = async (said = text) => {
+    const words = said.trim();
     if (!words) { onClose(); return; }
     if (lock.current) return;
     lock.current = true; setSaving(true); setFailed(null);
@@ -112,11 +127,13 @@ function NoteInput({ label, onSave, onClose, autoFocus = true }: { label: string
           disabled={saving} onChange={event => setText(event.target.value)} onKeyDown={key}
           placeholder="Why you're in, or why you left"
           className="h-11 min-w-0 flex-1 rounded border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground/70 disabled:opacity-60 sm:h-8" />
+        {voice.button}
         <button type="button" data-testid="desk-note-save" disabled={saving} onClick={() => void submit()}
           className={cn(button, "border-transparent bg-primary text-primary-foreground hover:bg-primary/90")}>{saving ? "Saving…" : "Save"}</button>
         <button type="button" data-testid="desk-note-cancel" disabled={saving} onClick={onClose}
           className={cn(button, "text-muted-foreground hover:bg-secondary hover:text-foreground")}>Cancel</button>
       </span>
+      {voice.banner && <span className="mt-1 block">{voice.banner}</span>}
       {failed && <span role="alert" className="mt-0.5 block text-[11px] text-rose-300">{failed}</span>}
     </span>
   );

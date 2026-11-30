@@ -31,6 +31,11 @@ short-dated, deep-red case is the only one sent) and 1 PM same-day pings come fr
 acted is a sale within the same minutes or an Exiting decision logged after it. Together they read how often the cut
 pings change an exit, the evidence for or against an automatic exit.
 
+What he said against what he did (``said``): the week's trades with a voice journal note that has been tagged
+(``engine/voice_journal.py``) are read against the rules their own fills broke here, so the bill says how often he said
+he stuck to the cut and the fills agree, the breaks his note left out, and the mistakes he named. Nothing when no trade
+has a tagged note.
+
 The price is the minute bar's last trade (``alpaca.fetch_option_bars``, the window the path metrics cache), not a
 quote that could surely have been sold at. A minute holding one of the trade's own fills is not judged, as the path
 metrics read it. A short-dated trade held past the hour that no rule cut, with no bar where one could have (none
@@ -242,7 +247,8 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
     trades and dollars in ``by_rule``, and ``unpriced`` short-dated trades held past the hour with no usable bar.
     ``cut_line`` tallies the cut-line pings (``follow``) and names each in ``rows``: ``position`` (account and first buy's key, as a position alert's), ``contract``, ``at`` (the cross,
     naive New York, None when not crossed), ``state`` and ``usd`` (``follow``'s cost, None when not priced); ``pings``
-    are ``alert_scorecard.week_by_kind``'s rows for ``PING_KINDS``. ``monday`` to ``sunday`` may be one day: the daily
+    are ``alert_scorecard.week_by_kind``'s rows for ``PING_KINDS``. ``said`` is the voice journal's notes against the
+    rules each trade broke (``voice_journal.said_vs_did``), None when no trade has a tagged note. ``monday`` to ``sunday`` may be one day: the daily
     review (``day_card.review``) reads a single day with this same function, so its numbers are the bill's."""
     from app.engine import alert_scorecard
     from app.models import Account, Fill, FillInterrupt, Trade, TradeFill
@@ -267,6 +273,7 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
            "by_rule": {rule: {"trades": 0, "saved": 0.0} for rule, _ in RULES},
            "cut_line": {"pings": 0, "acted": 0, "ignored": 0, "not_hit": 0, "unpriced": 0, "ignored_cost": 0.0, "ignored_priced": 0,
                         "rows": []}}
+    judged = []  # (trade, contract, the rules its fills broke): the voice journal's "what you did"
     for trade in trades:
         fills = fills_of[trade.id]
         entries = [f for f in fills if f["role"] == "entry"]
@@ -290,7 +297,10 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
                 row["ignored_priced"] += 1
                 row["ignored_cost"] += seen["cost"]
         found = bill_trade(trade.expiration, trade.status == "expired", fills, bars)
-        out["unpriced"] += held and found["cut"] is None and unpriced(trade.expiration, fills, closed, bars)
+        blind = held and found["cut"] is None and unpriced(trade.expiration, fills, closed, bars)
+        judged.append((trade, contract_label(trade.ticker, "option", trade.option_type, trade.strike, trade.expiration),
+                       sorted(found["saved"], key=lambda rule: [r for r, _ in RULES].index(rule)), not blind))
+        out["unpriced"] += blind
         if not found["saved"]:
             continue
         out["broke"] += 1
@@ -306,6 +316,8 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
     start = datetime.combine(monday, datetime.min.time(), ET).astimezone(UTC).replace(tzinfo=None)
     end = datetime.combine(sunday + timedelta(days=1), datetime.min.time(), ET).astimezone(UTC).replace(tzinfo=None)
     out["pings"] = [r for r in alert_scorecard.week_by_kind(db, start, end) if r["kind"] in PING_KINDS]
+    from app.engine import voice_journal
+    out["said"] = voice_journal.said_vs_did(db, judged)
     return out
 
 
@@ -342,6 +354,8 @@ def render(bill: dict, week_of: str) -> tuple[str, str]:
     if bill["unpriced"]:
         lines.append(f"{_trades(bill['unpriced'])} held short-dated past an hour had no minute prices: not in the number.")
     lines += follow_lines(bill)
+    from app.engine import voice_journal
+    lines += voice_journal.lines(bill.get("said"))
     return title, "\n".join(lines)
 
 

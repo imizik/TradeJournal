@@ -43,7 +43,7 @@ def loud(kind: str, said: bool | None = None) -> bool:
 
 SendError = ntfy.NtfyError
 NO_WHY = frozenset({"prep", "week_review", "day_replay", "evening_review", "companion_adopt", "companion_update",
-                    "paper_review", "self_check", "note_digest", "leak_bill", "morning_glance",
+                    "paper_review", "self_check", "note_digest", "leak_bill", "morning_glance", "close_note",
                     # The owner's plain cut rule: no Claude Why? (the Nov 27, 2026 leak replay; position_alerts.CUT_KINDS)
                     "cut_cross", "hold_hour", "same_day_1pm"})
 

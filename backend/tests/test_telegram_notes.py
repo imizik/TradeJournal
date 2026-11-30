@@ -6,7 +6,9 @@ from datetime import datetime, timedelta
 
 from sqlmodel import Session, select
 
-from app.engine import note_digest, notification_policy, telegram_replies
+from urllib.parse import quote
+
+from app.engine import note_digest, notification_policy, telegram_replies, trade_notes
 from app.engine.chart_math import ET
 from app.models import DayJournalEntry, Trade
 from tests.test_telegram import OGG, Bot, FileBot, case, env, files, lab_on, said, voice, whisper  # noqa: F401
@@ -136,3 +138,34 @@ def test_the_digest_is_due_sunday_evening_new_york_and_off_by_default(monkeypatc
     assert digest.due(datetime(2026, 11, 22, 18, 0, tzinfo=ET).timestamp())
     assert not digest.due(datetime(2026, 11, 22, 17, 59, tzinfo=ET).timestamp())
     assert not digest.due(datetime(2026, 11, 23, 18, 30, tzinfo=ET).timestamp())
+
+
+def test_a_spoken_reply_to_a_close_ping_is_saved_on_that_trade_without_a_prefix(case, monkeypatch, files, whisper):  # noqa: F811
+    db_engine, _ = case
+    lab_on(monkeypatch)
+    with Session(db_engine) as db:
+        mu = db.exec(select(Trade).where(Trade.ticker == "MU")).first()
+        anchor = notification_policy.position_anchor(db, mu.id)
+    ping = {"message_id": 9, "text": "Closed MU · -$80\nReply with a voice note",
+            "reply_markup": {"inline_keyboard": [[{"text": "Open", "url": "https://x/copilot-lab?note=" + quote(anchor, safe="")}]]}}
+    from app.engine import transcribe
+    monkeypatch.setattr(transcribe, "transcribe_bytes", lambda data, extension, prompt=None: "Held it hoping for a bounce")
+    files["v1"] = OGG
+    bot = FileBot()
+    replies = telegram_replies.Replies(db_engine, call=bot)
+    spoken = voice()
+    spoken["message"]["reply_to_message"] = ping
+
+    async def go():
+        assert await replies.handle(spoken) == "voice"
+        await asyncio.gather(*replies._tasks)
+
+    asyncio.run(go())
+    (reply,) = bot.named("sendMessage")  # no "Heard:", no copilot turn
+    assert reply["text"] == "Saved on the trade: Held it hoping for a bounce"
+    typed = Bot()
+    assert asyncio.run(telegram_replies.Replies(db_engine, call=typed).handle(said("sized too big", replied=ping))) == "note"
+    assert typed.named("sendMessage")[0]["text"] == telegram_replies.TRADE_NOTE_SAVED
+    with Session(db_engine) as db:
+        texts = [n["text"] for n in trade_notes.for_trades(db, [mu.id])[str(mu.id)]]
+    assert texts == ["Held it hoping for a bounce", "sized too big"]

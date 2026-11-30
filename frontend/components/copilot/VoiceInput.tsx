@@ -33,10 +33,11 @@ const DENIED = "Microphone access is blocked. Allow it for this site in your bro
  * switches to tap-to-stop. Sliding off the button, Cancel, or a hidden page drops the clip. Audio goes to this
  * server's transcriber when it has one (``capabilities.transcriber``), else the browser's own recognition does the
  * listening; either way spoken tickers come back as symbols. With neither, there is no mic. ``onText`` gets the
- * words and whether to send them at once (the auto-send setting) or leave them in the box to review.
+ * words and whether to send them at once (the auto-send setting) or leave them in the box to review. ``testId`` and
+ * ``buttonClassName`` let a second mic (a desk note's) sit beside the composer's.
  */
-export function useVoiceInput({ status, disabled, onText }: {
-  status: CopilotStatus | null; disabled: boolean; onText(text: string, send: boolean): void;
+export function useVoiceInput({ status, disabled, onText, testId = "copilot-mic", buttonClassName }: {
+  status: CopilotStatus | null; disabled: boolean; onText(text: string, send: boolean): void; testId?: string; buttonClassName?: string;
 }): { available: boolean; listening: boolean; button: ReactNode; banner: ReactNode; setting: ReactNode } {
   const [phase, setPhase] = useState<Phase>("idle");
   const [mode, setMode] = useState<"hold" | "tap">("hold");
@@ -85,7 +86,10 @@ export function useVoiceInput({ status, disabled, onText }: {
     if (!text) { fail("Didn’t catch anything. Hold the mic and try again, or type."); return; }
     go("idle");
     setMessage("");
-    deliver.current(text, autoSendRef.current);
+    // The stored setting at delivery, so a change made at another mic (the composer's, a desk note's) governs this one too.
+    let send = autoSendRef.current;
+    try { const stored = window.localStorage.getItem(AUTO_SEND_KEY); if (stored !== null) send = stored !== "off"; } catch { /* this visit only */ }
+    deliver.current(text, send);
   }
 
   const timer = () => window.setInterval(() => {
@@ -217,7 +221,7 @@ export function useVoiceInput({ status, disabled, onText }: {
   const listening = phase === "recording" || phase === "asking";
   const button = !available ? null : (
     <button type="button" aria-label={listening ? (mode === "tap" ? "Stop and transcribe" : "Release to transcribe") : "Hold to talk"}
-      aria-pressed={listening} disabled={disabled || phase === "transcribing"} data-testid="copilot-mic"
+      aria-pressed={listening} disabled={disabled || phase === "transcribing"} data-testid={testId}
       onPointerDown={event => {
         if (event.button !== 0) return;
         event.preventDefault();
@@ -248,7 +252,7 @@ export function useVoiceInput({ status, disabled, onText }: {
       onContextMenu={event => event.preventDefault()}
       style={{ touchAction: "none", WebkitTouchCallout: "none", WebkitUserSelect: "none" }}
       className={cn("flex min-h-11 min-w-11 shrink-0 select-none items-center justify-center rounded border disabled:opacity-40",
-        listening ? "border-rose-400 bg-rose-500/20 text-rose-200" : "text-muted-foreground hover:text-foreground")}>
+        listening ? "border-rose-400 bg-rose-500/20 text-rose-200" : "text-muted-foreground hover:text-foreground", buttonClassName)}>
       {phase === "transcribing" ? <Loader2 className="h-5 w-5 animate-spin" /> : <Mic className="h-5 w-5" />}
     </button>
   );

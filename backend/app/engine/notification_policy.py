@@ -49,7 +49,8 @@ The policy, in the order it is applied:
   2, ``research`` 1, ``paper`` 6 (his paper book's limit fills, automatic exits and stop or target touches,
   only in the regular session), ``paper_review`` 1 (the Friday paper review), ``self_check`` 1 (the open
   self-check's line, ``engine/self_check.py``) ``note_digest`` 1 (the Sunday notes digest,
-  ``engine/note_digest.py``) and ``leak_bill`` 1 (the Sunday leak bill, ``engine/leak_bill.py``). One kind spending its budget never takes another's: on
+  ``engine/note_digest.py``), ``leak_bill`` 1 (the Sunday leak bill, ``engine/leak_bill.py``) and ``close_note`` 12 (the
+  voice journal's ask for a note on each closed trade, ``engine/voice_journal.py``). One kind spending its budget never takes another's: on
   October 29, 2026 the old shared pool was gone by 09:50 on prep, thesis watch,
   research and nudges, and every Radar ping and the evening review were held.
   Before 09:30 New York these kinds together also have ``PING_PREOPEN_ALLOWANCE``
@@ -68,7 +69,8 @@ The policy, in the order it is applied:
   90-minute last-day, the day-before-expiry, the 1 PM same-day and the cut-line cross alerts ranked with it) > ``entry``
   > ``hold_hour`` > ``interrupt`` > ``cut_line`` > ``companion_update`` > ``nudge`` / ``link`` / ``companion_adopt`` > ``prep`` (and ``week_review``,
   ``day_replay``) > ``morning_glance`` > ``evening_review`` > ``radar_setup`` > ``radar_event`` > ``radar_digest`` >
-  ``thesis_watch`` > ``research`` > ``paper`` > ``paper_review`` > ``self_check`` > ``note_digest`` > ``leak_bill``.
+  ``thesis_watch`` > ``research`` > ``paper`` > ``paper_review`` > ``self_check`` > ``note_digest`` > ``leak_bill`` >
+  ``close_note``.
 
 Every decision is one ``PhonePing`` row (``sent``, ``merged``, ``suppressed``,
 ``over_cap``, ``not_followed``), so the owner can see what was held back (the Dashboard Plans
@@ -113,7 +115,7 @@ from app.models import CaptureLink, Fill, PhonePing, Trade, TradeFill
 log = logging.getLogger(__name__)
 
 PRIORITY = ("expiry_final", "invalidation", "giveback", "time_stop", "entry", "hold_hour", "interrupt", "cut_line", "companion_update", "nudge", "prep", "morning_glance", "evening_review",
-            "radar_setup", "radar_event", "radar_digest", "thesis_watch", "research", "paper", "paper_review", "self_check", "note_digest", "leak_bill")
+            "radar_setup", "radar_event", "radar_digest", "thesis_watch", "research", "paper", "paper_review", "self_check", "note_digest", "leak_bill", "close_note")
 ALIASES = {"expiry_first": "time_stop", "expiry_eve": "time_stop", "same_day_1pm": "time_stop", "cut_cross": "time_stop", "wrong_way": "hold_hour", "no_exit": "hold_hour", "ratchet": "hold_hour", "no_stop": "hold_hour", "hold_check_in": "hold_hour", "interrupt_size": "hold_hour", "link": "nudge", "no_plan": "nudge",
            "companion_adopt": "nudge",
            "week_review": "prep", "day_replay": "prep"}
@@ -122,13 +124,13 @@ NEVER_HELD = ("evening_review", "morning_glance")  # never held: the evening rep
 # Each kind's own daily budget (PING_BUDGET_<KIND>); before the open it also shares the
 # pre-open allowance. The noun names the budget in a held ping's reason.
 BUDGETS = {"interrupt": 4, "companion_update": 12, "nudge": 2, "prep": 1, "radar_setup": 4, "radar_event": 4, "radar_digest": 2, "thesis_watch": 2, "research": 1, "paper": 6,
-           "paper_review": 1, "self_check": 1, "note_digest": 1, "leak_bill": 1}
+           "paper_review": 1, "self_check": 1, "note_digest": 1, "leak_bill": 1, "close_note": 12}
 BUDGET_NAMES = {"interrupt": ("pattern interrupts'", "message"), "companion_update": ("the position companion's", "update"), "nudge": ("plan nudges'", "ping"), "prep": ("the prep and review pings'", "ping"),
                 "radar_setup": ("Radar's", "setup ping"), "radar_event": ("Radar's", "single ping"),
                 "radar_digest": ("Radar's", "digest"), "thesis_watch": ("thesis watch's", "ping"), "research": ("research's", "ping"),
                 "paper": ("paper trading's", "ping"), "paper_review": ("the paper review's", "ping"),
                 "self_check": ("the open self-check's", "ping"), "note_digest": ("the notes digest's", "ping"),
-                "leak_bill": ("the leak bill's", "ping")}
+                "leak_bill": ("the leak bill's", "ping"), "close_note": ("the voice journal's", "close ping")}
 PREOPEN = 9 * 60 + 30  # New York; budgeted pings decided before it also count against PING_PREOPEN_ALLOWANCE
 HELD = ("merged", "suppressed", "over_cap", "not_followed")
 RUN_SECONDS = 30

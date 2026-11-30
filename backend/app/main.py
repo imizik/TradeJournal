@@ -534,6 +534,17 @@ async def _maybe_start_leak_bill(_app: FastAPI):
     return asyncio.create_task(leak_bill.LeakBill(engine).loop())
 
 
+async def _maybe_start_voice_journal(_app: FastAPI):
+    """The voice journal (app/engine/voice_journal.py): a ping asking for a note on each closed trade, and the notes'
+    tags. Off unless VOICE_JOURNAL_ENABLED=true."""
+    if os.environ.get("TJ_DOT_TRIAL_ENABLED") == "true":
+        return None
+    from app.engine import voice_journal
+    if not voice_journal.enabled():
+        return None
+    return asyncio.create_task(voice_journal.VoiceJournal(engine).loop())
+
+
 async def _maybe_start_morning_glance(_app: FastAPI):
     """The 9:25 morning glance (app/engine/day_card.py): what he holds, with expiries and cut lines, on days he holds
     something. Off unless MORNING_GLANCE_PINGS=true."""
@@ -592,6 +603,7 @@ async def lifespan(_app: FastAPI):
     note_digest = await _maybe_start_note_digest(_app)
     leak_bill = await _maybe_start_leak_bill(_app)
     morning_glance = await _maybe_start_morning_glance(_app)
+    voice_journal = await _maybe_start_voice_journal(_app)
     from app.routers.copilot_desk import warm_at_start
     warm_at_start()  # the desk's market calendar, on its own thread
     try:
@@ -605,6 +617,8 @@ async def lifespan(_app: FastAPI):
             leak_bill.cancel()
         if morning_glance is not None:
             morning_glance.cancel()
+        if voice_journal is not None:
+            voice_journal.cancel()
         if paper_runner is not None:
             paper_runner.cancel()
         if robinhood_fills is not None:
