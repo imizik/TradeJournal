@@ -630,22 +630,26 @@ const TIMEFRAME_KEY = DESK_TIMEFRAME_KEY;
 function useDeskLayout(symbol: string) {
   const [timeframe, setTimeframe] = useState<DeskTimeframe>("2m");
   const [side, setSide] = useState<DeskTimeframe | null>(null);
+  // A copilot card's Show names a timeframe just as it may switch the ticker: that request wins over the ticker's layout.
+  const asked = useRef<{ timeframe: DeskTimeframe; at: number } | null>(null);
   useEffect(() => {
     try {
       const saved = window.sessionStorage.getItem(TIMEFRAME_KEY);
       if (saved && (DESK_TIMEFRAMES as readonly string[]).includes(saved)) setTimeframe(saved as DeskTimeframe); // eslint-disable-line react-hooks/set-state-in-effect -- the store is read after hydration
     } catch { /* 2m */ }
     // A copilot card that shows a timeframe wrote it where this reads (``lib/deskAction.ts``): follow it.
-    const follow = (event: Event) => { const next = (event as CustomEvent<{ timeframe?: DeskTimeframe }>).detail?.timeframe; if (next) setTimeframe(next); };
+    const follow = (event: Event) => { const next = (event as CustomEvent<{ timeframe?: DeskTimeframe }>).detail?.timeframe; if (next) { asked.current = { timeframe: next, at: Date.now() }; setTimeframe(next); } };
     window.addEventListener(DESK_CHANGED_EVENT, follow);
     return () => window.removeEventListener(DESK_CHANGED_EVENT, follow);
   }, []);
   // A ticker's own layout, when he left one; a new ticker keeps what shows.
   useEffect(() => {
     const saved = readLayout(symbol);
+    const request = asked.current && Date.now() - asked.current.at < 2000 ? asked.current.timeframe : null;
+    asked.current = null;
     if (!saved) return;
-    setTimeframe(saved.timeframe); // eslint-disable-line react-hooks/set-state-in-effect -- the store is read after hydration
-    setSide(saved.side);
+    if (!request) setTimeframe(saved.timeframe);
+    setSide(saved.side); // eslint-disable-line react-hooks/set-state-in-effect -- the store is read after hydration
   }, [symbol]);
   const pick = (next: DeskTimeframe) => {
     // The side chart never shows the main chart's timeframe: picking it swaps the two.

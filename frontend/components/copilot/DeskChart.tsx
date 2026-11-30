@@ -665,7 +665,7 @@ export function linePrice(item: PriceLevel | Drawing, timeline: Timeline, last: 
 
 /** The chart for ``id`` (a thread, ``symbol:X`` or ``market``) on ``timeframe``. ``refreshKey`` reads it again. ``onRead``
  * hears each read shown (the reading line); ``actions`` lets the level menu's Plan and Ask reach the desk. */
-export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, actions, live: now = null, guides = NO_GUIDES, head, reading, under, onTimeframe, split, side = false, sharedChoices }: {
+export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, actions, live: now = null, guides = NO_GUIDES, head, reading, under, onTimeframe, split, side = false, sharedChoices, nudge = 0, onChanged }: {
   id: string; timeframe: DeskTimeframe; refreshKey?: number; label: string; onRead?(data: DeskChartData | null): void; actions?: DeskChartActions;
   /** The side chart beside this one on a wide screen: the same ticker on another timeframe (``null``: closed). The header's
    * Split menu opens, changes and closes it. */
@@ -675,6 +675,10 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
   side?: boolean;
   /** The main chart's study choices, so a toggle there reaches the side chart at once. */
   sharedChoices?: Choices;
+  /** The side chart reads again when this changes (a line or alert the main chart moved). */
+  nudge?: number;
+  /** The side chart moved a line or alert: the main chart reads again. */
+  onChanged?(): void;
   /** The one header row above the chart (``DeskChartHead``): the chart hands it its tools. */
   head?(tools: ChartTools): ReactNode;
   /** The reading's quiet facts (VWAP, invalidation, volume, as of), on the facts line under the header. */
@@ -699,6 +703,10 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
   const latest = useRef<Read | null>(null);
   const [rawRead, setRead] = useState<Read | null>(null);
   const [tick, setTick] = useState(0);
+  // With the side chart open, a line or alert moved on one chart makes the other read again (each keeps its own read).
+  const [sideNudge, setSideNudge] = useState(0);
+  const peerRef = useRef<() => void>(() => {});
+  useEffect(() => { peerRef.current = side ? () => onChanged?.() : () => setSideNudge(n => n + 1); });
   const [hover, setHover] = useState<Hover | null>(null);
   const deskMode = useDeskMode(); // Paper mode keeps the chart's key in view
   // The REAL desk shows his real fills only: paper fills stay on the PAPER desk (his live desk had both on one chart).
@@ -868,7 +876,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
       .then(data => { if (!controller.signal.aborted) settle({ key, at, data }); })
       .catch(failure => { if (!controller.signal.aborted) settle({ key, at, error: failure instanceof Error ? failure.message : "Unavailable right now." }); });
     return () => controller.abort();
-  }, [id, timeframe, key, refreshKey, tick]);
+  }, [id, timeframe, key, refreshKey, tick, nudge]);
 
   const data = read && read.key === key && good(read) && "data" in read ? read.data : null;
   const live = !!data?.live;
@@ -1056,7 +1064,10 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
 
   const planIds = useMemo(() => new Set((data?.levels ?? []).map(level => level.id).filter((x): x is string => !!x)), [data]);
   const lastPrice = data ? data.reading?.last ?? data.bars[data.bars.length - 1].close : null;
-  const show = useCallback((listing: AlertsPayload, symbol: string) => setListed({ key, at: Date.now(), alerts: chartAlerts(listing, symbol, planIds) }), [key, planIds]);
+  const show = useCallback((listing: AlertsPayload, symbol: string) => {
+    setListed({ key, at: Date.now(), alerts: chartAlerts(listing, symbol, planIds) });
+    peerRef.current();
+  }, [key, planIds]);
   const fail = (failure: unknown) => setStatus({ text: failure instanceof Error ? failure.message : "That did not work. Try again.", tone: "error" });
   const undoCreate = (symbol: string, alertId: string) => {
     setStatus({ text: "Removing the alert…", tone: "ok" });
@@ -1115,7 +1126,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     }).catch(failure => { setTick(n => n + 1); fail(failure); });  // a dragged line goes back where it was
   };
   // ---- a plan line or an alert dragged on the chart (``lib/deskLineDrag.ts``): saved on the drop, with Undo
-  const reread = () => { setTick(n => n + 1); window.dispatchEvent(new CustomEvent(DESK_CHANGED_EVENT, { detail: {} })); };
+  const reread = () => { setTick(n => n + 1); peerRef.current(); window.dispatchEvent(new CustomEvent(DESK_CHANGED_EVENT, { detail: {} })); };
   /** Moves a plan's entry or stop (its alert, armed again from ``reference``) or its target (a line) to ``to``. */
   const movePlanLine = async (item: DragLine, to: number, reference: number, planId: string) => {
     if (item.kind === "target") await putTarget(planId, to);
@@ -1456,7 +1467,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
       {sideShown && (
         <div data-testid="desk-side-chart" className="min-w-0 flex-[2]">
           <DeskChart id={id} timeframe={sideShown} refreshKey={refreshKey} label={`${label} · side chart, ${sideShown}`} actions={actions} live={now} guides={guides}
-            side sharedChoices={choices} />
+            side sharedChoices={choices} nudge={sideNudge} onChanged={() => setTick(n => n + 1)} />
         </div>
       )}
       </div>

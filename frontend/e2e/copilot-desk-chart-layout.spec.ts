@@ -93,6 +93,15 @@ test("a side chart of another timeframe opens beside the chart on a laptop, swap
   await page.waitForTimeout(300);
   await pane.screenshot({ path: test.info().outputPath("desk-split-1440.png") });
 
+  // An alert set on the main chart makes the side chart read again, so both show what was saved.
+  const sideReads = () => page.evaluate(() => performance.getEntriesByType("resource").filter(e => e.name.includes("/chart?timeframe=15m")).length);
+  const before = await sideReads();
+  const box = (await main.boundingBox())!;
+  await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.3, { button: "right" });
+  await pane.getByRole("menuitem", { name: "Alert when price crosses here" }).click();
+  await expect.poll(sideReads).toBeGreaterThan(before);
+  await page.keyboard.press("Escape");
+
   // Picking the side's timeframe for the main chart swaps them.
   await pane.getByRole("group", { name: "Timeframe" }).getByRole("button", { name: "15m" }).click();
   await expect(main).toHaveAttribute("data-timeframe", "15m");
