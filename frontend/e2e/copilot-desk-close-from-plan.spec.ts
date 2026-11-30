@@ -117,7 +117,7 @@ test("a planned call: the target line on the chart, then Close at target fills a
   await expect(whatIf).toContainText("258.00 (+4.5% from now)");
   // The Position panel under the chart holds every button that manages it; the book row keeps only its standing line.
   await expect(panel(page).getByTestId("position-actions").getByRole("button"))
-    .toHaveText(["Stop / target", "Trim", "Close", "Roll", "Note", "Close at target", "Close at stop"]);
+    .toHaveText(["Stop / target", "Trim", "Close", "Roll", "Note", "Close at target", "Close at stop", "Cut or add?"]);
   const buttons = panel(page).getByTestId("close-from-plan");
   await expect(buttons.getByRole("button")).toHaveText(["Close at target", "Close at stop"]);
   await expect(book(page).getByTestId("book-standing")).toBeVisible();
