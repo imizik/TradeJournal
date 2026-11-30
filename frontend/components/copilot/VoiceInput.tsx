@@ -86,7 +86,10 @@ export function useVoiceInput({ status, disabled, onText, testId = "copilot-mic"
     if (!text) { fail("Didn’t catch anything. Hold the mic and try again, or type."); return; }
     go("idle");
     setMessage("");
-    deliver.current(text, autoSendRef.current);
+    // The stored setting at delivery, so a change made at another mic (the composer's, a desk note's) governs this one too.
+    let send = autoSendRef.current;
+    try { const stored = window.localStorage.getItem(AUTO_SEND_KEY); if (stored !== null) send = stored !== "off"; } catch { /* this visit only */ }
+    deliver.current(text, send);
   }
 
   const timer = () => window.setInterval(() => {
