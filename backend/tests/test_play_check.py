@@ -391,6 +391,9 @@ def test_back_in_within_five_minutes_of_a_losing_close_fires_before_the_entry(en
     assert found["fired"][0]["line"] == "Back in 3 min after a −$100 close: 0 past entries within 5 min of a losing close, too few to read"
     assert kinds(judge(engine, hhmm="10:26")) == []  # six minutes on
     assert kinds(judge(engine, hhmm="10:23", account=INDIVIDUAL)) == []  # another account's close
+    # Each account's own, for the Ticket's account switch: the Roth's close, not the Individual's.
+    assert judge(engine, hhmm="10:23", account=INDIVIDUAL)["guards"]["reentry"] == {str(ROTH): found["fired"][0]["line"]}
+    assert judge(engine, hhmm="10:26")["guards"]["reentry"] == {}
 
 
 def test_the_guards_carry_the_open_position_short_dated_and_the_size_by_adding_record(engine, monkeypatch):

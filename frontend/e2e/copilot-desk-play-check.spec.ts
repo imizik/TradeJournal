@@ -187,3 +187,12 @@ test("a Roth holding first bought with more than three days left shows no cut-li
   await open(page, { ...TICKET, check: { ...TICKET.check, habits: { ...QUIET_HABITS, guards: { ...old, by_account: { roth: old.held } } } } });
   await expect(page.getByTestId("ticket-cut")).toHaveCount(0);
 });
+
+test("back in after a losing close is judged for the selected account", async ({ page }) => {
+  const guards = { held: null, by_account: {}, short_dated: false, cut_pct: 0.3, built: null, plan: null,
+    reentry: { other: "Back in 2 min after a −$90 close: 3 past entries within 5 min of a losing close, too few to read" } };
+  const habits = { ...QUIET_HABITS, guards, fired: [{ kind: "quick_reentry", line: "Back in 1 min after a −$50 close (plan account)" }] };
+  const { check } = await open(page, { ...TICKET, check: { ...TICKET.check, habits } });
+  // The Roth (selected) has no losing close: the plan account's line and the other account's both stay out.
+  await expect(check.getByTestId("play-habits")).toHaveText("Your habitsnone of your flagged habits");
+});

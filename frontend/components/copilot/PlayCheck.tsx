@@ -30,10 +30,16 @@ type AltRow = {
 type Held = { contracts: number; avg: number; paid: number; first: number | null; cut_ok?: boolean };
 
 /** The guards for the account the Ticket has selected: its own holding, none if it holds none. */
-export function guardsFor(guards: Guards | null | undefined, account: string | null | undefined): Guards | null {
+export function guardsFor(guards: Guards | null | undefined, account: string | null | undefined): (Guards & { account?: string }) | null {
   if (!guards) return null;
   if (!guards.by_account || !account) return guards;
-  return { ...guards, held: guards.by_account[account] ?? null };
+  return { ...guards, held: guards.by_account[account] ?? null, account };
+}
+
+/** Minutes past midnight New York, now. */
+function nyMinutes(now = new Date()): number {
+  const [h, m] = now.toLocaleTimeString("en-GB", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hour12: false }).split(":").map(Number);
+  return (h % 24) * 60 + m;
 }
 
 /** ``play_check.guards``: prices a contract, as fills keep them (premium x multiplier). */
@@ -44,6 +50,8 @@ export type Guards = {
   short_dated: boolean; cut_pct: number;
   built: { median: number; multiple: number; tail: string } | null;
   plan: { max_usd: number | null; exit_by: string | null; exit_label: string | null; past_exit: boolean } | null;
+  /** The back-in-within-5-minutes line for each account it fires for, by account id (absent from an older backend). */
+  reentry?: Record<string, string>;
 };
 export type PlayCheckData = {
   play: { lines: PlayLine[]; missing: string[]; fill: string | null };
@@ -93,9 +101,12 @@ export function cutPreview(guards: Guards | null | undefined, order: { contracts
 }
 
 /** The guardrail lines on the typed order: sizing by adding, over the day plan's max, past its exit time. */
-export function guardLines(guards: Guards | null | undefined, order: { limit: number | null; multiplier: number | null; paid: number | null }): string[] {
+export function guardLines(guards: (Guards & { account?: string }) | null | undefined,
+  order: { limit: number | null; multiplier: number | null; paid: number | null }, now = new Date()): string[] {
   if (!guards) return [];
   const out: string[] = [];
+  const back = guards.reentry && guards.account ? guards.reentry[guards.account] : undefined;
+  if (back) out.push(back);
   const { held, built, plan } = guards;
   const paid = order.paid !== null && order.paid > 0 ? order.paid : null;
   const each = order.limit !== null && order.multiplier ? order.limit * order.multiplier : null;
@@ -107,7 +118,10 @@ export function guardLines(guards: Guards | null | undefined, order: { limit: nu
     const total = (held?.paid ?? 0) + paid;
     if (total > plan.max_usd + 0.005) out.push(`Over your day plan: ${usd0(total)} in this position, your max is ${usd0(plan.max_usd)} a position`);
   }
-  if (plan?.past_exit && plan.exit_label) out.push(`Past your ${plan.exit_label} exit time from this morning's plan`);
+  // Judged on the clock now, so a Ticket left open across the exit time says so (the server's ``past_exit`` without one).
+  const [eh, em] = plan?.exit_by ? plan.exit_by.split(":").map(Number) : [NaN, NaN];
+  const past = Number.isFinite(eh) ? nyMinutes(now) >= eh * 60 + em : !!plan?.past_exit;
+  if (past && plan?.exit_label) out.push(`Past your ${plan.exit_label} exit time from this morning's plan`);
   return out;
 }
 
@@ -126,7 +140,8 @@ export default function PlayCheck({ check, investigationId, symbol, contracts, p
   // Sizing by adding is judged again here too when the guardrails came with the check.
   const guards = habits && habits.state === "ok" ? guardsFor(habits.guards, account) : null;
   const fired = habits && habits.state === "ok"
-    ? habits.fired.filter(h => h.kind !== "large_size" && !(guards && h.kind === "size_by_adding")).map(h => h.line) : [];
+    ? habits.fired.filter(h => h.kind !== "large_size" && !(guards && h.kind === "size_by_adding")
+      && !(guards?.reentry && guards.account && h.kind === "quick_reentry")).map(h => h.line) : [];
   const size = habits && habits.state === "ok" ? sizeLine(habits.size, paid) : null;
   if (size) fired.push(size);
   fired.push(...guardLines(guards, { limit, multiplier, paid }));

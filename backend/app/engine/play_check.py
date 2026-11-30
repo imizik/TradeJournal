@@ -167,9 +167,27 @@ def habits(db: Session, *, symbol: str, kind: str, strike: float | None, expiry:
              for k in kinds]
     usual = recs["large_size"]["median"]
     size = {"median": usual, "multiple": rules.LARGE_MULTIPLE, "tail": rules.size_tail(recs["large_size"])} if usual else None
-    return {"state": "ok", "fired": fired, "size": size, "footer": rules.FOOTER,
-            "guards": guards(db, held, expiry=expiry, moment=moment, built=recs["size_by_adding"],
-                             account_id=str(account_id) if account_id is not None else None)}
+    out = guards(db, held, expiry=expiry, moment=moment, built=recs["size_by_adding"],
+                 account_id=str(account_id) if account_id is not None else None)
+    out["reentry"] = _reentries(db, {**fill, "side": "buy_to_open", "instrument_type": "option"}, rows, moment,
+                                set(out["by_account"]))
+    return {"state": "ok", "fired": fired, "size": size, "footer": rules.FOOTER, "guards": out}
+
+
+def _reentries(db: Session, fill: dict, rows: list[dict], moment: datetime, holding: set[str]) -> dict:
+    """The back-in-within-5-minutes line for each account (Webull left out) whose latest close today lost money within
+    ``REENTRY_MINUTES``, so the Ticket's account switch reads its own; an account already in this contract is adding,
+    not re-entering (the rule counts a position's first entry)."""
+    from app.models import Account
+    out = {}
+    accounts = db.exec(select(Account.id).where(or_(Account.broker.is_(None), Account.broker != "webull"))).all()
+    for account in accounts:
+        if str(account) in holding:
+            continue
+        last = _last_close(db, account, moment)
+        if rules.quick_reentry(fill, last):
+            out[str(account)] = rules.line("quick_reentry", rules.record(rows, "quick_reentry"), last=last, at=moment)
+    return out
 
 
 def _last_close(db: Session, account_id, moment: datetime) -> tuple[datetime, float] | None:
