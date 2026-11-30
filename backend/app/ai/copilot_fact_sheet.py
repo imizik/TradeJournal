@@ -354,6 +354,27 @@ def assemble(symbol: str, as_of: datetime, *, quotes: dict, chart: dict, forecas
     out.update({k: v for k, v in sections.items() if v is not None})
     if (call := day_call_section(day_call)) is not None:  # only while the switch is on: never counted as missing
         out["day_call"] = call
+    return fit(out)
+
+
+def fit(out: dict) -> dict:
+    """The sheet inside the tool result (``copilot_tools.MAX_RESULT_CHARS``), so the result is never cut mid-JSON: the add
+    record's headlines go first, from the last position shown (the safest, since the risky ones sort first), then the
+    add answers themselves. Every other section is already sized to fit."""
+    import json
+    from app.ai.copilot_tools import MAX_RESULT_CHARS
+
+    def size() -> int:
+        return len(json.dumps(out, default=str, separators=(",", ":")))
+    carried = [row for row in reversed(out.get("position") or []) if "add_check" in row]
+    for row in carried:
+        if size() <= MAX_RESULT_CHARS:
+            return out
+        row["add_check"] = {k: v for k, v in row["add_check"].items() if k != "headline"}
+    for row in carried:
+        if size() <= MAX_RESULT_CHARS:
+            return out
+        del row["add_check"]
     return out
 
 

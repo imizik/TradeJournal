@@ -389,3 +389,25 @@ def test_add_history_reads_closed_multi_entry_options_from_the_journal():
     assert len(rows) == 1 and rows[0]["underlying"] == "NBIS" and rows[0]["realized_pnl"] == -60.0
     (add,) = rows[0]["adds"]
     assert (add["dte"], add["below_cost_pct"], add["minutes_held"], add["pnl"]) == (1, 50.0, 19, 20.0)
+
+
+def test_a_large_book_under_cost_with_the_add_record_and_day_call_still_fits():
+    """Six under-cost positions shown, full catalysts and base rates, the add record on each and a day call: the add
+    headlines give way from the safest row up, so nothing is cut mid-JSON and day_call survives."""
+    risky = {**BOOK["positions"][0], "opened_at": "2026-11-27T08:00:00-05:00"}
+    calm = {**risky, "unrealized_pct": -5.0, "mark": 190.0, "_cut": None,
+            "option": {"side": "put", "strike": 80.0, "expiry": "2027-01-15"}}
+    catalyst = {**CATALYSTS, "items": [{"type": "headline", "title": "T" * 200, "url": "https://x/" + "u" * 150},
+                                       {"type": "filing", "form": "8-K", "title": "T" * 200, "url": "https://y/" + "u" * 150}],
+                "note": "n" * 120}
+    full = [_entry(side, "mid", -1.5, dte, -33.33 if i % 3 else 77.77) for side in ("call", "put") for dte in fs.DTE_ORDER
+            for i in range(9)]
+    view = {"enabled": True, "calls": [{"call": "risk_off", "time_et": "09:45", "read": "r" * 400}],
+            "record": {"scored": 4, "right": 1, "hit_rate": 0.25}}
+    out = _sheet(book={"state": "ok", "positions": [calm] * 14 + [risky]}, catalyst=catalyst, history=full, adds=ADDS,
+                 day_call=view)
+    text = copilot_tools.bounded(out)
+    assert "[truncated]" not in text and len(text) <= copilot_tools.MAX_RESULT_CHARS
+    assert out["day_call"]["call"] == "risk_off" and len(out["like_now"]["calls"]["by_dte"]) == 5
+    first = out["position"][0]
+    assert first["past_cut"] is True and first["add_check"]["answer"] == "no" and "headline" in first["add_check"]
