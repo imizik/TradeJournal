@@ -1589,3 +1589,56 @@ def test_the_deep_red_hour_words_survive_a_new_trade_id(engine, world, hold_on):
         fill(db, "buy_to_open", 1, 400, "2026-10-21T09:55")  # an earlier entry arrives before the send
         assert db.get(Trade, alert.trade_id) is None
         assert position_alerts.hold_facts(db, alert, at(WED, "11:01"))["days"] == 2
+
+
+def test_the_breakeven_stop_alert_is_off_by_default_and_once_per_arming(engine, world, monkeypatch):
+    clock, quotes, watcher = world
+    monkeypatch.delenv("POSITION_RATCHET_PING", raising=False)
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 2, 400, "2026-10-21T09:45")  # $800 in
+    quotes.set(5.00)  # mid $5.02: +25%, armed and past +20% in one pass
+    step(clock, watcher)
+    assert alerts(engine) == []
+    monkeypatch.setenv("POSITION_RATCHET_PING", "true")
+    assert position_alerts.ratchet_enabled() is False  # still needs the open-trade alerts on
+    monkeypatch.setenv("POSITION_ALERTS_ENABLED", "true")
+    quotes.set(4.70)  # mid $4.72: +18%, armed but under +20%
+    step(clock, watcher)
+    assert alerts(engine) == []
+    quotes.set(5.00)
+    step(clock, watcher)
+    quotes.set(5.50)
+    step(clock, watcher)
+    found = alerts(engine)
+    assert [(a.kind, a.generation, a.gain) for a in found] == [("ratchet", 0, 204)]
+    title, body, _ = position_alerts.message(found[0])
+    assert title == "🟢 SNDK 230C +$204 (+26%). Stop to breakeven $4.00?"
+    assert body == "A stop at your cost keeps this winner from going red. 2 contracts, bid $5.00 vs your $4.00." + OFF_CONTEXT
+    quotes.set(4.00)  # the give-back still fires on its own
+    step(clock, watcher)
+    assert [a.kind for a in alerts(engine)] == ["ratchet", "giveback"]
+
+
+def test_the_breakeven_floor_shows_once_armed_on_the_cost_held(engine, world):
+    clock, quotes, watcher = world
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 2, 400, "2026-10-21T09:45")
+    quotes.set(4.20)  # +5%: not armed
+    step(clock, watcher)
+    with Session(engine) as db:
+        positions = position_alerts.open_positions(db)
+        assert position_alerts.breakeven_floors(db, positions) == {}
+    quotes.set(4.60)  # +16%, +$124: armed
+    step(clock, watcher)
+    quotes.set(3.00)  # back under cost: the floor stays (it is where the stop belongs)
+    step(clock, watcher)
+    with Session(engine) as db:
+        positions = position_alerts.open_positions(db)
+        assert position_alerts.breakeven_floors(db, positions) == {positions[0]["trade"].id: 400.0}
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 2, 300, "2026-10-21T10:03")  # a new cost: no floor until it arms again
+        positions = position_alerts.open_positions(db)
+        assert position_alerts.breakeven_floors(db, positions) == {}
+    step(clock, watcher)
+    with Session(engine) as db:
+        assert position_alerts.breakeven_floors(db, position_alerts.open_positions(db)) == {}

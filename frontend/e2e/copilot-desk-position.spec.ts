@@ -211,6 +211,18 @@ test("a position with no plan: his cut line, how far the price is from it and hi
   await expect(p.getByTestId("position-actions").getByRole("button").last()).toHaveText("Plan it");
 });
 
+test("an armed winner shows its breakeven and copies a breakeven stop, sending nothing", async ({ page }) => {
+  const armed = { ...ORCL, book: { ...ORCL.book, breakeven_floor: 620 } };
+  const writes = await open(page, { threads: { ...THREADS, threads: [armed] } });
+  const p = panel(page);
+  await expect(p.getByTestId("position-breakeven")).toContainText("Cost floor 6.20");
+  const before = writes.length;
+  await p.getByTestId("position-breakeven-stop").click();
+  await expect(p.getByTestId("position-said")).toContainText("stop $6.20");
+  await expect(p.getByTestId("position-said")).toContainText("limit $5.89");
+  expect(sent(writes, before)).toEqual([]);
+});
+
 test("Stop / target re-arms the plan's stop alert at the new price from a fresh quote and saves the target", async ({ page }) => {
   const rearms: unknown[] = [], targets: unknown[] = [];
   await page.route("**/charts/alerts", route => route.fulfill({ json: { alerts: [ALERT], phone: false } }));

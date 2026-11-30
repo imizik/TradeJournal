@@ -64,7 +64,7 @@ export function fillIndexAt(bars: { time: number }[], time: number, intervalSeco
 const PING_LABEL: Record<string, string> = {
   giveback: "Give-back ping", expiry_first: "Expires-today ping", expiry_final: "30 minutes to the close ping",
   expiry_eve: "Expires-next-session ping", hold_hour: "Held an hour: re-decide ping", wrong_way: "Wrong way at 30 min ping",
-  no_exit: "No exit order ping", same_day_1pm: "Same-day option at 1 PM ping", plan_nudge: "No plan yet ping",
+  no_exit: "No exit order ping", ratchet: "Stop to breakeven ping", same_day_1pm: "Same-day option at 1 PM ping", plan_nudge: "No plan yet ping",
   plan_link: "Saved plan link ping", cut_line: "Cut line ping", interrupt: "Habit ping",
 };
 const CUT_RULE: Record<string, string> = { deep_red: "Cut rule: deep red past the hour, sell here", past_1pm: "Cut rule: same-day option past 1 PM, sell here" };

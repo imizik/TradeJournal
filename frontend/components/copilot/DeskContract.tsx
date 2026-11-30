@@ -41,6 +41,9 @@ export type HeldContract = {
   orders: DeskOrder[];
   /** His cut line, a share's premium (``book.cut_line`` / 100); null where the rule does not apply. */
   cut?: number | null;
+  /** His breakeven floor, a share's premium (``book.breakeven_floor`` / 100): his cost, once the winner has armed the
+   * give-back watch; null before that. */
+  breakeven?: number | null;
 };
 
 /** The selected row as a held single-leg option the Contract view can draw, or null: a stock, a row without the book's
@@ -53,7 +56,8 @@ export function heldContract(row: DeskThread | null | undefined, rows: readonly 
   const what = row.instrument && row.instrument !== row.symbol ? row.instrument : row.title;
   return { occ: tick.quote, symbol: row.symbol, label: what.startsWith(`${row.symbol} `) ? what : `${row.symbol} ${what}`,
     cost: tick.cost, quantity: tick.quantity, sign: tick.sign, scale: tick.scale, orders: book.orders ?? NO_ORDERS,
-    cut: book.cut_line != null && book.cut_line > 0 ? book.cut_line / 100 : null };
+    cut: book.cut_line != null && book.cut_line > 0 ? book.cut_line / 100 : null,
+    breakeven: book.breakeven_floor != null && book.breakeven_floor > 0 ? book.breakeven_floor / 100 : null };
 }
 
 /** His P&L in dollars at a per-share premium, by the book's own formula (``tickedBook``). */

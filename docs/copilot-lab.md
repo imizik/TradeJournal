@@ -1782,6 +1782,14 @@ is (intrinsic value × contracts × 100) against what it is worth now (the diffe
 (theta × 100 × contracts), "moves about $X per $1 up in the stock" (delta × 100 × contracts; a put's is negative), IV,
 and a small P&L-at-expiry line with the stock now (white) and break-even (amber) marked.
 
+- **Breakeven floor (since 2026-11-30).** Once a long option arms the give-back watch (+10% and +$50 at the midpoint,
+  `position_alerts.breakeven_floors`, on its current cost basis), the book row carries `book.breakeven_floor` (his
+  cost a contract). The Contract chart draws it as a green dashed line beside the red cut line, kept in view, and the
+  Position panel shows "Cost floor" with how far the price is over it and a **Breakeven stop** button that copies a
+  stop-limit sell of all of it (stop at his cost, limit 5% under), to paste into Robinhood. Nothing is sent. Buying
+  more hides it until the new basis arms. The optional `POSITION_RATCHET_PING` phone alert (off by default) asks once
+  per arming, at +20%, to move the stop there.
+
 - **Terms from the book read.** Each option row carries `book.option` (`_option_terms` / `_live_terms` in
   `copilot_desk.py`): side, strike, expiry, direction, quantity, multiplier, the cost a contract and the Greeks with
   their source and time. A Robinhood-matched or Robinhood-only row takes Robinhood's cost, size and the Greeks its last

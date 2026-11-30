@@ -711,13 +711,16 @@ def threads(db: Session, now: float) -> dict:
         adopted = today._section(db, "desk adopted", lambda: {"state": "ok", "map": _adopted(db)})
         act, watch, covered = _position_rows(found, links.get("map", {}), board if board["state"] == "ok" else {},
                                              decisions.get("symbols", {}), adopted.get("map", {}))
-        # The owner's cut line on each short-dated long option (``day_card.holdings``), for the phone's "Past cut line" flag.
+        # The owner's cut line on each short-dated long option (``day_card.holdings``), for the phone's "Past cut line" flag,
+        # and the breakeven floor (his cost) once a winner has armed the give-back watch, for the Contract chart.
         from app.engine import day_card
         cuts = today._section(db, "desk cut lines", lambda: {"state": "ok", "map": {
-            str(h["trade_id"]): h["cut"] for h in day_card.holdings(db) if h["cut"] is not None}})
+            str(h["trade_id"]): (h["cut"], h["breakeven"]) for h in day_card.holdings(db)
+            if h["cut"] is not None or h["breakeven"] is not None}})
         for r in act + watch:
             if r.get("book") is not None:
-                r["book"]["cut_line"] = cuts.get("map", {}).get(str(r.get("trade_id")))
+                cut, floor = cuts.get("map", {}).get(str(r.get("trade_id")), (None, None))
+                r["book"]["cut_line"], r["book"]["breakeven_floor"] = cut, floor
     near = []
     if board["state"] == "ok":
         waiting = {}

@@ -16,12 +16,14 @@ import { tickFor, useDeskTicks } from "@/lib/deskTicks";
 
 // The Contract view's chart (DeskContract.tsx), in its own module so the chart library loads only when a chart is drawn.
 
+const BREAKEVEN = "#34d399";
+
 /** The contract's chart for ``held`` from ``data`` (``useContractView``). */
 export function ContractChart({ held, data }: { held: HeldContract; data: DeskContractData }) {
   const host = useRef<HTMLDivElement>(null);
   const parts = useRef<{ chart: IChartApi; candles: ISeriesApi<"Candlestick">; line: ISeriesApi<"Line">; marks: ISeriesApi<"Line">;
     clock: ISeriesApi<"Line">; markers: ISeriesMarkersPluginApi<Time>[]; lines: { series: ISeriesApi<"Candlestick"> | ISeriesApi<"Line">; line: IPriceLine }[] } | null>(null);
-  const shown = useRef<{ fills: number[]; last: number | null; cut?: number | null }>({ fills: [], last: null });
+  const shown = useRef<{ fills: number[]; last: number | null; cut?: number | null; breakeven?: number | null }>({ fills: [], last: null });
   const fitted = useRef<string | null>(null);
   const [hover, setHover] = useState<Hover | null>(null);
   const ticks = useDeskTicks([held.occ]);
@@ -58,8 +60,9 @@ export function ContractChart({ held, data }: { held: HeldContract; data: DeskCo
       const found = original();
       const { fills: prices, last } = shown.current;
       if (!found?.priceRange || last === null) return found;
-      // The cut line always stays in view: it is the line he acts on.
-      const near = [...prices.filter(p => Math.abs(p - last) / last <= FILL_REACH), ...(shown.current.cut != null ? [shown.current.cut] : [])];
+      // The cut line and the breakeven floor always stay in view: they are the lines he acts on.
+      const near = [...prices.filter(p => Math.abs(p - last) / last <= FILL_REACH),
+        ...[shown.current.cut, shown.current.breakeven].filter((p): p is number => p != null)];
       return near.length ? { ...found, priceRange: { minValue: Math.min(found.priceRange.minValue, ...near), maxValue: Math.max(found.priceRange.maxValue, ...near) } } : found;
     };
     const clock = chart.addSeries(LineSeries, { visible: false, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null });
@@ -122,8 +125,13 @@ export function ContractChart({ held, data }: { held: HeldContract; data: DeskCo
     if (held.cut != null) current.lines.push({ series: primary, line: primary.createPriceLine({
       price: held.cut, color: "#fb7185", lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: `Cut ${premium(held.cut)}`,
     }) });
+    // His breakeven floor once the winner has armed the give-back watch: a green dashed line at his cost, where a stop
+    // keeps it from going red.
+    if (held.breakeven != null) current.lines.push({ series: primary, line: primary.createPriceLine({
+      price: held.breakeven, color: BREAKEVEN, lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: `Breakeven ${premium(held.breakeven)}`,
+    }) });
     const last = priceAt(bars, marks, Infinity)?.price ?? null;
-    shown.current = { fills: groups.map(g => g[0].price), last, cut: held.cut };
+    shown.current = { fills: groups.map(g => g[0].price), last, cut: held.cut, breakeven: held.breakeven };
     // Arrows where each fill on the shown day happened, on the nearest slot of the price drawn.
     for (const plugin of current.markers) plugin.detach();
     const drawnTimes = (candlesOn || bars.length ? bars.map(b => b.time) : marks.map(m => m.time));
@@ -138,7 +146,7 @@ export function ContractChart({ held, data }: { held: HeldContract; data: DeskCo
     const key = `${held.occ}|${data.day}`;
     if (fitted.current !== key && slots.length) { chart.timeScale().fitContent(); fitted.current = key; }
     chart.priceScale("right").applyOptions({ autoScale: true });
-  }, [bars, marks, fills, style, step, held.occ, held.cut, data.day]);
+  }, [bars, marks, fills, style, step, held.occ, held.cut, held.breakeven, data.day]);
 
   const latest = priceAt(bars, marks, Infinity);
   const at = hover ? priceAt(bars, marks, hover.time) : null;
@@ -182,6 +190,7 @@ export function ContractChart({ held, data }: { held: HeldContract; data: DeskCo
         <span><span style={{ color: COLOR.trade }}>{style === "candles" ? "▮" : "—•"}</span> trades</span>
         {marks.length > 0 && <span><span style={{ color: COLOR.mark }}>┈</span> mark (bid/ask mid, else last) while the desk was open</span>}
         {held.cut != null && <span data-testid="desk-contract-cut"><span style={{ color: "#fb7185" }}>╌</span> your cut line {premium(held.cut)}, 30% under your first buy</span>}
+        {held.breakeven != null && <span data-testid="desk-contract-breakeven"><span style={{ color: BREAKEVEN }}>╌</span> breakeven {premium(held.breakeven)}, your cost: a stop here keeps this winner green</span>}
         {fills.length > 0 && <span><span style={{ color: COLOR.fill }}>▲▼</span> your fills{fills.some(f => f.provisional) ? " (dashed: Robinhood, provisional)" : ""}</span>}
         {far.length > 0 && <span>{far.map(f => `${f.side === "buy" ? "Buy" : "Sell"} ${premium(f.price)}`).join(", ")} off the chart</span>}
       </p>

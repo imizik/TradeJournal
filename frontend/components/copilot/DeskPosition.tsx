@@ -19,6 +19,8 @@
  * - **Roll** (real only): the Ticket's roll mode. **Note**: real, the book row's note line (saved with the trade);
  *   paper, the position's one note.
  * - **Close at target / Close at stop** (real, with those plan levels): the closing tickets priced at the level.
+ * - **Breakeven stop** (a real long option once it has armed the give-back watch, ``book.breakeven_floor``): copies a
+ *   stop-limit sell of all of it at his cost (``breakevenStopText``), to paste into Robinhood; the chart draws the floor.
  * Nothing here sends anything to Robinhood or tells him what to do.
  */
 
@@ -29,6 +31,7 @@ import { price as priceText, todayNewYork } from "@/lib/charts";
 import { daysLeft } from "@/lib/optionStanding";
 import { fetchSymbolJournal, type SymbolJournal } from "@/lib/symbolInfo";
 import { CLOSING_LABEL, trimCount } from "@/lib/closingTicket";
+import { copyText } from "@/lib/clipboard";
 import {
   accountWords, heldContracts, levelsProblem, markNow, panelCloseTicket, paperBreakEven, planSide, savePlanLevels, type PanelPlan,
   type PlanSide,
@@ -186,6 +189,9 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
   const overCut = cut != null && cut > 0 && mark ? (mark.share - cut) / cut * 100 : null;
   // Past his cut line (or the plan's stop): Close is the button that stands out. Still only a ticket to copy.
   const pastLine = (!shown && overCut != null && overCut <= 0) || book.state === "past_stop";
+  // His breakeven floor once the winner has armed the give-back watch, and the stop at it to copy.
+  const floor = book.option?.direction === "long" && book.breakeven_floor != null && book.breakeven_floor > 0 ? book.breakeven_floor / 100 : null;
+  const floorStop = floor != null && held ? breakevenStopText(symbol, contract, held, floor) : null;
   // Time left where the option's standing below does not already say it.
   const days = !standing && book.option && book.expiry ? daysLeft(book.expiry, todayNewYork()) : null;
 
@@ -229,6 +235,8 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
           <Fig label="Target" testId="position-target">{level(shown.target)}</Fig>
         </> : book.planned ? <span className="text-muted-foreground">Planned with a time stop only: no stop or target price.</span> : null}
         {!shown && days != null && <Fig label="Expiry" testId="position-expiry"><span className={cn(days <= 2 && "text-amber-300")}>{days < 0 ? "Expired" : days === 0 ? "today" : `${days}d left`}</span></Fig>}
+        {floor != null && <Fig label="Cost floor" testId="position-breakeven"><span className="text-emerald-300">{priceText(floor)}</span>
+          {mark && <span className="text-muted-foreground"> · {((mark.share - floor) / floor * 100).toFixed(0)}% over it</span>}</Fig>}
         {working.length > 0 && <span data-testid="position-orders" className="min-w-0"><OrderLines orders={working} /></span>}
       </div>
       <div role="group" aria-label="Manage this position" data-testid="position-actions" className="flex flex-wrap items-center gap-1.5">
@@ -244,6 +252,11 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
           <button type="button" data-testid="position-close" onClick={() => { setOpen(null); openClosingTicket(closeAll); }}
             title={`Close all ${held}: a closing ticket at the mark now, to copy into Robinhood. Nothing is sent.`}
             className={cn(BUTTON, pastLine && "border-rose-400 bg-rose-500 px-6 text-sm font-semibold text-white hover:bg-rose-500/90 sm:min-h-9")}>Close</button>
+        )}
+        {floorStop && (
+          <button type="button" data-testid="position-breakeven-stop"
+            onClick={async () => { setOpen(null); setSaid(await copyText(floorStop.text) ? floorStop.said : `The clipboard refused the copy: stop ${floorStop.stop}, limit ${floorStop.limit}.`); }}
+            title={`Copy a stop-limit sell of all ${held} at your cost (stop ${floorStop.stop}), to paste into Robinhood. Nothing is sent.`} className={BUTTON}>Breakeven stop</button>
         )}
         {roll && (
           <button type="button" data-testid="roll-open" onClick={() => { setOpen(null); openRollTicket(roll); }}
@@ -299,6 +312,15 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
         levels={current ? { entry: current.entry ?? levels.entry, stop: current.stop, target: current.target } : levels} earnings={earnings} />}
     </section>
   );
+}
+
+/** The breakeven stop to copy: sell to close all ``held`` with a stop at his cost a share (``floor``) and a limit 5% under
+ * it (at least $0.01), so a fast drop through the stop still has a price that fills. */
+export function breakevenStopText(symbol: string, contract: string, held: number, floor: number) {
+  const stop = `$${floor.toFixed(2)}`, limit = `$${Math.max(0.01, Math.floor(floor * 95) / 100).toFixed(2)}`;
+  const what = contract.startsWith(`${symbol} `) ? contract : `${symbol} ${contract}`;
+  return { stop, limit, text: `Sell to close ${held} ${what}\nStop limit: stop ${stop}, limit ${limit}`,
+    said: `Copied: stop ${stop} (your cost), limit ${limit}. Paste it into Robinhood; nothing was sent.` };
 }
 
 // ------------------------------------------------------------------------------------------------ paper
