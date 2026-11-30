@@ -62,5 +62,13 @@ export function placeFromWords(text: string, known: ReadonlySet<string>): { plac
 /** A place under the book (DeskPractice.tsx): a Practice line, or the rules-and-goals line. */
 export type DeskPlace = "paper" | "overnight" | "momentum" | "replay" | "daily" | "saved-decisions" | "scalp" | "decision-replay" | "rules";
 export const DESK_PLACE_EVENT = "desk-open-place";
+/** The last place asked for and when: Practice and the rules line load after the book (next/dynamic), so one that mounts
+ * just after the ask still opens it (``takeDeskPlace``). */
+let asked: { place: DeskPlace; at: number } | null = null;
 /** Opens a place in place (⌘K, a desk key); the caller scrolls to it once it shows. */
-export const openDeskPlace = (place: DeskPlace) => window.dispatchEvent(new CustomEvent<DeskPlace>(DESK_PLACE_EVENT, { detail: place }));
+export const openDeskPlace = (place: DeskPlace) => {
+  asked = { place, at: Date.now() };
+  window.dispatchEvent(new CustomEvent<DeskPlace>(DESK_PLACE_EVENT, { detail: place }));
+};
+/** A place asked for in the last few seconds, for a section that was not mounted yet to hear it. */
+export const recentDeskPlace = (): DeskPlace | null => asked && Date.now() - asked.at < 5000 ? asked.place : null;

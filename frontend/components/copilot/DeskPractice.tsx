@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import { api, type DecisionRecord } from "@/lib/api";
 import { useDeskTicks } from "@/lib/deskTicks";
@@ -16,7 +16,7 @@ import { Fold } from "./DeskUse";
 import ModeMark, { type Mode } from "./ModeMark";
 import WhatsWorking from "./WhatsWorking";
 import dynamic from "next/dynamic";
-import { DESK_PLACE_EVENT as OPEN_EVENT, type DeskPlace } from "@/lib/deskPlaces";
+import { DESK_PLACE_EVENT as OPEN_EVENT, recentDeskPlace, type DeskPlace } from "@/lib/deskPlaces";
 
 // Practice's longer sections load the first time one opens, not with the desk.
 const PersonalReplay = dynamic(() => import("@/components/PersonalReplay"), { ssr: false });
@@ -44,6 +44,9 @@ function useOpenPlace(open: (place: DeskPlace) => void) {
     window.addEventListener(OPEN_EVENT, on);
     return () => window.removeEventListener(OPEN_EVENT, on);
   }, [open]);
+  // Asked for while this section's code was still loading: open it once, on mount.
+  const first = useRef(open);
+  useEffect(() => { const missed = recentDeskPlace(); if (missed) first.current(missed); }, []);
 }
 
 const usd = (n: number) => `$${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
