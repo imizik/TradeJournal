@@ -1,6 +1,8 @@
 """Exit habits: what happened after each phone alert, and the audit's four exit habits vs. baseline; see app/engine/exit_habits.py.
 Plan proof: planned against unplanned trades since the plan card went live; see app/engine/plan_proof.py.
-Outcomes: what followed each ping, plan, Radar event, Jo research record and Shadow decision; see app/engine/outcomes.py."""
+Outcomes: what followed each ping, plan, Radar event, Jo research record and Shadow decision; see app/engine/outcomes.py.
+Expressions: the expression recorder's paired scorecard (his contract against a spread and the other alternatives); see
+app/engine/expression_recorder.py."""
 
 from datetime import date
 from typing import Literal
@@ -9,7 +11,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlmodel import Session
 
 from app.database import get_session
-from app.engine import exit_habits, outcomes, plan_proof
+from app.engine import exit_habits, expression_recorder, outcomes, plan_proof
 
 router = APIRouter()
 
@@ -29,3 +31,8 @@ def get_outcomes(kind: Literal["ping", "plan", "radar_event", "research", "shado
                  since: date | None = None, symbol: str | None = Query(default=None, max_length=15),
                  db: Session = Depends(get_session)):
     return outcomes.build(db, kind, since, symbol)
+
+
+@router.get("/expressions")
+def get_expressions():
+    return expression_recorder.report()

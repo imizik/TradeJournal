@@ -37,7 +37,7 @@ SENT = ("sent", "unknown")
 KIND = {"giveback": "Give-back", "hold_hour": "Held an hour", "expiry_first": "Expires today", "expiry_final": "30 minutes left",
         "expiry_eve": "Expires next session", "wrong_way": "Wrong way at 30 min", "same_day_1pm": "Same-day option at 1 PM",
         "cut_cross": "Crossed cut line"}
-NOT_SCORED = ("no_exit", "ratchet")  # prompts to set an exit or a stop, not to sell: selling at them is not their alternative
+NOT_SCORED = ("no_exit", "ratchet", "no_stop")  # prompts to set an exit or a stop, not to sell: selling at them is not their alternative
 EPSILON = 1e-9
 
 

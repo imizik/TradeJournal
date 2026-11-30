@@ -310,6 +310,51 @@ def score(position: dict, snapshots: list[dict]) -> dict:
             "pnl": {a: round(cash[a], 2) for a in legs if a not in dead}}
 
 
+def card(scored: list[dict]) -> dict:
+    """Per alternative, over the positions where it could be built: its dollars, his contract's by the same quote rules,
+    the paired difference, that difference per dollar of his premium, and how often the alternative did better."""
+    out = {}
+    for alt in ALTERNATIVES[1:]:
+        rows = [s for s in scored if alt in s["pnl"] and "as_traded" in s["pnl"]]
+        premium = sum(s["premium"] for s in rows)
+        diff = sum(s["pnl"][alt] - s["pnl"]["as_traded"] for s in rows)
+        out[alt] = {"positions": len(rows), "alternative": round(sum(s["pnl"][alt] for s in rows), 2),
+                    "as_traded": round(sum(s["pnl"]["as_traded"] for s in rows), 2), "difference": round(diff, 2),
+                    "difference_per_premium_pct": round(diff / premium * 100, 2) if premium else None,
+                    "alternative_did_better": sum(1 for s in rows if s["pnl"][alt] > s["pnl"]["as_traded"])}
+    return out
+
+
+def scorecard(store: Store, recent: int = 0) -> dict:
+    """Only closed positions whose every snapshot was within ``LATE_SECONDS`` of its fill count; split by same session
+    against held past the entry session. ``recent`` adds the latest counted positions, newest first."""
+    positions = store.positions()
+    results = [score(p, store.snapshots(p["key"])) for p in positions]
+    counted = [r for r in results if r["complete"] and not r["late"]]
+    groups = {h: [r for r in counted if r["held"] == h] for h in ("same session", "past the entry session")}
+    out = {"positions": len(results), "counted": len(counted),
+           "left_out": {"still open or incomplete": sum(1 for r in results if not r["complete"]),
+                        "a snapshot too far from its fill": sum(1 for r in results if r["complete"] and r["late"])},
+           "actual": round(sum(r["actual"] for r in counted), 2),
+           "as_traded": round(sum(r["pnl"].get("as_traded", 0) for r in counted), 2),
+           "premium": round(sum(r["premium"] for r in counted), 2),
+           "all": card(counted), **{h: {"positions": len(rows), **card(rows)} for h, rows in groups.items()}}
+    if recent:
+        meta = {p["key"]: p for p in positions}
+        out["recent"] = [{"ticker": r["ticker"], "option_type": r["option_type"], "strike": meta[r["key"]]["strike"],
+                          "expiration": meta[r["key"]]["expiration"], "opened_at": meta[r["key"]]["created_at"], "held": r["held"],
+                          "premium": r["premium"], "pnl": r["pnl"]} for r in counted[::-1][:recent]]
+    return out
+
+
+def report(recent: int = 8) -> dict:
+    """The scorecard for the app, read-only: a missing file is not created."""
+    path = store_path()
+    if not path.exists():
+        return {"enabled": enabled(), "recording": False}
+    return {"enabled": enabled(), "recording": True, **scorecard(Store(path), recent)}
+
+
 def _epoch(wall: str) -> float:
     return datetime.fromisoformat(wall).replace(tzinfo=ET).timestamp()
 
