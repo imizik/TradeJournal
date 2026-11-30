@@ -3,6 +3,8 @@
 from datetime import date, datetime, timezone
 from uuid import UUID
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
@@ -14,8 +16,8 @@ from app.engine.level_alert_monitor import LevelAlertMonitor
 from app.engine.options_models import OptionChain, OptionContract
 from app.engine.tradier import TradierQuote
 from app.models import Account, Fill
+from app.routers import exit_habits as exit_habits_router
 from app.routers.fills import _rebuild_trades
-from scripts import expression_scorecard
 
 EXP = date(2026, 10, 23)
 LATER = date(2026, 11, 20)
@@ -240,9 +242,25 @@ def test_an_open_position_is_closed_at_expiry_and_scored(engine, tmp_path):
     key = rec.store.positions()[0]["key"]
     snaps = rec.store.snapshots(key)
     assert [s["role"] for s in sorted(snaps, key=lambda s: s["executed_at"])] == ["entry", "expiry"]
-    card = expression_scorecard.scorecard(rec.store)
+    card = er.scorecard(rec.store)
     assert card["counted"] == 1 and card["past the entry session"]["positions"] == 1
     assert card["all"]["shares"]["positions"] == 1
+    recent = er.scorecard(rec.store, recent=5)["recent"]
+    assert [(r["ticker"], r["strike"], r["held"]) for r in recent] == [("AAA", 100.0, "past the entry session")]
+    assert set(recent[0]["pnl"]) >= {"as_traded", "spread"}
+
+
+def test_the_app_report_reads_the_file_and_never_creates_it(tmp_path, monkeypatch):
+    path = tmp_path / "rec.sqlite3"
+    monkeypatch.setenv("EXPRESSION_RECORDER_PATH", str(path))
+    monkeypatch.setenv("EXPRESSION_RECORDER_ENABLED", "true")
+    assert er.report() == {"enabled": True, "recording": False} and not path.exists()
+    er.Store(path)
+    body = er.report()
+    assert body["recording"] and body["counted"] == 0 and body["recent"] == [] and body["all"]["spread"]["positions"] == 0
+    app = FastAPI()
+    app.include_router(exit_habits_router.router, prefix="/analytics")
+    assert TestClient(app).get("/analytics/expressions").json() == body
 
 
 def test_a_position_opened_before_the_recorder_and_failures(engine, tmp_path):

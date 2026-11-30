@@ -264,6 +264,7 @@ DOMAIN_ROUTES = frozenset({
     'GET /analytics/exit-habits',
     'GET /analytics/plan-proof',
     'GET /analytics/outcomes',
+    'GET /analytics/expressions',
     'GET /strategy-lab/runs',
     'GET /strategy-lab/runs/{run_id}',
     'GET /strategy-lab/runs/{run_id}/metrics',
