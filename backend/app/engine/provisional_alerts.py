@@ -129,17 +129,29 @@ def buys(db: Session, lines: list[dict], now: float) -> list[Buy]:
             continue
         if o["action"] == "sell_to_close" or (o["action"] == "buy_to_open" and o.get("avg") is not None):
             events.setdefault((o["last4"], *_key(o["symbol"], o["option_type"], o["strike"], o["expiry"])), []).append(o)
+    ids = [o["order_id"] for rows in events.values() for o in rows]
+    execs: dict[str, list[RobinhoodExecution]] = {}
+    for x in db.exec(select(RobinhoodExecution).where(RobinhoodExecution.order_id.in_(ids))).all() if ids else []:
+        execs.setdefault(x.order_id, []).append(x)
     out = []
     for rows in events.values():
-        # Today's round trips on Robinhood, in order: the held position starts at the first buy after it was last flat.
+        # Today's round trips on Robinhood, execution by execution (an order can fill on both sides of a sale): the
+        # held position starts at the first buy after it was last flat.
+        steps = []
+        for o in rows:
+            mine = execs.get(o["order_id"])
+            if mine:
+                steps += [(x.executed_at.replace(tzinfo=ET).timestamp(), float(x.contracts), float(x.price), o) for x in mine]
+            else:  # not recorded yet: the order line's totals
+                steps.append((o["filled_at"], float(o["filled"]), float(o["avg"] or 0) * 100, o))
         lots: list[list[float]] = []  # [contracts, dollars per contract], first in first out
         start = None
-        for o in sorted(rows, key=lambda o: (o["filled_at"], o["action"] != "buy_to_open")):
+        for _at, qty, price, o in sorted(steps, key=lambda e: (e[0], e[3]["action"] != "buy_to_open")):
             if o["action"] == "buy_to_open":
                 start = o if not lots else start
-                lots.append([float(o["filled"]), float(o["avg"]) * 100])
+                lots.append([qty, price])
                 continue
-            left = float(o["filled"])
+            left = qty
             while lots and left > 1e-9:
                 take = min(left, lots[0][0])
                 lots[0][0] -= take

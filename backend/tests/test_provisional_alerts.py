@@ -425,3 +425,20 @@ def test_the_cross_states_p_and_l_on_what_is_still_held_while_the_line_stays_on_
     run_at(clock, early, "10:03")
     assert [t for t, _, _ in sent] == ["🟢 SNDK 230C +$72 (+36%), past your cut line $2.80. Cut it."]
     assert sent[0][1].startswith("1 contract, bid $2.70 vs your $2.00.")
+
+
+def test_a_sale_between_one_order_s_executions_is_replayed_in_order(engine, world):
+    clock, book, quotes, sent, early = world
+    book.buy("10:04", qty=2, order="o-1")  # the order line: 2 filled, last at 10:04
+    with Session(engine) as db:  # ...from two executions, 10:00 and 10:04, around a one-contract sale at 10:02
+        db.exec(RobinhoodExecution.__table__.delete().where(RobinhoodExecution.order_id == "o-1"))
+        for i, hhmm in enumerate(("10:00", "10:04")):
+            db.add(RobinhoodExecution(execution_id=f"x-o-1-{i}", order_id="o-1", account_last4="8267", instrument_type="option",
+                                      ticker="SNDK", side="buy_to_open", option_type="call", strike=Decimal(230), expiration=FRI,
+                                      contracts=Decimal(1), price=Decimal(400),
+                                      executed_at=datetime.fromtimestamp(at(hhmm), ET).replace(tzinfo=None), order_state="filled"))
+        db.commit()
+    book.buy("10:02", qty=1, order="o-2", action="sell_to_close")
+    with Session(engine) as db:
+        [buy] = provisional_alerts.buys(db, book.filled(at("10:05")), at("10:05"))
+    assert (buy.order_id, buy.contracts) == ("o-1", 1)
