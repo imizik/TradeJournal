@@ -894,11 +894,15 @@ class Poller:
             return None
         return [dict(o) for o in view["orders"] if o["working"]], view["at"]
 
-    def filled(self, now: float | None = None) -> list[dict] | None:
+    def filled(self, now: float | None = None, *, whole: bool = False) -> list[dict] | None:
         """Every order line with a fill in the last good pass, whatever its day (the desk's account line asks for its
-        session's, which on a weekend is Friday's); None as ``desk``. No call and no write."""
+        session's, which on a weekend is Friday's); None as ``desk``. With ``whole``, also None when the pass could not
+        read every account and kind it tried whole (as ``working``): holdings inferred from a partial read can miss an
+        earlier order. No call and no write."""
         view, _now = self._current(now)
-        return None if view is None else [dict(o) for o in view["orders"] if o["filled_at"] is not None]
+        if view is None or whole and not view.get("whole", True):
+            return None
+        return [dict(o) for o in view["orders"] if o["filled_at"] is not None]
 
     def _current(self, now: float | None) -> tuple[dict | None, float]:
         view = self._desk

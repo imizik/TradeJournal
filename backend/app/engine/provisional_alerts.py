@@ -244,7 +244,7 @@ def _regular(calendar, day: date):
 def _read_filled(now: float) -> list[dict] | None:
     try:
         from app.engine import robinhood_fills
-        return robinhood_fills.poller.filled(now)
+        return robinhood_fills.poller.filled(now, whole=True)  # holdings need every order of the window
     except Exception:  # noqa: BLE001 - no read means nothing provisional to say
         log.info("Provisional fill pings: order history unreadable", exc_info=True)
         return None

@@ -465,3 +465,20 @@ def test_an_add_to_a_position_a_roll_opened_is_not_a_first_buy(engine, world):
     with Session(engine) as db:
         assert provisional_alerts.buys(db, book.filled(at("10:03")), at("10:03")) == []
     assert sent == []
+
+
+def test_a_partial_order_history_read_gives_no_provisional_lines(monkeypatch):
+    """Holdings inferred from a read that missed an account or kind can miss an earlier order (a roll's entry), so the
+    provisional pass reads only a whole pass."""
+    from app.engine import robinhood_fills
+
+    poller = robinhood_fills.Poller(None, None, now=lambda: 1_000.0, mode_fn=lambda: "true")
+    line = {"filled_at": 990.0, "working": False}
+    monkeypatch.setattr(robinhood_fills, "poller", poller)
+
+    poller._desk = {"at": 995.0, "orders": [line], "whole": False}
+    assert poller.filled(1_000.0) == [line]  # the desk still shows what it read
+    assert provisional_alerts._read_filled(1_000.0) is None
+
+    poller._desk = {"at": 995.0, "orders": [line], "whole": True}
+    assert provisional_alerts._read_filled(1_000.0) == [line]
