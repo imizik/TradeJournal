@@ -648,7 +648,11 @@ function useDeskLayout(symbol: string) {
     const request = asked.current && Date.now() - asked.current.at < 2000 ? asked.current.timeframe : null;
     asked.current = null;
     if (!saved) return;
-    if (!request) setTimeframe(saved.timeframe);
+    if (!request) {
+      setTimeframe(saved.timeframe);
+      // A Show card's Undo reads the timeframe on show from the session store (``lib/deskAction.ts``).
+      try { window.sessionStorage.setItem(TIMEFRAME_KEY, saved.timeframe); } catch { /* private mode */ }
+    }
     setSide(saved.side); // eslint-disable-line react-hooks/set-state-in-effect -- the store is read after hydration
   }, [symbol]);
   const pick = (next: DeskTimeframe) => {
