@@ -359,6 +359,11 @@ def test_an_early_cross_joins_the_journal_position_even_when_the_cross_does_not_
     quotes.bid = 2.70
     run_at(clock, early, "10:01")
     assert [p.kind for p in pings(engine)] == ["cut_cross"]
+    with Session(engine) as db:  # the follow-up pass found no trade for the order's anchor
+        row = db.get(PhonePing, pings(engine)[0].id)
+        row.then, row.judged_at = "unmatched", datetime(2026, 10, 21, 14, 2)
+        db.add(row)
+        db.commit()
     email_fill(engine, "2026-10-21T10:00")  # in at 10:04, the quote back above the line
     quotes.bid = 3.50
     watcher = PositionAlerts(engine, Calendar(), clock=clock, quotes=quotes, underlying=lambda s: {}, orders=book.orders)
@@ -369,6 +374,7 @@ def test_an_early_cross_joins_the_journal_position_even_when_the_cross_does_not_
     assert rows["no_exit"][0] == "held"  # the quiet window sees the early cross on the same position
     assert "cut_cross" not in rows and regular_sends == []
     assert pings(engine)[0].anchor == f"{ROTH}:{rows['no_exit'][1]}"
+    assert (pings(engine)[0].then, pings(engine)[0].judged_at) == (None, None)  # judged again on the journal position
 
 
 def test_a_reopening_is_provisional_while_only_the_earlier_round_trip_s_emails_are_in(engine, world):

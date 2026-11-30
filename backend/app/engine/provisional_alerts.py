@@ -376,8 +376,7 @@ def adopt(engine, kind: str, account_id: uuid.UUID, source_key: str, trade_id: u
                     continue
                 if not _same_buy(db, ping, account, first):
                     continue
-                ping.anchor = target
-                ping.trade_id = trade_id
+                _attach(ping, target, trade_id)
                 db.add(ping)
                 db.commit()
                 db.refresh(ping)
@@ -392,6 +391,14 @@ def _same_buy(db: Session, ping: PhonePing, account: Account, first: Fill) -> bo
     """The ping's order is this journal fill's (``order_fill``)."""
     found = order_fill(db, ping.source_id.rsplit(":", 1)[0], account)
     return found is not None and found.id == first.id
+
+
+def _attach(ping: PhonePing, anchor: str, trade_id: uuid.UUID | None) -> None:
+    """Move the ping to its journal position. A follow-up judged ``unmatched`` while it could not find a trade (the
+    order's anchor) is cleared, so ``notification_policy.FollowUps`` judges what he did against the real position."""
+    ping.anchor, ping.trade_id = anchor, trade_id
+    if ping.then == "unmatched":
+        ping.then = ping.then_minutes = ping.judged_at = None
 
 
 def reanchor(engine, now: float) -> None:
@@ -415,7 +422,7 @@ def reanchor(engine, now: float) -> None:
                 anchor = notification_policy.position_anchor(db, link) if link else None
                 if anchor is None:
                     continue
-                ping.anchor, ping.trade_id = anchor, link
+                _attach(ping, anchor, link)
                 db.add(ping)
             db.commit()
     except Exception:  # noqa: BLE001
