@@ -297,9 +297,10 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
                 row["ignored_priced"] += 1
                 row["ignored_cost"] += seen["cost"]
         found = bill_trade(trade.expiration, trade.status == "expired", fills, bars)
+        blind = held and found["cut"] is None and unpriced(trade.expiration, fills, closed, bars)
         judged.append((trade, contract_label(trade.ticker, "option", trade.option_type, trade.strike, trade.expiration),
-                       sorted(found["saved"], key=lambda rule: [r for r, _ in RULES].index(rule))))
-        out["unpriced"] += held and found["cut"] is None and unpriced(trade.expiration, fills, closed, bars)
+                       sorted(found["saved"], key=lambda rule: [r for r, _ in RULES].index(rule)), not blind))
+        out["unpriced"] += blind
         if not found["saved"]:
             continue
         out["broke"] += 1

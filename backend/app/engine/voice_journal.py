@@ -134,7 +134,8 @@ def link(trade, anchor: str) -> str:
 
 def anchor_in(db: Session, ping: dict) -> str | None:
     """The position anchor of a close ping (a Telegram message the bot sent), or None when the message is not one: from
-    its Open link (``note=``), else (no ``ALERT_APP_URL``, so no link) the newest close ping with its title."""
+    its Open link (``note=``), else (no ``ALERT_APP_URL``, so no link) the one close ping with its title; None when that
+    title belongs to more than one position."""
     from app.models import PhonePing
     for row in (ping.get("reply_markup") or {}).get("inline_keyboard") or []:
         for button in row:
@@ -143,8 +144,8 @@ def anchor_in(db: Session, ping: dict) -> str | None:
     title = str(ping.get("text") or "").split("\n", 1)[0].strip()
     if not title.startswith("Closed "):
         return None
-    return db.exec(select(PhonePing.source_id).where(PhonePing.sender == SENDER, PhonePing.title == title)
-                   .order_by(PhonePing.decided_at.desc())).first()
+    found = set(db.exec(select(PhonePing.source_id).where(PhonePing.sender == SENDER, PhonePing.title == title)).all())
+    return found.pop() if len(found) == 1 else None  # two positions behind one title: never guess which
 
 
 def trade_for_anchor(db: Session, anchor: str) -> uuid.UUID | None:
@@ -300,14 +301,15 @@ def tags_for(db: Session, trade_ids: list[uuid.UUID]) -> dict[str, list[dict]]:
 # --- Said vs did (the leak bill's lines) ------------------------------------------------------------------------------
 
 def said_vs_did(db: Session, judged: list[tuple]) -> dict | None:
-    """The week's tagged notes against the fills: ``judged`` is (trade, contract label, the leak rules its fills broke).
-    None when no judged trade has a tagged note."""
-    tagged = tags_for(db, [trade.id for trade, _, _ in judged])
+    """The week's tagged notes against the fills: ``judged`` is (trade, contract label, the leak rules its fills broke,
+    whether the fills could be priced where a hold rule might fire). A "followed" note on a trade with no rule broken and
+    no prices there is ``unchecked``, never agreement. None when no judged trade has a tagged note."""
+    tagged = tags_for(db, [trade.id for trade, *_ in judged])
     if not tagged:
         return None
-    out = {"trades": len(judged), "noted": 0, "said_followed": 0, "agree": 0, "contradicted": [], "owned": 0, "silent": [],
-           "mistakes": Counter()}
-    for trade, contract, rules in judged:
+    out = {"trades": len(judged), "noted": 0, "said_followed": 0, "agree": 0, "unchecked": 0, "contradicted": [], "owned": 0,
+           "silent": [], "mistakes": Counter()}
+    for trade, contract, rules, priced in judged:
         notes = tagged.get(str(trade.id))
         if not notes:
             continue
@@ -319,8 +321,10 @@ def said_vs_did(db: Session, judged: list[tuple]) -> dict | None:
             out["said_followed"] += 1
             if rules:
                 out["contradicted"].append(f"{contract} ({RULE_SAID.get(rules[0], rules[0])})")
-            else:
+            elif priced:
                 out["agree"] += 1
+            else:
+                out["unchecked"] += 1
         elif cut == "broke":
             out["owned"] += 1
         elif rules:
@@ -333,7 +337,8 @@ def lines(said: dict | None) -> list[str]:
         return []
     out = ["What you said vs what you did:", f"Notes on {said['noted']} of {said['trades']} trades."]
     if said["said_followed"]:
-        line = f"You said you stuck to the cut on {said['said_followed']}; the fills agree on {said['agree']}."
+        line = f"You said you stuck to the cut on {said['said_followed']}; the fills agree on {said['agree']}"
+        line += f" ({said['unchecked']} had no minute prices to check)." if said["unchecked"] else "."
         if said["contradicted"]:
             line += f" Not on {'; '.join(said['contradicted'][:3])}."
         out.append(line)

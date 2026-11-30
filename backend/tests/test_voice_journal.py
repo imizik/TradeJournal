@@ -88,6 +88,12 @@ def test_a_reply_finds_its_trade_by_the_link_or_the_title_and_survives_a_rebuild
         assert voice_journal.anchor_in(db, linked) == anchor
         assert voice_journal.anchor_in(db, {"text": "Closed MU 11/18/26 100C · -$280\n-70%"}) == anchor  # no app URL
         assert voice_journal.anchor_in(db, {"text": "Give-back on MU"}) is None
+        from app.models import PhonePing
+        db.add(PhonePing(sender=voice_journal.SENDER, source_id=f"{ROTH}:other", kind="close_note", rank=0, decision="sent",
+                         title="Closed MU 11/18/26 100C · -$280", body=""))
+        db.commit()
+        assert voice_journal.anchor_in(db, {"text": "Closed MU 11/18/26 100C · -$280\n-70%"}) is None  # two positions: no guess
+        assert voice_journal.anchor_in(db, linked) == anchor  # the link still says which
         assert voice_journal.save_reply(db, anchor, "Cut it at the line, chased the open though") == voice_journal.SAVED
         assert voice_journal.save_reply(db, f"{ROTH}:nope", "x").startswith("That trade is no longer")
         notes = trade_notes.for_trades(db, [mu.id])[str(mu.id)]
@@ -157,6 +163,15 @@ def test_the_leak_bill_says_what_he_said_against_what_the_fills_did(engine, week
         "Broke a leak rule and the note didn't say so: NBIS 11/18/26 100C.",
         "Mistakes you named: chase ×2, early exit ×1.",
     ]
+    # SNDK had no minute prices where the hold rule could fire: a "followed" note on it is unchecked, never agreement.
+    with Session(engine) as db:
+        row = db.exec(select(TradeCaptureNote).where(TradeCaptureNote.text == "faded")).one()
+        row.tags_json = json.dumps({"setup": "x", "mistakes": [], "cut_rule": "followed", "why_out": None, "lesson": None})
+        db.add(row)
+        db.commit()
+        bill = leak_bill.week_bill(db, date(2026, 11, 16), date(2026, 11, 22), lambda t: bars.get(t.ticker))
+    assert ("You said you stuck to the cut on 3; the fills agree on 1 (1 had no minute prices to check). "
+            "Not on MU 11/18/26 100C (held deep red past the hour).") in leak_bill.render(bill, "Nov 16")[1].splitlines()
 
 
 def test_no_tagged_note_leaves_the_bill_as_it_was(engine, week):  # noqa: F811
