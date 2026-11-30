@@ -129,6 +129,9 @@ export type DeskBook = {
   /** Where he sells it: the contract in Robinhood, else its stock's page (``position_alerts.robinhood_url``); null for
    * another broker or an index option with no contract link, absent from an older backend. */
   robinhood_url?: string | null;
+  /** His cost, dollars a contract, once a long option has armed the give-back watch (+10% and +$50,
+   * ``position_alerts.breakeven_floors``): the breakeven floor a stop can ratchet to. Null before that, absent from an older backend. */
+  breakeven_floor?: number | null;
 };
 
 /** One Robinhood order on the desk (docs/robinhood-order-fills.md § On the desk): still working (``working``, with what
@@ -935,7 +938,7 @@ export const signedPct = (value: number, digits = 0) => `${value > 0 ? "+" : val
 
 /** A position alert's kind in the strip's words; an expiry alert is the strip's expiring item instead. */
 const ALERT_WORDS: Record<string, string> = { giveback: "give-back alert", wrong_way: "wrong-way alert", hold_hour: "held-an-hour alert",
-  no_exit: "no-exit-order alert", same_day_1pm: "1 PM same-day alert" };
+  no_exit: "no-exit-order alert", same_day_1pm: "1 PM same-day alert", ratchet: "breakeven-stop alert" };
 const EXPIRY_ALERTS = new Set(["expiry_first", "expiry_final", "expiry_eve"]);
 const nyClock = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
 

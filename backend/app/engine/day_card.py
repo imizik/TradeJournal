@@ -68,15 +68,18 @@ def _short(expiration: date, today: date) -> str:
 
 def holdings(db: Session) -> list[dict]:
     """Each open long option (``position_alerts.open_positions``), soonest expiry first: ``contract``, ``contracts``,
-    ``expiration`` and ``cut`` (the cut-line price in dollars per contract, as fills store it; None where the rule does not apply)."""
+    ``expiration``, ``cut`` (the cut-line price in dollars per contract, as fills store it; None where the rule does not apply)
+    and ``breakeven`` (the cost a contract once the give-back watch has armed, ``position_alerts.breakeven_floors``; else None)."""
     from app.engine.fill_interrupts import cut_line
-    from app.engine.position_alerts import open_positions
+    from app.engine.position_alerts import breakeven_floors, open_positions
     out = []
-    for p in open_positions(db):
+    positions = open_positions(db)
+    floors = breakeven_floors(db, positions)
+    for p in positions:
         first = p.get("first_entry")
         cut = cut_line({**first, "instrument_type": "option", "expiration": p["expiration"]}, []) if first else None
         out.append({"contract": p["contract"], "contracts": p["contracts"], "expiration": p["expiration"], "cut": cut,
-                    "trade_id": p["trade"].id})
+                    "breakeven": floors.get(p["trade"].id), "trade_id": p["trade"].id})
     return sorted(out, key=lambda h: (h["expiration"], h["contract"]))
 
 

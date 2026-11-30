@@ -104,6 +104,12 @@ monitor's loop (``level_alert_monitor.py``), at most every ``RUN_SECONDS``:
   ticket, Robinhood). The leak bill already scores the cross itself (``leak_bill.follow``), so this kind stays out of
   its ``PING_KINDS``.
 
+- **Breakeven stop at +20%.** Also off unless ``POSITION_RATCHET_PING=true``. Give-backs are where green trades
+  turn red, so once a position has armed the give-back watch and its gain at the midpoint reaches ``RATCHET_PCT`` of
+  cost, one alert asks him to move his stop to his cost (the breakeven floor the desk's Contract chart draws once the
+  watch arms, ``breakeven_floors``). Once per arming (the give-back generation): buying more starts a new one. It is a
+  prompt to set a stop, not to sell, so the alert scorecard leaves it out, as it does the no-exit alert.
+
 - **No exit order at 5 minutes.** Also off unless ``POSITION_NO_EXIT_ALERTS=true``. From 2026-10-25 to 11-23, ten
   long options were left to expire worthless for -$8,445, six of them bought the same day, while the expiry and
   one-hour alerts were live: telling him late in the trade did not change the exit. This moves the decision to the
@@ -180,12 +186,13 @@ NO_EXIT_MINUTES = 5
 NO_EXIT_GRACE = 10
 RECORD_MIN_TRADES = 5  # per side of the record, or the message leaves it out
 QUICK_MINUTES, LONG_MINUTES = 30, 120
+RATCHET_PCT = 0.20  # of cost: an armed winner this far up gets the breakeven-stop alert (``POSITION_RATCHET_PING``)
 DEEP_RED_PCT = -0.30  # of cost: the one-hour alert's own words for a short-dated option down this much or more
 SHORT_DATED_DAYS = 3  # calendar days to expiry
 MORNING_END = 12 * 60  # a same-day option first bought before noon New York...
 AFTERNOON_MINUTE = 13 * 60  # ...and still open at 13:00 gets the 1 PM alert
 INDEX_UNDERLYING = {"SPXW": "SPY", "SPX": "SPY", "XSP": "SPY", "NDX": "QQQ", "NDXP": "QQQ"}
-KINDS = ("giveback", "expiry_first", "expiry_final", "expiry_eve", "hold_hour", "wrong_way", "no_exit", "same_day_1pm", "cut_cross")
+KINDS = ("giveback", "expiry_first", "expiry_final", "expiry_eve", "hold_hour", "wrong_way", "no_exit", "same_day_1pm", "cut_cross", "ratchet")
 # The pings that ask for the cut by the owner's plain rule: Cut it / Holding +15m on Telegram, no Claude "Why?" (the Nov 27,
 # 2026 leak replay: Claude's cut-or-hold calls lost to always cutting).
 CUT_KINDS = frozenset({"cut_cross", "hold_hour", "same_day_1pm"})
@@ -246,6 +253,10 @@ def position_cut(position: dict) -> float | None:
     if not first:
         return None
     return cut_line({**first, "instrument_type": "option", "expiration": position["expiration"]}, [])
+
+
+def ratchet_enabled() -> bool:
+    return enabled() and os.environ.get("POSITION_RATCHET_PING", "").lower() == "true"
 
 
 def _utc(stamp: float) -> datetime:
@@ -609,6 +620,23 @@ def open_positions(db: Session) -> list[dict]:
     return out
 
 
+def breakeven_floors(db: Session, positions: list[dict]) -> dict:
+    """Each position (``open_positions``) whose give-back watch has armed on its current cost basis: its cost in dollars
+    per contract, keyed by trade id. The desk draws it as the breakeven floor on the Contract chart; a new basis (bought
+    more) shows nothing until the loop arms it again."""
+    if not positions:
+        return {}
+    watches = db.exec(select(PositionWatch).where(PositionWatch.armed_at.is_not(None),
+                                                  PositionWatch.source_key.in_({p["source_key"] for p in positions}))).all()
+    armed = {(w.account_id, w.source_key): w for w in watches}
+    out = {}
+    for p in positions:
+        watch = armed.get((p["account_id"], p["source_key"]))
+        if watch is not None and abs(watch.avg_cost - p["avg_cost"]) <= 0.01 and p["contracts"] <= watch.contracts + 1e-9:
+            out[p["trade"].id] = round(p["avg_cost"], 2)
+    return out
+
+
 def _money(value: float | None) -> str:
     if value is None:
         return "?"
@@ -738,6 +766,9 @@ def _base_message(alert: PositionAlert, close_label: str | None = None, minutes_
             left = "expires today" if days == 0 else "expires tomorrow" if days == 1 else f"expires in {days} days"
             return f"{name} {pnl} an hour in, {left}. Cut?", _lines(held + ".", record), 4
         return f"{name} {pnl}, open an hour", _lines(held + "."), 4
+    if alert.kind == "ratchet":
+        return (f"{name} {pnl}. Stop to breakeven {_premium(alert.avg_cost)}?",
+                _lines(f"A stop at your cost keeps this winner from going red. {held}."), 4)
     if alert.kind == "giveback":
         return (f"{name} gave back: {_money(alert.peak_gain)} → {_money(alert.gain)}. Take it?",
                 _lines(f"Peak {_money(alert.peak_gain)} ({_pct(alert.peak_gain_pct)}), now {pnl}. {held}.", record), 4)
@@ -794,7 +825,7 @@ def desk_path(db: Session, alert: PositionAlert) -> str:
 ASK_KIND = {"giveback": "Give-back alert", "hold_hour": "One-hour alert", "expiry_first": "Expires-today alert",
             "expiry_final": "30-minutes-left alert", "expiry_eve": "Day-before-expiry alert", "wrong_way": "Wrong-way alert",
             "no_exit": "No-exit-order alert", "same_day_1pm": "1 PM same-day alert",
-            "cut_cross": "Cut-line alert"}
+            "cut_cross": "Cut-line alert", "ratchet": "Breakeven-stop alert"}
 
 
 def ask_context(alert: PositionAlert) -> str:
@@ -968,6 +999,8 @@ class PositionAlerts:
                     watch.armed_at = _utc(now)
             elif gain_pct <= FIRE_PCT:
                 found.append(self._alert(position, "giveback", watch.generation, mark, gain, gain_pct, watch, now))
+            if watch.armed_at is not None and gain_pct >= RATCHET_PCT and ratchet_enabled():
+                found.append(self._alert(position, "ratchet", watch.generation, mark, gain, gain_pct, watch, now))
         if position["expiration"] == today:
             close = regular[2]
             first = close - FIRST_MINUTES
@@ -1140,9 +1173,10 @@ class PositionAlerts:
                                             sound=False if alert.kind == "expiry_eve" and alert.gain is not None and alert.gain >= 0 else None,
                                             # With the desk on: Cut it, Holding and Why? as reply buttons (a cut ping:
                                             # Cut it and Holding +15m, no Why?), then Open and Robinhood. Without it: the
-                                            # four answers (ntfy keeps ANSWER_ACTIONS).
+                                            # four answers (ntfy keeps ANSWER_ACTIONS). The breakeven-stop alert asks for a stop, not a cut:
+                                            # its answers either way.
                                             **({"buttons": telegram_replies.cut_buttons(alert.id, cut=alert.kind in CUT_KINDS)}
-                                               if path.startswith("/copilot-lab")
+                                               if path.startswith("/copilot-lab") and alert.kind != "ratchet"
                                                else {"buttons": telegram_replies.feedback_buttons(alert.id, why=alert.kind not in CUT_KINDS)}))
             except phone.SendError as exc:
                 if not _surely_unsent(exc):
@@ -1199,7 +1233,8 @@ class PositionAlerts:
 PICTURE_TITLE = {"giveback": "gave back", "hold_hour": "held 1h", "expiry_first": "expires today", "expiry_final": "expires today",
                  "expiry_eve": "expires next session",
                  "wrong_way": "wrong way 30m", "no_exit": "no exit order", "same_day_1pm": "0DTE at 1 PM",
-                 "cut_cross": "past cut line"}
+                 "cut_cross": "past cut line",
+                 "ratchet": "stop to breakeven"}
 
 
 def _picture(db: Session, alert: PositionAlert, now: float):

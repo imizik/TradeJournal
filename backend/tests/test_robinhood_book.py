@@ -363,6 +363,17 @@ def test_a_matched_position_takes_robinhoods_pnl_and_keeps_its_plan(desk, engine
     assert "333338267" not in text and GUIDE not in text and "opt-nbis" not in text
 
 
+@pytest.mark.parametrize("floor, shown", [(310.0, 310.0), (250.0, None)])
+def test_a_breakeven_floor_stays_only_while_robinhood_holds_the_same_cost(desk, engine, quotes, live, monkeypatch, floor, shown):  # noqa: F811
+    # The journal's armed basis against Robinhood's: a fill Robinhood has and the journal not yet (another cost) hides it.
+    from app.engine import day_card
+    trade = planned_nbis(engine)
+    monkeypatch.setattr(day_card, "holdings", lambda db: [{"trade_id": trade, "cut": None, "breakeven": floor}])
+    [row] = [r for r in read(desk)["threads"] if r["key"] == f"trade:{trade}"]
+    assert row["book"]["live"] == "matched" and row["book"]["tick"]["cost"] == 310.0
+    assert row["book"]["breakeven_floor"] == shown
+
+
 def test_robinhood_only_positions_are_new_and_journal_only_ones_not_on_robinhood(desk, engine, quotes, live, fake):  # noqa: F811
     trade = buy(engine, 600, "CRWV")
     fake.options["444447884"] = [option_position("opt-ap", "APLD", quantity="1.0000", average="120.0000", expiry="2026-11-27")]

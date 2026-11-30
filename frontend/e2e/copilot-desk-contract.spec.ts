@@ -203,3 +203,13 @@ test("a held option with a cut line opens on its own chart, where the cut line i
   await expect(page.getByTestId("desk-chart-canvas")).toHaveAttribute("data-bars", "60");
   await expect(toggle(page).getByRole("button", { name: "Stock" })).toHaveAttribute("aria-pressed", "true");
 });
+
+test("a winner that armed the give-back watch shows its breakeven floor beside the cut line", async ({ page }) => {
+  const orcl = THREADS.threads[0];
+  const armed = { ...THREADS, threads: [{ ...orcl, book: { ...orcl.book, cut_line: 434, breakeven_floor: 620 } }, ...THREADS.threads.slice(1)] };
+  await open(page, { threads: armed });
+  await book(page).getByRole("button", { name: "ORCL 11/20/26 250C" }).click();
+  await expect(page.getByTestId("desk-contract-canvas")).toHaveAttribute("data-bars", "45");
+  await expect(page.getByTestId("desk-contract-cut")).toBeVisible();
+  await expect(page.getByTestId("desk-contract-breakeven")).toHaveText("╌ breakeven 6.20, your cost: a stop here keeps this winner green");
+});
