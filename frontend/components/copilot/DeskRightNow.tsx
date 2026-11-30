@@ -72,14 +72,16 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onClose, onlyNeeds = fa
 }) {
   const open = positionRows(rows).filter(r => !r.hidden && r.book);
   const [said, setSaid] = useState<Record<string, string>>({});
+  const [failed, setFailed] = useState<Record<string, boolean>>({});
   const decide = async (item: Item, choice: "Exiting" | "Holding") => {
     const at = Date.now() + 15 * 60_000;
     const what = choice === "Exiting" ? `${item.ask}; said Cut it` : `${item.ask}; holding, check again at ${clock(at)}`;
+    setFailed(f => ({ ...f, [item.row.key]: false }));
     try {
       await saveCutDecision(item.row.symbol!, choice, what);
       setSaid(s => ({ ...s, [item.row.key]: choice === "Exiting" ? "Saved: cutting it. Sell it in Robinhood." : `Holding. Check again at ${clock(at)}.` }));
     } catch {
-      setSaid(s => ({ ...s, [item.row.key]: "Not saved." }));
+      setFailed(f => ({ ...f, [item.row.key]: true }));  // the buttons stay, to try again
     }
   };
   const ticks = useDeskTicks(open.flatMap(r => [r.book?.tick?.quote, r.symbol]));
@@ -124,6 +126,7 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onClose, onlyNeeds = fa
               ) : item.row.symbol ? <>
                 <button type="button" data-testid="right-now-cut" onClick={() => void decide(item, "Exiting")} className={SMALL}>Cut it</button>
                 <button type="button" data-testid="right-now-hold" onClick={() => void decide(item, "Holding")} className={SMALL}>Holding +15m</button>
+                {failed[item.row.key] && <span role="alert" data-testid="right-now-not-saved" className="shrink-0 text-xs text-amber-300">Not saved. Try again.</span>}
               </> : null) : (
                 <button type="button" data-testid="right-now-ask" onClick={() => onAsk(item.ask)} className={SMALL}>
                   {item.button}

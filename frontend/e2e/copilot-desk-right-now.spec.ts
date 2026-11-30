@@ -104,8 +104,11 @@ test("past the cut line there is no question for Claude: close ticket, Robinhood
   await expect(orcl.getByText("Cut or hold?")).toHaveCount(0);
   await expect(orcl.getByTestId("right-now-close")).toBeVisible();
   await expect(orcl.getByTestId("right-now-robinhood")).toHaveAttribute("href", "https://robinhood.com/options/abc");
-  let saved = "";
-  await page.route("**/day-journal/*/entries", r => { saved = r.request().postData() ?? ""; return r.fulfill({ json: { id: "e1" } }); });
+  let saved = "", fail = true;
+  await page.route("**/day-journal/*/entries", r => { saved = r.request().postData() ?? ""; return fail ? r.fulfill({ status: 503, json: { detail: "down" } }) : r.fulfill({ json: { id: "e1" } }); });
+  await orcl.getByTestId("right-now-hold").click();
+  await expect(orcl.getByTestId("right-now-not-saved")).toBeVisible();  // a failed save keeps the buttons, to try again
+  fail = false;
   await orcl.getByTestId("right-now-hold").click();
   await expect(orcl.getByTestId("right-now-said")).toHaveText(/^Holding\. Check again at \d{1,2}:\d{2} (AM|PM)\.$/);
   expect(JSON.parse(saved)).toMatchObject({ kind: "decision", symbol: "ORCL" });
