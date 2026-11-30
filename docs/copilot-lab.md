@@ -1258,7 +1258,19 @@ The cockpit's panes in detail:
     price: its menu works at the price pressed, since before the first candle the desk's axis counts clock time as
     candles and would make one up. A line held for its menu stops dragging (unsaved), as in Charts. The desk keeps the
     symbol and recent list this browser stored for Charts (`useChartSettings(…, { borrowed: true })`). Known gap: the desk's read carries no split record, so a drawing made before a split draws
-    at its saved prices here (Charts moves it).
+    at its saved prices here (Charts moves it). Off the pencil, trend lines and rays draw one pixel wide and a little
+    faded (`calmShapes`), so candles and the plan's lines lead; levels, zones and notes keep their look. **Your
+    drawings** in Studies (offered when the symbol has any; one choice for every timeframe, kept in this browser) hides
+    them without deleting; the pencil always shows every one to edit.
+  - **Side chart and layout per ticker** (since 2026-11-30). From 1400 px wide the header's **Split** button (two
+    columns) opens the same ticker on another timeframe beside the chart, about 3 : 2, so 2m and 15m (or 15m and 1D)
+    sit side by side. It is a second `DeskChart` (`side`), mounted only while open, with its own read each minute: the
+    plan's lines (price tags only, no names), fills, alerts, drawings, the level menu and line drags work there as on the
+    main chart; the studies follow the main chart's choices; it has no header, key or list of its own (its timeframe
+    sits in its corner). Picking the side's timeframe for the main chart swaps the two. The timeframe and the side
+    chart are kept per ticker in this browser (`lib/deskChartLayout.ts`, `desk.chart.layouts.v1`, the 60 most recent):
+    a ticker opens as he left it, and one with no layout keeps what shows. Narrower windows and phones have no Split
+    and never mount the side chart. `copilot-desk-chart-layout.spec.ts`.
   - **Cost.** The studies add no provider request: 2m and 15m read today's minutes through the same cached feed read
     (with C2.4's RVol baseline from disk), the warm-up from disk (kept in memory once all its sessions are there), the
     previous close from memory; 1D takes today's minutes for the reading line only from the feed's cache (any age;

@@ -16,6 +16,7 @@ import { usePracticeLine } from "@/components/copilot/ReviewMyWeek";
 import { getExposure, type Exposure } from "@/lib/copilot";
 import { behindWords, useRobinhoodBehind } from "@/components/copilot/DeskHealth";
 import { DESK_CHANGED_EVENT, DESK_TIMEFRAME_KEY } from "@/lib/deskAction";
+import { readLayout, saveLayout } from "@/lib/deskChartLayout";
 import type { DeskChartActions, DeskGuide } from "@/components/copilot/DeskChart";
 import { ReadingLine } from "@/components/copilot/DeskReading";
 import { ChartHead, type ChartTools } from "@/components/copilot/DeskChartHead";
@@ -624,9 +625,11 @@ const NO_PAPER: readonly PaperPosition[] = [];
 const SPAN: Record<DeskTimeframe, string> ={ "2m": "today: 2-minute candles", "15m": "recent sessions: 15-minute candles", "1D": "the last few months: daily candles" };
 const TIMEFRAME_KEY = DESK_TIMEFRAME_KEY;
 
-/** The chart's timeframe, kept for the tab's session so it holds its place across positions and tab switches. */
-function useDeskTimeframe(): [DeskTimeframe, (next: DeskTimeframe) => void] {
+/** The chart's timeframe and side chart. The timeframe is kept for the tab's session so it holds its place across
+ * positions and tab switches; a ticker he has set up before opens as he left it (``lib/deskChartLayout.ts``). */
+function useDeskLayout(symbol: string) {
   const [timeframe, setTimeframe] = useState<DeskTimeframe>("2m");
+  const [side, setSide] = useState<DeskTimeframe | null>(null);
   useEffect(() => {
     try {
       const saved = window.sessionStorage.getItem(TIMEFRAME_KEY);
@@ -637,11 +640,26 @@ function useDeskTimeframe(): [DeskTimeframe, (next: DeskTimeframe) => void] {
     window.addEventListener(DESK_CHANGED_EVENT, follow);
     return () => window.removeEventListener(DESK_CHANGED_EVENT, follow);
   }, []);
+  // A ticker's own layout, when he left one; a new ticker keeps what shows.
+  useEffect(() => {
+    const saved = readLayout(symbol);
+    if (!saved) return;
+    setTimeframe(saved.timeframe); // eslint-disable-line react-hooks/set-state-in-effect -- the store is read after hydration
+    setSide(saved.side);
+  }, [symbol]);
   const pick = (next: DeskTimeframe) => {
+    // The side chart never shows the main chart's timeframe: picking it swaps the two.
+    const nextSide = side === next ? timeframe : side;
     setTimeframe(next);
+    setSide(nextSide);
+    saveLayout(symbol, { timeframe: next, side: nextSide });
     try { window.sessionStorage.setItem(TIMEFRAME_KEY, next); } catch { /* private mode: the choice lasts this view */ }
   };
-  return [timeframe, pick];
+  const pickSide = (next: DeskTimeframe | null) => {
+    setSide(next);
+    saveLayout(symbol, { timeframe, side: next });
+  };
+  return { timeframe, pick, side, pickSide };
 }
 
 /**
@@ -680,7 +698,8 @@ export function CentreChart({ symbol, thread, row, sparks, actions, rows = [], e
   const ref = useMemo(() => thread ?? (symbol ? deskSymbolThread(symbol) : null), [thread, symbol]);
   const [timeline, setTimeline] = useState(false);
   const [shown, setShown] = useState<DeskChartData | null>(null);
-  const [timeframe, pickTimeframe] = useDeskTimeframe();
+  const layout = useDeskLayout(symbol ?? "QQQ");
+  const { timeframe, pick: pickTimeframe } = layout;
   const book = row?.book;
   const change = symbol ? sparks?.rows[symbol]?.change_pct ?? null : null;
   const spy = sparks?.spy_change_pct ?? null;
@@ -760,6 +779,7 @@ export function CentreChart({ symbol, thread, row, sparks, actions, rows = [], e
       {chartLater ? <div data-testid="desk-chart-later" className="min-h-64 flex-1" /> : onContract ? <ContractChart held={held} data={contract.data!} /> : (
         <DeskChart id={ref?.id ?? DESK_MARKET} timeframe={timeframe} refreshKey={ref?.refreshKey ?? 0} onRead={setShown} actions={actions} live={live} guides={guides}
           head={head} under={tapePanel} reading={<ReadingLine part="facts" symbol={name} data={reading} fallback={fallback} live={live} />} onTimeframe={pickTimeframe}
+          split={{ timeframe: layout.side, onPick: layout.pickSide }}
           label={`${name} ${SPAN[timeframe]}${ref ? " with the plan's entry and invalidation lines, your fills, and today's pings and Radar hits" : " with your fills and the phone pings sent today"}`} />
       )}
       </div>
