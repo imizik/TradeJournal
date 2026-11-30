@@ -212,15 +212,24 @@ test("a position with no plan: his cut line, how far the price is from it and hi
 });
 
 test("an armed winner shows its breakeven and copies a breakeven stop, sending nothing", async ({ page }) => {
-  const armed = { ...ORCL, book: { ...ORCL.book, breakeven_floor: 620 } };
+  // The quote is 4.10 a share: a 3.00 floor is under it, so the stop is offered.
+  const armed = { ...ORCL, book: { ...ORCL.book, breakeven_floor: 300 } };
   const writes = await open(page, { threads: { ...THREADS, threads: [armed] } });
   const p = panel(page);
-  await expect(p.getByTestId("position-breakeven")).toContainText("Cost floor 6.20");
+  await expect(p.getByTestId("position-breakeven")).toContainText("Cost floor 3.00");
   const before = writes.length;
   await p.getByTestId("position-breakeven-stop").click();
-  await expect(p.getByTestId("position-said")).toContainText("stop $6.20");
-  await expect(p.getByTestId("position-said")).toContainText("limit $5.89");
+  await expect(p.getByTestId("position-said")).toContainText("stop $3.00");
+  await expect(p.getByTestId("position-said")).toContainText("limit $2.85");
   expect(sent(writes, before)).toEqual([]);
+});
+
+test("a winner that fell back under its floor shows it and offers no stop above the market", async ({ page }) => {
+  const under = { ...ORCL, book: { ...ORCL.book, breakeven_floor: 620 } };
+  await open(page, { threads: { ...THREADS, threads: [under] } });
+  const p = panel(page);
+  await expect(p.getByTestId("position-breakeven")).toContainText("Cost floor 6.20 · under it");
+  await expect(p.getByTestId("position-breakeven-stop")).toHaveCount(0);
 });
 
 test("Stop / target re-arms the plan's stop alert at the new price from a fresh quote and saves the target", async ({ page }) => {

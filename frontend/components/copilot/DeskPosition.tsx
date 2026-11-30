@@ -191,7 +191,9 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
   const pastLine = (!shown && overCut != null && overCut <= 0) || book.state === "past_stop";
   // His breakeven floor once the winner has armed the give-back watch, and the stop at it to copy.
   const floor = book.option?.direction === "long" && book.breakeven_floor != null && book.breakeven_floor > 0 ? book.breakeven_floor / 100 : null;
-  const floorStop = floor != null && held ? breakevenStopText(symbol, contract, held, floor) : null;
+  // Only where Close is offered (a single long leg: a spread's long leg alone could leave its short leg naked) and while
+  // the price is above the floor: a stop above the market is not a protective exit.
+  const floorStop = floor != null && held && closeAll && mark && mark.share > floor ? breakevenStopText(symbol, contract, held, floor) : null;
   // Time left where the option's standing below does not already say it.
   const days = !standing && book.option && book.expiry ? daysLeft(book.expiry, todayNewYork()) : null;
 
@@ -236,7 +238,9 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
         </> : book.planned ? <span className="text-muted-foreground">Planned with a time stop only: no stop or target price.</span> : null}
         {!shown && days != null && <Fig label="Expiry" testId="position-expiry"><span className={cn(days <= 2 && "text-amber-300")}>{days < 0 ? "Expired" : days === 0 ? "today" : `${days}d left`}</span></Fig>}
         {floor != null && <Fig label="Cost floor" testId="position-breakeven"><span className="text-emerald-300">{priceText(floor)}</span>
-          {mark && <span className="text-muted-foreground"> · {((mark.share - floor) / floor * 100).toFixed(0)}% over it</span>}</Fig>}
+          {mark && (mark.share > floor
+            ? <span className="text-muted-foreground"> · {((mark.share - floor) / floor * 100).toFixed(0)}% over it</span>
+            : <span className="text-rose-300"> · under it: too late for a stop here</span>)}</Fig>}
         {working.length > 0 && <span data-testid="position-orders" className="min-w-0"><OrderLines orders={working} /></span>}
       </div>
       <div role="group" aria-label="Manage this position" data-testid="position-actions" className="flex flex-wrap items-center gap-1.5">

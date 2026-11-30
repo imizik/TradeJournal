@@ -1786,7 +1786,8 @@ and a small P&L-at-expiry line with the stock now (white) and break-even (amber)
   `position_alerts.breakeven_floors`, on its current cost basis), the book row carries `book.breakeven_floor` (his
   cost a contract). The Contract chart draws it as a green dashed line beside the red cut line, kept in view, and the
   Position panel shows "Cost floor" with how far the price is over it and a **Breakeven stop** button that copies a
-  stop-limit sell of all of it (stop at his cost, limit 5% under), to paste into Robinhood. Nothing is sent. Buying
+  stop-limit sell of all of it (stop at his cost, limit 5% under), to paste into Robinhood, offered only where Close
+  is (a single long leg) and while the price is above the floor; under it the line says so. Nothing is sent. Buying
   more hides it until the new basis arms. The optional `POSITION_RATCHET_PING` phone alert (off by default) asks once
   per arming, at +20%, to move the stop there.
 
