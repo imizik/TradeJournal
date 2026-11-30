@@ -187,3 +187,34 @@ test("a spoken note on the closing fill: hold the mic, let go, and it is saved w
   await expect(group.getByTestId("desk-note")).toContainText("Sold when it lost VWAP, held too long");
   await page.getByTestId("desk-book").screenshot({ path: test.info().outputPath("desk-note-spoken-1440.png") });
 });
+
+test("a spoken note whose save fails stays in the line to try again", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    delete w.SpeechRecognition;
+    w.webkitSpeechRecognition = class {
+      lang = ""; continuous = false; interimResults = false;
+      onresult: ((event: unknown) => void) | null = null; onerror: ((event: unknown) => void) | null = null;
+      onend: (() => void) | null = null; onstart: (() => void) | null = null;
+      start() { setTimeout(() => this.onstart?.(), 0); }
+      stop() {
+        this.onresult?.({ resultIndex: 0, results: [Object.assign([{ transcript: "Held past the line" }], { isFinal: true })] });
+        setTimeout(() => this.onend?.(), 0);
+      }
+      abort() { setTimeout(() => this.onend?.(), 0); }
+    };
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  await page.route("**/copilot/desk/notes", route => route.request().method() === "POST"
+    ? route.fulfill({ status: 500, json: { detail: "down" } }) : route.fallback());
+  const group = page.getByTestId("desk-book").getByTestId("book-orders");
+  await group.getByRole("listitem").filter({ hasText: "MU 11/13/26 835C" }).getByRole("button", { name: "Note on this fill" }).click();
+  const box = (await group.getByTestId("desk-note-mic").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(600);
+  await page.mouse.up();
+  await expect(group.getByRole("alert")).toBeVisible();
+  await expect(group.getByTestId("desk-note-input")).toHaveValue("Held past the line");
+});

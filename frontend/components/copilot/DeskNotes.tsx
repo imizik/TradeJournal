@@ -101,8 +101,8 @@ function NoteInput({ label, onSave, onClose, autoFocus = true }: { label: string
   const voice = useVoiceInput({ status, disabled: saving, testId: "desk-note-mic", buttonClassName: "sm:min-h-8 sm:min-w-8",
     onText: (spoken, now) => {
       const next = `${text}${text && !/\s$/.test(text) ? " " : ""}${spoken}`.slice(0, NOTE_MAX);
-      if (now) { void submit(next); return; }
-      setText(next);
+      setText(next); // kept in the line, so a failed save can be tried again
+      if (now) void submit(next);
     } });
   const submit = async (said = text) => {
     const words = said.trim();
