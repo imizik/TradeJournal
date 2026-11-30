@@ -5391,6 +5391,26 @@ mark against the cut line and leaves the call to him (the Nov 27 leak replay
 found the plain rule beat model cut-or-hold calls). Tests:
 `backend/tests/test_copilot_fact_sheet.py`.
 
+**Cut or add?** (added 2026-11-30). Each position row also carries, for a
+long option whose give-back watch has armed, `breakeven_floor` (his cost,
+`position_alerts.breakeven_floors`) and `above_floor`; and for a long option
+under its cost, `add_check`: the answer and headline of `add_check.add_view`
+(the Check service's "should I add?"), with `leak_spot` when it is
+short-dated, down 20% or more and held over an hour. The add record is read
+from the journal itself (`copilot_fact_sheet.add_history`, the same rows the
+Check service publishes from its read-only view, Webull left out) and kept 30
+minutes. While `DAY_CALL_ENABLED` is on and today has a call, a top-level
+`day_call` gives the latest call, its time, a short read and the paper
+record, marked unproven; it is never counted as missing. The prompt answers
+"Cut or add?" from the row, his rules first: past the cut line the Verdict
+says close it with the cut price and nothing softens that; an add under cost
+quotes the add record; an armed winner gets the stop at his cost; the tape,
+catalysts and the day call follow as context, and the day call is never a
+reason to hold or add. The desk's Position panel has a **Cut or add?**
+button on a real long option that asks this in the desk's conversation; it
+is hidden once the position is past its cut line or stop, where Close stands
+out instead.
+
 ## Catalysts
 
 `get_catalysts(symbol)` (`backend/app/ai/copilot_catalysts.py`, added

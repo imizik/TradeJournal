@@ -17,7 +17,12 @@ the numbers that decide a short-dated trade, each with where it came from:
   side of VWAP (from the price at each fill, ``FillMarketContext``), split by days to expiry: his base rate for the
   entry he is weighing. Before the open and after the close it is his record at the open;
 - **position**: each open position in the symbol with its mark and P&L, and for a short-dated long option the cut
-  line (``fill_interrupts.cut_line``: 30% under the first entry) and how far the mark sits from it.
+  line (``fill_interrupts.cut_line``: 30% under the first entry) and how far the mark sits from it; a long option whose
+  give-back watch has armed, its breakeven floor (``position_alerts.breakeven_floors``); and a long option under its cost,
+  his record of adding below cost in that kind of spot (``add_check.add_view``, the same answer as the Check service's
+  "should I add?", read from the journal itself);
+- **day call**: today's latest risk-on or risk-off call (``day_call``) with its paper record, while that switch is on.
+  It is on paper and unproven, so it is context, never a reason to hold past a cut line.
 
 Every section stands alone: one that cannot be read says so in ``missing`` and never hides the rest. Numbers only; no
 verdict, no model call, no write. It carries the owner's book, so it is offered on the desk and Telegram only, never to
@@ -39,6 +44,9 @@ MAX_POSITIONS_SHOWN = 6  # the sheet stays inside the tool result's 6,000 charac
 READ_DEADLINE = 8.5  # every read, inside the copilot's 10 s tool timeout (get_catalysts keeps its own 7 s)
 SHORT_DATED_DAYS = 3  # the cut-line rule's own window (fill_interrupts.BUILT_DAYS)
 HISTORY_TTL = 30 * 60  # closed trades change at the end of a trade, not by the minute
+ADD_HEADLINE_CHARS = 240  # a position's add answer stays inside the 6,000-character result with six positions shown
+DAY_CALL_READ_CHARS = 200
+DAY_CALL_NOTE = "Paper only and unproven: context for the session, never a reason to hold past a cut line."
 MIN_LIKE = 8  # below this a group shows its count and dollars, never a win rate (pretrade_check.MIN_TRADES)
 VWAP_AT_PCT = 0.5  # within this of VWAP is "at" it (pretrade_check._vwap_bucket)
 DTE_ORDER = ("0dte", "1-3dte", "4-7dte", "8-21dte", "22+dte")
@@ -229,10 +237,37 @@ def like_now(history: list[dict] | None, as_of: datetime, vs_vwap, session: bool
     return {k: v for k, v in out.items() if v is not None}
 
 
-def position(symbol: str, book: dict, today: date) -> list[dict] | None:
+def add_answer(symbol: str, p: dict, dte: int | None, adds: list[dict] | None, now: datetime | None) -> dict | None:
+    """``add_check.add_view`` for one long option under its cost, from a book row: the answer and its headline, and
+    whether it sits in the audit's leak spot. None where the record does not apply (no quote, not under cost, no
+    opening time, the record unread)."""
+    from app.engine.add_check import add_view
+    mark, entry, opened = p.get("mark"), p.get("avg_entry"), p.get("opened_at")
+    if (adds is None or now is None or dte is None or p.get("direction") != "long" or not isinstance(mark, (int, float))
+            or not isinstance(entry, (int, float)) or entry <= 0 or mark >= entry or not opened):
+        return None
+    try:
+        held = max(0, round((now - datetime.fromisoformat(str(opened))).total_seconds() / 60))
+    except (TypeError, ValueError):
+        return None
+    opt = p.get("option") or {}
+    view = {"position": {"ticker": symbol, "instrument_type": "option", "option_type": opt.get("side"),
+                         "avg_entry_premium": entry, "contracts": p.get("quantity"), "total_premium_paid": None},
+            "option": {"mid": mark / 100}, "days_to_expiration": dte, "held_minutes": held,
+            "mark": {"unrealized_pnl": p.get("unrealized_usd")}}
+    answer = add_view(view, adds, now.astimezone(_et()).replace(tzinfo=None))
+    out = {"answer": answer["answer"], "headline": answer["headline"][:ADD_HEADLINE_CHARS]}
+    if (answer.get("leak_pattern") or {}).get("all_three"):
+        out["leak_spot"] = True  # short-dated, down 20% or more, held over an hour: the audit's leak
+    return out
+
+
+def position(symbol: str, book: dict, today: date, adds: list[dict] | None = None,
+             now: datetime | None = None) -> list[dict] | None:
     """The owner's open positions in ``symbol``; a long option within the cut-line window gets its cut line (dollars per
     contract, as marks are) and the mark's distance from it. A row's ``_cut`` is its own trade's cut line (``live_book``),
-    so the same contract held twice never borrows the other's."""
+    so the same contract held twice never borrows the other's; ``_floor`` likewise its breakeven floor. With ``adds``
+    (``add_history``) and ``now``, a long option under its cost carries ``add_check``."""
     if not _ok(book):
         return None
     out = []
@@ -254,6 +289,14 @@ def position(symbol: str, book: dict, today: date) -> list[dict] | None:
                 if isinstance(p.get("mark"), (int, float)):
                     row["mark_vs_cut_pct"] = _pct(p["mark"], cut)
                     row["past_cut"] = p["mark"] <= cut
+            floor = p.get("_floor")
+            if floor is not None and p.get("direction") == "long":
+                row["breakeven_floor"] = round(floor, 2)  # his cost: the give-back watch armed, a stop here keeps it green
+                if isinstance(p.get("mark"), (int, float)):
+                    row["above_floor"] = p["mark"] > floor
+            added = add_answer(symbol, p, dte, adds, now)
+            if added is not None:
+                row["add_check"] = added
             if (dte is not None and dte <= SHORT_DATED_DAYS and p.get("direction") == "long"
                     and isinstance(p.get("unrealized_pct"), (int, float)) and p["unrealized_pct"] < 0):
                 row["short_dated_red"] = True  # the leak the edge audit measured: never answered with "hold"
@@ -261,14 +304,28 @@ def position(symbol: str, book: dict, today: date) -> list[dict] | None:
     return out
 
 
+def day_call_section(view: dict | None) -> dict | None:
+    """Today's latest day call (``day_call.view``), short, with its paper record; None while the switch is off or
+    before the first call."""
+    if not isinstance(view, dict) or not view.get("enabled") or not view.get("calls"):
+        return None
+    last = view["calls"][-1]
+    rec = view.get("record") or {}
+    out = {"call": last.get("call"), "at_et": last.get("time_et"), "calls_today": len(view["calls"]),
+           "read": str(last.get("read") or "")[:DAY_CALL_READ_CHARS],
+           "paper_record": {"scored": rec.get("scored"), "right": rec.get("right"), "hit_rate": rec.get("hit_rate")},
+           "note": DAY_CALL_NOTE}
+    return {k: v for k, v in out.items() if v not in (None, "")}
+
+
 def assemble(symbol: str, as_of: datetime, *, quotes: dict, chart: dict, forecast: dict | None, premarket: dict | None,
              catalyst: dict, peer: dict, mine: dict, book: dict, history: list[dict] | None = None,
-             session: bool | None = None) -> dict:
+             session: bool | None = None, adds: list[dict] | None = None, day_call: dict | None = None) -> dict:
     tp = tape(chart)
     rvol = tp.pop("rvol", None) if tp else None
     volume = premarket or ({"kind": "regular session, time-of-day relative volume against 20 sessions", "rvol": rvol}
                            if rvol is not None else None)
-    held = position(symbol, book, as_of.astimezone(_et()).date())
+    held = position(symbol, book, as_of.astimezone(_et()).date(), adds, as_of)
     omitted = 0
     if held and len(held) > MAX_POSITIONS_SHOWN:  # the ones near or past their cut first; the count of the rest is said
         held.sort(key=lambda r: (not r.get("past_cut"), not r.get("short_dated_red"), r.get("mark_vs_cut_pct") or 999))
@@ -295,6 +352,29 @@ def assemble(symbol: str, as_of: datetime, *, quotes: dict, chart: dict, forecas
     if omitted:
         out["position_omitted"] = f"{omitted} more open position{'' if omitted == 1 else 's'} in {symbol} not shown"
     out.update({k: v for k, v in sections.items() if v is not None})
+    if (call := day_call_section(day_call)) is not None:  # only while the switch is on: never counted as missing
+        out["day_call"] = call
+    return fit(out)
+
+
+def fit(out: dict) -> dict:
+    """The sheet inside the tool result (``copilot_tools.MAX_RESULT_CHARS``), so the result is never cut mid-JSON: the add
+    record's headlines go first, from the last position shown (the safest, since the risky ones sort first), then the
+    add answers themselves. Every other section is already sized to fit."""
+    import json
+    from app.ai.copilot_tools import MAX_RESULT_CHARS
+
+    def size() -> int:
+        return len(json.dumps(out, default=str, separators=(",", ":")))
+    carried = [row for row in reversed(out.get("position") or []) if "add_check" in row]
+    for row in carried:
+        if size() <= MAX_RESULT_CHARS:
+            return out
+        row["add_check"] = {k: v for k, v in row["add_check"].items() if k != "headline"}
+    for row in carried:
+        if size() <= MAX_RESULT_CHARS:
+            return out
+        del row["add_check"]
     return out
 
 
@@ -353,6 +433,60 @@ def entry_history(session=None) -> list[dict]:
     return out
 
 
+def add_history(session=None) -> list[dict]:
+    """``add_check.add_history_rows`` from the journal itself: every fill of closed option positions entered more than
+    once, in the reconstructor's order (time, opens before closes, fill id), Webull left out. The same rows the Check
+    service publishes from its read-only view (deploy/check_scope.py ``ADDS``), keyed by trade instead of a hash."""
+    from collections import defaultdict
+    from contextlib import nullcontext
+    from sqlmodel import Session, col, select
+    from app.ai.copilot_book import _not_webull
+    from app.database import engine
+    from app.engine.add_check import add_history_rows
+    from app.models import Account, Fill, Trade, TradeFill
+    with (Session(engine) if session is None else nullcontext(session)) as db:
+        rows = db.exec(
+            select(Trade.id.label("trade_id"), Trade.ticker, Trade.option_type, Trade.expiration, Trade.status,
+                   Trade.realized_pnl, Trade.closed_at, TradeFill.role, Fill.id.label("fill_id"), Fill.side,
+                   Fill.contracts, Fill.price, Fill.executed_at)
+            .join(Account, Account.id == Trade.account_id)
+            .join(TradeFill, TradeFill.trade_id == Trade.id)
+            .join(Fill, Fill.id == TradeFill.fill_id)
+            .where(Trade.instrument_type == "option", col(Trade.status).in_(("closed", "expired")),
+                   Trade.closed_at.is_not(None), _not_webull())).all()
+    by_trade: dict = defaultdict(list)
+    for r in rows:
+        by_trade[r.trade_id].append(r)
+    records = []
+    for trade_id, fills in by_trade.items():
+        if sum(1 for f in fills if f.role == "entry") < 2:
+            continue  # entered once: no add to read
+        fills.sort(key=lambda f: (f.executed_at, 0 if f.role == "entry" else 1, str(f.fill_id)))
+        records += [{"trade_key": str(trade_id), "seq": n, "role": f.role, "side": f.side, "contracts": f.contracts,
+                     "price": f.price, "executed_at": f.executed_at, "ticker": f.ticker, "option_type": f.option_type,
+                     "expiration": f.expiration, "status": f.status, "realized_pnl": f.realized_pnl,
+                     "closed_at": f.closed_at} for n, f in enumerate(fills, 1)]
+    return add_history_rows(records)
+
+
+_adds_lock = threading.Lock()
+_adds: tuple[float, list[dict]] | None = None
+
+
+def cached_adds() -> list[dict]:
+    """``add_history`` at most once per ``HISTORY_TTL``, like ``cached_history``."""
+    global _adds
+    with _adds_lock:
+        if _adds is None or time.monotonic() - _adds[0] >= HISTORY_TTL:
+            _adds = (time.monotonic(), add_history())
+        return _adds[1]
+
+
+def live_day_call() -> dict | None:
+    from app.engine import day_call
+    return day_call.view() if day_call.enabled() else None
+
+
 def cached_history() -> list[dict]:
     """``entry_history`` at most once per ``HISTORY_TTL``; callers that miss together share one read."""
     global _history
@@ -370,18 +504,20 @@ def live_book(symbol: str) -> dict:
     from app.ai import copilot_book
     from app.database import engine
     from app.engine.fill_interrupts import cut_line
-    from app.engine.position_alerts import open_positions
+    from app.engine.position_alerts import breakeven_floors, open_positions
     with Session(engine) as db:
         live = copilot_book.live_or_unavailable(db)
         pairs, total = copilot_book.position_rows(db, first=symbol, live=live)
         cuts = {}
-        for p in open_positions(db):
-            t = p["trade"]
-            if t.ticker == symbol and p.get("first_entry"):
+        mine = [p for p in open_positions(db) if p["trade"].ticker == symbol]
+        for p in mine:
+            if p.get("first_entry"):
                 cut = cut_line({**p["first_entry"], "instrument_type": "option", "expiration": p["expiration"]}, [])
                 if cut is not None:
-                    cuts[str(t.id)] = cut
-    rows = [{**row, "_cut": cuts.get(str(trade.id))} for trade, row in pairs if trade.ticker == symbol]
+                    cuts[str(p["trade"].id)] = cut
+        floors = {str(k): v for k, v in breakeven_floors(db, mine).items()}
+    rows = [{**row, "_cut": cuts.get(str(trade.id)), "_floor": floors.get(str(trade.id))}
+            for trade, row in pairs if trade.ticker == symbol]
     rows += [r for r in (live or {}).get("new", []) if r.get("symbol") == symbol]
     out: dict = {"state": "ok", "positions": rows}
     if len(pairs) == copilot_book.MAX_POSITIONS < total and all(trade.ticker == symbol for trade, _ in pairs):
@@ -398,7 +534,7 @@ def live_sheet(evidence, symbol: str) -> dict:
     from app.engine.options_feed import options_feed
     now = datetime.now(UTC)
     until = time.monotonic() + READ_DEADLINE
-    pool = ThreadPoolExecutor(max_workers=11)
+    pool = ThreadPoolExecutor(max_workers=13)
     jobs = {
         "quotes": pool.submit(_safe, "quotes", lambda: evidence.get_quotes([symbol, "SPY", "QQQ"])),
         "chart": pool.submit(_safe, "chart", lambda: evidence.get_chart_context(symbol, "5m")),
@@ -409,6 +545,8 @@ def live_sheet(evidence, symbol: str) -> dict:
         "premarket": pool.submit(_safe, "premarket", lambda: copilot_extended.premarket_pace(symbol, now)),
         "history": pool.submit(_safe, "base rates", cached_history),
         "phase": pool.submit(_safe, "session", lambda: {"state": "ok", "phase": copilot_extended.phase(now)}),
+        "adds": pool.submit(_safe, "add record", cached_adds),
+        "day_call": pool.submit(_safe, "day call", live_day_call),
     }
 
     def forecast() -> dict | None:
@@ -425,7 +563,8 @@ def live_sheet(evidence, symbol: str) -> dict:
     return assemble(symbol, now, quotes=got["quotes"] or {}, chart=got["chart"] or {}, forecast=forecast_read, premarket=premarket,
                     catalyst=got["catalyst"] or {}, peer=got["peer"] or {}, mine=got["mine"] or {}, book=got["book"] or {},
                     history=got["history"] if isinstance(got["history"], list) else None,
-                    session=got["phase"]["phase"] == "regular" if (got["phase"] or {}).get("state") == "ok" else None)
+                    session=got["phase"]["phase"] == "regular" if (got["phase"] or {}).get("state") == "ok" else None,
+                    adds=got["adds"] if isinstance(got["adds"], list) else None, day_call=got["day_call"])
 
 
 def fixture_sheet(evidence, symbol: str, now: datetime) -> dict:
