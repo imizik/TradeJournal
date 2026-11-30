@@ -186,7 +186,10 @@ def _reentries(db: Session, fill: dict, rows: list[dict], moment: datetime, hold
             continue
         last = _last_close(db, account, moment)
         if rules.quick_reentry(fill, last):
-            out[str(account)] = rules.line("quick_reentry", rules.record(rows, "quick_reentry"), last=last, at=moment)
+            # ``until``: when the window ends (epoch seconds), so the Ticket drops the line on its own clock.
+            until = (last[0] + timedelta(minutes=rules.REENTRY_MINUTES)).replace(tzinfo=ET).timestamp()
+            out[str(account)] = {"line": rules.line("quick_reentry", rules.record(rows, "quick_reentry"), last=last, at=moment),
+                                 "until": int(until)}
     return out
 
 

@@ -392,7 +392,8 @@ def test_back_in_within_five_minutes_of_a_losing_close_fires_before_the_entry(en
     assert kinds(judge(engine, hhmm="10:26")) == []  # six minutes on
     assert kinds(judge(engine, hhmm="10:23", account=INDIVIDUAL)) == []  # another account's close
     # Each account's own, for the Ticket's account switch: the Roth's close, not the Individual's.
-    assert judge(engine, hhmm="10:23", account=INDIVIDUAL)["guards"]["reentry"] == {str(ROTH): found["fired"][0]["line"]}
+    until = int(datetime(2026, 10, 21, 10, 25, tzinfo=ET).timestamp())  # the 10:20 close's window ends at 10:25
+    assert judge(engine, hhmm="10:23", account=INDIVIDUAL)["guards"]["reentry"] == {str(ROTH): {"line": found["fired"][0]["line"], "until": until}}
     assert judge(engine, hhmm="10:26")["guards"]["reentry"] == {}
 
 

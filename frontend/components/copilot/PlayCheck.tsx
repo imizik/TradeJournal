@@ -51,7 +51,7 @@ export type Guards = {
   built: { median: number; multiple: number; tail: string } | null;
   plan: { max_usd: number | null; exit_by: string | null; exit_label: string | null; past_exit: boolean } | null;
   /** The back-in-within-5-minutes line for each account it fires for, by account id (absent from an older backend). */
-  reentry?: Record<string, string>;
+  reentry?: Record<string, { line: string; until: number }>;
 };
 export type PlayCheckData = {
   play: { lines: PlayLine[]; missing: string[]; fill: string | null };
@@ -106,7 +106,7 @@ export function guardLines(guards: (Guards & { account?: string }) | null | unde
   if (!guards) return [];
   const out: string[] = [];
   const back = guards.reentry && guards.account ? guards.reentry[guards.account] : undefined;
-  if (back) out.push(back);
+  if (back && now.getTime() / 1000 < back.until) out.push(back.line); // the 5-minute window, on the Ticket's clock
   const { held, built, plan } = guards;
   const paid = order.paid !== null && order.paid > 0 ? order.paid : null;
   const each = order.limit !== null && order.multiplier ? order.limit * order.multiplier : null;
