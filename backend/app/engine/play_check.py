@@ -18,7 +18,8 @@ later-expiry alternative, in the same options-feed pass and under its pacing).
 - **Guardrails** (``habits``' ``guards``): the parts the desk judges again on what he types, before he orders: the open
   position in this contract (contracts, average cost, premium paid in, first buy), so an add below cost that builds the
   position to ``LARGE_MULTIPLE`` times his median (the size-by-adding rule, short-dated only) and the cut line (30% under
-  the first buy, short-dated only) are judged on the count and limit as typed; and the day plan's max a position and
+  the first buy, only where the first buy was short-dated) are judged on the count and limit as typed, per account
+  (``by_account``: the Ticket's account switch picks one); and the day plan's max a position and
   exit time (``day_plan``), when he set one this morning.
 - **Holding overnight** (``overnight``): for the ticket's contract, time decay a day from the chain's theta (greeks are
   refreshed hourly, so with their as-of), and, at the end of the hold (the plan's time stop, else its horizon, else the
@@ -123,7 +124,8 @@ def _holdings(db: Session, symbol: str, kind: str, strike: float, expiry: date) 
         links = db.exec(select(TradeFill.role, Fill.id, Fill.raw_email_id, Fill.side, Fill.contracts, Fill.price, Fill.executed_at)
                         .join(Fill, Fill.id == TradeFill.fill_id).where(TradeFill.trade_id == trade.id)).all()
         out.append(sorted(({"id": f.id, "key": f.raw_email_id or str(f.id), "role": f.role, "side": f.side,
-                            "contracts": float(f.contracts), "price": float(f.price), "executed_at": wall_time(f.executed_at)}
+                            "contracts": float(f.contracts), "price": float(f.price), "executed_at": wall_time(f.executed_at),
+                            "account_id": str(trade.account_id)}
                            for f in links), key=rules._order))
     return out
 
@@ -153,7 +155,6 @@ def habits(db: Session, *, symbol: str, kind: str, strike: float | None, expiry:
             "executed_at": moment, "contracts": float(contracts or 0) if price else 0.0, "price": price or 0.0}
     held = _holdings(db, symbol, kind, strike, expiry) if strike is not None and expiry is not None else []
     prior = next((p for p in held if rules.adds_to_loser(fill, p)), held[0] if held else []) if price else []
-    position = prior or (held[0] if held else [])  # the open position the guardrails read, whatever the typed limit
     rows = history(db, moment.date())
     day = _day_pnl(db, account_id, moment)
     last = _last_close(db, account_id, moment)
@@ -167,7 +168,8 @@ def habits(db: Session, *, symbol: str, kind: str, strike: float | None, expiry:
     usual = recs["large_size"]["median"]
     size = {"median": usual, "multiple": rules.LARGE_MULTIPLE, "tail": rules.size_tail(recs["large_size"])} if usual else None
     return {"state": "ok", "fired": fired, "size": size, "footer": rules.FOOTER,
-            "guards": guards(db, position, expiry=expiry, moment=moment, built=recs["size_by_adding"])}
+            "guards": guards(db, held, expiry=expiry, moment=moment, built=recs["size_by_adding"],
+                             account_id=str(account_id) if account_id is not None else None)}
 
 
 def _last_close(db: Session, account_id, moment: datetime) -> tuple[datetime, float] | None:
@@ -182,17 +184,31 @@ def _last_close(db: Session, account_id, moment: datetime) -> tuple[datetime, fl
     return rules.last_close([(wall_time(c), float(p or 0)) for c, p in closes], moment)
 
 
-def guards(db: Session, position: list[dict], *, expiry: date | None, moment: datetime, built: dict) -> dict:
+def _held(position: list[dict], expiry: date | None) -> dict | None:
+    """One open long position's parts: contracts, average cost, premium paid in, its first buy, and whether the cut
+    line covers it (``fill_interrupts.cut_line`` on that first buy: 3 days or less to expiry when it was bought)."""
+    lots = rules.open_lots(position) if position else None
+    if not (lots and lots["open"] > rules.EPS and lots["direction"] == "long" and lots["avg_cost"] is not None):
+        return None
+    buys = [f for f in position if f["side"] == "buy_to_open"]
+    first = buys[0] if buys else None
+    cut_ok = first is not None and expiry is not None and rules.cut_line(
+        {**first, "instrument_type": "option", "expiration": expiry}, []) is not None
+    return {"contracts": lots["open"], "avg": round(lots["avg_cost"], 4), "paid": round(sum(rules.premium(f) for f in buys), 2),
+            "first": first["price"] if first else None, "cut_ok": cut_ok}
+
+
+def guards(db: Session, held: list[list[dict]], *, expiry: date | None, moment: datetime, built: dict,
+           account_id: str | None = None) -> dict:
     """The guardrails' parts for the desk to judge on the typed count and limit (prices per contract, as fills keep
     them): the open position in this contract, whether the contract is short-dated (the cut line and size-by-adding
     rules), the size-by-adding median and record, and the day plan."""
     from app.engine import day_plan
-    lots = rules.open_lots(position) if position else None
-    buys = [f for f in position if f["side"] == "buy_to_open"]
-    held = None
-    if lots and lots["open"] > rules.EPS and lots["direction"] == "long" and lots["avg_cost"] is not None:
-        held = {"contracts": lots["open"], "avg": round(lots["avg_cost"], 4), "paid": round(sum(rules.premium(f) for f in buys), 2),
-                "first": buys[0]["price"] if buys else None}
+    # Each account's own open position in this contract (the Ticket's account switch picks one); ``held`` is the plan's.
+    by_account = {}
+    for position in held:
+        if position and (parts := _held(position, expiry)) is not None:
+            by_account.setdefault(position[0]["account_id"], parts)
     short = expiry is not None and 0 <= (expiry - moment.date()).days <= rules.BUILT_DAYS
     usual = built.get("median")
     n = built["n"]
@@ -205,7 +221,7 @@ def guards(db: Session, position: list[dict], *, expiry: date | None, moment: da
         past = exit_by is not None and moment.hour * 60 + moment.minute >= day_plan._minutes(exit_by)
         plan_out = {"max_usd": plan.get("max_usd"), "exit_by": exit_by,
                     "exit_label": day_plan.clock_label(exit_by) if exit_by else None, "past_exit": past}
-    return {"held": held, "short_dated": short, "cut_pct": rules.CUT_PCT,
+    return {"held": by_account.get(account_id) if account_id else None, "by_account": by_account, "short_dated": short, "cut_pct": rules.CUT_PCT,
             "built": {"median": usual, "multiple": rules.LARGE_MULTIPLE, "tail": tail} if usual and short else None,
             "plan": plan_out}
 

@@ -7,7 +7,7 @@ import { PaperButton } from "@/components/copilot/DeskPaper";
 import { RealRules } from "@/components/copilot/DeskRules";
 import { MODE_FRAME, PaperHalf, RealTicketLine } from "@/components/copilot/ModeMark";
 import PaperRecordLine from "@/components/copilot/PaperRecordLine";
-import PlayCheck, { cutPreview, type PlayCheckData } from "@/components/copilot/PlayCheck";
+import PlayCheck, { cutPreview, guardsFor, type PlayCheckData } from "@/components/copilot/PlayCheck";
 import { usePaperRecord } from "@/components/copilot/WhatsWorking";
 import SetupRecordLines, { premiumLine } from "@/components/copilot/SetupRecordLines";
 import { deskGet, everyDeskMinute } from "@/lib/deskMinute";
@@ -353,7 +353,7 @@ function TicketView({ investigationId, initialPick, onClose, onPlaced }: {
   const spot = ticket.underlying?.state === "ok" ? ticket.underlying.last ?? null : null;
   const f = ticketFigures(k.type, k.strike, limitN, qtyN, k.multiplier, spot, ticket.expected_move_pct);
   const premium = premiumLine(setup, f.cost);
-  const cutAt = cutPreview(ticket.check?.habits?.guards, { contracts: qtyN, limit: limitN, multiplier: k.multiplier });
+  const cutAt = cutPreview(guardsFor(ticket.check?.habits?.guards, chosen?.id), { contracts: qtyN, limit: limitN, multiplier: k.multiplier });
   const aged = q?.state === "ok" && !q.simulated && q.as_of != null && nowS - q.as_of > STALE_S;
   const fresh = q?.state === "ok" && !aged;
   const all = copyAllText({ symbol: ticket.symbol, type: k.type, expiry: k.expiry, strike: k.strike, limit: limitN !== null ? limitN.toFixed(2) : "", contracts: qtyN ? String(qtyN) : "" });
@@ -420,7 +420,7 @@ function TicketView({ investigationId, initialPick, onClose, onPlaced }: {
         </Row>
       </div>
       {ticket.check && <PlayCheck check={ticket.check} investigationId={ticket.investigation_id} symbol={ticket.symbol} contracts={qtyN} paid={f.cost}
-        limit={limitN} multiplier={k.multiplier} />}
+        limit={limitN} multiplier={k.multiplier} account={chosen?.id} />}
       {paperFirst && <PaperMain>{paperOrder(true)}</PaperMain>}
       <RealRules investigationId={ticket.investigation_id} symbol={ticket.symbol}
         entry={{ side: "real", instrument: "option", expiry: k.expiry, size: f.cost, stop: ticket.invalidation, last4: chosen?.last4 ?? null }}>

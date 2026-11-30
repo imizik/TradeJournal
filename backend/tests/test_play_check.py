@@ -398,7 +398,8 @@ def test_the_guards_carry_the_open_position_short_dated_and_the_size_by_adding_r
     monkeypatch.setattr(play_check, "history", lambda db, today: rows)
     fill(engine, ny("09:45"), "NBIS", option_type="call", strike=100, price=320, qty=2, expiration=FRI)
     guards = judge(engine, expiry=FRI, limit=2.50)["guards"]
-    assert guards["held"] == {"contracts": 2.0, "avg": 320.0, "paid": 640.0, "first": 320.0}
+    assert guards["held"] == {"contracts": 2.0, "avg": 320.0, "paid": 640.0, "first": 320.0, "cut_ok": True}
+    assert guards["by_account"] == {str(ROTH): guards["held"]}
     assert guards["short_dated"] is True and guards["cut_pct"] == 0.30
     assert guards["built"] == {"median": 500.0, "multiple": 2.0, "tail": "your 0 past short-dated positions built this way, too few to read"}
     assert guards["plan"] is None
@@ -414,3 +415,18 @@ def test_the_guards_carry_this_morning_s_day_plan(engine):
         day_plan.save(db, WED, 800, "14:00", "op-1")
     assert judge(engine, hhmm="13:59")["guards"]["plan"] == {"max_usd": 800.0, "exit_by": "14:00", "exit_label": "2:00 PM", "past_exit": False}
     assert judge(engine, hhmm="14:00")["guards"]["plan"]["past_exit"] is True
+
+
+def test_the_guards_read_the_ticket_account_s_own_holding(engine):
+    fill(engine, ny("09:45"), "NBIS", option_type="call", strike=100, price=320, qty=2, expiration=FRI, account=INDIVIDUAL)
+    guards = judge(engine, expiry=FRI, limit=2.50)["guards"]  # the plan's account is the Roth
+    assert guards["held"] is None
+    assert list(guards["by_account"]) == [str(INDIVIDUAL)]  # the Ticket's account switch can pick it
+    assert kinds(judge(engine, expiry=FRI, limit=2.50, account=None)) == ["add_to_loser"]  # the after-fill rules: unchanged
+
+
+def test_a_holding_first_bought_with_more_than_three_days_left_has_no_cut_line(engine):
+    # Bought Friday 10/16 with a week to the 10/23 expiry: the cut line never covered it, though it is short-dated now.
+    fill(engine, ny("10:00", date(2026, 10, 16)), "NBIS", option_type="call", strike=100, price=320, expiration=FRI)
+    guards = judge(engine, expiry=FRI, limit=2.50)["guards"]
+    assert guards["short_dated"] is True and guards["held"]["cut_ok"] is False

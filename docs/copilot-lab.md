@@ -2020,7 +2020,8 @@ that nothing in it places or sends anything.
     and limit as typed: **Size by adding** (an add below cost taking the position to 2x his median), **Over your day
     plan** (premium in the position over the plan's max), **Past your exit time** from the plan; and the Ticket's
     **At your cut line** row: what the whole position (held plus this order) loses at the cut line, 30% under the
-    first buy, or that the limit is already under it. Facts only; nothing blocks the copy.
+    first buy (only where that first buy had 3 days or less left, as the cut line itself), or that the limit is
+    already under it. The holding is the selected account's own (`by_account`). Facts only; nothing blocks the copy.
   - **Holding overnight:** shown when the time stop (else a swing or long horizon) runs past today's close, else
     folded under "If you held it to the next close". Time decay a day from the chain's theta (with the greeks' as-of)
     and as a share of the premium; at the end of the hold, what an unchanged price costs and the break-even price,

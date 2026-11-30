@@ -26,9 +26,21 @@ type AltRow = {
   hold_cost?: number | null; hold_cost_pct?: number | null; breakeven?: number | null; breakeven_move_pct?: number | null;
   vs_expected?: number | null; note?: string;
 };
+/** One account's open position in this contract; ``cut_ok``: its first buy was short-dated, so the cut line covers it. */
+type Held = { contracts: number; avg: number; paid: number; first: number | null; cut_ok?: boolean };
+
+/** The guards for the account the Ticket has selected: its own holding, none if it holds none. */
+export function guardsFor(guards: Guards | null | undefined, account: string | null | undefined): Guards | null {
+  if (!guards) return null;
+  if (!guards.by_account || !account) return guards;
+  return { ...guards, held: guards.by_account[account] ?? null };
+}
+
 /** ``play_check.guards``: prices a contract, as fills keep them (premium x multiplier). */
 export type Guards = {
-  held: { contracts: number; avg: number; paid: number; first: number | null } | null;
+  held: Held | null;
+  /** Each account's own open position in this contract, by account id; ``held`` is the plan account's. */
+  by_account?: Record<string, Held>;
   short_dated: boolean; cut_pct: number;
   built: { median: number; multiple: number; tail: string } | null;
   plan: { max_usd: number | null; exit_by: string | null; exit_label: string | null; past_exit: boolean } | null;
@@ -67,7 +79,9 @@ export function sizeLine(size: { median: number; multiple: number; tail: string 
 export function cutPreview(guards: Guards | null | undefined, order: { contracts: number | null; limit: number | null; multiplier: number | null }):
   { price: number; loss: number; contracts: number; adding: boolean; past: boolean; pct: number } | null {
   const { contracts, limit, multiplier } = order;
-  if (!guards?.short_dated || !contracts || !(contracts > 0) || limit === null || !(limit > 0) || !multiplier) return null;
+  // A holding has a cut line only when its first buy was short-dated; a new position when this contract is.
+  const covered = guards?.held ? guards.held.cut_ok ?? guards.short_dated : guards?.short_dated;
+  if (!guards || !covered || !contracts || !(contracts > 0) || limit === null || !(limit > 0) || !multiplier) return null;
   const held = guards.held;
   const paidEach = limit * multiplier;
   const first = held?.first ?? paidEach;
@@ -97,10 +111,12 @@ export function guardLines(guards: Guards | null | undefined, order: { limit: nu
   return out;
 }
 
-export default function PlayCheck({ check, investigationId, symbol, contracts, paid, limit = null, multiplier = null, unit = "contracts" }: {
+export default function PlayCheck({ check, investigationId, symbol, contracts, paid, limit = null, multiplier = null, account = null, unit = "contracts" }: {
   check: PlayCheckData; investigationId: string; symbol: string; contracts: number | null; paid: number | null;
   /** The typed limit (a share's) and the contract's multiplier, for the guardrails. */
   limit?: number | null; multiplier?: number | null;
+  /** The account the Ticket has selected: the guardrails read its own holding. */
+  account?: string | null;
   /** What the count counts: a vertical's ticket counts spreads. */
   unit?: "contracts" | "spreads";
 }) {
@@ -108,7 +124,7 @@ export default function PlayCheck({ check, investigationId, symbol, contracts, p
   const { play, habits, overnight } = check;
   // The size rule is judged on what he typed; the others as the server judged them at the ticket's own count and limit.
   // Sizing by adding is judged again here too when the guardrails came with the check.
-  const guards = habits && habits.state === "ok" ? habits.guards : null;
+  const guards = habits && habits.state === "ok" ? guardsFor(habits.guards, account) : null;
   const fired = habits && habits.state === "ok"
     ? habits.fired.filter(h => h.kind !== "large_size" && !(guards && h.kind === "size_by_adding")).map(h => h.line) : [];
   const size = habits && habits.state === "ok" ? sizeLine(habits.size, paid) : null;

@@ -173,3 +173,17 @@ test("a fresh short-dated entry previews its own cut line", async ({ page }) => 
   await expect(page.getByTestId("ticket-cut")).toContainText("−$192.00 if it hits 2.24 · 30% under your entry, on 2 contracts");
   await expect(check.getByTestId("play-habits")).toHaveText("Your habitsnone of your flagged habits");
 });
+
+test("the guardrails read the selected account's own holding, and a holding the cut line never covered has no cut row", async ({ page }) => {
+  // The holding is in another account: the Roth ticket is a fresh entry, its own cut line.
+  const elsewhere = { held: null, by_account: { other: { contracts: 2, avg: 360, paid: 720, first: 360, cut_ok: true } },
+    short_dated: true, cut_pct: 0.3, built: null, plan: null };
+  await open(page, { ...TICKET, check: { ...TICKET.check, habits: { ...QUIET_HABITS, guards: elsewhere } } });
+  await expect(page.getByTestId("ticket-cut")).toContainText("−$192.00 if it hits 2.24 · 30% under your entry, on 2 contracts");
+});
+
+test("a Roth holding first bought with more than three days left shows no cut-line row", async ({ page }) => {
+  const old = { held: { contracts: 2, avg: 360, paid: 720, first: 360, cut_ok: false }, short_dated: true, cut_pct: 0.3, built: null, plan: null };
+  await open(page, { ...TICKET, check: { ...TICKET.check, habits: { ...QUIET_HABITS, guards: { ...old, by_account: { roth: old.held } } } } });
+  await expect(page.getByTestId("ticket-cut")).toHaveCount(0);
+});
