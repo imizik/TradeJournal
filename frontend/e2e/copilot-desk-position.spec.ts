@@ -209,7 +209,7 @@ test("a real option: the panel shows the position and its plan, and the book row
   await expect(p.getByTestId("standing-break-even")).toContainText("256.20"); // 250 + 6.20
   await expect(p.getByTestId("standing-expiry")).toContainText("7d left");
   await expect(p.getByTestId("position-actions").getByRole("button"))
-    .toHaveText(["Stop / target", "Trim", "Close", "Roll", "Note", "Close at target", "Close at stop"]);
+    .toHaveText(["Stop / target", "Trim", "Close", "Roll", "Note", "Close at target", "Close at stop", "Cut or add?"]);
   // The book row: its standing line, and none of the buttons (they are the panel's).
   await expect(book(page).getByTestId("book-standing")).toBeVisible();
   for (const name of ["Close at target", "Close at stop", "Roll", "Trim", "Close"])
@@ -265,6 +265,23 @@ test("a short-dated position above its cut line copies a cut-line stop, sending 
   await p.getByTestId("position-cut-stop").click();
   await expect(p.getByTestId("position-said")).toContainText("stop $3.00 (your cut line), limit $2.85");
   expect(sent(writes, before)).toEqual([]);
+});
+
+test("Cut or add? opens the copilot on this position with the question ready; nothing is sent to Robinhood", async ({ page }) => {
+  const short = { ...ORCL, investigation_id: null, book: { ...ORCL.book, state: null, planned: false, plan_levels: null, cut_line: 300 } };
+  const writes = await open(page, { threads: { ...THREADS, threads: [short] } });
+  const before = writes.length;
+  await panel(page).getByTestId("position-cut-or-add").click();
+  await expect.poll(() => new URL(page.url()).searchParams.get("context")).toBe("Cut or add? My ORCL 11/20/26 250C x2");
+  expect(new URL(page.url()).searchParams.get("symbol")).toBe("ORCL");
+  expect(sent(writes, before)).toEqual([]);
+});
+
+test("past the cut line there is no Cut or add?: Close stands out", async ({ page }) => {
+  const past = { ...ORCL, investigation_id: null, book: { ...ORCL.book, state: null, planned: false, plan_levels: null, cut_line: 500 } };
+  await open(page, { threads: { ...THREADS, threads: [past] } });
+  await expect(panel(page).getByTestId("position-close")).toBeVisible();
+  await expect(panel(page).getByTestId("position-cut-or-add")).toHaveCount(0);
 });
 
 test("Stop / target re-arms the plan's stop alert at the new price from a fresh quote and saves the target", async ({ page }) => {

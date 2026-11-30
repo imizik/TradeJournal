@@ -726,7 +726,7 @@ export function CentreChart({ symbol, thread, row, sparks, actions, rows = [], e
     <div className="space-y-2">
       {/* A held position's figures (an option's full standing) and every button that manages it; its book row keeps only
           the short standing line. A paper position in this ticker has its own panel, marked PAPER. */}
-      {row?.book && <DeskPosition key={row.key} row={row} rows={rows} plan={plan} levels={!row.investigationId || ref?.id === row.investigationId ? chartLevels : undefined} change={change} onPlan={onPlan} ordersLive={ordersLive}
+      {row?.book && <DeskPosition key={row.key} row={row} rows={rows} plan={plan} levels={!row.investigationId || ref?.id === row.investigationId ? chartLevels : undefined} change={change} onPlan={onPlan} onAsk={actions && symbol ? text => actions.ask(symbol, text) : undefined} ordersLive={ordersLive}
         fallback={reading?.state === "ok" && reading.reading ? { last: reading.reading.last, at: reading.reading.at } : sparkPrice(sparks, symbol)}
         earnings={symbol ? earnings?.rows[symbol]?.date ?? null : null} />}
       {paper.map(p => <DeskPaperPosition key={p.id} position={p} orders={paperOrders} />)}

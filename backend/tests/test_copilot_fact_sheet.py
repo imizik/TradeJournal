@@ -313,3 +313,79 @@ def test_like_now_reads_first_entries_of_closed_long_options(monkeypatch):
     engine.dispose()
     assert rows == [{"side": "call", "time_bucket": "open", "vs_vwap_pct": -1.2, "dte_bucket": "0dte", "pnl": 3.0, "pct": 100.0},
                     {"side": "put", "time_bucket": None, "vs_vwap_pct": None, "dte_bucket": None, "pnl": -1.0, "pct": -50.0}]
+
+
+# Eight closed short-dated calls where he added 30% below cost and the added contracts lost $50 each.
+ADDS = [{"closed_at": f"2026-11-{10 + i:02d}T15:00:00", "underlying": "AMD", "side": "call", "realized_pnl": -400.0,
+         "source_fill_key": f"k{i}", "adds": [{"dte": 1, "below_cost_pct": 30.0, "minutes_held": 70, "premium": 100.0,
+                                               "pnl": -50.0}]} for i in range(8)]
+
+
+def test_cut_or_add_rows_carry_the_add_record_and_the_breakeven_floor():
+    red = {**BOOK["positions"][0], "opened_at": "2026-11-27T09:40:00-05:00"}
+    winner = {**red, "avg_entry": 100.0, "mark": 150.0, "unrealized_pct": 50.0, "_cut": 70.0, "_floor": 100.0}
+    out = _sheet(book={"state": "ok", "positions": [red, winner]}, adds=ADDS)
+    loser, won = out["position"]
+    assert loser["add_check"]["answer"] == "no" and "lost $400 across 8 positions" in loser["add_check"]["headline"]
+    assert "leak_spot" not in loser["add_check"]  # held 35 minutes, not over an hour
+    assert "add_check" not in won and won["breakeven_floor"] == 100.0 and won["above_floor"] is True
+    held = _sheet(book={"state": "ok", "positions": [{**red, "opened_at": "2026-11-27T08:00:00-05:00"}]}, adds=ADDS)
+    assert held["position"][0]["add_check"]["leak_spot"] is True
+    # The record unread, or no opening time: nothing is invented.
+    assert "add_check" not in _sheet(book={"state": "ok", "positions": [red]})["position"][0]
+    assert "add_check" not in _sheet(book=BOOK, adds=ADDS)["position"][0]
+    text = copilot_tools.bounded(out)
+    assert "[truncated]" not in text
+
+
+def test_the_day_call_shows_only_while_on_and_says_it_is_paper():
+    view = {"enabled": True, "day": "2026-11-27", "calls": [{"call": "risk_off", "time_et": "09:45", "read": "r" * 400}],
+            "record": {"days": 3, "scored": 4, "right": 1, "hit_rate": 0.25}}
+    call = _sheet(day_call=view)["day_call"]
+    assert call["call"] == "risk_off" and call["at_et"] == "09:45" and len(call["read"]) == fs.DAY_CALL_READ_CHARS
+    assert call["paper_record"] == {"scored": 4, "right": 1, "hit_rate": 0.25} and "never a reason to hold" in call["note"]
+    for off in (None, {**view, "enabled": False}, {**view, "calls": []}):
+        out = _sheet(day_call=off)
+        assert "day_call" not in out and out["missing"] == []
+
+
+def test_the_prompt_answers_cut_or_add_with_his_rules_first():
+    from app.ai import copilot_prompt
+    for job in ("desk", "telegram"):
+        text = copilot_prompt.PROMPTS[job]
+        assert '"Cut or add?"' in text and "past_cut means the cut line" in text and "never a reason" in text
+
+
+def test_add_history_reads_closed_multi_entry_options_from_the_journal():
+    """Two buys, the second below cost, sold together: one add whose own contracts' P&L is first in, first out. A
+    single-entry trade and Webull are left out."""
+    from datetime import date
+    from uuid import UUID
+    from sqlalchemy.pool import StaticPool
+    from sqlmodel import Session, SQLModel, create_engine
+    from app.models import Account, Fill
+    from app.routers.fills import _rebuild_trades
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine)
+    rh, wb = UUID(int=1), UUID(int=2)
+    opt = {"instrument_type": "option", "strike": 95, "expiration": date(2026, 11, 21), "option_type": "call"}
+
+    def fill(n, account, ticker, side, price, minute, contracts=1):
+        return Fill(id=UUID(int=n), account_id=account, ticker=ticker, side=side, price=price, contracts=contracts,
+                    executed_at=datetime(2026, 11, 20, 9, 30 + minute), raw_email_id=f"ad:{n}", **opt)
+    with Session(engine) as db:
+        db.add(Account(id=rh, name="Robinhood 1111", type="individual", last4="1111", broker=None))
+        db.add(Account(id=wb, name="Webull", type="individual", last4="2222", broker="webull"))
+        db.add_all([fill(10, rh, "NBIS", "buy_to_open", 200.0, 1), fill(11, rh, "NBIS", "buy_to_open", 100.0, 20),
+                    fill(12, rh, "NBIS", "sell_to_close", 120.0, 25, contracts=2),
+                    fill(20, rh, "AMD", "buy_to_open", 200.0, 1), fill(21, rh, "AMD", "sell_to_close", 100.0, 9),
+                    fill(30, wb, "TSLA", "buy_to_open", 200.0, 1), fill(31, wb, "TSLA", "buy_to_open", 100.0, 5),
+                    fill(32, wb, "TSLA", "sell_to_close", 50.0, 9, contracts=2)])
+        db.commit()
+        _rebuild_trades(db, "test")
+        db.commit()
+        rows = fs.add_history(db)
+    engine.dispose()
+    assert len(rows) == 1 and rows[0]["underlying"] == "NBIS" and rows[0]["realized_pnl"] == -60.0
+    (add,) = rows[0]["adds"]
+    assert (add["dte"], add["below_cost_pct"], add["minutes_held"], add["pnl"]) == (1, 50.0, 19, 20.0)

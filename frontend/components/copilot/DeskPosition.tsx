@@ -24,6 +24,10 @@
  * - **Cut stop** (a real short-dated long option with a cut line, above it, no stop working): copies a stop-limit sell
  *   of all of it at the cut line (``cutStopText``). When his only working sell is a far take-profit (``onlyTakeProfit``)
  *   a line says it does not protect him: nothing sells on the way down, and Robinhood holds the contracts for one sell.
+ * - **Cut or add?** (a real long option, while it is not past its cut line or stop, where the desk can ask): asks the
+ *   copilot in the desk's conversation, which answers from the fact sheet with his rules first: the cut line, his record
+ *   of adding below cost, the breakeven floor (docs/copilot-lab.md § Fact sheet). Past the line Close stands out instead:
+ *   the rule has already answered.
  * Nothing here sends anything to Robinhood or tells him what to do.
  */
 
@@ -147,9 +151,11 @@ type Open = "levels" | "trim" | "note" | null;
  * ``plan`` its saved plan (null: none), ``levels`` the plan lines the chart drew (for the What if…, when there is no
  * ``plan`` to edit), ``earnings`` the next report's date and ``onPlan`` the plan flow for a symbol.
  */
-export function DeskPosition({ row, rows, fallback = null, change = null, plan, levels = {}, earnings = null, onPlan, ordersLive = false }: {
+export function DeskPosition({ row, rows, fallback = null, change = null, plan, levels = {}, earnings = null, onPlan, onAsk, ordersLive = false }: {
   row: DeskThread; rows: readonly DeskThread[]; fallback?: { last: number; at: number } | null; change?: number | null;
   plan: PanelPlan | null; levels?: PlanLevels; earnings?: string | null; onPlan?(symbol: string): void;
+  /** Asks the desk's copilot about this position, in the desk's conversation (``Cut or add?``). */
+  onAsk?(text: string): void;
   /** The Robinhood feed is live: its working orders on this position show (none from a stale or signed-out read). */
   ordersLive?: boolean;
 }) {
@@ -302,6 +308,10 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
               </button>
             ))}
           </span>
+        )}
+        {onAsk && book.option?.direction === "long" && !pastLine && (
+          <button type="button" data-testid="position-cut-or-add" onClick={() => { setOpen(null); onAsk(`Cut or add? My ${symbol} ${contract}${held != null ? ` x${held}` : ""}`); }}
+            title="Ask the copilot: your cut line, your record of adding below cost and your breakeven floor first, then the tape. Nothing is sent to Robinhood." className={BUTTON}>Cut or add?</button>
         )}
         {!(current && side) && !book.planned && onPlan && (
           <button type="button" data-testid="position-plan-it" onClick={() => onPlan(symbol)}
