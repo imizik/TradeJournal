@@ -454,3 +454,14 @@ def test_a_roll_s_closing_leg_closes_the_provisional_position(engine, world):
     with Session(engine) as db:
         assert provisional_alerts.buys(db, book.filled(at("10:05")), at("10:05")) == []
     assert [t for t, _, _ in sent] == []
+
+
+def test_an_add_to_a_position_a_roll_opened_is_not_a_first_buy(engine, world):
+    clock, book, quotes, sent, early = world
+    book.buy("10:00", order="roll", legs=2)  # rolled into this contract
+    book.buy("10:02", qty=1, avg=3.00, order="o-2")  # then added one
+    quotes.bid = 2.00
+    run_at(clock, early, "10:03")
+    with Session(engine) as db:
+        assert provisional_alerts.buys(db, book.filled(at("10:03")), at("10:03")) == []
+    assert sent == []

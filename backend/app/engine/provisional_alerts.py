@@ -127,8 +127,8 @@ def buys(db: Session, lines: list[dict], now: float) -> list[Buy]:
             continue
         if _wall(o["filled_at"]).date() != today or o.get("last4") not in accounts:
             continue
-        # A roll's closing leg still sells the contract; its new leg is never a provisional entry here.
-        if o["action"] == "sell_to_close" or (o["action"] == "buy_to_open" and o.get("legs", 1) == 1 and o.get("avg") is not None):
+        # A roll's legs still buy and sell the contract; a position a roll opened is never a provisional entry here.
+        if o["action"] in ("sell_to_close", "buy_to_open"):
             events.setdefault((o["last4"], *_key(o["symbol"], o["option_type"], o["strike"], o["expiry"])), []).append(o)
     ids = [o["order_id"] for rows in events.values() for o in rows]
     execs: dict[str, list[RobinhoodExecution]] = {}
@@ -162,8 +162,9 @@ def buys(db: Session, lines: list[dict], now: float) -> list[Buy]:
                 if lots[0][0] <= 1e-9:
                     lots.pop(0)
         net = sum(q for q, _ in lots)
-        if net <= 1e-9 or start is None or start.get("pairing") not in (None, "provisional"):
-            continue  # flat on Robinhood, or the held position's first buy is already paired with its email
+        if (net <= 1e-9 or start is None or start.get("pairing") not in (None, "provisional") or start.get("legs", 1) != 1
+                or start.get("avg") is None):
+            continue  # flat on Robinhood, or the held position's first buy is already paired with its email, or a roll
         if now - start["filled_at"] > MAX_AGE.total_seconds():
             continue
         o = start
