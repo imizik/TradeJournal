@@ -10,6 +10,7 @@
  *   of the price, the target past the stop on the winning side), or null.
  * - ``panelCloseTicket``: the close-now ticket for some or all of the selected book row (a single long call or put).
  * - ``paperBreakEven``: a paper call's or put's break-even at expiry.
+ * - ``onlyTakeProfit``: the take-profit that is his only working sell (``position_alerts.only_take_profit``'s rule), or null.
  * - ``savePlanLevels``: a real plan's stop moves through its own invalidation alert's rearm (the route the copilot's
  *   ``plan_stop`` card taps, at a fresh quote), then its target through ``PUT /copilot/plans/{id}/target``.
  */
@@ -21,7 +22,7 @@ import { closeNowTicket, type CloseNowTicket } from "@/lib/closingTicket";
 import { DESK_CHANGED_EVENT, legWorth } from "@/lib/deskAction";
 import { tickFor, type DeskTicks } from "@/lib/deskTicks";
 import { mixedStructure } from "@/lib/optionStanding";
-import type { DeskBook, DeskThread } from "@/lib/desk";
+import type { DeskBook, DeskOrder, DeskThread } from "@/lib/desk";
 
 export type PlanSide = "long" | "short";
 
@@ -62,6 +63,33 @@ export function levelsProblem(side: PlanSide, last: number | null, stop: number 
   if (stop !== null && target !== null && (long ? target <= stop : target >= stop))
     return `A ${long ? "long" : "short"} plan's target goes ${long ? "above" : "below"} its stop.`;
   return null;
+}
+
+/** A working sell limit this far over the mark is a take-profit: it does not sell on the way down (as
+ * ``position_alerts.FAR_PCT``). */
+export const FAR_PCT = 0.10;
+
+/** The lowest take-profit limit (a share's price) when every working sell on the row is a limit at least ``FAR_PCT``
+ * over the mark now (a share's), and there is one: the position looks protected on the orders list and is not. Null
+ * with no working sell, a stop or market sell among them, a limit near or under the mark, or no mark. */
+export function onlyTakeProfit(orders: readonly DeskOrder[], markShare: number | null | undefined): number | null {
+  if (!finite(markShare) || markShare <= 0) return null;
+  const sells = orders.filter(o => o.working && o.action.startsWith("Sell"));
+  if (!sells.length || sells.some(o => o.price_kind !== "limit" || !finite(o.limit))) return null;
+  const lowest = Math.min(...sells.map(o => o.limit as number));
+  return lowest >= markShare * (1 + FAR_PCT) - 1e-9 ? lowest : null;
+}
+
+/** Whether a stop sell is working on the row. */
+export const stopWorking = (orders: readonly DeskOrder[]) => orders.some(o => o.working && o.action.startsWith("Sell") && o.price_kind === "stop");
+
+/** The cut-line stop to copy: sell to close all ``held`` with a stop at his cut line a share (``cut``) and a limit 5% under
+ * it. ``swap``: a take-profit is working, which Robinhood must cancel first (it holds the contracts for one sell). */
+export function cutStopText(symbol: string, contract: string, held: number, cut: number, swap = false) {
+  const stop = `$${cut.toFixed(2)}`, limit = `$${Math.max(0.01, Math.floor(cut * 95) / 100).toFixed(2)}`;
+  const what = contract.startsWith(`${symbol} `) ? contract : `${symbol} ${contract}`;
+  return { stop, limit, text: `Sell to close ${held} ${what}\nStop limit: stop ${stop}, limit ${limit}`,
+    said: `Copied: stop ${stop} (your cut line), limit ${limit}.${swap ? " Cancel the take-profit first: Robinhood holds the contracts for one sell." : ""} Paste it into Robinhood; nothing was sent.` };
 }
 
 /** "Roth IRA ••8267": Robinhood's label and masked number, as the tickets name the account; null without them. */

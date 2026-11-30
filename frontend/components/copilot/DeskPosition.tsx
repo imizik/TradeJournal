@@ -21,6 +21,9 @@
  * - **Close at target / Close at stop** (real, with those plan levels): the closing tickets priced at the level.
  * - **Breakeven stop** (a real long option once it has armed the give-back watch, ``book.breakeven_floor``): copies a
  *   stop-limit sell of all of it at his cost (``breakevenStopText``), to paste into Robinhood; the chart draws the floor.
+ * - **Cut stop** (a real short-dated long option with a cut line, above it, no stop working): copies a stop-limit sell
+ *   of all of it at the cut line (``cutStopText``). When his only working sell is a far take-profit (``onlyTakeProfit``)
+ *   a line says it does not protect him: nothing sells on the way down, and Robinhood holds the contracts for one sell.
  * Nothing here sends anything to Robinhood or tells him what to do.
  */
 
@@ -33,8 +36,8 @@ import { fetchSymbolJournal, type SymbolJournal } from "@/lib/symbolInfo";
 import { CLOSING_LABEL, trimCount } from "@/lib/closingTicket";
 import { copyText } from "@/lib/clipboard";
 import {
-  accountWords, heldContracts, levelsProblem, markNow, panelCloseTicket, paperBreakEven, planSide, savePlanLevels, type PanelPlan,
-  type PlanSide,
+  accountWords, heldContracts, levelsProblem, markNow, onlyTakeProfit, panelCloseTicket, paperBreakEven, planSide, savePlanLevels,
+  cutStopText, stopWorking, type PanelPlan, type PlanSide,
 } from "@/lib/deskPosition";
 import { NOTE_SAVED_EVENT, addDeskNote, rowTrade } from "@/lib/deskNotes";
 import { paperPnl, setPaperLevels, type PaperPosition, type PaperWorkingOrder } from "@/lib/paperBook";
@@ -194,6 +197,11 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
   // Only where Close is offered (a single long leg: a spread's long leg alone could leave its short leg naked) and while
   // the price is above the floor: a stop above the market is not a protective exit.
   const floorStop = floor != null && held && closeAll && mark && mark.share > floor ? breakevenStopText(symbol, contract, held, floor) : null;
+  // A short-dated long option's stop at its cut line, while above it and with no stop already working; and whether his only
+  // working sell is a take-profit far over the price (it looks like protection and is not).
+  const takeProfit = book.option?.direction === "long" && mark ? onlyTakeProfit(working, mark.share) : null;
+  const cutStop = cut != null && cut > 0 && held && closeAll && mark && mark.share > cut && !stopWorking(working)
+    ? cutStopText(symbol, contract, held, cut, takeProfit != null) : null;
   // Time left where the option's standing below does not already say it.
   const days = !standing && book.option && book.expiry ? daysLeft(book.expiry, todayNewYork()) : null;
 
@@ -230,6 +238,12 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
             : <span className="font-normal text-muted-foreground"> · {overCut.toFixed(0)}% over it</span>)}
         </p>
       )}
+      {takeProfit != null && (
+        <p data-testid="position-no-stop" className="tabular-nums text-amber-300">
+          Only a take-profit at ${priceText(takeProfit)} is set: nothing sells if it drops.
+          <span className="text-muted-foreground"> Robinhood holds your contracts for one sell, so swap it for a stop{cut != null ? ` at your cut line $${priceText(cut)}` : ""}{held && held >= 2 ? ", or split them" : ""}.</span>
+        </p>
+      )}
       <div data-testid="position-plan" className="flex flex-wrap items-baseline gap-x-3 gap-y-1 tabular-nums">
         {shown ? <>
           <Fig label="Entry">{level(shown.entry)}</Fig>
@@ -261,6 +275,12 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
           <button type="button" data-testid="position-breakeven-stop"
             onClick={async () => { setOpen(null); setSaid(await copyText(floorStop.text) ? floorStop.said : `The clipboard refused the copy: stop ${floorStop.stop}, limit ${floorStop.limit}.`); }}
             title={`Copy a stop-limit sell of all ${held} at your cost (stop ${floorStop.stop}), to paste into Robinhood. Nothing is sent.`} className={BUTTON}>Breakeven stop</button>
+        )}
+        {cutStop && (
+          <button type="button" data-testid="position-cut-stop"
+            onClick={async () => { setOpen(null); setSaid(await copyText(cutStop.text) ? cutStop.said : `The clipboard refused the copy: stop ${cutStop.stop}, limit ${cutStop.limit}.`); }}
+            title={`Copy a stop-limit sell of all ${held} at your cut line (stop ${cutStop.stop}), to paste into Robinhood. Nothing is sent.`}
+            className={cn(BUTTON, takeProfit != null && "border-amber-400/70 text-amber-200")}>Cut stop</button>
         )}
         {roll && (
           <button type="button" data-testid="roll-open" onClick={() => { setOpen(null); openRollTicket(roll); }}

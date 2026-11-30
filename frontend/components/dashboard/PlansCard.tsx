@@ -34,7 +34,7 @@ export function heldBackText(held: PlanPositions["held_back_today"]): string | n
 }
 
 const REFRESH_MS = 60_000;
-const ALERT: Record<string, string> = { giveback: "Gave back its gain", expiry_first: "Expires today", expiry_final: "Last 30 minutes", hold_hour: "Held an hour", wrong_way: "Wrong way at 30 min", no_exit: "No exit order at 5 min", same_day_1pm: "Same-day option open at 1 PM", ratchet: "Up 20%: stop to breakeven" };
+const ALERT: Record<string, string> = { giveback: "Gave back its gain", expiry_first: "Expires today", expiry_final: "Last 30 minutes", hold_hour: "Held an hour", wrong_way: "Wrong way at 30 min", no_exit: "No exit order at 5 min", same_day_1pm: "Same-day option open at 1 PM", ratchet: "Up 20%: stop to breakeven", no_stop: "Only a take-profit set" };
 const STOP: Record<string, string> = { sent: "sent", skipped: "skipped", expired: "not sent", unknown: "may have sent", sending: "sending" };
 const hhmm = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString("en-GB", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit" });
 

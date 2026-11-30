@@ -10,6 +10,11 @@ import { cn } from "@/lib/utils";
  * the only sums here scale its per-contract dollars by the count he types and judge the size rule again on the cost he
  * types (the server's ``fill_interrupts`` median and multiple). Compact when clean: two lines, opening up only for a
  * missing part, a habit that fired, or a hold that runs past today's close.
+ *
+ * Guardrails (``guards``, judged here on the count and limit as typed): sizing by adding (an add below cost to a
+ * short-dated position that takes it to the multiple of his median), the day plan's max a position and exit time, and
+ * the cut line (``cutPreview``: what the whole position loses there, also a row on the Ticket). Re-entering within
+ * five minutes of a losing close comes from the server as a habit line.
  */
 
 type PlayLine = { part: "stop" | "target" | "time" | "size"; ok: boolean; text: string };
@@ -21,10 +26,19 @@ type AltRow = {
   hold_cost?: number | null; hold_cost_pct?: number | null; breakeven?: number | null; breakeven_move_pct?: number | null;
   vs_expected?: number | null; note?: string;
 };
+/** ``play_check.guards``: prices a contract, as fills keep them (premium x multiplier). */
+export type Guards = {
+  held: { contracts: number; avg: number; paid: number; first: number | null } | null;
+  short_dated: boolean; cut_pct: number;
+  built: { median: number; multiple: number; tail: string } | null;
+  plan: { max_usd: number | null; exit_by: string | null; exit_label: string | null; past_exit: boolean } | null;
+};
 export type PlayCheckData = {
   play: { lines: PlayLine[]; missing: string[]; fill: string | null };
   /** ``spread``: a vertical's ticket; the after-fill rules read single options, so they are not run (``reason`` says so). */
-  habits: { state: "ok" | "quiet" | "error" | "spread"; fired: Habit[]; size: { median: number; multiple: number; tail: string } | null; footer: string; reason?: string | null } | null;
+  habits: { state: "ok" | "quiet" | "error" | "spread"; fired: Habit[]; size: { median: number; multiple: number; tail: string } | null; footer: string; reason?: string | null;
+    /** Absent from an older backend. */
+    guards?: Guards | null } | null;
   overnight: ({ state: "ok"; show: boolean; until: number; until_source: string; expires_first: boolean; trading_days: number;
     hold_days: number; greeks_as_of: string | null; expected_move_pct: number | null; basis: string; rows: AltRow[] }
     | { state: "stale" | "missing"; show: boolean; as_of?: number | null; reason?: string }) | null;
@@ -47,17 +61,59 @@ export function sizeLine(size: { median: number; multiple: number; tail: string 
   return `Size: ${usd0(paid)} is ${(paid / size.median).toFixed(1)}× your median (${usd0(size.median)}); ${size.tail}`;
 }
 
-export default function PlayCheck({ check, investigationId, symbol, contracts, paid, unit = "contracts" }: {
+/** Where his cut line sits on this order and what the whole position loses there: 30% under the position's first buy
+ * (this order's limit when it is the first), on a short-dated option only. ``price`` is a share's, ``loss`` negative
+ * dollars over ``contracts`` (what he holds plus this order). Null without the parts. */
+export function cutPreview(guards: Guards | null | undefined, order: { contracts: number | null; limit: number | null; multiplier: number | null }):
+  { price: number; loss: number; contracts: number; adding: boolean; past: boolean; pct: number } | null {
+  const { contracts, limit, multiplier } = order;
+  if (!guards?.short_dated || !contracts || !(contracts > 0) || limit === null || !(limit > 0) || !multiplier) return null;
+  const held = guards.held;
+  const paidEach = limit * multiplier;
+  const first = held?.first ?? paidEach;
+  const cut = first * (1 - guards.cut_pct);
+  const total = (held?.contracts ?? 0) + contracts;
+  const cost = (held ? held.avg * held.contracts : 0) + paidEach * contracts;
+  return { price: Math.round(cut / multiplier * 100) / 100, loss: Math.round((cut * total - cost) * 100) / 100, contracts: total, adding: !!held,
+    past: !!held && paidEach <= cut + 1e-9, pct: Math.round(guards.cut_pct * 100) };
+}
+
+/** The guardrail lines on the typed order: sizing by adding, over the day plan's max, past its exit time. */
+export function guardLines(guards: Guards | null | undefined, order: { limit: number | null; multiplier: number | null; paid: number | null }): string[] {
+  if (!guards) return [];
+  const out: string[] = [];
+  const { held, built, plan } = guards;
+  const paid = order.paid !== null && order.paid > 0 ? order.paid : null;
+  const each = order.limit !== null && order.multiplier ? order.limit * order.multiplier : null;
+  if (held && built && paid !== null && each !== null && each < held.avg - 1e-9 && held.paid + paid >= built.multiple * built.median - 1e-9) {
+    const total = held.paid + paid;
+    out.push(`Size by adding: ${usd0(total)} in this position is ${(total / built.median).toFixed(1)}× your median (${usd0(built.median)}) after an add below cost; ${built.tail}`);
+  }
+  if (plan?.max_usd != null && paid !== null) {
+    const total = (held?.paid ?? 0) + paid;
+    if (total > plan.max_usd + 0.005) out.push(`Over your day plan: ${usd0(total)} in this position, your max is ${usd0(plan.max_usd)} a position`);
+  }
+  if (plan?.past_exit && plan.exit_label) out.push(`Past your ${plan.exit_label} exit time from this morning's plan`);
+  return out;
+}
+
+export default function PlayCheck({ check, investigationId, symbol, contracts, paid, limit = null, multiplier = null, unit = "contracts" }: {
   check: PlayCheckData; investigationId: string; symbol: string; contracts: number | null; paid: number | null;
+  /** The typed limit (a share's) and the contract's multiplier, for the guardrails. */
+  limit?: number | null; multiplier?: number | null;
   /** What the count counts: a vertical's ticket counts spreads. */
   unit?: "contracts" | "spreads";
 }) {
   const [open, setOpen] = useState(false);
   const { play, habits, overnight } = check;
   // The size rule is judged on what he typed; the others as the server judged them at the ticket's own count and limit.
-  const fired = habits && habits.state === "ok" ? habits.fired.filter(h => h.kind !== "large_size").map(h => h.line) : [];
+  // Sizing by adding is judged again here too when the guardrails came with the check.
+  const guards = habits && habits.state === "ok" ? habits.guards : null;
+  const fired = habits && habits.state === "ok"
+    ? habits.fired.filter(h => h.kind !== "large_size" && !(guards && h.kind === "size_by_adding")).map(h => h.line) : [];
   const size = habits && habits.state === "ok" ? sizeLine(habits.size, paid) : null;
   if (size) fired.push(size);
+  fired.push(...guardLines(guards, { limit, multiplier, paid }));
   const edit = `/copilot-lab?investigation=${encodeURIComponent(investigationId)}`;
   const night = overnight?.state === "ok" ? overnight : null;
   const showNight = !!night && (night.show || open);

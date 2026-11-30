@@ -7,7 +7,7 @@ import { PaperButton } from "@/components/copilot/DeskPaper";
 import { RealRules } from "@/components/copilot/DeskRules";
 import { MODE_FRAME, PaperHalf, RealTicketLine } from "@/components/copilot/ModeMark";
 import PaperRecordLine from "@/components/copilot/PaperRecordLine";
-import PlayCheck, { type PlayCheckData } from "@/components/copilot/PlayCheck";
+import PlayCheck, { cutPreview, type PlayCheckData } from "@/components/copilot/PlayCheck";
 import { usePaperRecord } from "@/components/copilot/WhatsWorking";
 import SetupRecordLines, { premiumLine } from "@/components/copilot/SetupRecordLines";
 import { deskGet, everyDeskMinute } from "@/lib/deskMinute";
@@ -353,6 +353,7 @@ function TicketView({ investigationId, initialPick, onClose, onPlaced }: {
   const spot = ticket.underlying?.state === "ok" ? ticket.underlying.last ?? null : null;
   const f = ticketFigures(k.type, k.strike, limitN, qtyN, k.multiplier, spot, ticket.expected_move_pct);
   const premium = premiumLine(setup, f.cost);
+  const cutAt = cutPreview(ticket.check?.habits?.guards, { contracts: qtyN, limit: limitN, multiplier: k.multiplier });
   const aged = q?.state === "ok" && !q.simulated && q.as_of != null && nowS - q.as_of > STALE_S;
   const fresh = q?.state === "ok" && !aged;
   const all = copyAllText({ symbol: ticket.symbol, type: k.type, expiry: k.expiry, strike: k.strike, limit: limitN !== null ? limitN.toFixed(2) : "", contracts: qtyN ? String(qtyN) : "" });
@@ -381,6 +382,17 @@ function TicketView({ investigationId, initialPick, onClose, onPlaced }: {
         </Row>
         <Row name="Cost"><span className="tabular-nums">{f.cost !== null ? usd(f.cost) : "—"}</span></Row>
         <Row name="Most you can lose"><span className="tabular-nums">{f.cost !== null ? `${usd(f.cost)} (the premium)` : "The premium you pay"}</span></Row>
+        {cutAt && (
+          <Row name="At your cut line">
+            {cutAt.past ? (
+              <span data-testid="ticket-cut" className="tabular-nums text-rose-300">This limit is under your cut line {cutAt.price.toFixed(2)}: it adds to a position your rule says to cut.</span>
+            ) : (
+              <span data-testid="ticket-cut" className="tabular-nums"><span className="text-rose-300">−{usd(Math.max(0, -cutAt.loss))}</span> if it hits {cutAt.price.toFixed(2)}
+                <span className="text-muted-foreground"> · {cutAt.pct}% under your {cutAt.adding ? "first buy" : "entry"}, on {cutAt.contracts} contract{cutAt.contracts === 1 ? "" : "s"}{cutAt.adding ? " with what you hold" : ""}</span>
+              </span>
+            )}
+          </Row>
+        )}
         <Row name="Break-even">
           {f.breakeven !== null ? (
             <span className="tabular-nums">{ticket.symbol} {f.breakeven.toFixed(2)} at expiry
@@ -407,7 +419,8 @@ function TicketView({ investigationId, initialPick, onClose, onPlaced }: {
           )}
         </Row>
       </div>
-      {ticket.check && <PlayCheck check={ticket.check} investigationId={ticket.investigation_id} symbol={ticket.symbol} contracts={qtyN} paid={f.cost} />}
+      {ticket.check && <PlayCheck check={ticket.check} investigationId={ticket.investigation_id} symbol={ticket.symbol} contracts={qtyN} paid={f.cost}
+        limit={limitN} multiplier={k.multiplier} />}
       {paperFirst && <PaperMain>{paperOrder(true)}</PaperMain>}
       <RealRules investigationId={ticket.investigation_id} symbol={ticket.symbol}
         entry={{ side: "real", instrument: "option", expiry: k.expiry, size: f.cost, stop: ticket.invalidation, last4: chosen?.last4 ?? null }}>

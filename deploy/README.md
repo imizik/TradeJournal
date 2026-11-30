@@ -540,7 +540,7 @@ Open-position phone alerts are separate and remain off unless
 `POSITION_ALERTS_ENABLED=true` is configured. Within them the one-hour,
 wrong-way, no-exit-order, cut-line-cross and breakeven-stop pings each need their own switch as well
 (`POSITION_HOLD_ALERTS`, `POSITION_WRONG_WAY_ALERTS`, `POSITION_NO_EXIT_ALERTS`,
-`POSITION_CUT_LINE_ALERTS`, `POSITION_RATCHET_PING`, all default off), and the real-money day lock is `DAY_LOCK_ALERTS` (default
+`POSITION_CUT_LINE_ALERTS`, `POSITION_RATCHET_PING`, `POSITION_NO_STOP_ALERTS`, all default off), and the real-money day lock is `DAY_LOCK_ALERTS` (default
 off). The new exception is separately
 disabled when `POSITION_ALERTS_FLOORLESS_ACCOUNT_ID` is empty. Only after owner
 approval, verify the running database with `GET /health`, inspect `GET /accounts`,

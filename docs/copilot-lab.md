@@ -1796,6 +1796,14 @@ and a small P&L-at-expiry line with the stock now (white) and break-even (amber)
   more hides it until the new basis arms. The optional `POSITION_RATCHET_PING` phone alert (off by default) asks once
   per arming, at +20%, to move the stop there.
 
+- **Cut stop and take-profit-only (since 2026-11-30).** A short-dated long option above its cut line with no stop
+  working gets a **Cut stop** button that copies a stop-limit sell of all of it at the cut line (limit 5% under,
+  `cutStopText`). With the order feed live, when every working sell on it is a limit 10% or more over the price
+  (`onlyTakeProfit`), an amber line says only a take-profit is set and nothing sells if it drops; Robinhood holds the
+  contracts for one sell, so the copied stop says to cancel the take-profit first (or split them). Nothing is sent.
+  The optional `POSITION_NO_STOP_ALERTS` phone alert (kind `no_stop`, off by default) says the same once per
+  position, re-reading the orders before it sends.
+
 - **Terms from the book read.** Each option row carries `book.option` (`_option_terms` / `_live_terms` in
   `copilot_desk.py`): side, strike, expiry, direction, quantity, multiplier, the cost a contract and the Greeks with
   their source and time. A Robinhood-matched or Robinhood-only row takes Robinhood's cost, size and the Greeks its last
@@ -2004,7 +2012,15 @@ that nothing in it places or sends anything.
     ticker record) judged on this order as if it filled now, each with the after-fill message's record line and
     "Your record, not advice."; nothing fired is one quiet line. The records are the same `load_history`, cached on
     the same signature. The size rule is judged again in the browser on the count and limit he types. A ticker he
-    set to Not following shows no habits. The after-fill pings are unchanged.
+    set to Not following shows no habits. The after-fill pings are unchanged. Back in within 5 minutes of a losing
+    close in the plan's account fires here too (`quick_reentry`, its after-fill line).
+  - **Guardrails (since 2026-11-30):** the habits' `guards` carry the open position in this contract (contracts,
+    average cost, premium paid in, first buy), whether the contract is short-dated (3 calendar days or less), the
+    size-by-adding median and record, and this morning's day plan (`day_plan`). The browser judges them on the count
+    and limit as typed: **Size by adding** (an add below cost taking the position to 2x his median), **Over your day
+    plan** (premium in the position over the plan's max), **Past your exit time** from the plan; and the Ticket's
+    **At your cut line** row: what the whole position (held plus this order) loses at the cut line, 30% under the
+    first buy, or that the limit is already under it. Facts only; nothing blocks the copy.
   - **Holding overnight:** shown when the time stop (else a swing or long horizon) runs past today's close, else
     folded under "If you held it to the next close". Time decay a day from the chain's theta (with the greeks' as-of)
     and as a share of the premium; at the end of the hold, what an unchanged price costs and the break-even price,

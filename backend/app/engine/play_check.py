@@ -14,7 +14,12 @@ later-expiry alternative, in the same options-feed pass and under its pacing).
   memory under the same signature the after-fill pass rebuilds on. Adding to a loser reads the open journal position in
   this exact contract (Webull left out); the green day reads the plan account's trades closed today. A ticker he set
   to Not following stays silent. The size rule is also returned as its parts (``size``) so the desk can judge it again
-  when he edits the count or the limit.
+  when he edits the count or the limit. Re-entering within ``REENTRY_MINUTES`` of a losing close fires as after a fill.
+- **Guardrails** (``habits``' ``guards``): the parts the desk judges again on what he types, before he orders: the open
+  position in this contract (contracts, average cost, premium paid in, first buy), so an add below cost that builds the
+  position to ``LARGE_MULTIPLE`` times his median (the size-by-adding rule, short-dated only) and the cut line (30% under
+  the first buy, short-dated only) are judged on the count and limit as typed; and the day plan's max a position and
+  exit time (``day_plan``), when he set one this morning.
 - **Holding overnight** (``overnight``): for the ticket's contract, time decay a day from the chain's theta (greeks are
   refreshed hourly, so with their as-of), and, at the end of the hold (the plan's time stop, else its horizon, else the
   next close), what an unchanged price costs and the price it needs to break even, against the move the contract's
@@ -148,16 +153,61 @@ def habits(db: Session, *, symbol: str, kind: str, strike: float | None, expiry:
             "executed_at": moment, "contracts": float(contracts or 0) if price else 0.0, "price": price or 0.0}
     held = _holdings(db, symbol, kind, strike, expiry) if strike is not None and expiry is not None else []
     prior = next((p for p in held if rules.adds_to_loser(fill, p)), held[0] if held else []) if price else []
+    position = prior or (held[0] if held else [])  # the open position the guardrails read, whatever the typed limit
     rows = history(db, moment.date())
     day = _day_pnl(db, account_id, moment)
+    last = _last_close(db, account_id, moment)
     recs = {"ticker_record": rules.record(rows, "ticker_record", ticker=symbol),
-            "large_size": rules.record(rows, "large_size", day=moment.date())}
-    kinds = rules.fired(fill, prior, day, recs["ticker_record"], recs["large_size"])
-    paid = rules.premium(fill)
-    fired = [{"kind": k, "line": rules.line(k, recs.get(k) or rules.record(rows, k), day, paid)} for k in kinds]
+            "large_size": rules.record(rows, "large_size", day=moment.date()),
+            "size_by_adding": rules.record(rows, "size_by_adding", day=moment.date())}
+    kinds = rules.fired(fill, prior, day, recs["ticker_record"], recs["large_size"], recs["size_by_adding"], last)
+    paid = {"size_by_adding": rules.position_premium(fill, prior)}
+    fired = [{"kind": k, "line": rules.line(k, recs.get(k) or rules.record(rows, k), day, paid.get(k, rules.premium(fill)), last, moment)}
+             for k in kinds]
     usual = recs["large_size"]["median"]
     size = {"median": usual, "multiple": rules.LARGE_MULTIPLE, "tail": rules.size_tail(recs["large_size"])} if usual else None
-    return {"state": "ok", "fired": fired, "size": size, "footer": rules.FOOTER}
+    return {"state": "ok", "fired": fired, "size": size, "footer": rules.FOOTER,
+            "guards": guards(db, position, expiry=expiry, moment=moment, built=recs["size_by_adding"])}
+
+
+def _last_close(db: Session, account_id, moment: datetime) -> tuple[datetime, float] | None:
+    """The account's latest close today at or before ``moment`` and its P&L (``fill_interrupts.last_close``), or None."""
+    from app.models import Trade
+    if account_id is None:
+        return None
+    start = datetime.combine(moment.date(), clock_time())
+    closes = db.exec(select(Trade.closed_at, Trade.realized_pnl).where(
+        Trade.account_id == account_id, Trade.status.in_(("closed", "expired")),
+        Trade.closed_at >= start, Trade.closed_at <= moment)).all()
+    return rules.last_close([(wall_time(c), float(p or 0)) for c, p in closes], moment)
+
+
+def guards(db: Session, position: list[dict], *, expiry: date | None, moment: datetime, built: dict) -> dict:
+    """The guardrails' parts for the desk to judge on the typed count and limit (prices per contract, as fills keep
+    them): the open position in this contract, whether the contract is short-dated (the cut line and size-by-adding
+    rules), the size-by-adding median and record, and the day plan."""
+    from app.engine import day_plan
+    lots = rules.open_lots(position) if position else None
+    buys = [f for f in position if f["side"] == "buy_to_open"]
+    held = None
+    if lots and lots["open"] > rules.EPS and lots["direction"] == "long" and lots["avg_cost"] is not None:
+        held = {"contracts": lots["open"], "avg": round(lots["avg_cost"], 4), "paid": round(sum(rules.premium(f) for f in buys), 2),
+                "first": buys[0]["price"] if buys else None}
+    short = expiry is not None and 0 <= (expiry - moment.date()).days <= rules.BUILT_DAYS
+    usual = built.get("median")
+    n = built["n"]
+    tail = f"your {n:,} past short-dated position{'' if n == 1 else 's'} built this way"
+    tail = f"{tail}, too few to read" if n < rules.MIN_SAMPLE else f"{tail}: {round(100 * built['green'] / n)}% won, {rules.money(built['pnl'])}"
+    plan = day_plan.plan_for(db, moment.date())
+    plan_out = None
+    if plan:
+        exit_by = plan.get("exit_by")
+        past = exit_by is not None and moment.hour * 60 + moment.minute >= day_plan._minutes(exit_by)
+        plan_out = {"max_usd": plan.get("max_usd"), "exit_by": exit_by,
+                    "exit_label": day_plan.clock_label(exit_by) if exit_by else None, "past_exit": past}
+    return {"held": held, "short_dated": short, "cut_pct": rules.CUT_PCT,
+            "built": {"median": usual, "multiple": rules.LARGE_MULTIPLE, "tail": tail} if usual and short else None,
+            "plan": plan_out}
 
 
 # --- Holding overnight: the model ------------------------------------------------------------------------------------

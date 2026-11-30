@@ -1209,9 +1209,9 @@ class Orders:
     def __init__(self, clock):
         self.clock, self.rows, self.off, self.lag = clock, [], False, 0
 
-    def sell(self, last4="8267", strike=230, expiry="2026-10-23", option_type="call", action="sell_to_close"):
+    def sell(self, last4="8267", strike=230, expiry="2026-10-23", option_type="call", action="sell_to_close", price_kind="limit", limit=None):
         self.rows.append({"working": True, "action": action, "last4": last4, "symbol": "SNDK", "instrument": "option",
-                          "option_type": option_type, "strike": strike, "expiry": expiry})
+                          "option_type": option_type, "strike": strike, "expiry": expiry, "price_kind": price_kind, "limit": limit})
 
     def __call__(self, now):
         return None if self.off else (list(self.rows), now - self.lag)
@@ -1707,3 +1707,89 @@ def test_the_breakeven_floor_shows_once_armed_on_the_cost_held(engine, world):
     step(clock, watcher)
     with Session(engine) as db:
         assert position_alerts.breakeven_floors(db, position_alerts.open_positions(db)) == {}
+
+
+# ---------------------------------------------------------------- only a take-profit set
+
+
+@pytest.fixture
+def no_stop_on(monkeypatch):
+    monkeypatch.setenv("POSITION_ALERTS_ENABLED", "true")
+    monkeypatch.setenv("POSITION_NO_STOP_ALERTS", "true")
+
+
+def test_only_a_far_take_profit_working_sends_one_alert_naming_the_cut_line(engine, exits, no_stop_on, monkeypatch):
+    clock, quotes, orders, watcher = exits
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 2, 400, "2026-10-21T10:00")  # Friday expiry: cut line $2.80
+    quotes.set(3.98, 4.02)  # mid $4.00
+    orders.sell(limit=6.00)  # a take-profit 50% over the mark
+    run_at(clock, watcher, WED, "10:01", "10:02", "10:30")
+    assert kinds(engine) == ["no_stop"]
+    [alert] = alerts(engine)
+    with Session(engine) as db:
+        facts = watcher._no_stop_facts(db, alert, clock.now)
+    assert facts == {"cut": pytest.approx(280), "take_profit": 6.0}
+    title, body, _ = position_alerts.message(alert, facts=facts)
+    assert title == "🟢 SNDK 230C +$0 (+0%): only a take-profit at $6.00 is set"
+    assert body.startswith("Nothing sells if it drops. Robinhood holds your contracts for one sell: swap it for a stop at your "
+                           "cut line $2.80 (or split: keep it on some, stop the rest).")
+
+
+@pytest.mark.parametrize("order", [{"price_kind": "stop", "limit": 3.0}, {"limit": 4.20}, {"price_kind": "market", "limit": None}])
+def test_a_stop_a_near_limit_or_a_market_sell_is_protection(engine, exits, no_stop_on, order):
+    clock, quotes, orders, watcher = exits
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T10:00")
+    quotes.set(4.00)
+    orders.sell(**order)
+    if order.get("price_kind") == "stop":
+        orders.sell(limit=6.00)  # a take-profit beside a stop
+    run_at(clock, watcher, WED, "10:01")
+    assert kinds(engine) == []
+
+
+def test_no_sell_at_all_a_longer_dated_option_or_no_read_stays_quiet(engine, exits, no_stop_on):
+    clock, quotes, orders, watcher = exits
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T10:00", expiration=date(2026, 10, 30))  # no cut line
+    quotes.set(4.00)
+    orders.sell(expiry="2026-10-30", limit=6.00)
+    run_at(clock, watcher, WED, "10:01")
+    assert kinds(engine) == []
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T10:02")  # short-dated, nothing working on it
+    run_at(clock, watcher, WED, "10:03")
+    assert kinds(engine) == []
+    orders.sell(limit=6.00)
+    orders.off = True
+    run_at(clock, watcher, WED, "10:04")
+    assert kinds(engine) == []
+    orders.off = False
+    run_at(clock, watcher, WED, "10:05")
+    assert kinds(engine) == ["no_stop"]
+
+
+def test_it_is_not_sent_once_a_stop_is_set_and_never_without_its_switch(engine, exits, no_stop_on, monkeypatch):
+    clock, quotes, orders, watcher = exits
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T10:00")
+    quotes.set(4.00)
+    orders.sell(limit=6.00)
+    monkeypatch.setenv("POSITION_NO_STOP_ALERTS", "false")
+    run_at(clock, watcher, WED, "10:01")
+    assert kinds(engine) == []
+    monkeypatch.setenv("POSITION_NO_STOP_ALERTS", "true")
+    run_at(clock, watcher, WED, "10:02")
+    assert kinds(engine) == ["no_stop"]
+    orders.rows.clear()
+    orders.sell(price_kind="stop", limit=2.80)  # he swapped it before the send
+    sent = giveback_sent((clock, quotes, watcher), monkeypatch)
+    assert sent == []
+    [alert] = alerts(engine)
+    assert alert.delivery == "held" and alert.last_error == position_alerts.NO_STOP_NOT_SENT
+
+
+def test_the_scorecard_leaves_the_no_stop_alert_out():
+    from app.engine import alert_scorecard
+    assert "no_stop" in alert_scorecard.NOT_SCORED

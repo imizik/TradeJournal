@@ -142,3 +142,34 @@ test("a stale quote gives no overnight figures, only its time", async ({ page })
   const { check } = await open(page, { ...TICKET, check: { ...TICKET.check, overnight: stale } });
   await expect(check.getByTestId("play-overnight")).toHaveText("Holding overnight: quote stale (last 10:30 AM ET), no figures");
 });
+
+test("guardrails on the typed order: the cut-line loss, sizing by adding and the day plan, judged as he types", async ({ page }) => {
+  // He holds 2 at $3.60 a contract-share (first buy $3.60) in a short-dated contract; the ticket's limit 3.20 is below cost.
+  const guards = { held: { contracts: 2, avg: 360, paid: 720, first: 360 }, short_dated: true, cut_pct: 0.3,
+    built: { median: 600, multiple: 2, tail: "your 7 past short-dated positions built this way: 14% won, −$2,900" },
+    plan: { max_usd: 1200, exit_by: "11:00", exit_label: "11:00 AM", past_exit: true } };
+  const habits = { ...QUIET_HABITS, guards };
+  const { check } = await open(page, { ...TICKET, check: { ...TICKET.check, habits } });
+  // Cut line 30% under the 3.60 first buy: 2.52. Four contracts there are $1,008 against $720 + $640 paid: −$352.
+  await expect(page.getByTestId("ticket-cut")).toContainText("−$352.00 if it hits 2.52");
+  await expect(page.getByTestId("ticket-cut")).toContainText("on 4 contracts with what you hold");
+  const block = check.getByTestId("play-habits");
+  // $720 + $640 = $1,360: over twice his $600 median after an add below cost, and over the $1,200 day-plan max.
+  await expect(block).toContainText("Size by adding: $1,360 in this position is 2.3× your median ($600) after an add below cost; your 7 past short-dated positions built this way: 14% won, −$2,900");
+  await expect(block).toContainText("Over your day plan: $1,360 in this position, your max is $1,200 a position");
+  await expect(block).toContainText("Past your 11:00 AM exit time from this morning's plan");
+  await page.getByLabel("Quantity in contracts").fill("1"); // $1,040: under both
+  await expect(block).not.toContainText("Size by adding");
+  await expect(block).not.toContainText("Over your day plan");
+  await expect(page.getByTestId("ticket-cut")).toContainText("−$284.00 if it hits 2.52"); // $756 against $720 + $320
+  await page.getByLabel("Limit price per share").fill("2.40"); // under the 2.52 cut line
+  await expect(page.getByTestId("ticket-cut")).toHaveText("This limit is under your cut line 2.52: it adds to a position your rule says to cut.");
+});
+
+test("a fresh short-dated entry previews its own cut line", async ({ page }) => {
+  const guards = { held: null, short_dated: true, cut_pct: 0.3, built: null, plan: null };
+  const { check } = await open(page, { ...TICKET, check: { ...TICKET.check, habits: { ...QUIET_HABITS, guards } } });
+  // 2 at 3.20: $640 paid; the line is 2.24 and loses 30%, $192.
+  await expect(page.getByTestId("ticket-cut")).toContainText("−$192.00 if it hits 2.24 · 30% under your entry, on 2 contracts");
+  await expect(check.getByTestId("play-habits")).toHaveText("Your habitsnone of your flagged habits");
+});

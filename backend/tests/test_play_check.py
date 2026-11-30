@@ -379,3 +379,38 @@ def test_the_check_places_nothing_and_calls_no_model():
     for word in ("robinhood_read", "place_option_order", "review_option_order", "phone.send", "requests.post", "httpx", "anthropic",
                  "copilot_api", "ntfy", "telegram"):
         assert word not in text
+
+
+# --- Guardrails, before the entry ------------------------------------------------------------------------------------
+
+def test_back_in_within_five_minutes_of_a_losing_close_fires_before_the_entry(engine):
+    fill(engine, ny("10:00"), "MU", option_type="call", strike=100, price=300, expiration=date(2026, 10, 30), rebuild=False)
+    fill(engine, ny("10:20"), "MU", side="sell_to_close", option_type="call", strike=100, price=200, expiration=date(2026, 10, 30))
+    found = judge(engine, hhmm="10:23")
+    assert kinds(found) == ["quick_reentry"]
+    assert found["fired"][0]["line"] == "Back in 3 min after a −$100 close: 0 past entries within 5 min of a losing close, too few to read"
+    assert kinds(judge(engine, hhmm="10:26")) == []  # six minutes on
+    assert kinds(judge(engine, hhmm="10:23", account=INDIVIDUAL)) == []  # another account's close
+
+
+def test_the_guards_carry_the_open_position_short_dated_and_the_size_by_adding_record(engine, monkeypatch):
+    rows = [past(f"u{i}", premium=500.0, pnl=50.0) for i in range(20)]
+    monkeypatch.setattr(play_check, "history", lambda db, today: rows)
+    fill(engine, ny("09:45"), "NBIS", option_type="call", strike=100, price=320, qty=2, expiration=FRI)
+    guards = judge(engine, expiry=FRI, limit=2.50)["guards"]
+    assert guards["held"] == {"contracts": 2.0, "avg": 320.0, "paid": 640.0, "first": 320.0}
+    assert guards["short_dated"] is True and guards["cut_pct"] == 0.30
+    assert guards["built"] == {"median": 500.0, "multiple": 2.0, "tail": "your 0 past short-dated positions built this way, too few to read"}
+    assert guards["plan"] is None
+    # $640 in plus 2 at $250: $1,140, over 2x the $500 median after an add below cost, as the after-fill rule judges it.
+    assert "size_by_adding" in kinds(judge(engine, expiry=FRI, contracts=2, limit=2.50))
+    later = judge(engine, expiry=date(2026, 10, 30), limit=2.50)["guards"]
+    assert later["held"] is None and later["short_dated"] is False and later["built"] is None
+
+
+def test_the_guards_carry_this_morning_s_day_plan(engine):
+    from app.engine import day_plan
+    with Session(engine) as db:
+        day_plan.save(db, WED, 800, "14:00", "op-1")
+    assert judge(engine, hhmm="13:59")["guards"]["plan"] == {"max_usd": 800.0, "exit_by": "14:00", "exit_label": "2:00 PM", "past_exit": False}
+    assert judge(engine, hhmm="14:00")["guards"]["plan"]["past_exit"] is True
