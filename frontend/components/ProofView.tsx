@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { apiUrl } from "@/lib/api";
 import { money } from "@/lib/format";
 import { ALERT_FEEDBACK_LABELS } from "@/lib/alertFeedback";
-import { DashboardCard, dashboardLink } from "./dashboard/DashboardCard";
+import { DashboardCard, dashboardLink, pnlTone } from "./dashboard/DashboardCard";
 import { ExitHabitsView, EXIT_HABIT_VERDICT, EXIT_HABIT_CAVEAT, RESPONSE, type ExitHabitsBody, type LeakBody } from "./dashboard/ExitHabits";
 import type { ProvingGround, ProvingGroundRow } from "./copilot/DeskProving";
 
@@ -431,8 +431,72 @@ function PingWeekCard() {
   </DashboardCard>;
 }
 
+type AltCard = { positions: number; alternative: number; as_traded: number; difference: number;
+  difference_per_premium_pct: number | null; alternative_did_better: number };
+type AltCards = Record<string, AltCard>;
+type ExpressionRow = { ticker: string; option_type: string; strike: number; expiration: string; opened_at: number; held: string;
+  premium: number; pnl: Record<string, number> };
+export type Expressions = { enabled: boolean; recording: boolean; positions?: number; counted?: number; left_out?: Record<string, number>;
+  all?: AltCards; "same session"?: AltCards & { positions: number }; "past the entry session"?: AltCards & { positions: number };
+  recent?: ExpressionRow[] };
+const ALTS: [string, string][] = [["spread", "Debit spread"], ["deeper", "Deeper (0.70 delta)"], ["later", "3+ weeks later"], ["shares", "Shares"]];
+
+/** "A debit spread would have made $120 more than your contract across 6 closed positions (better on 4)." */
+export function spreadLine(e: Expressions): string {
+  if (!e.recording) return e.enabled ? "On. Nothing recorded yet." : "Off. Switch: EXPRESSION_RECORDER_ENABLED.";
+  const s = e.all?.spread;
+  if (!s?.positions) return `${plural(e.positions ?? 0, "position")} recorded; none closed and counted yet.`;
+  const across = `across ${plural(s.positions, "closed position")} (better on ${s.alternative_did_better})`;
+  const v = s.difference;
+  return v > 0 ? `A debit spread would have made ${dollars(v)} more than your contract ${across}.`
+    : v < 0 ? `Your contract made ${dollars(v)} more than a debit spread ${across}.`
+    : `A debit spread came out even with your contract ${across}.`;
+}
+
+const vsYours = (c: AltCard | undefined) => c?.positions ? money(c.difference, { signed: true, cents: false }) : "—";
+
+function expressionRow(r: ExpressionRow): string {
+  const day = new Date(r.opened_at * 1000).toLocaleDateString("en-US", { month: "numeric", day: "numeric", timeZone: "America/New_York" });
+  const yours = money(r.pnl.as_traded, { signed: true, cents: false });
+  const spread = r.pnl.spread == null ? "no spread" : `spread ${money(r.pnl.spread, { signed: true, cents: false })}`;
+  return `${day} ${r.ticker} ${r.strike}${r.option_type === "call" ? "C" : "P"}${r.held === "same session" ? "" : " (held)"}: yours ${yours}, ${spread}`;
+}
+
+// The expression recorder (app/engine/expression_recorder.py): each long option he buys, priced paired against a debit
+// spread and three other contracts for the same idea, closed when he closes.
+function ExpressionsCard() {
+  const { body, error } = useJson<Expressions>("/analytics/expressions");
+  const s = body?.all?.spread;
+  const left = body?.left_out ? Object.entries(body.left_out).filter(([, n]) => n > 0).map(([why, n]) => `${n} ${why}`).join(", ") : "";
+  return <DashboardCard title="Your contract vs a spread">
+    {body ? <div className="space-y-3">
+      <p className={`text-base font-semibold leading-snug ${s?.positions ? pnlTone(-s.difference) : "text-muted-foreground"}`} data-testid="expressions-line">{spreadLine(body)}</p>
+      {!!body.counted && body.all && <div className="overflow-x-auto"><table className="w-full text-xs tabular-nums" data-testid="expressions-table">
+        <thead className="border-b text-left text-xs font-medium text-muted-foreground"><tr>
+          <th className="py-1 pr-3 font-medium">Instead of yours</th><th className="py-1 pr-3 font-medium">Positions</th>
+          <th className="py-1 pr-3 font-medium">Vs yours</th><th className="py-1 pr-3 font-medium">Same session</th>
+          <th className="py-1 pr-3 font-medium">Held</th><th className="py-1 font-medium">Better on</th></tr></thead>
+        <tbody className="divide-y">{ALTS.map(([key, label]) => { const c = body.all?.[key];
+          return <tr key={key} data-testid={`expressions-${key}`}>
+            <td className="py-1.5 pr-3">{label}</td><td className="py-1.5 pr-3">{c?.positions ?? 0}</td>
+            <td className={`py-1.5 pr-3 ${c?.positions ? pnlTone(c.difference) : ""}`}>{vsYours(c)}</td>
+            <td className="py-1.5 pr-3">{vsYours(body["same session"]?.[key])}</td>
+            <td className="py-1.5 pr-3">{vsYours(body["past the entry session"]?.[key])}</td>
+            <td className="py-1.5">{c?.positions ? `${c.alternative_did_better} of ${c.positions}` : "—"}</td>
+          </tr>; })}</tbody>
+      </table></div>}
+      {!!body.recent?.length && <ul className="space-y-0.5 text-xs tabular-nums text-muted-foreground" data-testid="expressions-recent">
+        {body.recent.map(r => <li key={`${r.ticker}-${r.opened_at}`}>{expressionRow(r)}</li>)}</ul>}
+      <p className="text-xs text-muted-foreground">Paper only, from when the recorder is on. Each long option you buy is also bought, at the
+        same moment, as a debit spread (yours less the strike one straddle move further out) and three other ways, each sized to your
+        delta; your sells close the same share, buys at the ask and sells at the bid, your own contract priced the same way.
+        Closed positions only{left ? `; left out: ${left}` : ""}.</p>
+    </div> : <Status error={error} what="Spread comparison" />}
+  </DashboardCard>;
+}
+
 export default function ProofView() {
   const habits = useJson<ExitHabitsBody>("/analytics/exit-habits");
   return <div className="space-y-4">{habits.body?.leak && <LeakHeadline leak={habits.body.leak} />}
-    <PingWeekCard /><AlertsProof body={habits.body} error={habits.error} /><RadarProofCard /><ProvingGroundCard /><PlanningProofCard /><OutcomesCard /></div>;
+    <PingWeekCard /><AlertsProof body={habits.body} error={habits.error} /><RadarProofCard /><ProvingGroundCard /><ExpressionsCard /><PlanningProofCard /><OutcomesCard /></div>;
 }

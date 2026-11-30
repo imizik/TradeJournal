@@ -324,3 +324,39 @@ test("proving ground card handles off-with-zero-trades and error states", async 
   await page.reload();
   await expect(card.getByRole("status")).toHaveText("Proving ground could not load.");
 });
+
+const alt = (positions: number, difference: number, better: number) => ({ positions, alternative: 0, as_traded: 0, difference,
+  difference_per_premium_pct: null, alternative_did_better: better });
+
+for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844]] as const) {
+  test(`the spread comparison says what a debit spread would have made against his contract on ${size}`, async ({ page }) => {
+    const all = { spread: alt(6, 180, 4), deeper: alt(6, -40, 2), later: alt(5, 95, 3), shares: alt(4, -210, 1) };
+    await page.route("**/analytics/expressions", route => route.fulfill({ json: { enabled: true, recording: true, positions: 9, counted: 6,
+      left_out: { "still open or incomplete": 2, "a snapshot too far from its fill": 1 }, all,
+      "same session": { positions: 4, spread: alt(4, 60, 2), deeper: alt(4, -10, 1), later: alt(3, 20, 2), shares: alt(2, -90, 0) },
+      "past the entry session": { positions: 2, spread: alt(2, 120, 2), deeper: alt(2, -30, 1), later: alt(2, 75, 1), shares: alt(2, -120, 1) },
+      recent: [{ ticker: "NBIS", option_type: "call", strike: 95, expiration: "2026-12-05", opened_at: 1795794600, held: "past the entry session",
+        premium: 420, pnl: { as_traded: -300, spread: -140, deeper: -320 } },
+        { ticker: "MU", option_type: "put", strike: 110, expiration: "2026-12-01", opened_at: 1795794000, held: "same session",
+          premium: 300, pnl: { as_traded: 90, deeper: 110 } }] } }));
+    await page.setViewportSize({ width, height });
+    await page.goto("/proof");
+    await expect(page.getByTestId("expressions-line")).toHaveText(
+      "A debit spread would have made $180 more than your contract across 6 closed positions (better on 4).");
+    await expect(page.getByTestId("expressions-spread")).toContainText("Debit spread6+$180+$60+$1204 of 6");
+    await expect(page.getByTestId("expressions-shares")).toContainText("-$210");
+    await expect(page.getByTestId("expressions-recent")).toContainText("NBIS 95C (held): yours -$300, spread -$140");
+    await expect(page.getByTestId("expressions-recent")).toContainText("MU 110P: yours +$90, no spread");
+    const card = page.getByRole("region", { name: "Your contract vs a spread" });
+    await expect(card).toContainText("left out: 2 still open or incomplete, 1 a snapshot too far from its fill");
+    expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await card.screenshot({ path: test.info().outputPath(`proof-expressions-${size}.png`) });
+  });
+}
+
+test("the spread comparison names its switch while the recorder is off", async ({ page }) => {
+  await page.route("**/analytics/expressions", route => route.fulfill({ json: { enabled: false, recording: false } }));
+  await page.goto("/proof");
+  await expect(page.getByTestId("expressions-line")).toHaveText("Off. Switch: EXPRESSION_RECORDER_ENABLED.");
+  await expect(page.getByTestId("expressions-table")).toHaveCount(0);
+});
