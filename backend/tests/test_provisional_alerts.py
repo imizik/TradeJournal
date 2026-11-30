@@ -369,3 +369,40 @@ def test_an_early_cross_joins_the_journal_position_even_when_the_cross_does_not_
     assert rows["no_exit"][0] == "held"  # the quiet window sees the early cross on the same position
     assert "cut_cross" not in rows and regular_sends == []
     assert pings(engine)[0].anchor == f"{ROTH}:{rows['no_exit'][1]}"
+
+
+def test_a_reopening_is_provisional_while_only_the_earlier_round_trip_s_emails_are_in(engine, world):
+    clock, book, quotes, sent, early = world
+    book.buy("10:00", order="o-1", pairing="matched")
+    book.buy("10:02", order="o-2", action="sell_to_close")
+    book.buy("10:04", order="o-3")
+    email_fill(engine, "2026-10-21T10:00")
+    sell_fill(engine, "2026-10-21T10:02")  # that position is closed in the journal; the reopening's email is not in
+    with Session(engine) as db:
+        [buy] = provisional_alerts.buys(db, book.filled(at("10:05")), at("10:05"))
+    assert buy.order_id == "o-3"
+
+
+def test_an_early_ping_joins_the_reopening_not_the_round_trip_before_it(engine, world, regular_sends, monkeypatch):
+    monkeypatch.setenv("CUT_LINE_PINGS", "false")
+    monkeypatch.setenv("POSITION_NO_EXIT_ALERTS", "false")
+    clock, book, quotes, sent, early = world
+    book.buy("10:00", order="o-1")
+    book.buy("10:02", order="o-2", action="sell_to_close")
+    book.buy("10:04", order="o-3")
+    quotes.bid = 2.70
+    run_at(clock, early, "10:05")
+    [ping] = pings(engine)
+    assert ping.source_id == "o-3:cut_cross"
+    email_fill(engine, "2026-10-21T10:00")  # all three emails land together
+    sell_fill(engine, "2026-10-21T10:02")
+    email_fill(engine, "2026-10-21T10:04")
+    watcher = PositionAlerts(engine, Calendar(), clock=clock, quotes=quotes, underlying=lambda s: {}, orders=book.orders)
+    run_at(clock, watcher, "10:08")
+    watcher.deliver()
+    with Session(engine) as db:
+        [alert] = db.exec(select(PositionAlert)).all()
+        reopened = db.exec(select(Fill).where(Fill.executed_at == datetime(2026, 10, 21, 10, 4))).one()
+    assert (alert.kind, alert.delivery, alert.source_key) == ("cut_cross", "sent", reopened.raw_email_id)
+    assert regular_sends == []
+    assert pings(engine)[0].anchor == f"{ROTH}:{reopened.raw_email_id}"

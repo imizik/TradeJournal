@@ -58,7 +58,7 @@ from app.engine import fill_interrupts, notification_policy, phone, position_ale
 from app.engine.chart_journal import contract_label
 from app.engine.chart_math import ET, session_windows
 from app.engine.occ import occ_symbol
-from app.models import Account, Fill, PhonePing, PositionAlert, RobinhoodExecution, Trade, TradeFill
+from app.models import Account, Fill, PhonePing, PositionAlert, RobinhoodExecution, RobinhoodReconciliation, Trade, TradeFill
 
 log = logging.getLogger(__name__)
 
@@ -152,17 +152,62 @@ def buys(db: Session, lines: list[dict], now: float) -> list[Buy]:
 
 
 def _in_journal(db: Session, buy: Buy) -> bool:
-    """The journal holds this contract in this account: an open position (so the buy is an add, or its email is in), or
-    a fill from the buy's time on (its email is in, and perhaps the sale's)."""
+    """The journal holds this contract in this account as an open position (the buy is an add, or its email is in), or
+    holds this order's own fill (``order_fill``)."""
     same = (Trade.account_id == buy.account.id, Trade.ticker == buy.ticker, Trade.instrument_type == "option",
             Trade.option_type == buy.option_type, Trade.expiration == buy.expiration)
     trades = db.exec(select(Trade.strike).where(*same, Trade.status == "open")).all()
     if any(abs(float(s) - buy.strike) < 1e-6 for s in trades if s is not None):
         return True
-    fills = db.exec(select(Fill.strike).where(
-        Fill.account_id == buy.account.id, Fill.ticker == buy.ticker, Fill.instrument_type == "option",
-        Fill.option_type == buy.option_type, Fill.expiration == buy.expiration, Fill.executed_at >= buy.opened_at - MATCH)).all()
-    return any(abs(float(s) - buy.strike) < 1e-6 for s in fills if s is not None)
+    return order_fill(db, buy.order_id, buy.account) is not None
+
+
+def _span(execs) -> tuple[datetime, datetime]:
+    return min(x.executed_at for x in execs), max(x.executed_at for x in execs)
+
+
+def _gap(span: tuple[datetime, datetime], at: datetime) -> timedelta:
+    return max(span[0] - at, at - span[1], timedelta(0))
+
+
+def order_fill(db: Session, order_id: str, account: Account) -> Fill | None:
+    """The journal's entry fill for this Robinhood buy order, or None while its email is not in. The order history's own
+    pairing when it has made one; else a ``buy_to_open`` fill in the account and contract within ``MATCH`` of the
+    order's executions that no other order has paired, and that is not closer to another buy order of the same contract
+    (a close and reopen minutes apart is two orders and two emails)."""
+    execs = db.exec(select(RobinhoodExecution).where(RobinhoodExecution.order_id == order_id)).all()
+    if not execs:
+        return None
+    e = execs[0]
+    if e.account_last4 != account.last4 or e.strike is None:
+        return None
+    paired = {r.order_id: r.fill_id for r in db.exec(select(RobinhoodReconciliation).where(
+        RobinhoodReconciliation.outcome == "matched", RobinhoodReconciliation.fill_id.is_not(None),
+        RobinhoodReconciliation.ticker == e.ticker, RobinhoodReconciliation.account_last4 == account.last4)).all()}
+    if order_id in paired:
+        return db.get(Fill, paired[order_id])
+    taken = set(paired.values())
+    want = _key(e.ticker, e.option_type, e.strike, e.expiration)
+    span = _span(execs)
+    others: dict[str, list] = {}
+    for x in db.exec(select(RobinhoodExecution).where(
+            RobinhoodExecution.account_last4 == account.last4, RobinhoodExecution.ticker == e.ticker,
+            RobinhoodExecution.side == "buy_to_open", RobinhoodExecution.order_id != order_id,
+            RobinhoodExecution.executed_at >= span[0] - 2 * MATCH, RobinhoodExecution.executed_at <= span[1] + 2 * MATCH)).all():
+        if x.strike is not None and _key(x.ticker, x.option_type, x.strike, x.expiration) == want:
+            others.setdefault(x.order_id, []).append(x)
+    best = None
+    for f in db.exec(select(Fill).where(Fill.account_id == account.id, Fill.ticker == e.ticker, Fill.instrument_type == "option",
+                                        Fill.side == "buy_to_open", Fill.executed_at >= span[0] - MATCH,
+                                        Fill.executed_at <= span[1] + MATCH)).all():
+        if f.id in taken or f.strike is None or _key(f.ticker, f.option_type, f.strike, f.expiration) != want:
+            continue
+        gap = _gap(span, f.executed_at)
+        if any(_gap(_span(o), f.executed_at) < gap for o in others.values()):
+            continue  # nearer another buy of the same contract: that order's email
+        if best is None or gap < _gap(span, best.executed_at):
+            best = f
+    return best
 
 
 def _regular(calendar, day: date):
@@ -329,7 +374,7 @@ def adopt(engine, kind: str, account_id: uuid.UUID, source_key: str, trade_id: u
                 # apart) stays with it.
                 if ping.anchor != target and f":{PREFIX}" not in (ping.anchor or ""):
                     continue
-                if not _same_buy(db, ping, account.last4, first):
+                if not _same_buy(db, ping, account, first):
                     continue
                 ping.anchor = target
                 ping.trade_id = trade_id
@@ -343,17 +388,10 @@ def adopt(engine, kind: str, account_id: uuid.UUID, source_key: str, trade_id: u
     return None
 
 
-def _same_buy(db: Session, ping: PhonePing, last4: str, first: Fill) -> bool:
-    """The ping's order is this journal fill's: same account and contract, its minute within ``MATCH`` of the order's
-    executions (the order history's own pairing rule)."""
-    execs = db.exec(select(RobinhoodExecution).where(RobinhoodExecution.order_id == ping.source_id.rsplit(":", 1)[0])).all()
-    if not execs:
-        return False
-    e = execs[0]
-    if (e.account_last4, *_key(e.ticker, e.option_type, e.strike, e.expiration)) != (
-            last4, *_key(first.ticker, first.option_type, first.strike, first.expiration)):
-        return False
-    return min(x.executed_at for x in execs) - MATCH <= first.executed_at <= max(x.executed_at for x in execs) + MATCH
+def _same_buy(db: Session, ping: PhonePing, account: Account, first: Fill) -> bool:
+    """The ping's order is this journal fill's (``order_fill``)."""
+    found = order_fill(db, ping.source_id.rsplit(":", 1)[0], account)
+    return found is not None and found.id == first.id
 
 
 def reanchor(engine, now: float) -> None:
@@ -370,9 +408,7 @@ def reanchor(engine, now: float) -> None:
                 account = db.get(Account, uuid.UUID(ping.anchor.split(":", 1)[0]))
                 if account is None:
                     continue
-                candidates = db.exec(select(Fill).where(Fill.account_id == account.id, Fill.ticker == ping.symbol,
-                                                        Fill.instrument_type == "option", Fill.side == "buy_to_open")).all()
-                found = next((f for f in sorted(candidates, key=lambda f: f.executed_at) if _same_buy(db, ping, account.last4, f)), None)
+                found = order_fill(db, ping.source_id.rsplit(":", 1)[0], account)
                 if found is None:
                     continue
                 link = db.exec(select(TradeFill.trade_id).where(TradeFill.fill_id == found.id)).first()
