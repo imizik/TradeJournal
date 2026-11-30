@@ -10,8 +10,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
-import SymbolInfo from "@/components/charts/SymbolInfo";
+import dynamic from "next/dynamic";
 import { tickFor, useDeskTicks } from "@/lib/deskTicks";
+
+// The research drawer's code loads the first time it opens, not with the desk.
+const SymbolInfo = dynamic(() => import("@/components/charts/SymbolInfo"), { ssr: false });
 
 /** The chart's own last price and when it was read (``CentreChart`` notes it), for the Forecast tab's spot after hours. */
 let chartPrice: { symbol: string; last: number; at: number } | null = null;

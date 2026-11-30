@@ -45,9 +45,13 @@ import { deskBeats, everyDeskMinute, onDeskBeat } from "@/lib/deskMinute";
 
 // The Tape's code (Level 2, the depth session) loads the first time it is opened.
 const DeskTape = dynamic(() => import("@/components/copilot/DeskTape").then(m => m.DeskTape), { ssr: false });
-// The chart library loads with the chart, after the book is on screen (a phone opens on Positions).
-const DeskChart = dynamic(() => import("@/components/copilot/DeskChart").then(m => m.DeskChart), { ssr: false, loading: () => <div data-testid="desk-chart-loading" className="min-h-64 flex-1" /> });
-const ContractChart = dynamic(() => import("@/components/copilot/DeskContractChart").then(m => m.ContractChart), { ssr: false, loading: () => <div className="min-h-64 flex-1" /> });
+// The chart library loads with the chart, after the book is on screen (a phone opens on Positions). ``warmCharts`` fetches
+// the same code ahead of the first tap (one import each, so the bundler gives both callers the same chunks).
+const loadDeskChart = () => import("@/components/copilot/DeskChart");
+const loadContractChart = () => import("@/components/copilot/DeskContractChart");
+export const warmCharts = () => { void loadDeskChart(); void loadContractChart(); };
+const DeskChart = dynamic(() => loadDeskChart().then(m => m.DeskChart), { ssr: false, loading: () => <div data-testid="desk-chart-loading" className="min-h-64 flex-1" /> });
+const ContractChart = dynamic(() => loadContractChart().then(m => m.ContractChart), { ssr: false, loading: () => <div className="min-h-64 flex-1" /> });
 
 export const LABEL = "text-[11px] font-medium uppercase tracking-wide text-muted-foreground";
 const ET = "America/New_York";
