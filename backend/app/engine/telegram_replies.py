@@ -165,19 +165,26 @@ def note_words(text: str) -> tuple[str, str] | None:
     return (found.group(1).lower(), text.strip()[found.end():].strip()) if found else None
 
 
-CUT_LABELS = {"c": "I cut it", "h": "Still holding"}  # ``cx:`` answers on an open-trade alert: they record, they do not sell
-CUT_SAID = {"c": "Cut it", "h": "Holding"}  # the saved decision entry's words, unchanged so older entries read the same
-CUT_WORDS = {"c": "Exiting", "h": "Holding"}  # the decision's first word, which the alert scorecard reads (``_choice``)
+# ``cx:`` answers on an open-trade alert: they record, they do not sell. ``h15`` (a cut ping's Holding +15m) also asks for
+# a check-in ping in 15 minutes while the position is open (``hold_check_ins``, HOLD_CHECK_IN_PINGS), as the ping card's +15m.
+CUT_LABELS = {"c": "I cut it", "h": "Still holding", "h15": "Holding +15m"}
+CUT_SAID = {"c": "Cut it", "h": "Holding", "h15": "Holding +15m"}  # the saved decision entry's words, unchanged so older entries read the same
+CUT_WORDS = {"c": "Exiting", "h": "Holding", "h15": "Holding"}  # the decision's first word, which the alert scorecard reads (``_choice``)
+CHECK_IN = {"h15": 15}
 
 
-def cut_buttons(alert_id) -> tuple[tuple[str, str], ...]:
-    """Reply buttons for an open-trade alert while the desk is on: I cut it, Still holding and Why?"""
-    return tuple((label, f"cx:{alert_id}:{code}") for code, label in CUT_LABELS.items()) + (("Why?", f"why:{alert_id}"),)
+def cut_buttons(alert_id, cut: bool = False) -> tuple[tuple[str, str], ...]:
+    """Reply buttons for an open-trade alert while the desk is on: I cut it, Still holding and Why?. A cut ping (``cut``:
+    the owner's plain cut rule, ``position_alerts.CUT_KINDS``) gets Cut it and Holding +15m and no Why?: the Nov 27,
+    2026 leak replay found Claude's cut-or-hold calls lost to always cutting."""
+    if cut:
+        return (("Cut it", f"cx:{alert_id}:c"), (CUT_LABELS["h15"], f"cx:{alert_id}:h15"))
+    return tuple((CUT_LABELS[code], f"cx:{alert_id}:{code}") for code in ("c", "h")) + (("Why?", f"why:{alert_id}"),)
 
 
-def feedback_buttons(alert_id, ratings: tuple[str, ...] = tuple(FEEDBACK_LABELS)) -> tuple[tuple[str, str], ...]:
-    """Reply buttons for an open-trade alert: its feedback answers (all four by default) and Why?"""
-    return tuple((FEEDBACK_LABELS[r], f"fb:{alert_id}:{r}") for r in ratings) + (("Why?", f"why:{alert_id}"),)
+def feedback_buttons(alert_id, ratings: tuple[str, ...] = tuple(FEEDBACK_LABELS), why: bool = True) -> tuple[tuple[str, str], ...]:
+    """Reply buttons for an open-trade alert: its feedback answers (all four by default) and Why? (not on a cut ping)."""
+    return tuple((FEEDBACK_LABELS[r], f"fb:{alert_id}:{r}") for r in ratings) + ((("Why?", f"why:{alert_id}"),) if why else ())
 
 
 def rating_buttons(radar_alert_id, ratings: tuple[str, ...] = tuple(RADAR_LABELS)) -> tuple[tuple[str, str], ...]:
@@ -393,7 +400,7 @@ class Replies:
         as the desk's ping card writes, so the alert scorecard and the leak bill's "did you follow the cut pings" count
         it (an Exiting decision after the ping is acted on, as there). One answer per alert: a second tap says the first."""
         from sqlmodel import select
-        from app.engine import day_journal
+        from app.engine import day_journal, hold_check_ins
         from app.engine.chart_math import ET
         from app.engine.position_alerts import ASK_KIND, _clock_label, _epoch, _minute_of
         from app.models import DayJournalEntry, PositionAlert
@@ -407,13 +414,15 @@ class Replies:
                 return "That alert is no longer in the journal.", None
             saved = db.exec(select(DayJournalEntry).where(DayJournalEntry.operation_id == operation)).first()
             if saved is not None:
-                first = next((c for c, word in CUT_WORDS.items() if saved.text.startswith(word)), code)
+                first = next((c for c in ("h15", "c", "h") if saved.text.startswith(CUT_WORDS[c])
+                              and f"tapped {CUT_SAID[c]} on" in saved.text), code)
                 return f"Already answered: {CUT_LABELS[first]}.", CUT_LABELS[first]
             fired = f"{ASK_KIND.get(alert.kind, 'Position alert')} at {_clock_label(_minute_of(_epoch(alert.detected_at)))}"
+            context = hold_check_ins.context(CHECK_IN[code], alert_uuid, None, time.time()) if code in CHECK_IN else None
             try:
                 day_journal.append(db, day=datetime.now(ET).date(), operation_id=operation, kind="decision",
                                    text=f"{CUT_WORDS[code]}. {fired}; tapped {CUT_SAID[code]} on the phone.",
-                                   symbol=(alert.contract or "").split(" ")[0] or None)
+                                   symbol=(alert.contract or "").split(" ")[0] or None, context=context)
             except day_journal.EntryError as exc:
                 return f"Not saved: {exc}", None
         return f"Saved: {CUT_LABELS[code]}.", CUT_LABELS[code]

@@ -89,10 +89,28 @@ test("the copilot's empty column says what needs a look right now, most urgent f
   await expect(items.nth(1).getByTestId("right-now-what")).toHaveText("giving back · 31% over cut $5.60");
   // The generic hint gives way to it.
   await expect(page.getByText("Ask about an opportunity, push back on the read")).toHaveCount(0);
-  // The question goes to the copilot.
+  // Giving back still asks the copilot.
   const asked = page.waitForRequest(r => r.url().includes("/copilot/chat"));
-  await items.nth(0).getByTestId("right-now-ask").click();
-  expect((await asked).postData()).toContain("ORCL 11/14/26 250C is past my cut line $3.78 at $3.35. Cut or hold?");
+  await items.nth(1).getByTestId("right-now-ask").click();
+  expect((await asked).postData()).toContain("MU 11/21/26 240P is giving back its gain.");
+});
+
+test("past the cut line there is no question for Claude: close ticket, Robinhood, Cut it or Holding +15m", async ({ page }) => {
+  const threads = { ...THREADS, threads: THREADS.threads.map(t => t.symbol === "ORCL"
+    ? { ...t, book: { ...t.book, robinhood_url: "https://robinhood.com/options/abc" } } : t) };
+  await open(page, 1440, 900, threads);
+  const orcl = rightNow(page).getByTestId("right-now-item").nth(0);
+  await expect(orcl.getByTestId("right-now-ask")).toHaveCount(0);
+  await expect(orcl.getByText("Cut or hold?")).toHaveCount(0);
+  await expect(orcl.getByTestId("right-now-close")).toBeVisible();
+  await expect(orcl.getByTestId("right-now-robinhood")).toHaveAttribute("href", "https://robinhood.com/options/abc");
+  let saved = "";
+  await page.route("**/day-journal/*/entries", r => { saved = r.request().postData() ?? ""; return r.fulfill({ json: { id: "e1" } }); });
+  await orcl.getByTestId("right-now-hold").click();
+  await expect(orcl.getByTestId("right-now-said")).toHaveText(/^Holding\. Check again at \d{1,2}:\d{2} (AM|PM)\.$/);
+  expect(JSON.parse(saved)).toMatchObject({ kind: "decision", symbol: "ORCL" });
+  expect(JSON.parse(saved).text).toMatch(/^Holding\. Past cut line \$3\.78 at \$3\.35 on the desk; holding, check again at /);
+  await expect(orcl.getByTestId("right-now-cut")).toHaveCount(0);
 });
 
 test("a line opens its position on the desk", async ({ page }) => {

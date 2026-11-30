@@ -1589,3 +1589,68 @@ def test_the_deep_red_hour_words_survive_a_new_trade_id(engine, world, hold_on):
         fill(db, "buy_to_open", 1, 400, "2026-10-21T09:55")  # an earlier entry arrives before the send
         assert db.get(Trade, alert.trade_id) is None
         assert position_alerts.hold_facts(db, alert, at(WED, "11:01"))["days"] == 2
+
+
+@pytest.fixture
+def cut_on(monkeypatch):
+    monkeypatch.setenv("POSITION_ALERTS_ENABLED", "true")
+    monkeypatch.setenv("POSITION_CUT_LINE_ALERTS", "true")
+
+
+def test_a_short_dated_option_crossing_its_cut_line_gets_one_alert(engine, world, cut_on):
+    clock, quotes, watcher = world
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 2, 400, "2026-10-21T09:45")  # Friday expiry, 2 days out: cut line $2.80
+    quotes.set(2.84)  # mid $2.86: above the line
+    run_at(clock, watcher, WED, "10:00")
+    assert kinds(engine) == []
+    quotes.set(2.76)  # mid $2.78: under
+    run_at(clock, watcher, WED, "10:01", "10:02")
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 250, "2026-10-21T10:03")  # an add below cost does not re-arm it
+    quotes.set(2.50)
+    run_at(clock, watcher, WED, "10:04")
+    assert kinds(engine) == ["cut_cross"]
+    [alert] = alerts(engine)
+    with Session(engine) as db:
+        facts = position_alerts.cut_facts(db, alert)
+    assert facts == {"cut": pytest.approx(280)}
+    title, body, _ = position_alerts.message(alert, facts=facts)
+    assert title == "🔴 SNDK 230C -$244 (-30%), past your cut line $2.80. Cut it."
+    assert body.startswith("2 contracts, bid $2.76 vs your $4.00.\nYour rule: 30% under the first buy is out.")
+
+
+@pytest.mark.parametrize("flags", [{"POSITION_CUT_LINE_ALERTS": "false"}, {"POSITION_ALERTS_ENABLED": "false"}])
+def test_the_cut_line_alert_is_off_without_both_switches_and_never_for_a_longer_dated_option(engine, world, monkeypatch, cut_on, flags):
+    clock, quotes, watcher = world
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T09:45", expiration=date(2026, 10, 30))  # 9 days out: no cut line
+    quotes.set(1.00)
+    run_at(clock, watcher, WED, "10:00")
+    assert kinds(engine) == []
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T09:50")  # short-dated
+    for name, value in flags.items():
+        monkeypatch.setenv(name, value)
+    run_at(clock, watcher, WED, "10:01")
+    assert kinds(engine) == []
+
+
+def test_the_cut_line_ping_has_cut_it_and_holding_15m_and_no_why(engine, world, cut_on, monkeypatch):
+    from app.engine import telegram
+    clock, quotes, watcher = world
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T09:45")
+    quotes.set(2.00)
+    run_at(clock, watcher, WED, "10:00")
+    [alert] = alerts(engine)
+    monkeypatch.setenv("COPILOT_ENABLED", "true")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:t")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    sent = []
+    monkeypatch.setattr(telegram, "publish", lambda title, body, **kw: sent.append((title, kw)) or "9")
+    watcher.deliver()
+    [(title, kw)] = sent
+    assert "past your cut line $2.80" in title
+    assert kw["buttons"] == (("Cut it", f"cx:{alert.id}:c"), ("Holding +15m", f"cx:{alert.id}:h15"))
+    assert kw["path"].startswith("/copilot-lab?") and kw["links"] == (("Robinhood", "https://robinhood.com/stocks/SNDK"),)

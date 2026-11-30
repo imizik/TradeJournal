@@ -375,6 +375,35 @@ def test_cut_it_saves_an_exiting_decision_once_that_the_scorecard_reads_as_acted
     assert bot.named("answerCallbackQuery")[-1]["text"] == "That button is not one the app knows."
 
 
+def test_a_cut_ping_has_cut_it_and_holding_15m_which_asks_for_a_check_in(case):
+    import json
+    from datetime import timedelta
+    from app.engine import alert_scorecard, hold_check_ins
+    from app.models import DayJournalEntry
+    db_engine, alert = case
+    buttons = telegram_replies.cut_buttons(alert, cut=True)
+    assert buttons == (("Cut it", f"cx:{alert}:c"), ("Holding +15m", f"cx:{alert}:h15"))  # no Why?
+    assert all(len(data.encode()) <= telegram.CALLBACK_MAX for _, data in buttons)
+    assert [label for label, _ in telegram_replies.feedback_buttons(alert, why=False)][-1] == "Not useful"
+    bot = Bot()
+    replies = telegram_replies.Replies(db_engine, call=bot)
+    with Session(db_engine) as db:
+        db.get(PositionAlert, alert).detected_at = datetime.utcnow() - timedelta(minutes=1)
+        db.commit()
+    keyboard = rows(buttons)
+    assert run(replies.handle(tap(f"cx:{alert}:h15", keyboard=keyboard))) == "cx"
+    assert bot.named("answerCallbackQuery")[0]["text"] == "Saved: Holding +15m."
+    assert run(replies.handle(tap(f"cx:{alert}:c", update_id=2, keyboard=keyboard))) == "cx"
+    assert bot.named("answerCallbackQuery")[-1]["text"] == "Already answered: Holding +15m."
+    with Session(db_engine) as db:
+        [entry] = db.exec(select(DayJournalEntry)).all()
+        assert entry.text.startswith("Holding. ") and "tapped Holding +15m on the phone" in entry.text
+        assert alert_scorecard._choice(entry) == "holding"
+        check_in = json.loads(entry.context_json)["check_in"]
+        assert check_in["minutes"] == 15 and check_in["alert"] == str(alert) and check_in["interrupt"] is None
+        assert hold_check_ins._check_in(entry) == check_in
+
+
 def test_feedback_finds_the_current_trade_after_a_rebuild(case):
     db_engine, alert = case
     with Session(db_engine) as db:

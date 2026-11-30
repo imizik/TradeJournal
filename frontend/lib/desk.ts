@@ -126,6 +126,9 @@ export type DeskBook = {
   /** His cut line on a short-dated long option (``day_card.holdings``): 30% under the first buy, dollars a contract as
    * fills store them; null where the rule does not apply, absent from an older backend. */
   cut_line?: number | null;
+  /** Where he sells it: the contract in Robinhood, else its stock's page (``position_alerts.robinhood_url``); null for
+   * another broker or an index option with no contract link, absent from an older backend. */
+  robinhood_url?: string | null;
 };
 
 /** One Robinhood order on the desk (docs/robinhood-order-fills.md § On the desk): still working (``working``, with what
@@ -201,6 +204,11 @@ export const saveFollow = (symbol: string, following: boolean) =>
   api.addDayJournalEntry(nyDay(), { operation_id: `follow-${uid()}`, kind: "follow", symbol, text: following ? "Following" : "Not following" });
 
 /** Ends the symbol's plan from now on (its exit review answered or skipped, or Mark done): a ``plan_done`` entry. */
+/** Cut it or Holding said on the desk (Right now's row past its cut line or stop): one ``decision`` day-journal entry
+ * ("Exiting. …" / "Holding. …"), as the ping card and a Telegram tap write, so the alert scorecard reads it. */
+export const saveCutDecision = (symbol: string, choice: "Exiting" | "Holding", what: string) =>
+  api.addDayJournalEntry(nyDay(), { operation_id: `decision-${uid()}`, kind: "decision", symbol, text: `${choice}. ${what}.` });
+
 export const savePlanDone = (symbol: string, text: "Exit reviewed" | "Exit review skipped" | "Marked done", day = nyDay()) =>
   api.addDayJournalEntry(day, { operation_id: `plan-done-${uid()}`, kind: "plan_done", symbol, text });
 
