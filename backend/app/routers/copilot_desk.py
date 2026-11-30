@@ -242,6 +242,20 @@ def _decisions(db: Session, day) -> dict:
     return {"state": "ok", "symbols": found, "reflections": reflections}
 
 
+def _robinhood_urls(db: Session, rows: list[dict]) -> dict[str, str]:
+    """Each journal position row's Robinhood address (``position_alerts.robinhood_url``), by trade id."""
+    from app.engine.position_alerts import robinhood_url
+    from app.models import Account, Trade
+    ids = {r["trade_id"] for r in rows if r.get("trade_id") and r.get("book") is not None}
+    out = {}
+    for trade, account in db.exec(select(Trade, Account).join(Account, Account.id == Trade.account_id)
+                                  .where(Trade.id.in_([uuid.UUID(str(i)) for i in ids]))).all() if ids else []:
+        url = robinhood_url(account, trade, trade.ticker)
+        if url:
+            out[str(trade.id)] = url
+    return out
+
+
 def _check_ins(db: Session) -> dict:
     from app.engine import day_journal
     horizons, asked = day_journal.check_ins(db)
@@ -717,10 +731,13 @@ def threads(db: Session, now: float) -> dict:
         cuts = today._section(db, "desk cut lines", lambda: {"state": "ok", "map": {
             str(h["trade_id"]): (h["cut"], h["breakeven"]) for h in day_card.holdings(db)
             if h["cut"] is not None or h["breakeven"] is not None}})
+        # Where he sells each journal position (Right now's Robinhood link on a row past its cut line or stop).
+        rh = today._section(db, "desk robinhood links", lambda: {"state": "ok", "map": _robinhood_urls(db, act + watch)})
         for r in act + watch:
             if r.get("book") is not None:
                 cut, floor = cuts.get("map", {}).get(str(r.get("trade_id")), (None, None))
                 r["book"]["cut_line"], r["book"]["breakeven_floor"] = cut, floor
+                r["book"]["robinhood_url"] = rh.get("map", {}).get(str(r.get("trade_id")))
     near = []
     if board["state"] == "ok":
         waiting = {}

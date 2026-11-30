@@ -606,12 +606,17 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
   copilot's column was an empty box with a hint. It now opens on what needs a look: each open position past its cut
   line or stop, near its stop, giving back, or expiring today or tomorrow, most urgent first (the book's own order),
   in one line of what is true now ("past cut $3.78 · now $3.35 · expires tomorrow", red while past a line or near a
-  stop) and one question for the copilot (**Cut or hold?** past a line, else **Ask**; asked across everything, as the
-  strip's Ask why is). The line opens that position on the desk. With nothing needing a look, one grey line: "Nothing
+  stop) and one question for the copilot (**Ask**; asked across everything, as the strip's Ask why is). Past a cut
+  line or plan stop there is no question for Claude (since 2026-11-30: the Nov 27 leak replay found Claude's cut-or-hold
+  calls lost to always cutting, so the cut stays a plain rule): the row's actions go on a line of their own, **Close
+  ticket** (copy only, a lone long option), **Robinhood** (the contract, else its stock's page, `book.robinhood_url`
+  from `position_alerts.robinhood_url`), and **Cut it** / **Holding +15m**, each one `decision` day-journal entry
+  ("Exiting. …" / "Holding. …") that the alert scorecard reads; the row then says what was saved. A desk hold has no
+  ping behind it to re-send, so it pings nothing; the phone's cut pings do. The line opens that position on the desk. With nothing needing a look, one grey line: "Nothing
   needs you · 3 open, none past a cut line or stop." A cut line with no price yet is never called clear: "No price yet
   for 1 position with a cut line: not checked against it." It reads nothing of its own (the thread list's rows and the shared
   live prices) and goes away with the first word of the conversation; the generic hint shows only without a book.
-  Never in Replay. Past a cut line its first button is a red **Close ticket** (the strip's). Beside the Feed it stays on
+  Never in Replay. Beside the Feed it stays on
   top of the Feed while something needs a look, and is absent otherwise. Proof: `frontend/e2e/copilot-desk-right-now.spec.ts`.
 - **Status line** (from 768 px; a phone has its tab bar there): one thin row along the desk's bottom, under the
   cockpit and Replay alike, so it never covers them. The mode's mark and whose book ("Real · Roth IRA ••8267", "Paper ·
