@@ -907,8 +907,15 @@ def _live_book(db: Session, found: dict, rows: list[dict], snapshot: dict, accou
             terms = _live_terms(live, as_of)
             if terms is not None and terms["greeks"] is None:  # Robinhood gave no Greeks: the app's own quote's stand
                 terms["greeks"] = (row["book"].get("option") or {}).get("greeks")
+            journal_quantity = (row["book"].get("tick") or {}).get("quantity")  # the journal's size, before Robinhood's replaces it
             row["book"] |= {**facts(live), "live": "matched", "option": terms or row["book"].get("option")}
             row["book"]["tick"] = _live_tick(row["book"].get("tick"), live)
+            # The breakeven floor is the journal's armed basis: when Robinhood already holds a different size or cost (a
+            # fill not in the journal yet), it is not his cost any more, so none until the new basis arms.
+            floor, tick = row["book"].get("breakeven_floor"), row["book"].get("tick") or {}
+            if floor is not None and (live["quantity"] != journal_quantity or tick.get("cost") is None
+                                      or abs(tick["cost"] - floor) > max(1.0, floor * 0.01)):
+                row["book"]["breakeven_floor"] = None
             # Robinhood's P&L decides whether it is still in profit: the tag follows the live numbers too.
             if row["book"]["state"] not in ("past_stop", "near_stop"):
                 held = positions.get(trade_id, {})
