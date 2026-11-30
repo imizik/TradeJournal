@@ -567,6 +567,19 @@ class FillInterrupts:
                                       for k in kinds],
                               practice_line(db, kinds, fill["executed_at"].date()))
         cut = cut_line(fill, prior) if cut_line_enabled() and "cut_line" not in said else None
+        early = None
+        if cut is not None:  # said a minute after the buy from Robinhood's order history (``provisional_alerts``)?
+            from app.engine import provisional_alerts
+            early = provisional_alerts.adopt(self.engine, "cut_line", fill["account_id"], fill["key"], trade.id)
+        if early is not None and not kinds:  # recorded as sent then, never sent twice
+            title, body = f"Cut line {quoted(cut)}: {label}", "\n".join(cut_lines(fill, cut))
+            return FillInterrupt(
+                account_id=fill["account_id"], fill_key=fill["key"], position_key=position, trade_id=trade.id, ticker=trade.ticker,
+                contract=contract_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike, trade.expiration),
+                kinds="cut_line", title=title, body=body, executed_at=fill["executed_at"], detected_at=_utc(now),
+                delivery="sent", delivered_at=early.delivered_at, last_error=provisional_alerts.early_note(early))
+        if early is not None:
+            cut = None  # the pattern lines still go; the cut line was already said
         if cut is not None:  # the owner's rule leads and titles the message; the footer follows record lines only
             title, body = f"Cut line {quoted(cut)}: {label}", "\n".join(cut_lines(fill, cut) + ([body] if kinds else []))
             kinds = ["cut_line", *kinds]

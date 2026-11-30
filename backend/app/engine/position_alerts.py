@@ -975,6 +975,8 @@ class PositionAlerts:
         regular = next((w for w in session_windows(today, hours) if w[0] == "regular"), None)
         if regular is None or not regular[1] <= minute < regular[2]:
             return
+        from app.engine import provisional_alerts
+        provisional_alerts.reanchor(self.engine, now)  # an early ping joins its journal position before anything is judged
         with Session(self.engine) as db:
             positions = open_positions(db)
         if not positions:
@@ -1162,6 +1164,14 @@ class PositionAlerts:
                     PositionAlert.kind == later)).first()
                 if other is not None:
                     return
+            if alert.kind in ("cut_cross", "no_exit"):
+                # Said a minute after the buy from Robinhood's order history (``provisional_alerts``): recorded as sent
+                # then, never sent twice.
+                from app.engine import provisional_alerts
+                early = provisional_alerts.adopt(self.engine, alert.kind, alert.account_id, alert.source_key, alert.trade_id)
+                if early is not None:
+                    alert.delivery, alert.delivered_at = "sent", early.delivered_at
+                    alert.last_error = provisional_alerts.early_note(early)
             alert.context_snapshot_json = position_alert_context.capture(self.engine, alert, _epoch(alert.detected_at), regular)
             db.add(alert)
             try:

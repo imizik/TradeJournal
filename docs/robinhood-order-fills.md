@@ -26,8 +26,8 @@ own id, price, quantity, time, and for options strike, call or put and expiry) i
 ## The design, and why
 
 The fill email stays the journal's record. An order-history execution is a **provisional** fact: it is recorded and
-paired, and it never becomes a fill, never reaches FIFO, trades, P&L, alerts or the companion, **except where no email
-will ever come**. Today that is one case: a recurring stock buy (`placed_agent: "recurring"`), which Robinhood never
+paired, and it never becomes a fill, never reaches FIFO, trades, P&L or the companion, **except where no email
+will ever come**. (Three position pings may be said from it early; see [Early pings](#early-pings-provisional_fill_alerts).) Today that is one case: a recurring stock buy (`placed_agent: "recurring"`), which Robinhood never
 emails. Switched on, such an order, once filled and with no fill already in the journal for it, is written as one fill
 (source **Robinhood** on the Fills page; `raw_email_id` `robinhood:<order id>`, a fixed id from the order) and the
 trades are rebuilt in the same transaction.
@@ -120,6 +120,21 @@ Run `shadow` for a week of normal trading, then open **Fills** and read the **Ro
    account differ from the journal's, nothing in that account will match. That is the first thing a real read proves.
 
 Switch to `true` only when 1 to 4 hold. Off and shadow leave fills, trades and P&L byte-for-byte as they were.
+
+## Early pings (`PROVISIONAL_FILL_ALERTS`)
+
+The fill email lands 1 to 15 minutes after the trade, and every position ping waits for it. With
+`PROVISIONAL_FILL_ALERTS=true` in `alerts.env` (off by default; restart the API), a long option's **first** buy that this
+pass sees and the journal does not hold yet gets three of the owner's own pings a minute after the fill, each still
+under its own switch: the at-entry cut line (`FILL_INTERRUPTS_ENABLED` and `CUT_LINE_PINGS`), the cut-line cross
+(`POSITION_ALERTS_ENABLED` and `POSITION_CUT_LINE_ALERTS`) and the five-minute no-exit check (`POSITION_ALERTS_ENABLED`
+and `POSITION_NO_EXIT_ALERTS`). Each says "Seen on Robinhood; the fill email is not in yet." It writes no fill, trade or
+P&L, only the ping's notification-policy row (sender `provisional_fills`), sent at most once. When the email arrives,
+the regular sender pairs the position with that ping (same account and contract, first entry within five minutes of
+the order's executions) and records its own row as already sent, so one trade gets one ping and the scorecards, leak
+bill and quiet window count it once. An add to a position the journal holds, a two-leg order, a buy already sold, and a
+buy older than 30 minutes are left alone. It needs this switch in `shadow` or `true` and the feed signed in. Code:
+`app/engine/provisional_alerts.py`, tests `tests/test_provisional_alerts.py`.
 
 ## Switch it off
 
