@@ -86,8 +86,9 @@ class Buy:
     strike: float
     expiration: date
     contracts: float  # still held on Robinhood: bought less any sale since
-    price: float  # dollars per contract, the journal's convention
+    price: float  # the first buy's dollars per contract, the journal's convention: the cut line's base
     opened_at: datetime  # New York wall clock, the order's last execution
+    avg_cost: float = 0.0  # what is still held, first in first out, dollars per contract: the P&L's base
 
     @property
     def contract(self) -> str:
@@ -131,13 +132,21 @@ def buys(db: Session, lines: list[dict], now: float) -> list[Buy]:
     out = []
     for rows in events.values():
         # Today's round trips on Robinhood, in order: the held position starts at the first buy after it was last flat.
-        net, start = 0.0, None
+        lots: list[list[float]] = []  # [contracts, dollars per contract], first in first out
+        start = None
         for o in sorted(rows, key=lambda o: (o["filled_at"], o["action"] != "buy_to_open")):
             if o["action"] == "buy_to_open":
-                start = o if net <= 1e-9 else start
-                net += float(o["filled"])
-            else:
-                net = max(0.0, net - float(o["filled"]))
+                start = o if not lots else start
+                lots.append([float(o["filled"]), float(o["avg"]) * 100])
+                continue
+            left = float(o["filled"])
+            while lots and left > 1e-9:
+                take = min(left, lots[0][0])
+                lots[0][0] -= take
+                left -= take
+                if lots[0][0] <= 1e-9:
+                    lots.pop(0)
+        net = sum(q for q, _ in lots)
         if net <= 1e-9 or start is None or start.get("pairing") not in (None, "provisional"):
             continue  # flat on Robinhood, or the held position's first buy is already paired with its email
         if now - start["filled_at"] > MAX_AGE.total_seconds():
@@ -145,7 +154,8 @@ def buys(db: Session, lines: list[dict], now: float) -> list[Buy]:
         o = start
         account = accounts[o["last4"]]
         buy = Buy(account, o["order_id"], o["symbol"].upper(), o["option_type"], float(o["strike"]),
-                  date.fromisoformat(o["expiry"][:10]), net, round(float(o["avg"]) * 100, 4), _wall(o["filled_at"]))
+                  date.fromisoformat(o["expiry"][:10]), net, round(float(o["avg"]) * 100, 4), _wall(o["filled_at"]),
+                  round(sum(q * p for q, p in lots) / net, 4))
         if not _in_journal(db, buy):
             out.append(buy)
     return out
@@ -301,11 +311,12 @@ class ProvisionalAlerts:
     def _alert_ping(self, buy: Buy, kind: str, mark: dict | None, now: float, facts: dict | None) -> None:
         """The position alert's own words, from a transient (never saved) alert row."""
         price = mark["mark"] if mark else None
-        gain = None if price is None else round((price - buy.price) * buy.contracts, 2)
+        cost = buy.avg_cost or buy.price  # what is still held; the cut line stays on the first buy
+        gain = None if price is None else round((price - cost) * buy.contracts, 2)
         alert = PositionAlert(account_id=buy.account.id, source_key=PREFIX + buy.order_id, kind=kind, generation=0,
-                              contract=buy.contract, contracts=buy.contracts, avg_cost=round(buy.price, 2),
+                              contract=buy.contract, contracts=buy.contracts, avg_cost=round(cost, 2),
                               mark=price, bid=mark["bid"] if mark else None, gain=gain,
-                              gain_pct=None if price is None else (price - buy.price) / buy.price)
+                              gain_pct=None if price is None else (price - cost) / cost)
         title, body, _ = position_alerts._base_message(alert, facts=facts)
         if gain is not None:
             title = ("🔴 " if gain < 0 else "🟢 ") + title

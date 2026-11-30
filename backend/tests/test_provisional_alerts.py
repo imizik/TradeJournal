@@ -412,3 +412,16 @@ def test_an_early_ping_joins_the_reopening_not_the_round_trip_before_it(engine, 
     assert (alert.kind, alert.delivery, alert.source_key) == ("cut_cross", "sent", reopened.raw_email_id)
     assert regular_sends == []
     assert pings(engine)[0].anchor == f"{ROTH}:{reopened.raw_email_id}"
+
+
+def test_the_cross_states_p_and_l_on_what_is_still_held_while_the_line_stays_on_the_first_buy(engine, world, monkeypatch):
+    monkeypatch.setenv("CUT_LINE_PINGS", "false")
+    monkeypatch.setenv("POSITION_NO_EXIT_ALERTS", "false")
+    clock, book, quotes, sent, early = world
+    book.buy("10:00", qty=1, avg=4.00, order="o-1")
+    book.buy("10:01", qty=1, avg=2.00, order="o-2")
+    book.buy("10:02", qty=1, avg=2.80, order="o-3", action="sell_to_close")  # first in, first out: the $4 lot goes
+    quotes.bid = 2.70  # mid $2.72: under the first buy's $2.80 line
+    run_at(clock, early, "10:03")
+    assert [t for t, _, _ in sent] == ["🟢 SNDK 230C +$72 (+36%), past your cut line $2.80. Cut it."]
+    assert sent[0][1].startswith("1 contract, bid $2.70 vs your $2.00.")
