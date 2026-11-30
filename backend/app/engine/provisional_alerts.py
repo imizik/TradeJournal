@@ -1,0 +1,344 @@
+"""Position pings from a provisional Robinhood fill: the cut line, the cut-line cross and the no-exit check, a minute
+after the buy instead of after the fill email.
+
+Robinhood's fill email lands 1 to 15 minutes after the trade, and every position ping waits on it: a position is not in
+the journal until its email is. The order history (``robinhood_fills``) already sees the execution within about a
+minute and keeps it as a provisional fact that never becomes a fill. This module reads those provisional buys and says
+three of the owner's own rules early, for a long option's **first** buy that the journal does not hold yet:
+
+- ``cut_line``: the at-entry cut-line ping (``fill_interrupts.cut_line`` and ``cut_lines``: 30% under the buy, for an
+  option with 3 calendar days or less to expiry), when ``FILL_INTERRUPTS_ENABLED`` and ``CUT_LINE_PINGS`` are on.
+  Only for a buy seen within ``fill_interrupts.STALE_SECONDS`` and after this process started, as the email path.
+- ``cut_cross``: the judged mark (Tradier, ``position_alerts.judged_quote``) at or under that line, when
+  ``POSITION_ALERTS_ENABLED`` and ``POSITION_CUT_LINE_ALERTS`` are on.
+- ``no_exit``: no working ``sell_to_close`` for the contract ``position_alerts.NO_EXIT_MINUTES`` after the buy, from
+  the same order read and with the same rules, when ``POSITION_ALERTS_ENABLED`` and ``POSITION_NO_EXIT_ALERTS`` are on.
+
+Nothing is written to fills, trades, FIFO or P&L: the email stays the record. Each ping is decided once through the
+notification policy (``sender`` ``provisional_fills``, ``source_id`` ``<order id>:<kind>``, ``new_only``: at most once,
+never resent) and anchored to ``<account id>:rh-order:<order id>`` until the email arrives.
+
+**When the email arrives** the regular senders judge the journal position as before. Right before they would write the
+same ping (``fill_interrupts`` the cut line, ``position_alerts`` the cross and the no-exit check), ``adopt`` looks for
+this module's delivered ping of that kind for the same account and contract whose order's first execution is within
+``robinhood_fills.WINDOW`` (5 minutes) of the position's first entry fill, the order history's own pairing rule. When
+it finds one, the regular row is written as already sent at that ping's delivery time (no second message), and the ping
+is re-anchored to the journal position, so the quiet window, the scorecards, the leak bill and the follow-through
+judging see one ping on one position. A provisional ping the policy held, or whose send failed, is not adopted: the
+regular sender sends its own.
+
+What it skips: an order whose email is in (the order history pairs it ``matched``, or the journal holds a fill in that
+contract and account from the buy's time on), an add (the journal holds an open position in the contract), a two-leg
+order, a buy already sold on Robinhood, and anything older than ``MAX_AGE``. Known limits: a pass that sends just as
+the email is imported can send a ping the regular sender sends again; ``adopt`` cannot see a ping the email path wrote
+first; and when the email's first buy also fires a pattern line (back in after a loss), that message goes without the
+cut line and its row does not list ``cut_line``, so the leak bill does not score that early ping. Webull is not read.
+
+Off unless ``PROVISIONAL_FILL_ALERTS=true``. It needs the order history running (``ROBINHOOD_FILLS_ENABLED`` ``shadow``
+or ``true``, and the read feed signed in); without a current read it does nothing. Runs on the level alert monitor's
+loop at most every ``RUN_SECONDS``, regular session only. Nothing here places, changes or suggests an order.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+import logging
+import os
+import time
+from types import SimpleNamespace
+from typing import Callable
+import uuid
+
+from sqlmodel import Session, select
+
+from app.engine import fill_interrupts, notification_policy, phone, position_alerts
+from app.engine.chart_journal import contract_label
+from app.engine.chart_math import ET, session_windows
+from app.engine.occ import occ_symbol
+from app.models import Account, Fill, PhonePing, PositionAlert, RobinhoodExecution, Trade
+
+log = logging.getLogger(__name__)
+
+SENDER = "provisional_fills"
+PREFIX = "rh-order:"
+RUN_SECONDS = 30
+MAX_AGE = timedelta(minutes=30)  # robinhood_fills.EMAIL_GRACE: past it the order is "Robinhood only", not waiting
+MATCH = timedelta(minutes=5)  # robinhood_fills.WINDOW: the email's minute against the order's executions
+KINDS = ("cut_line", "cut_cross", "no_exit")
+NOTE = "Seen on Robinhood; the fill email is not in yet."
+EARLY = "Sent {at} from Robinhood's order history, before the fill email arrived, so it was not sent again."
+
+
+def enabled() -> bool:
+    return os.environ.get("PROVISIONAL_FILL_ALERTS", "").lower() == "true"
+
+
+@dataclass
+class Buy:
+    """A long option's first buy the order history shows and the journal does not hold yet."""
+    account: Account
+    order_id: str
+    ticker: str
+    option_type: str
+    strike: float
+    expiration: date
+    contracts: float  # still held on Robinhood: bought less any sale since
+    price: float  # dollars per contract, the journal's convention
+    opened_at: datetime  # New York wall clock, the order's last execution
+
+    @property
+    def contract(self) -> str:
+        return contract_label(self.ticker, "option", self.option_type, self.strike, self.expiration)
+
+    @property
+    def occ(self) -> str:
+        return occ_symbol(self.ticker, self.expiration, self.option_type, self.strike)
+
+    @property
+    def anchor(self) -> str:
+        return notification_policy.anchor(self.account.id, PREFIX + self.order_id)
+
+    @property
+    def fill(self) -> dict:
+        """The buy as ``fill_interrupts``' rules read a fill."""
+        return {"side": "buy_to_open", "price": self.price, "contracts": self.contracts, "executed_at": self.opened_at,
+                "instrument_type": "option", "expiration": self.expiration}
+
+
+def _key(ticker, option_type, strike, expiration) -> tuple:
+    return (str(ticker).upper(), option_type, round(float(strike), 3), str(expiration)[:10])
+
+
+def _wall(epoch: float) -> datetime:
+    return datetime.fromtimestamp(epoch, ET).replace(tzinfo=None)
+
+
+def buys(db: Session, lines: list[dict], now: float) -> list[Buy]:
+    """The provisional first buys among the order history's filled lines (``robinhood_fills.Poller.filled``)."""
+    today = datetime.fromtimestamp(now, ET).date()
+    accounts = {a.last4: a for a in db.exec(select(Account)).all() if (a.broker or "robinhood") == "robinhood"}
+    sold: dict[tuple, list[tuple[float, float]]] = {}
+    first: dict[tuple, dict] = {}
+    for o in lines:
+        if o.get("instrument") != "option" or o.get("legs", 1) != 1 or not o.get("filled") or o.get("filled_at") is None:
+            continue
+        if _wall(o["filled_at"]).date() != today or o.get("last4") not in accounts:
+            continue
+        key = (o["last4"], *_key(o["symbol"], o["option_type"], o["strike"], o["expiry"]))
+        if o["action"] == "sell_to_close":
+            sold.setdefault(key, []).append((o["filled_at"], float(o["filled"])))
+        elif o["action"] == "buy_to_open" and o.get("pairing") in (None, "provisional") and o.get("avg") is not None:
+            if now - o["filled_at"] <= MAX_AGE.total_seconds() and (key not in first or o["filled_at"] < first[key]["filled_at"]):
+                first[key] = o
+    out = []
+    for key, o in first.items():
+        account = accounts[o["last4"]]
+        held = float(o["filled"]) - sum(q for at, q in sold.get(key, []) if at >= o["filled_at"])
+        if held <= 1e-9:
+            continue  # sold on Robinhood already
+        buy = Buy(account, o["order_id"], o["symbol"].upper(), o["option_type"], float(o["strike"]),
+                  date.fromisoformat(o["expiry"][:10]), held, round(float(o["avg"]) * 100, 4), _wall(o["filled_at"]))
+        if not _in_journal(db, buy):
+            out.append(buy)
+    return out
+
+
+def _in_journal(db: Session, buy: Buy) -> bool:
+    """The journal holds this contract in this account: an open position (so the buy is an add, or its email is in), or
+    a fill from the buy's time on (its email is in, and perhaps the sale's)."""
+    same = (Trade.account_id == buy.account.id, Trade.ticker == buy.ticker, Trade.instrument_type == "option",
+            Trade.option_type == buy.option_type, Trade.expiration == buy.expiration)
+    trades = db.exec(select(Trade.strike).where(*same, Trade.status == "open")).all()
+    if any(abs(float(s) - buy.strike) < 1e-6 for s in trades if s is not None):
+        return True
+    fills = db.exec(select(Fill.strike).where(
+        Fill.account_id == buy.account.id, Fill.ticker == buy.ticker, Fill.instrument_type == "option",
+        Fill.option_type == buy.option_type, Fill.expiration == buy.expiration, Fill.executed_at >= buy.opened_at - MATCH)).all()
+    return any(abs(float(s) - buy.strike) < 1e-6 for s in fills if s is not None)
+
+
+def _regular(calendar, day: date):
+    hours = calendar.hours(day) if calendar is not None else None
+    return next((w for w in session_windows(day, hours) if w[0] == "regular"), None)
+
+
+def _read_filled(now: float) -> list[dict] | None:
+    try:
+        from app.engine import robinhood_fills
+        return robinhood_fills.poller.filled(now)
+    except Exception:  # noqa: BLE001 - no read means nothing provisional to say
+        log.info("Provisional fill pings: order history unreadable", exc_info=True)
+        return None
+
+
+class ProvisionalAlerts:
+    def __init__(self, engine, calendar=None, *, clock: Callable[[], float] = time.time, filled=None, orders=None,
+                 quotes=None, send=None):
+        self.engine = engine
+        self.calendar = calendar
+        self.clock = clock
+        self.filled = filled or _read_filled  # the order history's filled lines, from the pass in memory
+        self.orders = orders or position_alerts.read_working_orders  # its working orders, for the no-exit check
+        self.quotes = quotes  # Tradier, for the cut-line cross (position_alerts' own reader when None)
+        self.send = send or phone.send
+        self.started_at = clock()
+        self._last_run = 0.0
+
+    def run(self) -> None:
+        """One pass; never raises (a failed pass waits for the next)."""
+        try:
+            self._run()
+        except Exception:  # noqa: BLE001 - an early ping never takes the monitor down
+            log.warning("Provisional fill pings pass failed", exc_info=True)
+
+    def _run(self) -> None:
+        now = self.clock()
+        if now - self._last_run < RUN_SECONDS:
+            return
+        self._last_run = now
+        moment = datetime.fromtimestamp(now, ET)
+        today, minute = moment.date(), moment.hour * 60 + moment.minute
+        regular = _regular(self.calendar, today)
+        if regular is None or not regular[1] <= minute < regular[2]:
+            return
+        cut_ping, cross, no_exit = (fill_interrupts.cut_line_enabled(), position_alerts.cut_cross_enabled(),
+                                    position_alerts.no_exit_enabled())
+        if not (cut_ping or cross or no_exit):
+            return
+        lines = self.filled(now)
+        if not lines:
+            return
+        with Session(self.engine) as db:
+            found = buys(db, lines, now)
+        if not found:
+            return
+        marks = self._marks(found, now) if cross else {}
+        working = None
+        for buy in found:
+            cut = fill_interrupts.cut_line(buy.fill, [])
+            if (cut_ping and cut is not None and buy.opened_at >= _wall(self.started_at) - timedelta(minutes=1)
+                    and now - buy.opened_at.replace(tzinfo=ET).timestamp() <= fill_interrupts.STALE_SECONDS):
+                label = fill_interrupts.short_label(buy.ticker, "option", buy.option_type, buy.strike)
+                self._ping(buy, "cut_line", f"Cut line {fill_interrupts.quoted(cut)}: {label}",
+                           "\n".join([*fill_interrupts.cut_lines(buy.fill, cut), NOTE]), now, sound=True)
+            mark = marks.get(buy.occ)
+            if cross and cut is not None and mark is not None and mark["mark"] <= cut:
+                self._alert_ping(buy, "cut_cross", mark, now, {"cut": cut})
+            due = position_alerts.no_exit_due(buy.opened_at, today, regular) if no_exit else None
+            if due is not None and due <= minute < due + position_alerts.NO_EXIT_GRACE:
+                working = working if working is not None else (self.orders(now) or False)
+                if not working:
+                    continue  # no current, whole read: never guess
+                orders, read_at = working
+                deadline = datetime.combine(today, datetime.min.time(), ET).timestamp() + due * 60
+                trade = SimpleNamespace(ticker=buy.ticker, option_type=buy.option_type, strike=buy.strike, expiration=buy.expiration)
+                if read_at >= deadline and not position_alerts.exit_order_working(orders, buy.account.last4, trade):
+                    self._alert_ping(buy, "no_exit", marks.get(buy.occ), now, None)
+
+    def _marks(self, found: list[Buy], now: float) -> dict:
+        quotes = self.quotes or position_alerts.get_quotes_once
+        try:
+            got = quotes(sorted({b.occ for b in found}))
+        except Exception as exc:  # noqa: BLE001 - no quote, no cross this pass
+            log.info("Provisional fill pings: no option quotes this pass: %s", exc)
+            return {}
+        return {symbol: judged for symbol, quote in got.items() if (judged := position_alerts.judged_quote(quote, now))}
+
+    def _alert_ping(self, buy: Buy, kind: str, mark: dict | None, now: float, facts: dict | None) -> None:
+        """The position alert's own words, from a transient (never saved) alert row."""
+        price = mark["mark"] if mark else None
+        gain = None if price is None else round((price - buy.price) * buy.contracts, 2)
+        alert = PositionAlert(account_id=buy.account.id, source_key=PREFIX + buy.order_id, kind=kind, generation=0,
+                              contract=buy.contract, contracts=buy.contracts, avg_cost=round(buy.price, 2),
+                              mark=price, bid=mark["bid"] if mark else None, gain=gain,
+                              gain_pct=None if price is None else (price - buy.price) / buy.price)
+        title, body, _ = position_alerts._base_message(alert, facts=facts)
+        if gain is not None:
+            title = ("🔴 " if gain < 0 else "🟢 ") + title
+        self._ping(buy, kind, title, body + "\n" + NOTE, now, sound=True)
+
+    def _ping(self, buy: Buy, kind: str, title: str, body: str, now: float, *, sound: bool) -> None:
+        with Session(self.engine) as db:
+            ticket = notification_policy.decide(db, sender=SENDER, source_id=f"{buy.order_id}:{kind}", kind=kind, title=title,
+                                                body=body, now=now, anchor=buy.anchor, symbol=buy.ticker, new_only=True)
+            if ticket.held:
+                db.commit()
+                return
+            if not phone.configured():
+                self._failed(db, ticket, "Phone alerts are not set up on this server.")
+                return
+            url = position_alerts.robinhood_url(buy.account, SimpleNamespace(
+                instrument_type="option", ticker=buy.ticker, option_type=buy.option_type, strike=buy.strike,
+                expiration=buy.expiration), buy.ticker)
+            try:
+                self.send(title, body, kind=kind, priority=4, tags=("warning",), sound=sound,
+                          path=phone.desk_link("/", symbol=buy.ticker), direct_click=True,
+                          broker_link=("Robinhood", url) if url else None)
+            except phone.SendError as exc:
+                if position_alerts._surely_unsent(exc):
+                    self._failed(db, ticket, f"Not sent: {exc}")  # at most once: the email path sends its own
+                    return
+                notification_policy.delivered(db, ticket, now)  # may have reached the phone: counts as said
+                db.commit()
+                log.warning("Provisional %s ping may not have been sent: %s", kind, exc)
+                return
+            notification_policy.delivered(db, ticket, now)
+            db.commit()
+            log.info("Provisional %s ping for %s", kind, buy.contract)
+
+    @staticmethod
+    def _failed(db: Session, ticket, reason: str) -> None:
+        row = db.get(PhonePing, ticket.id) if ticket.id else None
+        if row is not None:
+            row.reason = reason[:500]
+            db.add(row)
+        db.commit()
+
+
+# ------------------------------------------------------------------ adoption by the email path
+
+def adopt(engine, kind: str, account_id: uuid.UUID, source_key: str, trade_id: uuid.UUID | None) -> PhonePing | None:
+    """This module's delivered ``kind`` ping for the position whose first entry fill is ``source_key`` in the account, or
+    None. Found, it is re-anchored to that position (and its trade) and returned: the caller records its own row as
+    already sent instead of sending again. Never raises: a failed look sends the regular ping."""
+    try:
+        with Session(engine) as db:
+            first = db.exec(select(Fill).where(Fill.account_id == account_id, Fill.raw_email_id == source_key)).first()
+            if first is None:
+                try:
+                    first = db.get(Fill, uuid.UUID(source_key))
+                except ValueError:
+                    first = None
+            account = db.get(Account, account_id)
+            if first is None or account is None or first.instrument_type != "option" or first.strike is None:
+                return None
+            pings = db.exec(select(PhonePing).where(PhonePing.sender == SENDER, PhonePing.kind == kind, PhonePing.symbol == first.ticker,
+                                                    PhonePing.decision == "sent", PhonePing.delivered_at.is_not(None))).all()
+            want = (account.last4, *_key(first.ticker, first.option_type, first.strike, first.expiration))
+            for ping in sorted(pings, key=lambda p: p.decided_at):
+                order_id = ping.source_id.rsplit(":", 1)[0]
+                execs = db.exec(select(RobinhoodExecution).where(RobinhoodExecution.order_id == order_id)).all()
+                if not execs:
+                    continue
+                e = execs[0]
+                if (e.account_last4, *_key(e.ticker, e.option_type, e.strike, e.expiration)) != want:
+                    continue
+                at = min(x.executed_at for x in execs), max(x.executed_at for x in execs)
+                if not (at[0] - MATCH <= first.executed_at <= at[1] + MATCH):
+                    continue
+                ping.anchor = notification_policy.anchor(account_id, source_key)
+                ping.trade_id = trade_id
+                db.add(ping)
+                db.commit()
+                db.refresh(ping)
+                db.expunge(ping)
+                return ping
+    except Exception:  # noqa: BLE001
+        log.warning("Provisional fill ping adoption failed for %s", kind, exc_info=True)
+    return None
+
+
+def early_note(ping: PhonePing) -> str:
+    clock = ping.delivered_at.replace(tzinfo=UTC).astimezone(ET)  # stored as naive UTC
+    return EARLY.format(at=f"{clock.hour % 12 or 12}:{clock.minute:02d} {'AM' if clock.hour < 12 else 'PM'}")

@@ -230,6 +230,14 @@ on ([operator note](../robinhood-order-fills.md)).
   the last execution's New York time), and only when no journal fill already
   pairs with it. Index options (SPXW) are not written until their order shape
   is observed.
+- With `PROVISIONAL_FILL_ALERTS=true` (off by default), a provisional long
+  option **first buy** the journal does not hold yet may send three of the
+  owner's position pings early (`app/engine/provisional_alerts.py`): the
+  at-entry cut line, the cut-line cross and the no-exit check, each under its
+  own existing switch. Still no fill, trade or P&L is written. When the email
+  arrives, the regular sender records its own row as already sent (no second
+  ping) when that early ping was delivered for the same account and contract
+  within five minutes of the first entry fill.
 - Pairing is per order (one email is one order): same account last four,
   instrument, ticker, buy/sell and option contract; quantity equal to the sum of
   the executions; price within half a cent a share of the volume-weighted

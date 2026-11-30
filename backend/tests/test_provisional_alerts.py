@@ -1,0 +1,306 @@
+"""Position pings from a provisional Robinhood fill: the cut line, the cross and the no-exit check a minute after the buy,
+and the email path recording them as already sent instead of sending them again. Phone only; nothing is ordered."""
+
+from datetime import date, datetime
+from decimal import Decimal
+from uuid import UUID
+
+import pytest
+from sqlalchemy.pool import StaticPool
+from sqlmodel import Session, SQLModel, create_engine, select
+
+from app.engine import ntfy, provisional_alerts, reconstructor
+from app.engine.chart_math import ET
+from app.engine.fill_interrupts import FillInterrupts
+from app.engine.position_alerts import PositionAlerts
+from app.engine.provisional_alerts import ProvisionalAlerts
+from app.engine.tradier import TradierQuote
+from app.models import Account, Fill, FillInterrupt, PhonePing, PositionAlert, RobinhoodExecution
+from app.routers.fills import _rebuild_trades
+
+ROTH = UUID(int=1)
+WED = date(2026, 10, 21)
+FRI = date(2026, 10, 23)
+OCC = "SNDK261023C00230000"
+n = iter(range(100, 10_000))
+SWITCHES = ("PROVISIONAL_FILL_ALERTS", "FILL_INTERRUPTS_ENABLED", "CUT_LINE_PINGS", "POSITION_ALERTS_ENABLED",
+            "POSITION_CUT_LINE_ALERTS", "POSITION_NO_EXIT_ALERTS")
+
+
+def at(hhmm: str, day: date = WED) -> float:
+    h, m = map(int, hhmm.split(":"))
+    return datetime(day.year, day.month, day.day, h, m, tzinfo=ET).timestamp()
+
+
+class Clock:
+    def __init__(self, now):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+class Calendar:
+    def hours(self, day):
+        return {"status": "open", "open": 570, "close": 960}
+
+
+class _Wednesday(date):
+    @classmethod
+    def today(cls):
+        return WED
+
+
+@pytest.fixture(autouse=True)
+def setup(monkeypatch):
+    monkeypatch.setattr(reconstructor, "expiry_cutoff", lambda now=None: _Wednesday.today())
+    for name in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "ALERT_APP_URL", "COPILOT_ENABLED", "PING_QUIET_MINUTES"):
+        monkeypatch.delenv(name, raising=False)
+    for name in SWITCHES:
+        monkeypatch.setenv(name, "true")
+    monkeypatch.setenv("RADAR_ENABLED", "false")
+    monkeypatch.setenv("PING_IMAGES_ENABLED", "false")
+    monkeypatch.setenv("NTFY_URL", "https://ntfy.example/topic")
+
+
+@pytest.fixture
+def engine():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add(Account(id=ROTH, name="Roth", type="roth_ira", last4="8267"))  # Robinhood accounts leave broker empty
+        db.commit()
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def regular_sends(monkeypatch):
+    """What the email path's senders hand to ntfy."""
+    out = []
+    monkeypatch.setattr(ntfy, "publish", lambda title, body, **kw: out.append((title, body)))
+    return out
+
+
+class Book:
+    """The order history as the pass in memory holds it: filled lines, working orders, recorded executions."""
+
+    def __init__(self, engine, clock):
+        self.engine, self.clock, self.lines, self.working, self.read = engine, clock, [], [], True
+
+    def buy(self, hhmm, qty=2, avg=4.00, order="o-1", pairing="provisional", strike=230, expiry="2026-10-23", action="buy_to_open",
+            legs=1, last4="8267"):
+        self.lines.append({"order_id": order, "last4": last4, "instrument": "option", "symbol": "SNDK", "action": action,
+                           "option_type": "call", "strike": strike, "expiry": expiry, "filled": qty, "avg": avg,
+                           "filled_at": at(hhmm), "legs": legs, "pairing": pairing, "working": False})
+        with Session(self.engine) as db:
+            db.add(RobinhoodExecution(execution_id=f"x-{order}", order_id=order, account_last4=last4, instrument_type="option",
+                                      ticker="SNDK", side=action, option_type="call", strike=Decimal(str(strike)),
+                                      expiration=date.fromisoformat(expiry), contracts=Decimal(qty), price=Decimal(str(avg * 100)),
+                                      executed_at=datetime.fromtimestamp(at(hhmm), ET).replace(tzinfo=None), order_state="filled"))
+            db.commit()
+
+    def filled(self, now):
+        return list(self.lines)
+
+    def orders(self, now):
+        return (list(self.working), now) if self.read else None
+
+
+class Quotes:
+    def __init__(self, clock):
+        self.clock, self.bid = clock, None
+
+    def __call__(self, symbols):
+        if self.bid is None:
+            return {}
+        stamp = int((self.clock() - 5) * 1000)
+        return {s: TradierQuote(symbol=s, bid=self.bid, ask=round(self.bid + 0.04, 2), bid_date=stamp, ask_date=stamp) for s in symbols}
+
+
+@pytest.fixture
+def world(engine):
+    clock = Clock(at("09:59"))
+    book, quotes, sent = Book(engine, clock), Quotes(clock), []
+    early = ProvisionalAlerts(engine, Calendar(), clock=clock, filled=book.filled, orders=book.orders, quotes=quotes,
+                              send=lambda title, body, **kw: sent.append((title, body, kw)))
+    return clock, book, quotes, sent, early
+
+
+def run_at(clock, watcher, *times):
+    for hhmm in times:
+        clock.now = at(hhmm)
+        watcher.run()
+
+
+def email_fill(engine, when, qty=2, price=400, strike=230):
+    """The buy's fill email arriving: the journal's fill, as the email import writes it."""
+    i = next(n)
+    with Session(engine) as db:
+        db.add(Fill(id=UUID(int=i), account_id=ROTH, ticker="SNDK", instrument_type="option", side="buy_to_open", contracts=qty,
+                    price=price, executed_at=datetime.fromisoformat(when), raw_email_id=f"gmail:{i}", option_type="call",
+                    strike=strike, expiration=FRI))
+        db.commit()
+        _rebuild_trades(db, "test")
+        db.commit()
+
+
+def pings(engine):
+    with Session(engine) as db:
+        return db.exec(select(PhonePing).where(PhonePing.sender == provisional_alerts.SENDER).order_by(PhonePing.decided_at)).all()
+
+
+# ------------------------------------------------------------------ the early pings
+
+def test_a_provisional_short_dated_buy_gets_its_cut_line_a_minute_after_the_fill_once(engine, world):
+    clock, book, quotes, sent, early = world
+    early.started_at = at("09:00")
+    book.buy("10:00")  # 2 SNDK 230C @ $4.00, two days to expiry: cut line $2.80
+    run_at(clock, early, "10:01", "10:02", "10:03")
+    assert [t for t, _, _ in sent] == ["Cut line $2.80: SNDK 230C"]
+    body = sent[0][1]
+    assert body.startswith("Cut line $2.80: 30% under your $4.00 entry, −$240 on 2 contracts")
+    assert body.endswith(provisional_alerts.NOTE)
+    [ping] = pings(engine)
+    assert (ping.kind, ping.anchor, ping.source_id) == ("cut_line", f"{ROTH}:rh-order:o-1", "o-1:cut_line")
+    assert ping.delivered_at is not None
+
+
+def test_the_email_path_records_the_early_cut_line_as_sent_and_does_not_send_it_again(engine, world, regular_sends):
+    clock, book, quotes, sent, early = world
+    early.started_at = at("09:00")
+    book.buy("10:00")
+    run_at(clock, early, "10:01")
+    assert len(sent) == 1
+    email_fill(engine, "2026-10-21T10:00")  # the email lands at 10:09
+    interrupts = FillInterrupts(engine, Calendar(), clock=clock)
+    interrupts.started_at = at("09:00")
+    run_at(clock, interrupts, "10:09")
+    interrupts.deliver()
+    with Session(engine) as db:
+        [row] = db.exec(select(FillInterrupt)).all()
+    assert (row.kinds, row.delivery) == ("cut_line", "sent")
+    assert row.last_error.startswith("Sent 10:01 AM from Robinhood's order history")
+    assert regular_sends == []
+    [ping] = pings(engine)
+    assert ping.anchor == f"{ROTH}:{row.position_key}" and ping.trade_id == row.trade_id  # one ping, on the journal position
+    run_at(clock, early, "10:10")  # the journal holds it now: nothing more from the order history
+    assert len(sent) == 1
+
+
+def test_a_cross_and_a_missing_exit_order_are_said_early_and_adopted_by_the_open_trade_alerts(engine, world, regular_sends, monkeypatch):
+    monkeypatch.setenv("CUT_LINE_PINGS", "false")
+    monkeypatch.setenv("PING_QUIET_MINUTES", "0")  # both, as each would go alone
+    clock, book, quotes, sent, early = world
+    book.buy("10:00")
+    quotes.bid = 2.70  # mid $2.72: under the $2.80 line
+    run_at(clock, early, "10:01")
+    assert [t for t, _, _ in sent] == ["🔴 SNDK 230C -$256 (-32%), past your cut line $2.80. Cut it."]
+    run_at(clock, early, "10:05")  # five minutes in and nothing working on Robinhood
+    assert sent[-1][0] == "🔴 SNDK 230C: no sell order set, -$256 (-32%)"
+    assert sent[-1][1].endswith(provisional_alerts.NOTE)
+    assert [p.kind for p in pings(engine)] == ["cut_cross", "no_exit"]
+
+    email_fill(engine, "2026-10-21T10:00")
+    watcher = PositionAlerts(engine, Calendar(), clock=clock, quotes=quotes, underlying=lambda s: {}, orders=book.orders)
+    run_at(clock, watcher, "10:09")
+    watcher.deliver()
+    with Session(engine) as db:
+        rows = db.exec(select(PositionAlert).order_by(PositionAlert.kind)).all()
+    assert [(a.kind, a.delivery) for a in rows] == [("cut_cross", "sent"), ("no_exit", "sent")]
+    assert regular_sends == []
+    assert {p.anchor for p in pings(engine)} == {f"{ROTH}:{rows[0].source_key}"}
+
+
+def test_the_quiet_window_holds_an_early_ping_as_it_would_the_email_path_s(engine, world, regular_sends, monkeypatch):
+    monkeypatch.setenv("CUT_LINE_PINGS", "false")
+    clock, book, quotes, sent, early = world
+    book.buy("10:00")
+    quotes.bid = 2.70
+    run_at(clock, early, "10:01", "10:05")  # the cross goes; the no-exit check minutes later for the same buy waits
+    assert [p.kind for p in pings(engine)] == ["cut_cross", "no_exit"] and len(sent) == 1
+    assert pings(engine)[1].decision == "suppressed"
+    email_fill(engine, "2026-10-21T10:00")
+    watcher = PositionAlerts(engine, Calendar(), clock=clock, quotes=quotes, underlying=lambda s: {}, orders=book.orders)
+    run_at(clock, watcher, "10:08")
+    watcher.deliver()
+    with Session(engine) as db:
+        rows = {a.kind: a.delivery for a in db.exec(select(PositionAlert)).all()}
+    assert rows == {"cut_cross": "sent", "no_exit": "held"}  # the adopted cross keeps the window on the journal position
+    assert regular_sends == []
+
+
+def test_a_working_sell_order_or_no_current_read_keeps_the_no_exit_check_quiet(engine, world, monkeypatch):
+    monkeypatch.setenv("CUT_LINE_PINGS", "false")
+    clock, book, quotes, sent, early = world
+    book.buy("10:00")
+    book.working.append({"working": True, "action": "sell_to_close", "last4": "8267", "symbol": "SNDK", "instrument": "option",
+                         "option_type": "call", "strike": 230, "expiry": "2026-10-23"})
+    run_at(clock, early, "10:05", "10:06")
+    book.working.clear()
+    book.read = False
+    run_at(clock, early, "10:07")
+    assert sent == []
+
+
+@pytest.mark.parametrize("case", ["matched", "two_legs", "sold", "add", "longer_dated", "switch_off", "stale", "after_hours"])
+def test_what_the_order_history_does_not_speak_for(engine, world, monkeypatch, case):
+    clock, book, quotes, sent, early = world
+    early.started_at = at("09:00")
+    quotes.bid = 2.00
+    if case == "add":
+        email_fill(engine, "2026-10-21T09:40")  # already held: a second buy is an add, the journal's alerts own it
+    book.buy("10:00", pairing="matched" if case == "matched" else "provisional", legs=2 if case == "two_legs" else 1,
+             expiry="2026-10-30" if case == "longer_dated" else "2026-10-23")
+    if case == "sold":
+        book.buy("10:00", order="o-2", action="sell_to_close")
+    if case == "switch_off":
+        for name in ("FILL_INTERRUPTS_ENABLED", "POSITION_ALERTS_ENABLED"):
+            monkeypatch.setenv(name, "false")
+    if case == "after_hours":
+        run_at(clock, early, "16:01")
+    else:
+        run_at(clock, early, "10:40" if case == "stale" else "10:01")
+    assert sent == []  # a longer-dated buy has no cut line; its no-exit check is not due until 10:05
+
+
+def test_an_early_ping_for_another_contract_or_time_is_not_adopted(engine, world, regular_sends):
+    clock, book, quotes, sent, early = world
+    early.started_at = at("09:00")
+    book.buy("10:00")
+    run_at(clock, early, "10:01")
+    email_fill(engine, "2026-10-21T10:20")  # a different buy, 20 minutes on
+    interrupts = FillInterrupts(engine, Calendar(), clock=clock)
+    interrupts.started_at = at("09:00")
+    run_at(clock, interrupts, "10:21")
+    interrupts.deliver()
+    with Session(engine) as db:
+        [row] = db.exec(select(FillInterrupt)).all()
+    assert row.delivery == "sent" and row.last_error is None
+    assert [t for t, _ in regular_sends] == ["Cut line $2.80: SNDK 230C"]
+    [ping] = pings(engine)
+    assert ping.anchor == f"{ROTH}:rh-order:o-1"
+
+
+def test_a_held_or_failed_early_ping_is_left_to_the_email_path(engine, world, regular_sends, monkeypatch):
+    clock, book, quotes, sent, early = world
+    early.started_at = at("09:00")
+
+    def fail(*a, **k):
+        raise ntfy.NtfyError("refused")
+    early.send = fail
+    book.buy("10:00")
+    run_at(clock, early, "10:01")
+    [ping] = pings(engine)
+    assert ping.delivered_at is None and ping.reason.startswith("Not sent")
+    email_fill(engine, "2026-10-21T10:00")
+    interrupts = FillInterrupts(engine, Calendar(), clock=clock)
+    interrupts.started_at = at("09:00")
+    run_at(clock, interrupts, "10:03")
+    interrupts.deliver()
+    assert [t for t, _ in regular_sends] == ["Cut line $2.80: SNDK 230C"]
+
+
+def test_off_by_default(monkeypatch):
+    monkeypatch.delenv("PROVISIONAL_FILL_ALERTS")
+    assert not provisional_alerts.enabled()
