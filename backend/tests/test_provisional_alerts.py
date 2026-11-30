@@ -442,3 +442,15 @@ def test_a_sale_between_one_order_s_executions_is_replayed_in_order(engine, worl
     with Session(engine) as db:
         [buy] = provisional_alerts.buys(db, book.filled(at("10:05")), at("10:05"))
     assert (buy.order_id, buy.contracts) == ("o-1", 1)
+
+
+def test_a_roll_s_closing_leg_closes_the_provisional_position(engine, world):
+    clock, book, quotes, sent, early = world
+    book.buy("10:00", order="o-1")
+    book.buy("10:03", order="roll", action="sell_to_close", legs=2)  # rolled out: this contract sold as one leg of two
+    book.lines.append({**book.lines[-1], "action": "buy_to_open", "strike": 235})  # the roll's new leg, another contract
+    quotes.bid = 2.70
+    run_at(clock, early, "10:04", "10:05")
+    with Session(engine) as db:
+        assert provisional_alerts.buys(db, book.filled(at("10:05")), at("10:05")) == []
+    assert [t for t, _, _ in sent] == []

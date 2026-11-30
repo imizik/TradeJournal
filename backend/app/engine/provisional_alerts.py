@@ -123,11 +123,12 @@ def buys(db: Session, lines: list[dict], now: float) -> list[Buy]:
     accounts = {a.last4: a for a in db.exec(select(Account)).all() if (a.broker or "robinhood") == "robinhood"}
     events: dict[tuple, list[dict]] = {}
     for o in lines:
-        if o.get("instrument") != "option" or o.get("legs", 1) != 1 or not o.get("filled") or o.get("filled_at") is None:
+        if o.get("instrument") != "option" or not o.get("filled") or o.get("filled_at") is None:
             continue
         if _wall(o["filled_at"]).date() != today or o.get("last4") not in accounts:
             continue
-        if o["action"] == "sell_to_close" or (o["action"] == "buy_to_open" and o.get("avg") is not None):
+        # A roll's closing leg still sells the contract; its new leg is never a provisional entry here.
+        if o["action"] == "sell_to_close" or (o["action"] == "buy_to_open" and o.get("legs", 1) == 1 and o.get("avg") is not None):
             events.setdefault((o["last4"], *_key(o["symbol"], o["option_type"], o["strike"], o["expiry"])), []).append(o)
     ids = [o["order_id"] for rows in events.values() for o in rows]
     execs: dict[str, list[RobinhoodExecution]] = {}
@@ -139,7 +140,9 @@ def buys(db: Session, lines: list[dict], now: float) -> list[Buy]:
         # held position starts at the first buy after it was last flat.
         steps = []
         for o in rows:
-            mine = execs.get(o["order_id"])
+            key = _key(o["symbol"], o["option_type"], o["strike"], o["expiry"])
+            mine = [x for x in execs.get(o["order_id"], []) if x.side == o["action"] and x.strike is not None
+                    and _key(x.ticker, x.option_type, x.strike, x.expiration) == key]  # this leg's executions only
             if mine:
                 steps += [(x.executed_at.replace(tzinfo=ET).timestamp(), float(x.contracts), float(x.price), o) for x in mine]
             else:  # not recorded yet: the order line's totals
