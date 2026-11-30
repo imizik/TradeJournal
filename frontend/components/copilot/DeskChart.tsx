@@ -16,7 +16,7 @@ import { lineDrag, type DragLine, type LineDrag } from "@/lib/deskLineDrag";
 import { putTarget } from "@/lib/deskPosition";
 import { DESK_CHANGED_EVENT } from "@/lib/deskAction";
 import type { PriceLevel } from "@/lib/charts";
-import { DrawBar, PencilButton, itemName, useDeskDrawings, useDrawKeys, type DeskTool } from "@/components/copilot/DeskDraw";
+import { DrawBar, PencilButton, calmShapes, itemName, useDeskDrawings, useDrawKeys, type DeskTool } from "@/components/copilot/DeskDraw";
 import { AlertList, AlertsButton } from "@/components/copilot/DeskAlerts";
 import { CONTEXT_MAX, copilotLabHref, type DrawnPlan } from "@/lib/copilot";
 import { ChartEventMarks, chartEvents, earningsHeader, eventLogical, nyDayOf } from "@/components/copilot/ChartEvents";
@@ -28,7 +28,7 @@ import { everyDeskMinute } from "@/lib/deskMinute";
 import { bandAt, bandMarks, bandSteps, useMomentumToday, type BandStep } from "@/lib/deskMomentumBand";
 import type { ChartTools } from "@/components/copilot/DeskChartHead";
 import { useDeskMode } from "@/components/copilot/DeskMode";
-import { getDeskChart, signedPct, type DeskChartAlert, type DeskChartData, type DeskChartNews, type DeskChartMark, type DeskStudySeries, type DeskTimeframe } from "@/lib/desk";
+import { DESK_TIMEFRAMES, getDeskChart, signedPct, type DeskChartAlert, type DeskChartData, type DeskChartNews, type DeskChartMark, type DeskStudySeries, type DeskTimeframe } from "@/lib/desk";
 
 /*
  * The cockpit centre's chart (docs/copilot-lab.md § The desk): the selected symbol's candles from the desk's chart read
@@ -70,12 +70,12 @@ const COLOR = { fill: "#e9a23b", paper: "#c4b5fd", momentum: "#a78bfa", ping: "#
 
 /** The studies each timeframe offers, in the legend's order; ``levels`` is the previous close and the pre-market high
  * and low; ``news`` the symbol's headlines at their candles (``ChartNews``). All on by default. */
-export type StudyKey = "vwap" | "ema9" | "ema21" | "sma50" | "sma200" | "volume" | "levels" | "news" | "walls" | "momentum";
+export type StudyKey = "vwap" | "ema9" | "ema21" | "sma50" | "sma200" | "volume" | "levels" | "news" | "walls" | "momentum" | "drawings";
 const LINES = ["vwap", "ema9", "ema21", "sma50", "sma200"] as const;
 type LineKey = typeof LINES[number];
 export const STUDIES: Record<DeskTimeframe, StudyKey[]> = {
-  "2m": ["vwap", "ema9", "ema21", "volume", "levels", "news", "walls", "momentum"], "15m": ["vwap", "ema9", "ema21", "volume", "levels", "news", "walls", "momentum"],
-  "1D": ["ema21", "sma50", "sma200", "volume", "walls"],
+  "2m": ["vwap", "ema9", "ema21", "volume", "levels", "news", "walls", "momentum", "drawings"], "15m": ["vwap", "ema9", "ema21", "volume", "levels", "news", "walls", "momentum", "drawings"],
+  "1D": ["ema21", "sma50", "sma200", "volume", "walls", "drawings"],
 };
 /** Studies that start hidden until he turns them on. */
 const OFF_BY_DEFAULT = new Set<StudyKey>(["walls"]);
@@ -86,6 +86,7 @@ const STUDY: Record<StudyKey, { name: string; color: string }> = {
   sma50: { name: "SMA 50", color: "#b494f5" }, sma200: { name: "SMA 200", color: "#ee86bd" }, volume: { name: "Vol", color: "#8d8d96" },
   levels: { name: "Prev close · PM high/low", color: "#9a9aa3" }, news: { name: "News", color: "#7dd3fc" },
   walls: { name: "Walls", color: "#cbd5e1" }, momentum: { name: "Momentum band · paper", color: "#a78bfa" },
+  drawings: { name: "Your drawings", color: "#659ef0" },
 };
 /** The ladder's colours (``OptionsLadder``), thin and a little faded: context, never louder than the plan. */
 const WALL_COLOR: Record<DeskWalls["levels"][number]["kind"], string> = { put_wall: "#fb7185cc", call_wall: "#34d399cc", gamma_flip: "#e4e4e7b0", max_pain: "#fcd34db0" };
@@ -95,7 +96,7 @@ const STUDY_STORE = "desk.chart.studies.v1";
 type Shown = Partial<Record<StudyKey, boolean>>;
 /** Choices per timeframe; ``all`` holds the ones kept across timeframes (Walls: strikes mean the same on any candles). */
 type Choices = Partial<Record<DeskTimeframe | "all", Shown>>;
-const SHARED = new Set<StudyKey>(["walls", "momentum"]);
+const SHARED = new Set<StudyKey>(["walls", "momentum", "drawings"]);
 const slot = (timeframe: DeskTimeframe, key: StudyKey): DeskTimeframe | "all" => SHARED.has(key) ? "all" : timeframe;
 const readChoices = (): Choices => {
   try { const saved = JSON.parse(window.localStorage.getItem(STUDY_STORE) ?? "{}"); return saved && typeof saved === "object" ? saved : {}; } catch { return {}; }
@@ -119,6 +120,9 @@ const HOVER_PX = 10;
  * takes the desk's share of the centre over its dock (``--desk-candles``, CopilotLab.module.css), else fills the
  * column's height under the header. */
 const CHART_HEIGHT = "h-[clamp(280px,calc(100svh_-_430px),420px)] sm:h-[420px] lg:h-[var(--desk-candles,clamp(420px,calc(100dvh_-_270px),760px))]";
+/** The narrowest window that offers the side chart: the desk's centre is about 590 px wide at 1440 and 480 at 1280,
+ * where two charts would be too thin to read and the Split button would crowd the header row. */
+const SPLIT_MIN_PX = 1400;
 const NEXT_TIMEFRAME: Partial<Record<DeskTimeframe, DeskTimeframe>> = { "2m": "15m", "15m": "1D" };
 const CANDLE_WORD: Record<DeskTimeframe, string> = { "2m": "2-minute", "15m": "15-minute", "1D": "daily" };
 const nyWeekday = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short" });
@@ -436,6 +440,8 @@ type Parts = {
   chart: IChartApi; candles: ISeriesApi<"Candlestick">; volume: ISeriesApi<"Histogram"> | null; markers: ISeriesMarkersPluginApi<Time>;
   shade: SessionShade; stop: TimeStopLine; lines: IPriceLine[]; studies: Record<LineKey, ISeriesApi<"Line">>;
   layer: DrawingLayer; timeline: Timeline; gestures: DrawingGestures; band: ExpectedBand; wallLines: IPriceLine[]; momentum: MomentumBand;
+  /** The side chart: its lines keep their price tags but not their names (the main chart beside it names them). */
+  quiet: boolean;
   drag: LineDrag;
 };
 type Hover = { bar: Bar; marks: DeskChartMark[]; x: number; width: number };
@@ -540,23 +546,23 @@ function paint(current: Parts, read: Read, state: Painted, host: HTMLElement | n
   // Faint context first, then the alerts, then the plan's lines on top: the boldest thing on the chart after price.
   if (offers("levels")) {
     current.lines.push(...(next.reference ?? []).map(line => current.candles.createPriceLine({
-      price: line.price, color: COLOR.reference, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: REFERENCE_TITLE[line.key],
+      price: line.price, color: COLOR.reference, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: current.quiet ? "" : REFERENCE_TITLE[line.key],
     })));
   }
   for (const alert of alerts) {
     const line = current.candles.createPriceLine({
-      price: alert.price, color: COLOR.alert, lineWidth: 1, lineStyle: LineStyle.SparseDotted, axisLabelVisible: false, title: "Alert",
+      price: alert.price, color: COLOR.alert, lineWidth: 1, lineStyle: LineStyle.SparseDotted, axisLabelVisible: false, title: current.quiet ? "" : "Alert",
     });
     current.lines.push(line);
     // Another plan's own alert is moved from that plan, not dragged here.
     if (alert.removable) state.drag.push({ kind: "alert", id: alert.id, price: alert.price, word: "Alert", line, width: 1 });
   }
   current.lines.push(...guides.map(guide => current.candles.createPriceLine({
-    price: guide.price, color: COLOR.guide, lineWidth: 1, lineStyle: LineStyle.LargeDashed, axisLabelVisible: true, title: guide.label,
+    price: guide.price, color: COLOR.guide, lineWidth: 1, lineStyle: LineStyle.LargeDashed, axisLabelVisible: true, title: current.quiet ? "" : guide.label,
   })));
   for (const level of next.levels) {
     const line = current.candles.createPriceLine({
-      price: level.price, color: COLOR[level.role], lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: level.label,
+      price: level.price, color: COLOR[level.role], lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: current.quiet ? "" : level.label,
     });
     current.lines.push(line);
     if (level.id && next.plan) state.drag.push({ kind: level.role, id: level.id, price: level.price, word: level.label.replace(/\s[\d,.]+$/, ""), line, width: 2 });
@@ -659,8 +665,20 @@ export function linePrice(item: PriceLevel | Drawing, timeline: Timeline, last: 
 
 /** The chart for ``id`` (a thread, ``symbol:X`` or ``market``) on ``timeframe``. ``refreshKey`` reads it again. ``onRead``
  * hears each read shown (the reading line); ``actions`` lets the level menu's Plan and Ask reach the desk. */
-export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, actions, live: now = null, guides = NO_GUIDES, head, reading, under, onTimeframe }: {
+export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, actions, live: now = null, guides = NO_GUIDES, head, reading, under, onTimeframe, split, side = false, sharedChoices, nudge = 0, onChanged }: {
   id: string; timeframe: DeskTimeframe; refreshKey?: number; label: string; onRead?(data: DeskChartData | null): void; actions?: DeskChartActions;
+  /** The side chart beside this one on a wide screen: the same ticker on another timeframe (``null``: closed). The header's
+   * Split menu opens, changes and closes it. */
+  split?: { timeframe: DeskTimeframe | null; onPick(next: DeskTimeframe | null): void };
+  /** This is the side chart: no header, legend or list of its own (the main chart's carry them), its timeframe in its
+   * corner. Its candles, lines, drawings, menu and drags work as on the main chart. */
+  side?: boolean;
+  /** The main chart's study choices, so a toggle there reaches the side chart at once. */
+  sharedChoices?: Choices;
+  /** The side chart reads again when this changes (a line or alert the main chart moved). */
+  nudge?: number;
+  /** The side chart moved a line or alert: the main chart reads again. */
+  onChanged?(): void;
   /** The one header row above the chart (``DeskChartHead``): the chart hands it its tools. */
   head?(tools: ChartTools): ReactNode;
   /** The reading's quiet facts (VWAP, invalidation, volume, as of), on the facts line under the header. */
@@ -685,13 +703,18 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
   const latest = useRef<Read | null>(null);
   const [rawRead, setRead] = useState<Read | null>(null);
   const [tick, setTick] = useState(0);
+  // With the side chart open, a line or alert moved on one chart makes the other read again (each keeps its own read).
+  const [sideNudge, setSideNudge] = useState(0);
+  const peerRef = useRef<() => void>(() => {});
+  useEffect(() => { peerRef.current = side ? () => onChanged?.() : () => setSideNudge(n => n + 1); });
   const [hover, setHover] = useState<Hover | null>(null);
   const deskMode = useDeskMode(); // Paper mode keeps the chart's key in view
   // The REAL desk shows his real fills only: paper fills stay on the PAPER desk (his live desk had both on one chart).
   const read = useMemo<Read | null>(() => deskMode === "real" && rawRead && "data" in rawRead && rawRead.data.marks?.some(m => m.kind === "paper")
     ? { ...rawRead, data: { ...rawRead.data, marks: rawRead.data.marks.filter(m => m.kind !== "paper") } } : rawRead, [rawRead, deskMode]);
   const [chartApi, setChartApi] = useState<IChartApi | null>(null);  // for the event chips over the chart
-  const [choices, setChoices] = useState<Choices>({});
+  const [ownChoices, setChoices] = useState<Choices>({});
+  const choices = sharedChoices ?? ownChoices;
   const [menu, setMenu] = useState<Menu | null>(null);
   const [status, setStatus] = useState<Status>(null);
   const [listed, setListed] = useState<{ key: string; at: number; alerts: DeskChartAlert[] } | null>(null);
@@ -707,14 +730,17 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
   const [second, setSecond] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [narrow, setNarrow] = useState(false);
+  const [wide, setWide] = useState(false);  // room for a side chart (a laptop or wider)
   const drawActions = useRef<GestureActions>({ tool: null, pending: true, selected: null, magnet: false });
   const touched = useRef(false);  // the last press was a finger: a wider band selects a line
   useEffect(() => {
     const query = window.matchMedia("(max-width: 767px)");
-    const apply = () => setNarrow(query.matches);
+    const roomy = window.matchMedia(`(min-width: ${SPLIT_MIN_PX}px)`);
+    const apply = () => { setNarrow(query.matches); setWide(roomy.matches); };
     apply();
     query.addEventListener("change", apply);
-    return () => query.removeEventListener("change", apply);
+    roomy.addEventListener("change", apply);
+    return () => { query.removeEventListener("change", apply); roomy.removeEventListener("change", apply); };
   }, []);
   useEffect(() => { setChoices(readChoices()); }, []); // eslint-disable-line react-hooks/set-state-in-effect -- the store is read after hydration
 
@@ -771,10 +797,10 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     candles.attachPrimitive(layer);
     layer.setInteractive(false);
     const probes = (window as typeof window & { __tjDrawings?: Map<string, DrawingLayer> }).__tjDrawings;  // browser tests find lines by it
-    probes?.set("desk", layer);
+    probes?.set(side ? "desk-side" : "desk", layer);
     // Browser tests find a plan line or alert's height by it (``e2e/copilot-desk-line-drag.spec.ts``).
     const lineProbe = (window as typeof window & { __tjDeskLineY?: Map<string, (value: number) => number | null> }).__tjDeskLineY;
-    lineProbe?.set("desk", (value) => candles.priceToCoordinate(value));
+    lineProbe?.set(side ? "desk-side" : "desk", (value) => candles.priceToCoordinate(value));
     const gestures = drawingGestures({ element, chart, candles, layer, timeline, actions: () => drawActions.current, onSecond: setSecond });
     // The plan's lines and his alerts drag only while not drawing (the pencil's gestures own the press then).
     const drag = lineDrag({ element, chart, candles, lines: () => painted.current.drag,
@@ -805,7 +831,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
       const hit = event.point && (event.paneIndex ?? 0) === 0 ? layer.hit(event.point.x, event.point.y, touched.current ? TOUCH_SLOP : MOUSE_SLOP) : null;
       now.onSelect?.(hit?.id ?? null);
     });
-    parts.current = { chart, candles, volume: null, markers, shade, stop, lines: [], studies, layer, timeline, gestures, band, wallLines: [], momentum, drag };
+    parts.current = { chart, candles, volume: null, markers, shade, stop, lines: [], studies, layer, timeline, gestures, band, wallLines: [], momentum, drag, quiet: side };
     setChartApi(chart);
     painted.current.applied = null;  // a new chart starts from the default view
     if (latest.current) paint(parts.current, latest.current, painted.current, host.current, () => true, [], null, painted.current.guides);
@@ -835,11 +861,11 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
       element.removeEventListener("touchmove", onTouchMove, true);
       element.removeEventListener("touchend", onTouchEnd, true);
       element.removeEventListener("touchcancel", onTouchEnd, true);
-      probes?.delete("desk");
-      lineProbe?.delete("desk");
+      probes?.delete(side ? "desk-side" : "desk");
+      lineProbe?.delete(side ? "desk-side" : "desk");
       parts.current = null; setChartApi(null); chart.remove();
     };
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- one chart for the component's life; ``side`` never changes on it
 
   useEffect(() => {
     const controller = new AbortController();
@@ -850,7 +876,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
       .then(data => { if (!controller.signal.aborted) settle({ key, at, data }); })
       .catch(failure => { if (!controller.signal.aborted) settle({ key, at, error: failure instanceof Error ? failure.message : "Unavailable right now." }); });
     return () => controller.abort();
-  }, [id, timeframe, key, refreshKey, tick]);
+  }, [id, timeframe, key, refreshKey, tick, nudge]);
 
   const data = read && read.key === key && good(read) && "data" in read ? read.data : null;
   const live = !!data?.live;
@@ -881,7 +907,11 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
       onPlace: (kind, points) => made(draw.place(kind, points)),
     };
   }, [draw, editing, tool, selected]);
-  useEffect(() => { parts.current?.layer.set(editing ? draw.shapes : draw.nearShapes, editing ? selected : null, true); }, [draw.shapes, draw.nearShapes, selected, editing, chartApi]);
+  // Off editing: only what sits near the price, calm (``calmShapes``), and none while "Your drawings" is off. The pencil
+  // shows every one at full strength.
+  const drawingsOn = isOn(choices, timeframe, "drawings");
+  const calm = useMemo(() => drawingsOn ? calmShapes(draw.nearShapes) : [], [drawingsOn, draw.nearShapes]);
+  useEffect(() => { parts.current?.layer.set(editing ? draw.shapes : calm, editing ? selected : null, editing || !side); }, [draw.shapes, calm, selected, editing, chartApi, side]);
   useEffect(() => {
     const current = parts.current;
     if (!current) return;
@@ -1034,7 +1064,10 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
 
   const planIds = useMemo(() => new Set((data?.levels ?? []).map(level => level.id).filter((x): x is string => !!x)), [data]);
   const lastPrice = data ? data.reading?.last ?? data.bars[data.bars.length - 1].close : null;
-  const show = useCallback((listing: AlertsPayload, symbol: string) => setListed({ key, at: Date.now(), alerts: chartAlerts(listing, symbol, planIds) }), [key, planIds]);
+  const show = useCallback((listing: AlertsPayload, symbol: string) => {
+    setListed({ key, at: Date.now(), alerts: chartAlerts(listing, symbol, planIds) });
+    peerRef.current();
+  }, [key, planIds]);
   const fail = (failure: unknown) => setStatus({ text: failure instanceof Error ? failure.message : "That did not work. Try again.", tone: "error" });
   const undoCreate = (symbol: string, alertId: string) => {
     setStatus({ text: "Removing the alert…", tone: "ok" });
@@ -1093,7 +1126,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     }).catch(failure => { setTick(n => n + 1); fail(failure); });  // a dragged line goes back where it was
   };
   // ---- a plan line or an alert dragged on the chart (``lib/deskLineDrag.ts``): saved on the drop, with Undo
-  const reread = () => { setTick(n => n + 1); window.dispatchEvent(new CustomEvent(DESK_CHANGED_EVENT, { detail: {} })); };
+  const reread = () => { setTick(n => n + 1); peerRef.current(); window.dispatchEvent(new CustomEvent(DESK_CHANGED_EVENT, { detail: {} })); };
   /** Moves a plan's entry or stop (its alert, armed again from ``reference``) or its target (a line) to ``to``. */
   const movePlanLine = async (item: DragLine, to: number, reference: number, planId: string) => {
     if (item.kind === "target") await putTarget(planId, to);
@@ -1180,6 +1213,8 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     return () => observer.disconnect();
   }, []);
   const switching = !!read && read.key !== key;
+  // The side chart: on a wide screen, another timeframe than this one's.
+  const sideShown = split && wide && !side && split.timeframe && split.timeframe !== timeframe ? split.timeframe : null;
   const unavailable = read && read.key === key ? ("error" in read ? read.error : read.data.state !== "ok" || !read.data.bars.length ? (read.data.reason ?? "No bars came back.") : null) : null;
   const daily = data?.timeframe === "1D";
   const byCandle = useMemo(() => data ? marksByCandle(data, bookMarks) : new Map<number, DeskChartMark[]>(), [data, bookMarks]);
@@ -1203,6 +1238,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     }
     if (!data || at_i === null) return "";
     if (study === "levels") return "";
+    if (study === "drawings") return draw.nearShapes.length ? String(draw.nearShapes.length) : "";
     if (study === "news") return headlines ? String(headlines) : "";
     if (study === "volume") {
       const rvol = data.studies?.rvol?.[at_i];
@@ -1214,7 +1250,8 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
   };
   const drawn = data ? LINES.filter(k => STUDIES[data.timeframe].includes(k) && isOn(choices, data.timeframe, k) && data.studies?.[k]?.some(v => v != null)) : [];
 
-  const offered = STUDIES[timeframe].filter(study => study !== "momentum" || momentum);
+  // "Your drawings" only when this symbol has some.
+  const offered = STUDIES[timeframe].filter(study => (study !== "momentum" || momentum) && (study !== "drawings" || draw.shapes.length > 0));
   const studyButtons = (list: boolean) => (
     <div role="group" aria-label="Studies" data-testid="desk-chart-studies" data-use="chart.studies" className="flex flex-col text-xs tabular-nums">
       {offered.map(study => {
@@ -1237,9 +1274,10 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     draw: <PencilButton on={drawOn} disabled={!data || !draw.usable} count={draw.shapes.length} onToggle={() => drawOn ? stopDrawing() : setDrawOn(true)} />,
     drawing: { on: drawOn, disabled: !data || !draw.usable, toggle: () => drawOn ? stopDrawing() : setDrawOn(true) },
     reset, ready: !!data, narrow, info: null,
+    split: split && wide && !side ? { side: sideShown, offered: DESK_TIMEFRAMES.filter(t => t !== timeframe), pick: split.onPick } : null,
   };
   // The read-out over the chart's top-left corner: the candle under the pointer (else the last), each study's value there.
-  const values = data ? offered.filter(study => study !== "levels" && study !== "news" && isOn(choices, timeframe, study) && value(study)) : [];
+  const values = data ? offered.filter(study => study !== "levels" && study !== "news" && study !== "drawings" && isOn(choices, timeframe, study) && value(study)) : [];
   const paperDrawn = allMarks.some(mark => mark.kind === "paper");
   const momentumDrawn = allMarks.some(mark => mark.kind === "momentum");
   const kinds = new Set(allMarks.map(mark => mark.kind));
@@ -1305,7 +1343,8 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
           {status.undo && <button type="button" onClick={status.undo} className="min-h-11 rounded px-1 text-xs text-muted-foreground underline hover:text-foreground sm:min-h-0">Undo</button>}
         </p>
       )}
-      <div className="relative" onPointerDownCapture={onPointerDown} onPointerMoveCapture={onPointerMove} onPointerUpCapture={onPointerUp}
+      <div className={sideShown ? "flex gap-1.5" : undefined}>
+      <div className={cn("relative", sideShown && "min-w-0 flex-[3]")} onPointerDownCapture={onPointerDown} onPointerMoveCapture={onPointerMove} onPointerUpCapture={onPointerUp}
         onPointerCancelCapture={clearPress} onContextMenu={(event) => {
           if (menuBox.current?.contains(event.target as Node)) { event.preventDefault(); return; }
           if ((event.target as HTMLElement).closest?.("[data-desk-news]")) return;  // a headline keeps the browser's menu (copy link)
@@ -1318,11 +1357,11 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
           parts.current?.gestures.cancel();
           openMenu(spot);
         }}>
-        <div ref={host} role="img" aria-label={label} data-testid="desk-chart-canvas" data-timeframe={data?.timeframe ?? ""}
+        <div ref={host} role="img" aria-label={label} data-testid={side ? "desk-side-canvas" : "desk-chart-canvas"} data-timeframe={data?.timeframe ?? ""}
           data-bars={data?.bars.length ?? 0} data-marks={allMarks.length} data-mark-shapes={allMarks.map(m => `${m.kind}:${markShape(m)}`).join(",")} data-studies={drawn.join(",")}
           data-volume={data && STUDIES[data.timeframe].includes("volume") && isOn(choices, data.timeframe, "volume") ? "on" : "off"}
           data-reference={data && isOn(choices, data.timeframe, "levels") && STUDIES[data.timeframe].includes("levels") ? (data.reference ?? []).length : 0}
-          data-alerts={alerts.length} data-drawings={draw.shapes.length} data-selected={editing && selected ? selected : undefined} data-tool={editing && tool ? tool : undefined}
+          data-alerts={alerts.length} data-drawings={draw.shapes.length} data-drawings-shown={editing ? draw.shapes.length : calm.length} data-selected={editing && selected ? selected : undefined} data-tool={editing && tool ? tool : undefined}
           data-news={!isOn(choices, timeframe, "news") ? "off" : news?.state === "ok" ? news.groups.length : news?.state ?? "loading"}
           data-walls={!wallsOn ? "off" : shownWalls ? shownWalls.levels.length : wallsRead.failed ? "failed" : wallsRead.data?.state ?? "loading"}
           data-momentum={!momentum ? "none" : momentumOn ? bandShown.length : "off"}
@@ -1401,6 +1440,9 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
             </>}
           </div>
         )}
+        {side && (
+          <p data-testid="desk-side-timeframe" className="pointer-events-none absolute left-1.5 top-1 z-[3] text-[11px] font-medium tabular-nums text-muted-foreground [text-shadow:0_0_3px_#0e0e10]">{timeframe}</p>
+        )}
         {data?.delayed && !unavailable && !switching && (
           <p data-testid="desk-chart-delayed" title="The regular chart feed is down, so today's candles come from the Alpaca SIP backup."
             className="pointer-events-none absolute left-2 top-1 z-10 rounded bg-background/80 px-1.5 text-[11px] text-muted-foreground">Alpaca backup · about 15 min delayed</p>
@@ -1422,8 +1464,15 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
           </div>
         )}
       </div>
-      {legendShown && legend}
-      {data && (
+      {sideShown && (
+        <div data-testid="desk-side-chart" className="min-w-0 flex-[2]">
+          <DeskChart id={id} timeframe={sideShown} refreshKey={refreshKey} label={`${label} · side chart, ${sideShown}`} actions={actions} live={now} guides={guides}
+            side sharedChoices={choices} nudge={sideNudge} onChanged={() => setTick(n => n + 1)} />
+        </div>
+      )}
+      </div>
+      {legendShown && !side && legend}
+      {data && !side && (
         <ul aria-label="On the chart" className="sr-only" data-testid="desk-chart-marks">
           {data.levels.map(level => <li key={level.role}>{level.label}</li>)}
           {(data.reference ?? []).map(line => <li key={line.key}>{line.label}</li>)}

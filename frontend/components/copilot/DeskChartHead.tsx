@@ -2,7 +2,8 @@
 
 /**
  * The desk chart's one header row (docs/copilot-lab.md § The desk): the ticker, its last price and today's change, the
- * held contract, the Stock / Contract switch when it applies, the timeframes, then the chart's tools: "Studies · N" (a
+ * held contract, the Stock / Contract switch when it applies, the timeframes, then the chart's tools: Split (a side chart
+ * of another timeframe, from 1400 px wide), "Studies · N" (a
  * menu of the study toggles), "Alerts · N" (the symbol's armed alerts), "Draw" (the pencil) and "More" (Replay, Tape,
  * Open in Charts, Reset). On a phone the studies and the pencil wait in More, so the row stays one line above the chart.
  *
@@ -12,7 +13,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { ChevronDown, Info, MoreHorizontal } from "lucide-react";
+import { ChevronDown, Columns2, Info, MoreHorizontal } from "lucide-react";
 import { useAppAccess } from "@/components/AccessProvider";
 import { useFolds } from "@/components/copilot/DeskUse";
 import { PIECE } from "@/lib/deskUse";
@@ -39,6 +40,8 @@ export type ChartTools = {
   /** The chart's facts (plan lines, earnings, the reading's as-of, VWAP and volume), its key and the library's
    * attribution: the header's ⓘ, so the default view is the candles. */
   info: ReactNode;
+  /** The side chart (a laptop or wider): the one open now, the timeframes it can take, and the pick (``null`` closes it). */
+  split?: { side: DeskTimeframe | null; offered: DeskTimeframe[]; pick(next: DeskTimeframe | null): void } | null;
 };
 
 const BUTTON = "inline-flex min-h-11 items-center gap-1 whitespace-nowrap rounded border px-1.5 text-xs sm:min-h-0 sm:py-0.5";
@@ -108,6 +111,8 @@ export function ChartHead({ symbol, reading, held, view, timeframe, onTimeframe,
   const [more, setMore] = useState(false);
   const [studies, setStudies] = useState(false);
   const [facts, setFacts] = useState(false);
+  const [splitOpen, setSplitOpen] = useState(false);
+  const split = tools?.split ?? null;
   const narrow = tools?.narrow ?? false;
   const studiesShown = !folds.hidden("chart.studies");
   const close = () => setMore(false);
@@ -134,6 +139,21 @@ export function ChartHead({ symbol, reading, held, view, timeframe, onTimeframe,
         ))}
       </div>}
       <span className="ml-auto flex shrink-0 items-center gap-0.5">
+        {split && (
+          <ChartMenu label={<><Columns2 size={13} aria-hidden />{split.side ? <span className="tabular-nums">{split.side}</span> : <span className="sr-only">Split</span>}</>}
+            title={split.side ? `Side chart: ${split.side}. Change or close it` : "Split: another timeframe of this ticker beside the chart"}
+            testId="desk-split-open" open={splitOpen} onOpen={setSplitOpen} chevron={false}>
+            <div role="group" aria-label="Side chart" className="flex flex-col">
+              <p className="px-2 pb-0.5 pt-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Beside the chart</p>
+              {split.offered.map(item => (
+                <button key={item} type="button" aria-pressed={split.side === item} data-testid={`desk-split-${item}`}
+                  onClick={() => { setSplitOpen(false); split.pick(item); }} className={cn(ITEM, split.side === item && "bg-secondary")}>{item}</button>
+              ))}
+              {split.side && <button type="button" data-testid="desk-split-close" onClick={() => { setSplitOpen(false); split.pick(null); }}
+                className={cn(ITEM, "border-t text-muted-foreground")}>Close the side chart</button>}
+            </div>
+          </ChartMenu>
+        )}
         {tools && !narrow && studiesShown && (
           <ChartMenu label={<>Studies<span className="tabular-nums"> · {tools.studiesOn}</span></>} title="Studies: show or hide each, with its value at the crosshair"
             testId="desk-studies-open" use="chart.studies" open={studies} onOpen={setStudies} wide chevron={false}>

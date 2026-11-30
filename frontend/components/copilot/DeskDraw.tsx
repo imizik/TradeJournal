@@ -40,6 +40,14 @@ export function deskShapes(levels: PriceLevel[], drawings: Drawing[], hidden: { 
   return out;
 }
 
+/** Off editing, his trend lines and rays sit behind the candles: one pixel wide and a little faded, so price and the
+ * plan's lines lead (his live desk drew them 2 px in full cyan, the boldest thing on the chart). Levels are already thin
+ * and dashed; zones and notes keep their look (their fill is drawn from the colour). The pencil brings them back. */
+export function calmShapes(shapes: Shown[]): Shown[] {
+  return shapes.map(shape => shape.kind === "trend" || shape.kind === "ray"
+    ? { ...shape, width: 1, color: /^#[0-9a-f]{6}$/i.test(shape.color) ? `${shape.color}b3` : shape.color } : shape);
+}
+
 /** "Level 3", "Trend line": what a selected item is called. */
 export function itemName(item: PriceLevel | Drawing): string {
   return "kind" in item ? TOOL_NAMES[item.kind] : item.label || "Horizontal line";
