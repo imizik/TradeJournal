@@ -57,7 +57,7 @@ const NEWS = { id: "news:1", source: "News", at: epoch("2026-11-13T13:00:00Z"), 
 type Seen = string[];
 const session = { body: SESSION };
 const feed: { macro: unknown } = { macro: MACRO };
-async function open(page: Page, first: unknown, { width = 1440, height = 900, status = 200 } = {}) {
+async function open(page: Page, first: unknown, { width = 1440, height = 900, status = 200, path = "/copilot-lab" } = {}) {
   const answer = { body: first, status };
   const reads: Record<string, () => { status: number; body: unknown }> = {
     "/copilot/desk/threads": () => ({ status: 200, body: THREADS }),
@@ -89,8 +89,8 @@ async function open(page: Page, first: unknown, { width = 1440, height = 900, st
     });
     return route.fulfill({ json: { reads: answers } });
   });
-  await page.goto("/copilot-lab");
-  await expect(page.getByTestId("desk-book")).toBeVisible();
+  await page.goto(path);
+  if (width >= 768) await expect(page.getByTestId("desk-book")).toBeVisible();
   return { seen, answer };
 }
 
@@ -121,3 +121,14 @@ test("no Macro pick while the wire has nothing", async ({ page }) => {
   await panel.getByRole("button", { name: "Market", exact: true }).click();
   await expect(panel.getByRole("button", { name: "Macro", exact: true })).toHaveCount(0);
 });
+
+for (const width of [1440, 390]) {
+  test(`the digest ping's link (?feed=macro) opens the Feed on Market › Macro at ${width}px`, async ({ page }) => {
+    feed.macro = MACRO;
+    await open(page, health(LIVE), { width, path: "/copilot-lab?feed=macro" });
+    const panel = page.getByTestId("desk-feed");
+    await expect(panel.getByRole("button", { name: "Macro", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(panel.getByTestId("feed-item")).toHaveCount(3);
+    await expect(panel.getByTestId("feed-item").first()).toContainText("Fed officials signal a December cut");
+  });
+}

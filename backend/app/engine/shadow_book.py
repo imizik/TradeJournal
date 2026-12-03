@@ -9,6 +9,12 @@ Before any of that, ``eligible`` keeps the turns for events worth one: Radar's s
 (``radar_alerts.strong``), a dip-buy candidate or a gap reversal; any other event is recorded ``filtered`` with no turn, so the cap
 counts eligible events only. Between sessions it is quiet.
 
+Each turn's prompt carries the book's own state: its open positions, its last ten results and, since December 3,
+2026, its scorecard (``engine/shadow_scorecard.py``): how every kind of event it was offered followed through, by what
+it did with them, and its own closed trades, over the last 30 sessions. It is built once a day on its own task
+(``refresh_scorecard``), never inside a decision: a turn made before it is ready, or after a failed build, goes without
+it. Decisions before that date were made without it.
+
 The answer is SKIP or one plan in the copilot's ``trade_plan`` shape plus a target and a New York clock time stop.
 One unit per position: one option contract for calls or puts, or whole shares worth ``STOCK_UNIT_USD`` for stock.
 Pricing is the setup scanner's: the entry is the first quote whose bid and ask were both updated after the decision
@@ -52,6 +58,8 @@ FRESH_SECONDS = 10 * 60  # an event first seen longer ago than this when the boo
 LAST_DECISION_SECONDS = 30 * 60  # no new decision in the session's last half hour
 MAX_DELAY_SECONDS = rules.MAX_DELAY_SECONDS  # a quote or exit condition later than this is not acted on
 PASS_SECONDS = 15
+SCORECARD_SECONDS = 20  # the scorecard build's whole read of the Radar file may take this long
+SCORECARD_RETRY_SECONDS = 10 * 60  # a failed build is tried again this much later
 OPEN = ("pending_entry", "open", "exiting")
 TURNS = ("deciding", "plan", "skip", "error")  # decisions that used a turn
 EXIT_REASONS = {"stop": "invalidation", "target": "target", "time_stop": "time_stop", "flat": "last_minute"}
@@ -230,6 +238,9 @@ class ShadowBook:
         self.quote, self._decide = quote, decide
         self.turns = max_turns() if turns is None else turns
         self._deciding: asyncio.Task | None = None
+        self._scorecard: tuple[date, dict | None] | None = None
+        self._scorecard_retry_at = 0.0
+        self._scoring: asyncio.Task | None = None
         self.last_error: str | None = None
 
     def session(self, now: float):
@@ -306,8 +317,42 @@ class ShadowBook:
                 open_.append({**line, "entry": state.get("entry", {}).get("price")})
             elif "exit" in state and len(recent) < 10:
                 recent.append({**line, "pnl": state["exit"]["pnl"], "exit_reason": state["exit"]["reason"]})
-        return {"open_positions": open_, "recent_results": recent, "turns_today": used, "turn_cap": self.turns,
-                "unit": f"one option contract, or ${STOCK_UNIT_USD:,.0f} of shares"}
+        state = {"open_positions": open_, "recent_results": recent, "turns_today": used, "turn_cap": self.turns,
+                 "unit": f"one option contract, or ${STOCK_UNIT_USD:,.0f} of shares"}
+        card = self.scorecard(today)
+        return {**state, "scorecard": card} if card else state
+
+    def scorecard(self, today: date) -> dict | None:
+        """Today's scorecard when it has been built, else None: a decision never waits for it (``refresh_scorecard``)."""
+        kept = self._scorecard
+        return kept[1] if kept is not None and kept[0] == today else None
+
+    def build_scorecard(self, today: date) -> None:
+        """The book's measured record for today's prompts (``engine/shadow_scorecard.py``). It reads finished sessions
+        only, so once a day is enough; the whole read of the Radar file is bounded by ``SCORECARD_SECONDS``."""
+        from app.engine import shadow_scorecard
+        from app.engine.radar_store import RadarStore
+        with Session(self.engine) as db:  # the journal's connection goes back before the Radar file is read
+            history = shadow_scorecard.read(db, today)
+        if history is None:
+            self._scorecard = (today, None)
+            return
+        store = RadarStore(self.store_path, read_only=True, read_deadline=time.monotonic() + SCORECARD_SECONDS)
+        self._scorecard = (today, shadow_scorecard.measure(history, store))
+
+    async def refresh_scorecard(self) -> None:
+        """Builds today's scorecard once, on its own task beside the passes (``loop``), never inside a decision. A
+        failed or timed-out build is logged and tried again ``SCORECARD_RETRY_SECONDS`` later; until one succeeds the
+        turns go without a scorecard."""
+        now = self.clock()
+        today = datetime.fromtimestamp(now, ET).date()
+        if (self._scorecard is not None and self._scorecard[0] == today) or now < self._scorecard_retry_at:
+            return
+        try:
+            await asyncio.to_thread(self.build_scorecard, today)
+        except Exception:  # noqa: BLE001 - the record is context for the turn, never a reason to lose a decision
+            self._scorecard_retry_at = now + SCORECARD_RETRY_SECONDS
+            log.exception("Shadow scorecard unavailable")
 
     async def decide_one(self, row: ShadowBookDecision) -> None:
         event = json.loads(row.event_json)
@@ -477,6 +522,8 @@ class ShadowBook:
         await asyncio.to_thread(self.recover)
         try:
             while True:
+                if self._scoring is None or self._scoring.done():  # beside the pass: a slow build never delays a decision
+                    self._scoring = asyncio.create_task(self.refresh_scorecard())
                 try:
                     await self.run_once()
                     self.last_error = None
@@ -487,6 +534,8 @@ class ShadowBook:
                     log.exception("Shadow book pass failed")
                 await asyncio.sleep(PASS_SECONDS)
         finally:
+            if self._scoring is not None and not self._scoring.done():
+                self._scoring.cancel()
             if self._deciding is not None and not self._deciding.done():
                 self._deciding.cancel()  # left ``deciding``; the next start records it as interrupted
 

@@ -55,10 +55,13 @@ def chat_id() -> str:
     return os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
 
-def text_for(title: str, message: str, limit: int = TEXT_MAX) -> str:
+def text_for(title: str, message: str, limit: int = TEXT_MAX, rich: str | None = None) -> str:
     """The message as Telegram HTML: the title bold over the text, both escaped, cut to ``limit`` characters
-    (the raw text is cut, never an escape sequence)."""
+    (the raw text is cut, never an escape sequence). ``rich``: the same text already as Telegram HTML (its sender
+    escaped it and added links), used whole when it fits; a longer one falls back to the plain text."""
     head = f"<b>{html.escape(title, quote=False)}</b>\n"
+    if rich is not None and len(head) + len(rich) <= limit:
+        return head + rich
     body = html.escape(message, quote=False)
     if len(head) + len(body) <= limit:
         return head + body
@@ -106,7 +109,8 @@ def keyboard(path: str = "", buttons: tuple[tuple[str, str], ...] = (), links: t
 
 
 def publish(title: str, message: str, *, path: str = "", buttons: tuple[tuple[str, str], ...] = (), image: bytes | None = None,
-            priority: int = 4, links: tuple[tuple[str, str], ...] = (), reply_to: str | None = None, open_label: str = "Open") -> str | None:
+            priority: int = 4, links: tuple[tuple[str, str], ...] = (), reply_to: str | None = None, open_label: str = "Open",
+            rich: str | None = None) -> str | None:
     """Send one message to the configured chat; raises ``TelegramError`` when Telegram did not accept it (``ImageRefused``
     for a refused picture). Priority 2 or lower sends silently. ``reply_to``: a message id this one replies to, so one
     conversation reads as one thread (sent anyway when that message is gone). Returns the message id: proof Telegram
@@ -126,7 +130,7 @@ def publish(title: str, message: str, *, path: str = "", buttons: tuple[tuple[st
         data = {k: (str(v).lower() if isinstance(v, bool) else str(v)) for k, v in fields.items()}
         result = call("sendPhoto", data=data, files={"photo": ("chart.png", image, "image/png")}, image=True)
     else:
-        fields.update(text=text_for(title, message), link_preview_options={"is_disabled": True})
+        fields.update(text=text_for(title, message, rich=rich), link_preview_options={"is_disabled": True})
         if markup:
             fields["reply_markup"] = markup
         result = call("sendMessage", json=fields)

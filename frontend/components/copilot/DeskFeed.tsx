@@ -202,7 +202,8 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
     return () => { picks.current = null; };
   }, [picks, keepGroup, setIdea]);
   // Once per link (the desk remounts for each) and per Radar shortcut (I, ⌘K › Radar), off any symbol's story.
-  useEffect(() => { if (focus) { keepGroup("ideas"); setIdea(focus.kind); setSymbol(null); } }, [focus, keepGroup, setIdea]); // eslint-disable-line react-hooks/set-state-in-effect -- a link or the shortcut moves the Feed
+  // The macro digest's ping (?feed=macro) opens Market › Macro instead.
+  useEffect(() => { if (focus) { if (focus.kind === "macro") { keepGroup("market"); setMarket("macro"); } else { keepGroup("ideas"); setIdea(focus.kind); } setSymbol(null); } }, [focus, keepGroup, setIdea, setMarket]); // eslint-disable-line react-hooks/set-state-in-effect -- a link or the shortcut moves the Feed
   const chatter = data?.chatter ?? null;
   const chatterOn = (chatter?.items.length ?? 0) > 0;
   const macro = data?.macro ?? null;

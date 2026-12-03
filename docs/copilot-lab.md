@@ -3205,9 +3205,9 @@ follows the Chatter fences (its own pick, never in Mine, Ideas, News & calendar 
 
 - **Switches.** `MACRO_NEWS_ENABLED=true` reads the wire and shows the pick; `MACRO_DIGEST_PINGS=true` adds the digest.
   Both off by default; off, nothing is read.
-- **Sources.** Free public RSS only: CNBC (top news, economy), MarketWatch, WSJ (markets, world), Bloomberg (markets,
-  economics), FT (markets, global economy), Yahoo Finance, the Federal Reserve's press releases, and three Google News
-  searches (markets; the Fed, inflation and yields; the economy, tariffs and jobs), whose items name their own outlet
+- **Sources.** Free public RSS only: CNBC (top news, economy), MarketWatch, WSJ (markets, world), FT (markets,
+  global economy), the Federal Reserve's press releases, and four Google News searches (markets; the Fed, inflation
+  and yields; the economy, tariffs and jobs; Bloomberg's own site, whose feeds refuse the server), whose items name their own outlet
   (Reuters, AP...). The world beyond markets too, as Isaac asked on December 3: Google News top stories, BBC World,
   NYT World and NYT U.S. The NYT comes through the same reader as Chatter (`chatter.read_nyt`): its public business and
   economy RSS, or the official Top Stories API when `NYT_API_KEY` is set. Headline, the feed's own summary, time and
@@ -3218,12 +3218,13 @@ follows the Chatter fences (its own pick, never in Mine, Ideas, News & calendar 
 - **Dedupe and score.** The same story from several outlets is one row (headline word overlap); its outlets are kept,
   and its lead headline is the best-weighted outlet's. Score: coverage (each outlet's weight; the Fed's own releases
   count most), macro words (Fed, inflation, jobs, yields, oil, tariffs, the indexes...), a symbol he holds or has a plan
-  on named in the headline, and freshness (halved every 10 hours). No model call. The top 40 of the last 30 hours are
+  on named in the headline (its ticker or its company name: "Nebius" counts for NBIS), and freshness (halved every 10 hours). No model call. The top 40 of the last 30 hours are
   saved in `backend/data/chatter/macro.json` (no table); the Feed shows the top 15 of the last 24 hours from that file.
   A row's detail is its outlets ("WSJ, CNBC +2") and the digest's why line when the digest picked it, else the summary.
 - **Digest.** At 08:15 ("Macro this morning") and 16:45 ("Macro wrap") New York on a trading day, one silent ping
   (kind `macro_digest`, no budget of its own in the notification policy) with 4 to 6 stories, each with one line on
-  why it matters. Claude Haiku picks them in one tool-less call with a structured answer (spend kind `macro_digest`,
+  why it matters. On Telegram each headline is a link to its story, and Open lands on the desk Feed's Market › Macro
+  (`?feed=macro`). Claude Haiku picks them in one tool-less call with a structured answer (spend kind `macro_digest`,
   about a cent a day); it is told the headlines are third-party data, it never sees a ticker he set to not followed, and
   its lines are trimmed to 120 characters. Without an API key, past the monthly cap or on a failed call, the top five
   by score go out instead. A story sent in the morning is not sent again in the evening. Headlines older than 45 minutes
@@ -3235,8 +3236,8 @@ follows the Chatter fences (its own pick, never in Mine, Ideas, News & calendar 
   markets, so he stays informed even when they will not move a stock.
 - **His ratings (the wire learns).** On Telegram each digest story has 👍 and 👎 (`mr:` buttons, a story's two side by
   side, no Why?). A tap is saved on the story in `macro_ratings.json` (a second tap replaces the first) with its macro
-  words and outlets. From the last 60 days each word and outlet gets a learned bias, (ups − downs) / (ratings + 3), and
-  a story's score moves by its words' and outlets' biases summed, at most ±2.5. The digest's model also gets his ten
+  words. From the last 60 days each word gets a learned bias, (ups − downs) / (ratings + 3), and a story's score moves
+  by its words' biases summed, at most ±2.5. Outlets are not learned: a 👎 on a story says nothing about who carried it. The digest's model also gets his ten
   newest liked and disliked headlines and leans toward the first. No PR, no nightly agent: his taps are the only signal.
 
 This is the one place third-party headlines reach a model in the background: a bounded pick with no tools, no owner
@@ -4860,11 +4861,12 @@ with the copilot off, `phone.desk_link` falls back to the page the ping opened b
 | Radar group move | `?feed=radar:<event>` | `/radar?event=` |
 | Radar digest | `?feed=radar` | `/radar` |
 | Setup scanner push | `?symbol=X&feed=scanner:<candidate>`: the chart with the scanner's levels, the Feed on Ideas › Scanner with the row marked | `/scanner` |
+| Macro digest | `?feed=macro`: the Feed on Market › Macro | `/copilot-lab` |
 | Pre-market prep, week review, evening review (`?close=1`), research results | unchanged desk links | — |
 
 `feed=<radar|scanner>[:<id>]` is the one desk parameter added for pings: the Feed comes forward (the side's Feed tab
 from 1180 px, its drawer from 768 px, the Feed view on a phone), on Ideas › that kind, the named card marked with an
-amber edge and scrolled into view. A link with `symbol` opens a phone on the ticker's view and without one on the Book
+amber edge and scrolled into view. `feed=macro` brings it forward on Market › Macro. A link with `symbol` opens a phone on the ticker's view and without one on the Book
 (the morning brief); `feed` wins on a phone. Watch your day (`/replay/<day>`, a video) and the Daily Practice decision
 ping (`/?decision=`, not a desk item) keep their own pages. Ratings (ntfy's Useful / Not useful) open `/radar?event=…&rate=…` and land in the desk's Radar log drawer while the lab is on.
 

@@ -1317,3 +1317,14 @@ def test_research_jobs_ship_with_the_plain_api_client_and_no_agent_sdk_extra():
     smoke = (root / "deploy/smoke.py").read_text()
     assert "assert_research_job_ready(release)" in smoke and "claude_agent_sdk" not in smoke and "research_job.prepare" not in smoke
     assert "api_runner" in smoke
+
+
+def test_offsite_forget_groups_by_tag_so_old_daily_snapshots_are_pruned(monkeypatch):
+    # Each day's backup has its own dated path; restic's default grouping (host, paths) kept every snapshot forever.
+    offsite = load("offsite")
+    calls = []
+    monkeypatch.setattr(offsite, "latest_backup", lambda: offsite.BACKUP_ROOT / "20261203T052000Z")
+    monkeypatch.setattr(offsite, "restic", lambda _env, *args: calls.append(args))
+    offsite.backup_offsite({})
+    forget = next(args for args in calls if args[0] == "forget")
+    assert forget == ("forget", "--group-by", "host,tags", "--tag", "tradejournal", "--keep-daily", "30", "--prune")
