@@ -344,8 +344,9 @@ def test_a_brief_before_0900_has_no_movers_yet_and_never_waits(archive):
 
 def test_the_prompt_asks_for_the_whole_markets_biggest_movers_and_their_catalyst():
     text = premarket_prep.prompt({"day": "2026-10-26"})
-    assert "whole market's few biggest 09:00 gainers and losers" in text and "owned or not" in text
-    assert text.index("on the market") < text.index("biggest 09:00 gainers") < text.index("expires today")
+    assert "whole market's few biggest pre-market gainers and losers" in text and "owned or not" in text
+    assert "movers.as_of" in text
+    assert text.index("on the market") < text.index("biggest pre-market gainers") < text.index("expires today")
     assert "then the one or two biggest movers" in text
 
 

@@ -32,10 +32,12 @@ function OutsideList({ checkpoints }: { checkpoints: OutsideCheckpoint[] }) {
     {!checkpoints.length && <p className="mt-2 text-xs">No checkpoint saved for this session.</p>}
     {checkpoints.map((scan, i) => <details key={scan.as_of} open={i === 0} className="mt-2 border-t">
       <summary className="cursor-pointer py-2 text-xs font-medium">
-        {nyTime(scan.as_of)} ET · {scan.status === "unavailable" ? "SIP scan unavailable" : `${scan.rows.length} shown · ${scan.covered}/${scan.requested} stocks with fresh data`}
+        {nyTime(scan.as_of)} ET · {scan.status === "unavailable" ? "scan unavailable" : `${scan.rows.length} shown · ${scan.covered}/${scan.requested} stocks with fresh data`}
       </summary>
       {scan.status === "ok" && (scan.rows.length ? <table className="w-full text-xs">
-        <thead className="text-muted-foreground"><tr><th className="text-left">Stock</th><th className="text-right">vs SPY</th><th className="text-right">Day $ volume</th></tr></thead>
+        <thead className="text-muted-foreground"><tr><th className="text-left">Stock</th><th className="text-right">vs SPY</th>{scan.source === "tradier-quotes"
+          ? <th className="text-right" title="Last price times the day's volume so far: an estimate, the quote has no VWAP">Day $ volume (est.)</th>
+          : <th className="text-right">Day $ volume</th>}</tr></thead>
         <tbody>{scan.rows.map(r => <tr key={r.symbol} className="border-t">
           <td className="py-1.5 font-medium">{r.symbol}{r.sector && <span className="block text-muted-foreground">{r.sector}</span>}</td>
           <td className="text-right tabular-nums">{r.move_vs_spy_pp > 0 ? "+" : "−"}{Math.abs(r.move_vs_spy_pp).toFixed(2)} pp</td>

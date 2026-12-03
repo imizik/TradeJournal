@@ -96,13 +96,24 @@ access, Alpaca paper-calendar access and **real-time SIP snapshot and bar
 entitlement**. A denied or missed capture leaves the day open for explicitly
 labelled reconstruction. The isolated assistant trial does not run this job.
 
+Without that entitlement (Alpaca's free plan answers 403 to any SIP request
+ending inside the last 15 minutes; the job asks once at 08:45 with a small
+read of the last minutes) the live capture cannot run, and since
+December 3, 2026 the job then saves what the delay allows for the morning
+brief: the same ranking from the same raw minutes, 04:00 through 08:44, read at
+09:00:20 and saved once as `delayed/<date>.json` beside the daily files, with
+`source: delayed-sip` and `as_of` 08:45. It is never a daily file: the
+endpoint below, the baselines export and reconstruction see only 09:00 data.
+Before that date the job had never saved a day on the free plan.
+
 The universe is the paginated US stocks market's CS and ETF types marked
 active **on that session date** by Polygon/Massive. It includes listings since
 delisted and excludes the provider's separate OTC market. These are
 effective-dated records, which the provider can correct retrospectively.
 [Point-in-time listing reference](https://massive.com/docs/rest/stocks/tickers/all-tickers)
 
-Both modes use raw SIP minutes from 04:00 through 08:59 ET inclusive. Price is
+Both canonical modes (the live capture and reconstruction) use raw SIP minutes from 04:00 through 08:59 ET
+inclusive; the delayed ranking above stops at 08:44 and is otherwise built the same way. Price is
 the last completed minute close. Before filtering, the live job cross-checks
 every pre-market snapshot minute against the last historical minute by time,
 close, volume and VWAP. Every listing meeting the dollar floor needs a matching

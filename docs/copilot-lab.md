@@ -5146,6 +5146,8 @@ unchanged, and switching Jo's morning task off is the owner's step.
   SIP ranking ($2+, $1M+ traded, change vs the prior regular close), owned or
   not. The archive saves by 09:01, so a prep started at or after 09:00 waits
   up to 09:02 for it; one started before 09:00 says the ranking is not ready.
+  Without real-time SIP the archive saves its 08:45 ranking at 09:00 instead
+  (`delayed-sip`), and `movers.as_of` and the brief say 08:45.
   Added 2026-11-05 after the [input audit](../research/notes/morning-brief-input-audit.md)
   found no saved brief named any of its day's top 09:00 movers. A section that
   fails reads `unavailable`; the rest stand.
