@@ -190,6 +190,11 @@ class MarketWatchWakeStore:
             verify(row)
         return rows
 
+    def session_dates(self) -> set[str]:
+        """Every session that has a record, without reading the payloads (132k stock observations by December 2026)."""
+        with self._db() as db:
+            return {row[0] for row in db.execute("SELECT DISTINCT session_date FROM record")}
+
 
 # --------------------------------------------------------------- detector
 
@@ -806,8 +811,7 @@ def session_report(store: MarketWatchWakeStore, outcome_store=None) -> dict:
         session_outcomes = outcome_store.session_outcomes()
     exported = {r["read_id"]: r for r in exported_reads}
     by_session: dict[str, dict] = {}
-    rows = store.records()
-    sessions = sorted({r["session_date"] for r in rows} | {r["session_date"] for r in exported_reads})
+    sessions = sorted(store.session_dates() | {r["session_date"] for r in exported_reads})
     window = timedelta(minutes=WAKE_POLICY["read_attribution_minutes"])
     for session in sessions:
         wakes = store.records("wake", session)
