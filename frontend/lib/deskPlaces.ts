@@ -9,7 +9,7 @@
  * Moving to a place only moves the desk: an editor opens, nothing is saved, armed, filled or sent.
  */
 
-export type DeskPlaceId = "chart" | "chain" | "ticket" | "check" | "position" | "notes" | "grid" | "feed" | "copilot" | "book" | "threads" | "now"
+export type DeskPlaceId = "chart" | "chain" | "ticket" | "check" | "position" | "notes" | "grid" | "feed" | "radar" | "copilot" | "book" | "threads" | "now"
   | "paper" | "rules" | "goals" | "watchlist" | "note" | "health" | "replay" | "redo" | "day";
 export type DeskPlaceEntry = { id: DeskPlaceId; label: string; key?: string; hint: string; words: readonly string[]; ticker?: boolean };
 
@@ -22,6 +22,7 @@ export const DESK_PLACES: readonly DeskPlaceEntry[] = [
   { id: "notes", label: "Notes", hint: "Your notes on the selected position or ticker", words: ["notes", "my notes"], ticker: true },
   { id: "grid", label: "Grid", key: "G", hint: "Your positions and watched names, several charts at once", words: ["grid"] },
   { id: "feed", label: "Feed", key: "F", hint: "Yours, ideas and the market today", words: ["feed"] },
+  { id: "radar", label: "Radar", key: "I", hint: "Today's Radar hits and setup cards, under Ideas", words: ["radar", "ideas", "radar hits"] },
   { id: "copilot", label: "Copilot", key: "/", hint: "The conversation and its message box", words: ["copilot"] },
   { id: "book", label: "Book", key: "B", hint: "Your positions and what needs you", words: ["book", "positions", "my positions"] },
   { id: "threads", label: "Threads", key: "[", hint: "The thread list and previous days", words: ["threads"] },

@@ -186,7 +186,8 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
   const [ideaPick, setIdea] = useKeptState<Idea>("desk.feed.idea", "radar");
   const [marketPick, setMarket] = useKeptState<MarketPick>("desk.feed.market", "news");
   const [symbol, setSymbol] = useState<string | null>(null);
-  useEffect(() => { if (focus) { keepGroup("ideas"); setIdea(focus.kind); } }, [focus, keepGroup, setIdea]); // once per link: the desk remounts for each
+  // Once per link (the desk remounts for each) and per Radar shortcut (I, ⌘K › Radar), off any symbol's story.
+  useEffect(() => { if (focus) { keepGroup("ideas"); setIdea(focus.kind); setSymbol(null); } }, [focus, keepGroup, setIdea]); // eslint-disable-line react-hooks/set-state-in-effect -- a link or the shortcut moves the Feed
   const chatter = data?.chatter ?? null;
   const chatterOn = (chatter?.items.length ?? 0) > 0;
   const scannerOn = !!scanner && scanner.state !== "off";
@@ -214,6 +215,8 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
   }, [data, chatter, filter, symbol]);
   const day = data?.day ?? "";
   const notMine = (data?.items ?? []).filter(i => !i.mine).length;
+  // Radar's rows today, shown in grey on Ideas while another group is up: Radar is one tap away and says if it has anything.
+  const radarCount = (data?.items ?? []).filter(i => !i.chatter && isRadar(i)).length;
   const ideas: readonly (readonly [Idea, string])[] = [["radar", "Radar"], ...(scannerOn ? [["scanner", "Scanner"] as const] : []), ["unusual", "Unusual options"]];
   const markets: readonly (readonly [MarketPick, string])[] = chatterShown ? [["news", "News & calendar"], ["chatter", "Chatter"]] : [];
   const chatterNote = chatterWhy(chatter);
@@ -233,6 +236,9 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
               <button key={id} type="button" aria-pressed={group === id} onClick={() => setGroup(id)} data-use={`feed.${id}`}
                 className={cn("min-h-11 rounded px-2.5 text-xs sm:min-h-7", group === id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground")}>
                 {label}
+                {id === "ideas" && group !== "ideas" && radarCount > 0 && (
+                  <span data-testid="feed-ideas-radar" aria-hidden title={`${radarCount} Radar today`} className="ml-1 tabular-nums text-muted-foreground">{radarCount}</span>
+                )}
               </button>
             ))}
           </div>
