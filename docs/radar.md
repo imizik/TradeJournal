@@ -1111,12 +1111,50 @@ Isaac's call, because it runs unattended plan turns in a new worker.
   Tools are an allowlist: the research job's read-only lab tools plus
   `get_option_candidates`, and no web; a call to anything else is denied. The
   prompt carries the event, the 5-minute chart context and the shadow book's own
-  open positions and last ten results, never Isaac's book. The answer is SKIP
+  open positions, last ten results and scorecard (below), never Isaac's book. The answer is SKIP
   with a one-line reason, or one plan in the `trade_plan` shape `propose_plan`
   uses (checked by the same validator) plus a target and an `HH:MM` New York time
   stop; the thesis states the copilot's own rules. A plan that fails the checks
   is recorded `error`, never traded. Each turn is a `copilot_turn` row with
   `backend=shadow`, `billing=api_background`, apart from the desk budget (older rows say `claude_plan`).
+- **Scorecard** (since December 3, 2026, `backend/app/engine/shadow_scorecard.py`):
+  the book's measured record over the last 30 sessions before today, with no
+  model call and no provider request, put in every turn's prompt so a decision
+  rests on more than the last ten results. It is built once a day on its own
+  task beside the passes (`ShadowBook.refresh_scorecard`, the whole read of the
+  Radar file bounded to 20 seconds, the journal's connection given back before
+  that read starts, a failure retried ten minutes later), never inside a
+  decision: a turn made before it is ready goes without it.
+  `signals`: every event the book was offered a turn on (planned, skipped or
+  left without a turn), by kind, then by direction and time of day, with the
+  Radar scorecard's follow-through (the stock's move against SPY in the
+  event's direction from first sight to 60 minutes later, and to the
+  session's last usable recorded pass, `to_last_pass`: normally the close,
+  earlier when Radar stopped recording that day; `kept_going_*_pct` is the
+  share above zero and `went_against_*_pct` the share below it, a flat reading
+  being neither). `by_decision`: the same split
+  by what the book did (a description of those events, not a test of the
+  book's filter: the plan's direction, entry and exit are not in it).
+  `trades`: its closed positions by kind and by whether
+  the plan went with the event's direction or against it. Every row says what
+  it is measured on: `offered` (every event) and, for each horizon, its own
+  `measured_*` events and `sessions_*` (Radar prunes old quotes and a late
+  event has no 60-minute pass), zero included;
+  a split under ten measured events is left out. The system prompt tells the
+  turn that these rows are a relative price path and not trades (no entry,
+  exit or cost; a stock can lead SPY while falling; a group event is measured
+  on its first-listed stock; a skipped event has no result), to weigh sessions
+  as well as events, and that its direction is its own (a plan may go against
+  the event only when the 60-minute share that went against it has been well
+  over half, with a negative average, over many sessions, and the chart
+  agrees; a low kept-going share alone is a reason for caution or a skip). The review that prompted it (854 decisions through December 2,
+  the same measure): the book's plans followed through no more often than its
+  skips over the next hour (43% against 45%); gap reversals 28% of the time
+  (196 events on 10 sessions, average -1.17% against SPY in an hour); the
+  group moves it skipped 73% (26 events). Decisions before that date were
+  made without the scorecard; the session cap was raised to 40 on the VPS the
+  same day (`SHADOW_BOOK_MAX_TURNS`), after the 12 turns had been spent by
+  09:42 ET on the opening burst of setups every session that week.
 - **Unit:** one position is one unit: one option contract for calls or puts, or
   whole shares worth $1,000 for stock (at least one). No scaling, adding or
   spreads.
