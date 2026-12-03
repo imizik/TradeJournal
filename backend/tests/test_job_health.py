@@ -429,3 +429,19 @@ def test_only_problems_named_in_the_ping_count_as_reported(engine, tmp_path):
     clock.now = at(WED, "19:00")
     job.tick()
     assert len(sent) == 2 and sent[1][1].splitlines() == [f"• Loop{job_health.MAX_LINES:02d} loop stopped (ValueError: boom); restart the API."]
+
+
+def test_a_failed_resource_ping_is_kept_for_the_next_sweep(engine, tmp_path):
+    clock = Clock(at(WED, "10:45"))
+
+    def fail(title, body):
+        raise OSError("telegram down")
+
+    job = JobHealth(engine, Calendar(), clock=clock, root=tmp_path / "job_health", data=tmp_path, send=fail, tasks=dict)
+    job.resources.samples = [{"at": i, "busy": 10, "api": 90, "mem_free": 50} for i in range(8)]
+    assert job.tick()["ping"] == "failed: OSError"
+    sent = []
+    job._send = lambda title, body: sent.append(body)
+    clock.now = at(WED, "19:00")  # the CPU has calmed down by now: no fresh samples
+    job.tick()
+    assert len(sent) == 1 and "API process: 90% of a CPU core" in sent[0]

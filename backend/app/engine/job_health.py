@@ -637,6 +637,9 @@ class JobHealth:
         day = ctx.day.isoformat()
         state = self._state()
         reported = set((state.get("reported") or {}).get(day) or [])
+        # A ping that failed keeps its lines for the next sweep, even if the evidence (resource samples) is gone by then.
+        seen = {name for name, _ in problems}
+        problems += [(name, line) for name, line in state.pop("pending", []) if name not in seen]
         new = [(name, line) for name, line in problems if name not in reported]
         result = {"sweep": sweep, "at": now, "problems": [line for _, line in problems], "new": len(new), "ping": None}
         if new:
@@ -644,6 +647,8 @@ class JobHealth:
             result["ping"] = self.ping(title, body, loud=True)
             if result["ping"] == "sent":  # only the lines the ping named; the rest stay news for the next sweep
                 state.setdefault("reported", {})[day] = sorted(reported | {name for name, _ in new[:MAX_LINES]})
+            else:
+                state["pending"] = [list(p) for p in new]
         if sweep == "evening" and ctx.local.weekday() == 6:
             result["weekly"] = self.ping(*self.weekly(state, ctx.day), loud=False)
         state.setdefault("sweeps", {})[f"{day}:{sweep}"] = {"at": now, "problems": len(problems), "new": len(new),
