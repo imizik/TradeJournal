@@ -589,6 +589,19 @@ five-minute period and ten-minute grace that notifies the same ntfy topic.
 Every check pings it, or pings `/fail` when a notification could not be
 delivered, and the outside service alerts when the pings stop.
 
+### Background-job health check
+
+`deploy/alerts.py` sees a job that fails; it cannot see one that succeeds and
+produces nothing. With `JOB_HEALTH_ENABLED=true` in
+`/etc/tradejournal/backend.env`, the API looks for every switched-on job's
+output at 10:45 and 19:00 New York and sends one Telegram ping listing what is
+missing (see [the output health check](../docs/agent/background-jobs.md#output-health-check)).
+After a deploy, check it by hand without sending anything:
+
+```bash
+sudo -u tradejournal bash -c 'set -a; . /etc/tradejournal/backend.env; cd /opt/tradejournal/current/backend && .venv/bin/python -m app.engine.job_health'
+```
+
 ### Telegram
 
 The API's own trading pings (position alerts, Radar, the morning prep, the
