@@ -121,8 +121,9 @@ Every Sunday at 10:00 (New York time on this Mac) launchd runs
 The idea model is the Anthropic API on API credits (`week --use-api`): Opus at
 high effort, with no tools, reading the brief and answering in `IDEAS_SCHEMA`:
 each idea's title, hypothesis, what it builds on and changes, and whether it came
-from the evidence; its lessons; and building blocks it wants. An error, no answer
-or a refusal stops the week before anything is judged. The key is
+from the evidence; its lessons; and building blocks it wants. An error, no answer,
+a refusal or a spent monthly AI budget (`AI_MONTHLY_BUDGET_USD`) stops the week
+before anything is judged. The key is
 `ANTHROPIC_API_KEY` in `backend/.env`.
 
 ```bash

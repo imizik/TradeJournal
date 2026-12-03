@@ -1,5 +1,5 @@
 {
-  "commit": "54835b2b6190aaacbd145a42f90e438b9dfca3c1",
-  "date": "2026-11-26",
-  "note": "Reconciled e12cbe62..54835b2b (26 code commits, #895-#919). Fixed: feature-map nav paragraph and phone tab bar (#898: Dashboard/Desk, Proof, Charts, Trades in view; groups Journal and More pages; Theses listed); Thesis watch row gains the /theses page, GET /jo/theses and theses.spec.ts (#916); pre-trade check proof gains test_trade_ai_tags.py (#913/#915); copilot-lab two-tier sound list gains the day plan pings and the cut-line interrupt. Left alone: deploy/README.md's loud-ping list (same omission; outside this run's allowed files); Dots board (no host state checked); live switch states."
+  "commit": "1246236e4866b656bda8f797feec7ffc68276ac7",
+  "date": "2026-11-29",
+  "note": "Reconciled 54835b2b..1246236e (20 code commits, #922-#940). Fixed: copilot read-only tool count (now twenty-nine, in feature-map and copilot-lab); feature-map names get_my_record and its proof test_copilot_my_record.py (#922); strategy factory's API run also stops on a spent AI_MONTHLY_BUDGET_USD (#923); pre-trade check's chase line quotes the price-measured chase record, not the chase tag (#928). Left alone: feature-map does not list the day call (#931) or the leak replay script (#925), as it does not list the day read either; copilot-lab carries both; live switch states."
 }
