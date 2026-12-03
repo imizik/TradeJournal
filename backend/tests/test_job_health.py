@@ -470,3 +470,15 @@ def test_command_line_reads_the_radar_store_file(engine, tmp_path, monkeypatch):
     monkeypatch.setenv("RADAR_ENABLED", "true")
     monkeypatch.setenv("RADAR_STORE", str(path))
     assert job_health.run_checks(Ctx(engine, at(WED, "10:45"), Calendar(), None, tmp_path), "morning") == []
+
+
+def test_options_snapshot_that_read_nothing_is_a_problem(engine, tmp_path, monkeypatch):
+    from app.models import OptionSnapshotDay
+    monkeypatch.setattr(job_health, "CHECKS", tuple(
+        job_health.Check(c.name, c.label, c.sweep, c.days, (lambda ctx: True), c.verify) for c in CHECKS if c.name == "options_snapshot"))
+    c = ctx(engine, WED, "19:00", tmp_path)
+    with Session(engine) as db:
+        db.add(OptionSnapshotDay(session_date=WED, underlying="SPY", status="partial", expirations=8, recorded=0))
+        db.add(OptionSnapshotDay(session_date=WED, underlying="QQQ", status="partial", expirations=8, recorded=6))
+        db.commit()
+    assert job_health.run_checks(c, "evening") == [("options_snapshot", "Options snapshot (16:20): nothing recorded for SPY.")]

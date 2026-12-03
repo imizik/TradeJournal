@@ -325,8 +325,9 @@ def _options_snapshot(ctx: Ctx) -> str | None:
         rows = db.exec(select(OptionSnapshotDay).where(OptionSnapshotDay.session_date == ctx.day)).all()
     if not rows:
         return "no snapshot recorded for today's session."
-    bad = [r.underlying for r in rows if r.status == "unavailable"]
-    return f"unavailable for {', '.join(bad[:5])}." if bad else None
+    # A partial with some expirations is the 16:20 pass that the 19:20 pass completes; one with none read nothing.
+    bad = [r.underlying for r in rows if r.status == "unavailable" or (r.status != "recorded" and not r.recorded)]
+    return f"nothing recorded for {', '.join(bad[:5])}." if bad else None
 
 
 def _gmail_recent(ctx: Ctx) -> str | None:
