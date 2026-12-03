@@ -355,8 +355,18 @@ def _model(name: str):
     return get
 
 
-def _outbox_lazy(model_name: str, key_field: str, key) -> Callable[[Ctx], str | None]:
-    return lambda ctx: _outbox(_model(model_name)(), key_field, key)(ctx)
+def _outbox_lazy(model_name: str, key_field: str, key, starts: tuple[str, str] | None = None) -> Callable[[Ctx], str | None]:
+    """``starts``: (module, function) giving the producer's configured minute of the day; before it (plus an hour
+    for the turn and its send) the row is not owed yet, so a later configured slot is never a false alarm."""
+
+    def verify(ctx: Ctx) -> str | None:
+        if starts is not None:
+            import importlib
+            minute = getattr(importlib.import_module(f"app.engine.{starts[0]}"), starts[1])()
+            if ctx.local.hour * 60 + ctx.local.minute < minute + 60:
+                return None
+        return _outbox(_model(model_name)(), key_field, key)(ctx)
+    return verify
 
 
 def _env(*names: str) -> Callable[[Ctx], bool]:
@@ -390,7 +400,7 @@ def _self_check_on(_ctx: Ctx) -> bool:
 
 CHECKS: tuple[Check, ...] = (
     Check("premarket_prep", "Morning prep (09:00)", "morning", "trading", _lab("PREMARKET_PREP_ENABLED"),
-          _outbox_lazy("PremarketPrep", "day", _today)),
+          _outbox_lazy("PremarketPrep", "day", _today, ("premarket_prep", "prep_minute"))),
     Check("premarket_archive", "Pre-market archive (09:00)", "morning", "trading", _env("PREMARKET_ARCHIVE_ENABLED"),
           _premarket_archive),
     Check("outside_scan_am", "Radar outside-list scan", "morning", "trading", _env("RADAR_WHOLE_MARKET_ENABLED"),
@@ -412,9 +422,9 @@ CHECKS: tuple[Check, ...] = (
     Check("day_replay", "Watch your day (16:20)", "evening", "trading", _env("DAY_REPLAY_ENABLED"),
           _outbox_lazy("DayReplay", "day", _today)),
     Check("evening_review", "Evening review (16:30)", "evening", "trading", _env("EVENING_REVIEW_PING_ENABLED"),
-          _outbox_lazy("EveningReview", "day", _today)),
+          _outbox_lazy("EveningReview", "day", _today, ("evening_review", "at_minute"))),
     Check("week_review", "Week review (Fri 16:45)", "evening", "week_end", _lab("WEEK_REVIEW_AUTO_ENABLED"),
-          _outbox_lazy("WeekReviewAuto", "week_start", _week_start)),
+          _outbox_lazy("WeekReviewAuto", "week_start", _week_start, ("week_review_auto", "review_minute"))),
     Check("sync_pipeline", "Sync Everything (17:00)", "evening", "every", _timer_on("tradejournal-sync-pipeline.timer"),
           _job_ran("full_pipeline", dtime(17, 0))),
     Check("options_snapshot", "Options snapshot (16:20)", "evening", "trading",

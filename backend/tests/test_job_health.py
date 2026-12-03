@@ -494,3 +494,11 @@ def test_self_check_is_expected_only_on_live_evidence(engine, tmp_path, monkeypa
     assert job_health.run_checks(ctx(engine, WED, "10:45", tmp_path), "morning") == []
     monkeypatch.setattr(copilot, "settings", lambda: SimpleNamespace(enabled=True, evidence="live"))
     assert [n for n, _ in job_health.run_checks(ctx(engine, WED, "10:45", tmp_path), "morning")] == ["self_check"]
+
+
+def test_a_later_configured_slot_is_not_owed_yet(engine, tmp_path, monkeypatch):
+    monkeypatch.setenv("EVENING_REVIEW_PING_ENABLED", "true")
+    monkeypatch.setenv("EVENING_REVIEW_PING_AT", "18:30")
+    assert job_health.run_checks(ctx(engine, WED, "19:00", tmp_path), "evening") == []
+    monkeypatch.setenv("EVENING_REVIEW_PING_AT", "17:00")
+    assert [n for n, _ in job_health.run_checks(ctx(engine, WED, "19:00", tmp_path), "evening")] == ["evening_review"]
