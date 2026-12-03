@@ -214,12 +214,22 @@ def _outside_scan(slots: tuple[str, ...]) -> Callable[[Ctx], str | None]:
     return verify
 
 
-def _radar_passes(ctx: Ctx) -> str | None:
+def _radar_store(ctx: Ctx):
+    """The running recorder's store inside the API; the store file read-only from the command line (no app)."""
+    if ctx.app is None:
+        from app.engine.radar_store import RadarStore
+        path = os.environ.get("RADAR_STORE", "").strip()
+        return RadarStore(path, read_only=True) if path and os.path.isabs(path) and Path(path).exists() else None
     runner = getattr(getattr(ctx.app, "state", None), "radar", None)
-    if runner is None:
+    return runner.store if runner is not None else None
+
+
+def _radar_passes(ctx: Ctx) -> str | None:
+    store = _radar_store(ctx)
+    if store is None:
         return "Radar is switched on but did not start (no recorder in the API)."
     from app.engine import radar_rules
-    passes = runner.store.passes(ctx.day.isoformat())
+    passes = store.passes(ctx.day.isoformat())
     usable = sum(p["status"] in radar_rules.USABLE for p in passes)
     if not passes:
         return "recorded no pass today."
@@ -229,11 +239,11 @@ def _radar_passes(ctx: Ctx) -> str | None:
 
 
 def _shadow_book(ctx: Ctx) -> str | None:
-    runner = getattr(getattr(ctx.app, "state", None), "radar", None)
-    if runner is None:
+    store = _radar_store(ctx)
+    if store is None:
         return None  # Radar's own check reports a recorder that did not start
     from app.models import ShadowBookDecision
-    events = runner.store.events(ctx.day.isoformat())
+    events = store.events(ctx.day.isoformat())
     with Session(ctx.engine) as db:
         rows = db.exec(select(ShadowBookDecision).where(ShadowBookDecision.session_date == ctx.day)).all()
     if events and not rows:
@@ -647,6 +657,8 @@ class JobHealth:
             result["ping"] = self.ping(title, body, loud=True)
             if result["ping"] == "sent":  # only the lines the ping named; the rest stay news for the next sweep
                 state.setdefault("reported", {})[day] = sorted(reported | {name for name, _ in new[:MAX_LINES]})
+                if new[MAX_LINES:]:
+                    state["pending"] = [list(p) for p in new[MAX_LINES:]]  # resource lines may not recur: keep them
             else:
                 state["pending"] = [list(p) for p in new]
         if sweep == "evening" and ctx.local.weekday() == 6:

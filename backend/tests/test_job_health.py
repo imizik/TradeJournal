@@ -445,3 +445,28 @@ def test_a_failed_resource_ping_is_kept_for_the_next_sweep(engine, tmp_path):
     clock.now = at(WED, "19:00")  # the CPU has calmed down by now: no fresh samples
     job.tick()
     assert len(sent) == 1 and "API process: 90% of a CPU core" in sent[0]
+
+
+def test_overflow_resource_lines_are_kept_after_a_full_ping(engine, tmp_path):
+    sent = []
+    tasks = {f"loop{i:02d}": DeadTask() for i in range(job_health.MAX_LINES)}
+    clock = Clock(at(WED, "10:45"))
+    job = health(engine, tmp_path, clock, sent, tasks=tasks)
+    job.resources.samples = [{"at": i, "busy": 10, "api": 90, "mem_free": 50} for i in range(8)]
+    job.tick()
+    assert "API process" not in sent[0][1]
+    clock.now = at(WED, "19:00")
+    job.tick()
+    assert len(sent) == 2 and "API process: 90% of a CPU core" in sent[1][1]
+
+
+def test_command_line_reads_the_radar_store_file(engine, tmp_path, monkeypatch):
+    from app.engine.radar_store import RadarStore
+    path = tmp_path / "radar.sqlite3"
+    store = RadarStore(path)
+    store.append_pass({"session_date": WED.isoformat(), "started_at": "x", "finished_at": "x", "universe_version": "v",
+                       "status": "ok", "symbols_requested": 1, "symbols_returned": 1, "unmatched": [], "requests_used": 1,
+                       "error": None, "skip_reason": None})
+    monkeypatch.setenv("RADAR_ENABLED", "true")
+    monkeypatch.setenv("RADAR_STORE", str(path))
+    assert job_health.run_checks(Ctx(engine, at(WED, "10:45"), Calendar(), None, tmp_path), "morning") == []
