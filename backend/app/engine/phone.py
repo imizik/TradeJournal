@@ -78,12 +78,13 @@ def transport() -> str | None:
 def send(title: str, message: str, *, kind: str, path: str = "", buttons: tuple[tuple[str, str], ...] = (), image: bytes | None = None,
          priority: int | None = None, reply_to: str | None = None, open_label: str = "Open",
          broker_link: tuple[str, str] | None = None, sound: bool | None = None, keep_links: bool = False,
-         **ntfy_options) -> tuple[str | None, str]:
+         rich: str | None = None, **ntfy_options) -> tuple[str | None, str]:
     """Send one ping of ``kind`` (the policy's kind, for the log); see the module docstring. ``reply_to`` (a Telegram
     message id) and ``open_label`` are Telegram's only: ntfy has no threads, and its Open is its own. ``broker_link`` is
     (label, whole https URL), a button beside Open on Telegram; on ntfy only while its three actions have room.
     ``sound``: the sender's own tier (``loud``); a ping that is not loud goes at ``SILENT`` priority or lower.
-    ``keep_links``: ``more`` are action links, not ntfy's copies of the reply ``buttons``, so Telegram shows both."""
+    ``keep_links``: ``more`` are action links, not ntfy's copies of the reply ``buttons``, so Telegram shows both.
+    ``rich``: the message as Telegram HTML with its own links (``telegram.text_for``); ntfy sends the plain one."""
     if not loud(kind, sound):
         priority = min(3 if priority is None else priority, SILENT)
     external = (broker_link,) if broker_link else ()
@@ -91,7 +92,7 @@ def send(title: str, message: str, *, kind: str, path: str = "", buttons: tuple[
         # The ping's own answer buttons replace its answer links; the added Why? does not.
         options = {"path": path, "buttons": with_why(kind, tuple(buttons)), "priority": 4 if priority is None else priority,
                    "links": (() if buttons and not keep_links else tuple(ntfy_options.get("more", ()))) + external, "reply_to": reply_to,
-                   "open_label": open_label}
+                   "open_label": open_label, "rich": rich}
         if image is not None and telegram.caption_fits(title, message):
             try:
                 return telegram.publish(title, message, image=image, **options), "attached"
