@@ -215,22 +215,26 @@ def test_a_radar_event_becomes_one_decision_entered_and_exited_on_paper(engine, 
 
 
 def scored_history(engine, tmp_path, monkeypatch):
-    """Two finished sessions with hand-worked follow-through, and the decisions the book made in them."""
+    """Two finished sessions with hand-worked follow-through and the decisions the book made in them, plus an older
+    session whose quotes are gone, an event too late for a 60-minute pass and one with no price at the close."""
     from app.engine import shadow_scorecard
-    from tests.test_radar_scorecard import _pass, _stamp
+    from tests.test_radar_scorecard import _pass
 
     monkeypatch.setattr(shadow_scorecard, "MIN_ROW", 2)
     store = RadarStore(tmp_path / "radar.sqlite")
-    flat = {s: 100.0 for s in ("SPY", "AAA", "BBB", "CCC", "DDD")}
-    rows = []
+    flat = {s: 100.0 for s in ("SPY", "AAA", "BBB", "CCC", "DDD", "EEE", "FFF")}
+    rows = [("2026-10-19", "AAA", "gap_reversal", "up", {"finished_at": stamp(at(9, 36, day=date(2026, 10, 19)))}, "skip")]  # pruned
     for session, hour in (("2026-10-20", {"AAA": 97.0, "BBB": 98.0, "CCC": 103.0, "SPY": 101.0}),
                           ("2026-10-21", {"AAA": 99.0, "BBB": 102.0, "CCC": 101.0, "SPY": 100.0})):
         early, late = _pass(store, "09:36", flat, session=session), _pass(store, "09:50", flat, session=session)
-        _pass(store, "10:36", {**flat, **hour}, session=session)
+        _pass(store, "10:36", {**flat, **hour, "EEE": 105.0}, session=session)
         _pass(store, "10:50", {**flat, **hour}, session=session)
-        _pass(store, "15:59", {**flat, "CCC": 104.0}, session=session)
+        last_hour = _pass(store, "15:20", flat, session=session)
+        _pass(store, "15:59", {k: v for k, v in {**flat, "CCC": 104.0, "FFF": 98.0}.items() if k != "EEE"}, session=session)
         rows += [(session, "AAA", "gap_reversal", "up", early, "skip"), (session, "BBB", "gap_reversal", "up", early, "plan"),
-                 (session, "CCC", "group_move", "up", late, "not_decided"), (session, "DDD", "group_move", "up", late, "filtered")]
+                 (session, "CCC", "group_move", "up", late, "not_decided"), (session, "DDD", "group_move", "up", late, "filtered"),
+                 (session, "EEE", "relative_to_spy", "up", early, "skip"),       # no price at the close: 60 minutes only
+                 (session, "FFF", "relative_to_spy", "down", last_hour, "skip")]  # seen at 15:20: the close only
     with Session(engine) as db:
         for i, (session, symbol, kind, direction, seen, status) in enumerate(rows):
             event = {"event_id": f"h{i}", "kind": kind, "direction": direction, "symbols": [symbol],
@@ -248,7 +252,6 @@ def scored_history(engine, tmp_path, monkeypatch):
                 db.add(ShadowBookEvent(decision_id=row.id, event_type="exit", effective_at=row.claimed_at, recorded_at=row.claimed_at,
                                        data_json=json.dumps({"pnl": -20.0 if session == "2026-10-20" else 15.5, "reason": "target"})))
         db.commit()
-    assert _stamp  # the helpers are the Radar scorecard's own
     return str(tmp_path / "radar.sqlite")
 
 
@@ -258,31 +261,40 @@ def test_the_scorecard_measures_every_offered_event_by_kind_decision_and_the_boo
     store = scored_history(engine, tmp_path, monkeypatch)
     with Session(engine) as db:
         card = shadow_scorecard.build(db, RadarStore(store, read_only=True), DAY)
-        assert shadow_scorecard.build(db, RadarStore(store, read_only=True), date(2026, 10, 20)) is None  # nothing finished yet
-    assert card["window"] == {"sessions": 2, "from": "2026-10-20", "to": "2026-10-21"}
-    gap, group = card["signals"]
+        assert shadow_scorecard.build(db, RadarStore(store, read_only=True), date(2026, 10, 19)) is None  # nothing finished yet
+    assert card["window"] == {"sessions": 3, "from": "2026-10-19", "to": "2026-10-21", "sessions_measured": 2}
+    gap, group, stock = card["signals"]
     # Gap reversals called "up": Oct 20 AAA -3% and BBB -2% against SPY +1% (-4, -3); Oct 21 AAA -1%, BBB +2% vs a flat SPY.
-    assert {k: gap[k] for k in ("kind", "events", "sessions", "kept_going_60m_pct", "avg_60m_vs_spy_pct")} == {
-        "kind": "gap_reversal", "events": 4, "sessions": 2, "kept_going_60m_pct": 25, "avg_60m_vs_spy_pct": -1.5}
+    # The Oct 19 one is offered but its session's quotes are gone: counted, never measured.
+    assert {k: v for k, v in gap.items() if k != "splits"} == {
+        "kind": "gap_reversal", "offered": 5, "sessions": 2, "measured_60m": 4, "kept_going_60m_pct": 25, "avg_60m_vs_spy_pct": -1.5,
+        "measured_to_close": 4, "kept_going_to_close_pct": 0, "avg_to_close_vs_spy_pct": 0.0}
     assert gap["splits"] == []  # one direction, one time of day: nothing to split
     # The filtered DDD never reached a turn, so the group moves are CCC only: +2 and +1 at the hour, +4 at each close.
-    assert (group["events"], group["kept_going_60m_pct"], group["avg_60m_vs_spy_pct"], group["avg_to_close_vs_spy_pct"]) == (2, 100, 1.5, 4.0)
-    assert card["by_decision"] == [
-        {"kind": "gap_reversal", "you": "planned", "events": 2, "sessions": 2, "kept_going_60m_pct": 50, "avg_60m_vs_spy_pct": -0.5,
-         "kept_going_to_close_pct": 0, "avg_to_close_vs_spy_pct": 0.0},
-        {"kind": "gap_reversal", "you": "skipped", "events": 2, "sessions": 2, "kept_going_60m_pct": 0, "avg_60m_vs_spy_pct": -2.5,
-         "kept_going_to_close_pct": 0, "avg_to_close_vs_spy_pct": 0.0},
-        {"kind": "group_move", "you": "no turn", "events": 2, "sessions": 2, "kept_going_60m_pct": 100, "avg_60m_vs_spy_pct": 1.5,
-         "kept_going_to_close_pct": 100, "avg_to_close_vs_spy_pct": 4.0}]
+    assert (group["offered"], group["kept_going_60m_pct"], group["avg_60m_vs_spy_pct"], group["avg_to_close_vs_spy_pct"]) == (2, 100, 1.5, 4.0)
+    # Each horizon is over its own events: EEE (up, +5% and +4% vs SPY at the hour) has no close; FFF (down, -2% at the
+    # close: it kept going) was seen at 15:20 and has no 60-minute pass.
+    assert {k: v for k, v in stock.items() if k != "splits"} == {
+        "kind": "relative_to_spy", "offered": 4, "sessions": 2, "measured_60m": 2, "kept_going_60m_pct": 100, "avg_60m_vs_spy_pct": 4.5,
+        "measured_to_close": 2, "kept_going_to_close_pct": 100, "avg_to_close_vs_spy_pct": 2.0}
+    assert [(r["direction"], r["offered"], r.get("measured_60m"), r.get("measured_to_close")) for r in stock["splits"]
+            if "direction" in r] == [("down", 2, None, 2), ("up", 2, 2, None)]
+    assert [(r["kind"], r["you"], r["offered"], r.get("measured_60m"), r.get("kept_going_60m_pct"), r.get("avg_60m_vs_spy_pct"))
+            for r in card["by_decision"]] == [
+        ("gap_reversal", "planned", 2, 2, 50, -0.5), ("gap_reversal", "skipped", 3, 2, 0, -2.5),
+        ("group_move", "no turn", 2, 2, 100, 1.5), ("relative_to_spy", "skipped", 4, 2, 100, 4.5)]
     assert card["trades"] == [
-        {"kind": "gap_reversal", "side": "against the event", "trades": 1, "sessions": 1, "green": 1, "pnl_usd": 15.5,
+        {"kind": "gap_reversal", "side": "against the event", "trades": 1, "sessions": 1, "green": 1, "red": 0, "pnl_usd": 15.5,
          "avg_win_usd": 15.5, "avg_loss_usd": None},
-        {"kind": "gap_reversal", "side": "with the event", "trades": 1, "sessions": 1, "green": 0, "pnl_usd": -20.0,
+        {"kind": "gap_reversal", "side": "with the event", "trades": 1, "sessions": 1, "green": 0, "red": 1, "pnl_usd": -20.0,
          "avg_win_usd": None, "avg_loss_usd": -20.0}]
     assert card["all_trades"]["pnl_usd"] == -4.5 and card["all_trades"]["trades"] == 2
+    # A flat result is neither a win nor a loss: it does not dilute the average loss.
+    assert shadow_scorecard._trades([{"pnl": -30.0, "session": "a"}, {"pnl": 0.0, "session": "a"}, {"pnl": 0.0, "session": "b"}]) == {
+        "trades": 3, "sessions": 2, "green": 0, "red": 1, "pnl_usd": -30.0, "avg_win_usd": None, "avg_loss_usd": -30.0}
 
 
-def test_each_turn_is_handed_the_scorecard_built_once_a_session_and_goes_without_it_on_a_failure(engine, tmp_path, monkeypatch):
+def test_each_turn_is_handed_the_scorecard_built_once_a_session_beside_the_passes(engine, tmp_path, monkeypatch):
     from app.engine import shadow_scorecard
 
     scored_history(engine, tmp_path, monkeypatch)
@@ -292,19 +304,52 @@ def test_each_turn_is_handed_the_scorecard_built_once_a_session_and_goes_without
     built = []
     real = shadow_scorecard.build
     monkeypatch.setattr(shadow_scorecard, "build", lambda *args: built.append(args[2]) or real(*args))
+    assert "scorecard" not in worker.book(DAY)  # not built yet: a decision never builds it itself
     for _ in range(2):
+        asyncio.run(worker.refresh_scorecard())
         asyncio.run(worker.decide_one(worker.claim_next()))
     assert [state["scorecard"]["signals"][0]["kind"] for _, state in seen] == ["gap_reversal", "gap_reversal"]
     assert built == [DAY]  # finished sessions only: once a session is enough
     assert '"scorecard"' in shadow_turn.prompt_for(seen[0][0], "chart", seen[0][1], datetime.fromtimestamp(at(10, 40), ET), False)
     assert "kept_going_60m_pct" in shadow_turn.SYSTEM_PROMPT and "against the event's direction" in shadow_turn.SYSTEM_PROMPT
+    clock.now = at(10, 40, day=date(2026, 10, 23))
+    assert worker.scorecard(date(2026, 10, 23)) is None  # yesterday's card is never shown as today's
 
-    def broken(*args):
+
+def test_a_stalled_or_failed_scorecard_build_never_delays_or_loses_a_decision(engine, tmp_path, monkeypatch):
+    import threading
+    from app.engine import shadow_scorecard
+
+    scored_history(engine, tmp_path, monkeypatch)
+    store = radar_store(tmp_path, ("NBIS", at(10, 38)), ("AMD", at(10, 39)))
+    skip = {"answer": {"decision": "skip", "reason": "Extended."}}
+    worker, clock, seen = shadow(engine, store, at(10, 40), [dict(skip), dict(skip)])
+    release, calls = threading.Event(), []
+
+    def stalled(*args):
+        calls.append("build")
+        release.wait(5)
         raise RuntimeError("radar file locked")
-    monkeypatch.setattr(shadow_scorecard, "build", broken)
-    fresh, _, _ = shadow(engine, store, at(10, 40), [])
-    state = fresh.book(DAY)
-    assert "scorecard" not in state and state["turn_cap"] == 12  # the decision still has its book
+    monkeypatch.setattr(shadow_scorecard, "build", stalled)
+
+    async def session():
+        scoring = asyncio.create_task(worker.refresh_scorecard())  # as the loop starts it: beside the pass
+        await asyncio.sleep(0.05)
+        await asyncio.wait_for(worker.decide_one(worker.claim_next()), 2)  # decided while the build is still stuck
+        assert not scoring.done()
+        release.set()
+        await scoring  # the failure is logged, never raised into the loop
+    asyncio.run(session())
+    assert len(seen) == 1 and "scorecard" not in seen[0][1] and seen[0][1]["turn_cap"] == 12  # the ordinary book state
+    asyncio.run(worker.refresh_scorecard())
+    assert calls == ["build"]  # not retried on every pass
+    asyncio.run(worker.decide_one(worker.claim_next()))  # later decisions go on, still without a card
+    assert len(seen) == 2 and "scorecard" not in seen[1][1]
+    clock.now += book.SCORECARD_RETRY_SECONDS
+    monkeypatch.undo()
+    monkeypatch.setattr(shadow_scorecard, "MIN_ROW", 2)
+    asyncio.run(worker.refresh_scorecard())
+    assert worker.scorecard(DAY)["window"]["sessions"] == 3  # and the retry succeeds
 
 
 def test_skip_stale_cap_and_late_events_are_recorded_without_extra_turns(engine, tmp_path):

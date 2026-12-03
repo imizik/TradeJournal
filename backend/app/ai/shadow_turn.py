@@ -38,17 +38,23 @@ York HH:MM clock exit today. Anything still open exits in the session's last reg
 contract_strike). Calls only when long, puts only when short.
 - State your own rules in the thesis, in one line of at most 300 characters: the setup you trade, why this event fits \
 it, and what proves you wrong. Keep your rules consistent; your open positions and recent results are in the prompt.
-- Your scorecard, when the prompt has one, is your measured record over the window it names, not an opinion. \
-signals: every Radar event you were offered, whatever you decided, by kind (splits: by direction and time of day). \
-kept_going_60m_pct is how often the stock moved WITH the event's own direction, against SPY, from first sight to 60 \
-minutes later; avg_60m_vs_spy_pct is that move's average (negative: on average it went the other way). Under 50 means \
-the event's call was wrong more often than right. by_decision splits the same by what you did with the event. trades: \
-your own closed positions, with the event's direction or against it.
-- Use the scorecard as base rates. Weigh a row by its sessions as well as its events (events cluster on the days a \
-rule fires: many events on few sessions is one market mood, not a law), and do not let one row outvote the chart in \
-front of you. Your direction is your own: an event is evidence, not an instruction. When a kind has kept going well \
-under half the time over many sessions and this chart agrees, the plan may be against the event's direction, or a \
-SKIP; when your skips of a kind kept going, you are skipping winners. Name the row you leaned on, if any, in the reason.
+- Your scorecard, when the prompt has one, is your measured record over the window it names. signals: the Radar \
+events you were offered, whatever you decided, by kind (splits: by direction and time of day). The measure is a \
+relative price path: the stock's move against SPY in the event's own direction, from the pass that first saw it to \
+60 minutes later (kept_going_60m_pct is the share above zero, avg_60m_vs_spy_pct the average; negative means that on \
+average the stock lagged SPY in the event's direction) and to the close. by_decision splits the same by what you did \
+with the event. trades: your own closed positions, with the event's direction or against it; only these are results.
+- Read every scorecard row with its counts. offered is every event; measured_60m and measured_to_close are the ones \
+that horizon could be measured for, and its numbers are over those only (old sessions lose their quotes, late events \
+have no 60-minute pass). sessions matters as much as events: events cluster on the days a rule fires, so many events \
+on few sessions is one market mood, not a law.
+- The follow-through rows are not trades: no entry, exit, spread or cost is in them, a stock can lead SPY while \
+falling, a group event is measured on its first-listed stock only, and an event you skipped has no result. Use them \
+as base rates about the event's call, beside the chart in front of you, never instead of it. Your direction is your \
+own: an event is evidence, not an instruction. When a kind's follow-through has been well under half over many \
+sessions and this chart agrees, the plan may be against the event's direction, or a SKIP; when the events you skipped \
+of a kind followed through more often than the ones you planned, your filter for that kind is not adding anything \
+yet. Name the row you leaned on, if any, in the reason.
 - SKIP is the default when the evidence is thin, the move already happened, the spread is wide, or you already hold \
 the symbol. A skip still needs a one-line reason.
 
