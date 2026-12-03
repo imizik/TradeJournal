@@ -264,7 +264,8 @@ def test_the_live_sheet_asks_the_market_calendar_whether_the_session_is_open(mon
     from app.ai import copilot_extended
     from app.engine.options_feed import options_feed
     seen = {}
-    monkeypatch.setattr(options_feed, "forecast", lambda symbol, spot, _: None)  # no chain read from a test    monkeypatch.setattr(copilot_extended, "phase", lambda now: "closed")  # a weekday holiday at 11:00
+    monkeypatch.setattr(options_feed, "forecast", lambda symbol, spot, _: None)  # no chain read from a test
+    monkeypatch.setattr(copilot_extended, "phase", lambda now: "closed")  # a weekday holiday at 11:00
     monkeypatch.setattr(copilot_extended, "premarket_pace", lambda symbol, now: None)
     monkeypatch.setattr(fs, "cached_history", lambda: HISTORY)
     monkeypatch.setattr(fs, "live_book", lambda symbol: BOOK)
