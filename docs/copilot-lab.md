@@ -3208,7 +3208,8 @@ follows the Chatter fences (its own pick, never in Mine, Ideas, News & calendar 
 - **Sources.** Free public RSS only: CNBC (top news, economy), MarketWatch, WSJ (markets, world), Bloomberg (markets,
   economics), FT (markets, global economy), Yahoo Finance, the Federal Reserve's press releases, and three Google News
   searches (markets; the Fed, inflation and yields; the economy, tariffs and jobs), whose items name their own outlet
-  (Reuters, AP...). The NYT comes through the same reader as Chatter (`chatter.read_nyt`): its public business and
+  (Reuters, AP...). The world beyond markets too, as Isaac asked on December 3: Google News top stories, BBC World,
+  NYT World and NYT U.S. The NYT comes through the same reader as Chatter (`chatter.read_nyt`): its public business and
   economy RSS, or the official Top Stories API when `NYT_API_KEY` is set. Headline, the feed's own summary, time and
   link only. No article page is fetched and nothing is read with his NYT login.
 - **When.** On the chatter reader's loop, every 15 minutes from 06:00 to 22:00 New York, every day; the feeds are read
@@ -3228,6 +3229,15 @@ follows the Chatter fences (its own pick, never in Mine, Ideas, News & calendar 
   by score go out instead. A story sent in the morning is not sent again in the evening. Headlines older than 45 minutes
   skip the slot, as does a slot not reached within an hour. The slot is claimed in `macro_digest.json` before the send
   and never resent, so a send that may have reached the phone is `unknown`, never a duplicate.
+
+- **The world.** A story from the world feeds that names no macro word is a world story. Beside the top 32 by score,
+  up to 8 of them are always offered to the digest's model, which is asked for the one or two biggest stories outside
+  markets, so he stays informed even when they will not move a stock.
+- **His ratings (the wire learns).** On Telegram each digest story has 👍 and 👎 (`mr:` buttons, a story's two side by
+  side, no Why?). A tap is saved on the story in `macro_ratings.json` (a second tap replaces the first) with its macro
+  words and outlets. From the last 60 days each word and outlet gets a learned bias, (ups − downs) / (ratings + 3), and
+  a story's score moves by its words' and outlets' biases summed, at most ±2.5. The digest's model also gets his ten
+  newest liked and disliked headlines and leans toward the first. No PR, no nightly agent: his taps are the only signal.
 
 This is the one place third-party headlines reach a model in the background: a bounded pick with no tools, no owner
 context beyond the symbols he holds or plans, and no trade words.

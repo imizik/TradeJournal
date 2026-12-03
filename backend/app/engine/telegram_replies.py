@@ -37,6 +37,9 @@ A button's callback data is ``<verb>:<id>[:<answer>]``, at most 64 bytes:
 - ``pp:r:<Radar setup id as 32 hex>``, ``pp:p:<card client id>``: Paper it on a Radar setup ping or a plan card
   (``engine/telegram_paper.py``): one paper market order through the paper book's own path, one per ping (its order
   key is the ping's), answered in the chat with the fill or the refusal, and any rule or goal it breaks;
+- ``mr:<digest slot as YYYYMMDDa|p>:<story number>:u|d``: 👍 or 👎 on one story of the macro digest
+  (``engine/macro_news.py`` ``rate``), saved on that story (a second tap replaces the first); the wire's scoring and the
+  next digest's picks lean on his ratings;
 - ``ask:<kind>``: the Why? ``phone.send`` adds to every other factual ping (Radar, thesis watch, research, plan and
   level pings, interrupts): the same bounded turn, asked about the ping's own text, as a typed reply to it is. A
   ping too old for Telegram to show its text again says so instead.
@@ -162,7 +165,8 @@ NOTE_EMPTY = "Say the thought after note or idea, in the same message."
 TRADE_NOTE_SAVED = "Saved on the trade."  # voice_journal.SAVED
 # The kind of ping a note replied to, from its buttons when it has no ``ask:<kind>``.
 PING_VERBS = {"fb": "position_alert", "cx": "position_alert", "why": "position_alert", "rr": "radar", "rp": "radar_setup", "pc": "companion",
-              "pu": "companion", "pl": "plan", "hd": "copilot_answer", "cc": "call_check", "pp": "paper"}
+              "pu": "companion", "pl": "plan", "hd": "copilot_answer", "cc": "call_check", "pp": "paper",
+              "mr": "macro_digest"}
 
 
 def note_words(text: str) -> tuple[str, str] | None:
@@ -282,6 +286,9 @@ class Replies:
             reply = "Papered: the fill is in the chat." if chosen else "Not placed: why is in the chat."
         elif verb == "hd":
             reply, chosen = await asyncio.to_thread(self._rate, rest)
+        elif verb == "mr":
+            from app.engine import macro_news
+            reply, chosen = await asyncio.to_thread(macro_news.rate, rest, time.time())
         elif verb == "pu":
             from app.engine import position_companion
             companion_id, _, tail = rest.partition(":")
