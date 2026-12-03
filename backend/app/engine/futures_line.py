@@ -53,6 +53,8 @@ def _quote(yahoo: str) -> dict | None:
         if not closes.empty:
             last, at = _number(closes.iloc[-1]), closes.index[-1].timestamp()
     previous = _number(meta.get("previousClose")) or _number(meta.get("chartPreviousClose"))
+    if hasattr(at, "timestamp"):  # yfinance 1.8 gives regularMarketTime as a pandas Timestamp, older ones as epoch seconds
+        at = at.timestamp()
     if last is None or previous is None or not at:
         return None
     return {"last": round(last, 2), "previous_close": round(previous, 2),

@@ -177,6 +177,9 @@ def test_a_yahoo_quote_is_its_last_trade_against_the_prior_close(monkeypatch):
     bars = pd.DataFrame({"Close": [6000.0, 6006.0]}, index=pd.to_datetime([1_800_000_000, 1_800_000_060], unit="s", utc=True))
     meta = {"regularMarketPrice": 6010.0, "regularMarketTime": 1_800_000_100, "previousClose": 5980.0}
     assert futures_line._quote("ES=F") == {"last": 6010.0, "previous_close": 5980.0, "change_pct": 0.5, "at": 1_800_000_100}
+    meta = {"regularMarketPrice": 6010.0, "regularMarketTime": pd.Timestamp(1_800_000_100, unit="s", tz="America/Chicago"),
+            "previousClose": 5980.0}  # yfinance 1.8 hands the time back as a Timestamp
+    assert futures_line._quote("ES=F")["at"] == 1_800_000_100
     meta = {"chartPreviousClose": 6006.0}  # no market price: the last minute's close and time
     assert futures_line._quote("ES=F") == {"last": 6006.0, "previous_close": 6006.0, "change_pct": 0.0, "at": 1_800_000_060}
     meta = {"regularMarketPrice": 6010.0, "regularMarketTime": 1}  # no prior close: nothing, never a zero change
