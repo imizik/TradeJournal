@@ -200,7 +200,7 @@ checkpoint unavailable rather than rank part of the market. Stocks priced at lea
 $5 and at least 4.5 percentage points ahead of or behind SPY qualify. At most
 ten rows are saved, ranked by absolute relative move, with alphabetical ties.
 Day dollar volume is the last price times the day’s volume so far (the quote
-carries no VWAP). Sector comes from the local S&P 500 reference when available.
+carries no VWAP), and the page’s column says it is an estimate. Sector comes from the local S&P 500 reference when available.
 
 Until December 3, 2026 the checkpoint read batched SIP snapshots, which need
 real-time SIP entitlement; on the free Alpaca plan every checkpoint since the
