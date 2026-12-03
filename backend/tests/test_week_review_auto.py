@@ -272,7 +272,7 @@ def test_the_fake_backend_reviews_the_week_end_to_end(monkeypatch):
 
 
 def test_a_held_ping_is_recorded_not_sent(engine, phone, monkeypatch):
-    monkeypatch.setenv("PING_BUDGET_PREP", "0")
+    monkeypatch.setenv("PING_BUDGET_WEEK_REVIEW", "0")
     reviews(engine, Clock(at("16:45")), Turn()).run()
     assert phone == []
     [row] = rows(engine)
@@ -280,7 +280,15 @@ def test_a_held_ping_is_recorded_not_sent(engine, phone, monkeypatch):
     with Session(engine) as db:  # noqa: F811
         [ping] = db.exec(select(PhonePing)).all()
     assert (ping.sender, ping.kind, ping.decision) == ("week_review_auto", "week_review", "over_cap")
-    assert ping.rank == notification_policy.rank("prep")  # ranked with the pre-market prep
+    assert ping.rank == notification_policy.rank("prep") + 1  # ranked just below the pre-market prep, with its own budget
+
+
+def test_a_morning_brief_sent_that_day_does_not_hold_the_review(engine, phone):
+    with Session(engine) as db:  # noqa: F811
+        assert notification_policy.decide(db, sender="premarket_prep", source_id="brief", kind="prep", title="Morning brief",
+                                          body="b", now=at("09:02")).action == "send"
+    reviews(engine, Clock(at("16:45")), Turn()).run()
+    assert rows(engine)[0].delivery == "sent" and len(phone) == 1
 
 
 def test_a_review_that_never_finished_is_not_sent_late(engine, phone):

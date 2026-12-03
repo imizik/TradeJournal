@@ -43,7 +43,8 @@ The policy, in the order it is applied:
   budget of its own a New York day (``PING_BUDGET_<KIND>``): ``interrupt`` 4
   (fill-time pattern interrupts), ``companion_update`` 12 (the position companion's
   updates and close notes), ``nudge`` 2 (link pings and the companion's adopt pings
-  share it), ``prep`` 1 (shared with ``week_review`` and ``day_replay``),
+  share it), ``prep`` 1 (shared with ``day_replay``), ``week_review`` 1 (the Friday week review: it shared ``prep``
+  until December 3, 2026, and the morning brief had spent that every Friday, so no week review ever reached the phone),
   ``radar_setup`` 4 (Radar single pings that carry a setup card), ``radar_event`` 4 (Radar's other single
   pings), ``radar_digest`` 2, ``thesis_watch``
   2, ``research`` 1, ``paper`` 6 (his paper book's limit fills, automatic exits and stop or target touches,
@@ -67,8 +68,8 @@ The policy, in the order it is applied:
 
   ``expiry_final`` > ``invalidation`` > ``giveback`` > ``time_stop`` (the
   90-minute last-day, the day-before-expiry, the 1 PM same-day and the cut-line cross alerts ranked with it) > ``entry``
-  > ``hold_hour`` > ``interrupt`` > ``cut_line`` > ``companion_update`` > ``nudge`` / ``link`` / ``companion_adopt`` > ``prep`` (and ``week_review``,
-  ``day_replay``) > ``morning_glance`` > ``evening_review`` > ``radar_setup`` > ``radar_event`` > ``radar_digest`` >
+  > ``hold_hour`` > ``interrupt`` > ``cut_line`` > ``companion_update`` > ``nudge`` / ``link`` / ``companion_adopt`` > ``prep`` (and
+  ``day_replay``) > ``week_review`` > ``morning_glance`` > ``evening_review`` > ``radar_setup`` > ``radar_event`` > ``radar_digest`` >
   ``thesis_watch`` > ``research`` > ``paper`` > ``paper_review`` > ``self_check`` > ``note_digest`` > ``leak_bill`` >
   ``close_note``.
 
@@ -114,18 +115,19 @@ from app.models import CaptureLink, Fill, PhonePing, Trade, TradeFill
 
 log = logging.getLogger(__name__)
 
-PRIORITY = ("expiry_final", "invalidation", "giveback", "time_stop", "entry", "hold_hour", "interrupt", "cut_line", "companion_update", "nudge", "prep", "morning_glance", "evening_review",
+PRIORITY = ("expiry_final", "invalidation", "giveback", "time_stop", "entry", "hold_hour", "interrupt", "cut_line", "companion_update", "nudge", "prep", "week_review", "morning_glance", "evening_review",
             "radar_setup", "radar_event", "radar_digest", "thesis_watch", "research", "paper", "paper_review", "self_check", "note_digest", "leak_bill", "close_note")
 ALIASES = {"expiry_first": "time_stop", "expiry_eve": "time_stop", "same_day_1pm": "time_stop", "cut_cross": "time_stop", "wrong_way": "hold_hour", "no_exit": "hold_hour", "ratchet": "hold_hour", "no_stop": "hold_hour", "hold_check_in": "hold_hour", "interrupt_size": "hold_hour", "link": "nudge", "no_plan": "nudge",
            "companion_adopt": "nudge",
-           "week_review": "prep", "day_replay": "prep"}
+           "day_replay": "prep"}
 NEVER_QUIET = 2  # ranks 0-1 (last-day final, invalidation) are never held by the quiet window
 NEVER_HELD = ("evening_review", "morning_glance")  # never held: the evening reports what was held; the 9:25 glance is once a day
 # Each kind's own daily budget (PING_BUDGET_<KIND>); before the open it also shares the
 # pre-open allowance. The noun names the budget in a held ping's reason.
-BUDGETS = {"interrupt": 4, "companion_update": 12, "nudge": 2, "prep": 1, "radar_setup": 4, "radar_event": 4, "radar_digest": 2, "thesis_watch": 2, "research": 1, "paper": 6,
+BUDGETS = {"interrupt": 4, "companion_update": 12, "nudge": 2, "prep": 1, "week_review": 1, "radar_setup": 4, "radar_event": 4, "radar_digest": 2, "thesis_watch": 2, "research": 1, "paper": 6,
            "paper_review": 1, "self_check": 1, "note_digest": 1, "leak_bill": 1, "close_note": 12}
-BUDGET_NAMES = {"interrupt": ("pattern interrupts'", "message"), "companion_update": ("the position companion's", "update"), "nudge": ("plan nudges'", "ping"), "prep": ("the prep and review pings'", "ping"),
+BUDGET_NAMES = {"interrupt": ("pattern interrupts'", "message"), "companion_update": ("the position companion's", "update"), "nudge": ("plan nudges'", "ping"), "prep": ("the prep and replay pings'", "ping"),
+                "week_review": ("the week review's", "ping"),
                 "radar_setup": ("Radar's", "setup ping"), "radar_event": ("Radar's", "single ping"),
                 "radar_digest": ("Radar's", "digest"), "thesis_watch": ("thesis watch's", "ping"), "research": ("research's", "ping"),
                 "paper": ("paper trading's", "ping"), "paper_review": ("the paper review's", "ping"),

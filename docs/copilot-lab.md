@@ -4079,7 +4079,8 @@ migration `d2a7e5c9f3b1`), so the owner never has to press the button:
   invalidation follow-through) under "The week's facts (the copilot turn
   failed):", and no card is kept.
 - **Delivery:** through the [notification policy](#phone-ping-policy) as kind
-  `week_review`, ranked with the pre-market prep, and the same at-most-once
+  `week_review`, ranked just below the pre-market prep with a budget of one a day of its own (until December 3,
+  2026 it shared the prep's, which the Friday morning brief had always spent, so every review was held), and the same at-most-once
   outbox as the prep: a send that may have reached ntfy is `unknown` and never
   resent; a review that never finished within 15 minutes, or a ping not sent
   within 2 hours, is `expired`; a gate hold reads `held` with its reason. It
@@ -4703,7 +4704,7 @@ all hit one position within minutes. Jo's senders (Codex) are not gated.
   by `PING_BUDGET_<KIND>`: `interrupt` 4 ([pattern interrupts](#pattern-interrupts)),
   `companion_update` 12 (the [position companion](#position-companion)'s updates and close notes),
   `nudge` 2 (link pings and the companion's adopt pings share it), `prep` 1 (shared
-  with the automatic week review and Watch your day), `radar_setup` 4 (Radar
+  with Watch your day), `week_review` 1 (the automatic week review), `radar_setup` 4 (Radar
   single pings that carry a [setup card](radar.md#setup-cards-off-by-default),
   ranked just above `radar_event`), `radar_event` 4 (Radar's other single
   pings), `radar_digest` 2, `thesis_watch` 2, `research` 1, `paper` 6 (his

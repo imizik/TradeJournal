@@ -131,16 +131,17 @@ def sell(engine, when, qty=2, ticker="SNDK", strike=230):
 
 def test_the_priority_order_and_what_the_cap_never_drops():
     assert [policy.rank(k) for k in ("expiry_final", "invalidation", "giveback", "time_stop", "entry", "hold_hour", "interrupt", "cut_line", "companion_update",
-                                     "nudge", "prep", "morning_glance", "evening_review", "radar_setup", "radar_event", "radar_digest",
-                                     "thesis_watch", "research", "paper", "paper_review", "self_check", "note_digest", "leak_bill",
-                                     "close_note")] == list(range(24))
+                                     "nudge", "prep", "week_review", "morning_glance", "evening_review", "radar_setup", "radar_event",
+                                     "radar_digest", "thesis_watch", "research", "paper", "paper_review", "self_check", "note_digest",
+                                     "leak_bill", "close_note")] == list(range(25))
     assert policy.rank("expiry_first") == policy.rank("expiry_eve") == policy.rank("time_stop") and policy.rank("link") == policy.rank("nudge")
     assert policy.rank("companion_adopt") == policy.rank("nudge")
-    assert policy.rank("week_review") == policy.rank("day_replay") == policy.rank("prep")
-    assert policy.rank("radar_something") == 24  # an unknown kind goes last
+    assert policy.rank("day_replay") == policy.rank("prep") < policy.rank("week_review") < policy.rank("morning_glance")
+    assert policy.rank("radar_something") == 25  # an unknown kind goes last
     assert policy.budget("cut_line") is None  # said once per position: no daily budget
     assert policy.enabled() and policy.quiet_seconds() == 600 and policy.preopen_allowance() == 2
-    assert {k: policy.budget(k) for k in policy.BUDGETS} == {"interrupt": 4, "companion_update": 12, "nudge": 2, "prep": 1, "radar_setup": 4,
+    assert {k: policy.budget(k) for k in policy.BUDGETS} == {"interrupt": 4, "companion_update": 12, "nudge": 2, "prep": 1, "week_review": 1,
+                                                             "radar_setup": 4,
                                                              "radar_event": 4, "radar_digest": 2, "thesis_watch": 2, "research": 1,
                                                              "paper": 6, "paper_review": 1, "self_check": 1, "note_digest": 1, "leak_bill": 1,
                                                              "close_note": 12}
@@ -173,7 +174,10 @@ def test_each_low_kind_spends_only_its_own_budget_without_a_shared_ceiling(engin
         assert decide(db, "link", "l1", anchor="p-l1").action == "send"  # a link ping shares the nudges' budget
         assert decide(db, "nudge", "n2", anchor="p-n2").reason == "Not sent: Plan nudges' 2 pings for today are spent."
         assert decide(db, "prep", "prep1", anchor=None).action == "send"
-        assert decide(db, "week_review", "w1", anchor=None).reason == "Not sent: The prep and review pings' 1 ping for today is spent."
+        assert decide(db, "day_replay", "dr1", anchor=None).reason == "Not sent: The prep and replay pings' 1 ping for today is spent."
+        # The Friday week review has its own: the morning brief no longer spends it (it did every Friday until Dec 3, 2026).
+        assert decide(db, "week_review", "w1", anchor=None).action == "send"
+        assert decide(db, "week_review", "w2", anchor=None).reason == "Not sent: The week review's 1 ping for today is spent."
         assert decide(db, "research", "q1", anchor=None).action == "send"
         assert decide(db, "research", "q2", anchor=None).reason == "Not sent: Research's 1 ping for today is spent."
         for i in range(3):  # other traffic cannot consume Radar or position capacity
@@ -185,7 +189,7 @@ def test_each_low_kind_spends_only_its_own_budget_without_a_shared_ceiling(engin
             assert decide(db, kind, f"top-{kind}", anchor=f"p-{kind}" if kind != "evening_review" else None).action == "send"
     decisions = [(r.kind, r.decision) for r in rows(engine)]
     assert decisions.count(("radar_event", "sent")) == 4 and ("evening_review", "sent") in decisions
-    assert sum(d == "sent" for _, d in decisions) == 19 and sum(d == "over_cap" for _, d in decisions) == 4
+    assert sum(d == "sent" for _, d in decisions) == 20 and sum(d == "over_cap" for _, d in decisions) == 5
 
 
 def test_the_position_companion_adopts_on_the_nudge_budget_and_updates_on_its_own(engine, monkeypatch):
@@ -856,7 +860,7 @@ def test_not_followed_holds_with_the_policy_off_by_trade_spends_nothing_and_show
         assert decide(db, "nudge", "followed-1", anchor="p-a").action == "send"
         assert decide(db, "nudge", "followed-2", anchor="p-b").action == "send"
         # Pings with no ticker (digests, the brief, the reviews, research) are never held for it.
-        for kind in ("radar_digest", "prep", "evening_review", "research"):  # week_review shares the prep budget
+        for kind in ("radar_digest", "prep", "week_review", "evening_review", "research"):
             assert policy.decide(db, sender="t", source_id=f"none-{kind}", kind=kind, title="t", body="b", now=at("10:00")).action == "send"
     follow(engine, "SLS", True)
     with Session(engine) as db:

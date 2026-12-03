@@ -23,6 +23,8 @@ def main() -> None:
         parser.error("--poll-seconds must be at least 1")
     os.environ["JOB_EXECUTION_MODE"] = "external"
     logging.basicConfig(level=logging.INFO, format="%(levelname)s [%(name)s] %(message)s")
+    # httpx logs each request URL at INFO, and Polygon's key rides in the query string: keep those lines out of the journal.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     lock_directory()
     ensure_current(engine)
     stop = threading.Event()
