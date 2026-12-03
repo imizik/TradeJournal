@@ -277,7 +277,7 @@ for (const [size, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
     await page.route("**/radar/feed*", async route => {
       const response = await route.fetch();
       await route.fulfill({ json: { ...await response.json(), outside_list: [
-        { as_of: "2026-10-20T10:30:00-04:00", status: "ok", covered: 827, requested: 830,
+        { as_of: "2026-10-20T10:30:00-04:00", status: "ok", source: "tradier-quotes", covered: 827, requested: 830,
           rows: [{ kind: "outside_list", symbol: "OUT", price: 23, move_vs_spy_pp: -7.13, dollar_volume: 32100000, sector: "Utilities" }] },
         { as_of: "2026-10-20T09:45:00-04:00", status: "unavailable", rows: [] },
       ] } });
