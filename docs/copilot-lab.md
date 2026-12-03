@@ -3205,9 +3205,9 @@ follows the Chatter fences (its own pick, never in Mine, Ideas, News & calendar 
 
 - **Switches.** `MACRO_NEWS_ENABLED=true` reads the wire and shows the pick; `MACRO_DIGEST_PINGS=true` adds the digest.
   Both off by default; off, nothing is read.
-- **Sources.** Free public RSS only: CNBC (top news, economy), MarketWatch, WSJ (markets, world), Bloomberg (markets,
-  economics), FT (markets, global economy), Yahoo Finance, the Federal Reserve's press releases, and three Google News
-  searches (markets; the Fed, inflation and yields; the economy, tariffs and jobs), whose items name their own outlet
+- **Sources.** Free public RSS only: CNBC (top news, economy), MarketWatch, WSJ (markets, world), FT (markets,
+  global economy), the Federal Reserve's press releases, and four Google News searches (markets; the Fed, inflation
+  and yields; the economy, tariffs and jobs; Bloomberg's own site, whose feeds refuse the server), whose items name their own outlet
   (Reuters, AP...). The world beyond markets too, as Isaac asked on December 3: Google News top stories, BBC World,
   NYT World and NYT U.S. The NYT comes through the same reader as Chatter (`chatter.read_nyt`): its public business and
   economy RSS, or the official Top Stories API when `NYT_API_KEY` is set. Headline, the feed's own summary, time and

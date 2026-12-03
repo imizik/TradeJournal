@@ -2,8 +2,8 @@
 pick, and an optional twice-a-day phone digest (December 3, 2026). Off until ``MACRO_NEWS_ENABLED=true``; the digest
 also needs ``MACRO_DIGEST_PINGS=true``.
 
-- **Curator.** Free public RSS feeds (``FEEDS``: CNBC, MarketWatch, WSJ, Bloomberg, FT, Yahoo Finance, the Federal
-  Reserve's press releases, three Google News searches whose items name their own outlet such as Reuters or AP) plus the
+- **Curator.** Free public RSS feeds (``FEEDS``: CNBC, MarketWatch, WSJ, FT, the Federal
+  Reserve's press releases, four Google News searches whose items name their own outlet such as Reuters or AP) plus the
   NYT (its public RSS feeds, or the official Top Stories API with ``NYT_API_KEY``: ``chatter.read_nyt``). Headline, the
   feed's own summary, time and link only: no article page is ever fetched, and nothing is read with a login. Read on the
   chatter reader's loop every ``chatter.PASS_SECONDS`` from 06:00 to 22:00 New York, every day; one feed failing is
@@ -70,15 +70,15 @@ FEEDS = (
     ("marketwatch", "MarketWatch", "https://feeds.content.dowjones.io/public/rss/mw_topstories", 1.0),
     ("wsj-markets", "WSJ", "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain", 1.2),
     ("wsj-world", "WSJ", "https://feeds.content.dowjones.io/public/rss/RSSWorldNews", 1.0),
-    ("bloomberg-markets", "Bloomberg", "https://feeds.bloomberg.com/markets/news.rss", 1.2),
-    ("bloomberg-economics", "Bloomberg", "https://feeds.bloomberg.com/economics/news.rss", 1.2),
     ("ft-markets", "FT", "https://www.ft.com/markets?format=rss", 1.2),
     ("ft-economy", "FT", "https://www.ft.com/global-economy?format=rss", 1.2),
-    ("yahoo", "Yahoo Finance", "https://finance.yahoo.com/news/rssindex", 0.6),
     ("fed", "Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml", 2.0),
     ("google-markets", "Google News", _GN.format(q=quote_plus("stock market")), 0.8),
     ("google-fed", "Google News", _GN.format(q=quote_plus("Federal Reserve OR inflation OR Treasury yields")), 0.8),
     ("google-economy", "Google News", _GN.format(q=quote_plus("economy OR tariffs OR jobs report")), 0.8),
+    # Bloomberg's and Yahoo's own feeds refuse the server (December 3, 2026: both down on its first day). Bloomberg is
+    # read through Google News instead; Yahoo Finance stories already arrive through the searches above.
+    ("google-bloomberg", "Google News", _GN.format(q=quote_plus("site:bloomberg.com markets OR economy OR Fed")), 0.8),
     # The world beyond markets (December 3, 2026: "even without it being directly related to stocks"): top stories.
     ("google-top", "Google News", "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en", 0.8),
     ("bbc-world", "BBC", "https://feeds.bbci.co.uk/news/world/rss.xml", 1.0),
