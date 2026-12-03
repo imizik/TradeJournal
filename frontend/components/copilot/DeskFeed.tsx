@@ -15,7 +15,7 @@ import type { FeedLink } from "@/lib/copilot";
 import { FoldMore, useFolds } from "@/components/copilot/DeskUse";
 import { recordVisit } from "@/lib/radar";
 
-export type FeedSource = "Alert" | "Plan" | "Radar" | "Radar setup" | "News" | "Calendar" | "Copilot note" | "TradingView" | "r/wallstreetbets" | "NYT";
+export type FeedSource = "Alert" | "Plan" | "Radar" | "Radar setup" | "News" | "Calendar" | "Copilot note" | "TradingView" | "r/wallstreetbets" | "NYT" | "Macro";
 /** One feed row (``app/engine/desk_feed.py``). ``plan``: "setup" (a Radar setup card's own Plan it) or "own" (his own
  * position or plan); never on news, calendar or Radar events. */
 export type FeedItem = {
@@ -37,9 +37,12 @@ export type ChatterBuzz = { symbol: string; count: number; before: number | null
 export type ChatterState = "on" | "stale" | "not set up" | "unavailable";
 /** The Feed's chatter block: shown only behind its own Chatter filter, never in ``items``. */
 export type DeskChatter = { sources: Record<string, ChatterState>; buzz: ChatterBuzz[]; items: FeedItem[] };
+/** The Feed's Market › Macro pick (``app/engine/macro_news.py``): the curated market and macro wire, one story per event
+ * with its outlets in ``detail``; rows marked ``chatter`` (never new, never Plan it). ``down``: feeds not read last pass. */
+export type DeskMacro = { state: ChatterState; down: string[]; as_of?: number; items: FeedItem[] };
 /** ``tradingview.last_at``: when his newest stored TradingView alert (on a ticker he follows) came in, or null. */
 export type DeskFeedBody = { as_of: string; now: number; day: string; items: FeedItem[]; total: number;
-  sources: Record<string, string>; unavailable: string[]; chatter?: DeskChatter; tradingview?: { last_at: number | null } };
+  sources: Record<string, string>; unavailable: string[]; chatter?: DeskChatter; macro?: DeskMacro; tradingview?: { last_at: number | null } };
 
 const SEEN_KEY = "desk.feed.seen.v1";
 /** The Feed row's secondary actions: a plain link, no box. */
@@ -52,7 +55,7 @@ type Group = (typeof GROUPS)[number][0];
 /** The group he picked last, kept in this browser so a reload opens the Feed where he left it. */
 const GROUP_KEY = "desk.feed.group.v1";
 type Idea = "radar" | "scanner" | "unusual";
-type MarketPick = "news" | "chatter";
+type MarketPick = "news" | "macro" | "chatter";
 /** What the list shows: a group, or one of its second row's picks. */
 type Filter = "mine" | "all" | Idea | MarketPick;
 const RADAR: readonly FeedSource[] = ["Radar", "Radar setup"];
@@ -202,15 +205,17 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
   useEffect(() => { if (focus) { keepGroup("ideas"); setIdea(focus.kind); setSymbol(null); } }, [focus, keepGroup, setIdea]); // eslint-disable-line react-hooks/set-state-in-effect -- a link or the shortcut moves the Feed
   const chatter = data?.chatter ?? null;
   const chatterOn = (chatter?.items.length ?? 0) > 0;
+  const macro = data?.macro ?? null;
+  const macroOn = (macro?.items.length ?? 0) > 0;
   const scannerOn = !!scanner && scanner.state !== "off";
   const idea: Idea = ideaPick === "scanner" && !scannerOn ? "radar" : ideaPick;
   // Chatter folded away on the desk (DeskUse.tsx) waits in the Market row's More until shown for now.
   const folds = useFolds();
   const chatterShown = chatterOn && !folds.hidden("feed.chatter");
-  const marketShown: MarketPick = marketPick === "chatter" && !chatterShown ? "news" : marketPick;
+  const marketShown: MarketPick = (marketPick === "chatter" && !chatterShown) || (marketPick === "macro" && !macroOn) ? "news" : marketPick;
   const filter: Filter = group === "ideas" ? idea : group === "market" ? marketShown : group;
   // Chatter gone (nothing to show this minute): back to News & calendar for good, so it never reopens without a tap.
-  useEffect(() => { if (marketPick === "chatter" && data && !chatterOn) setMarket("news"); }, [marketPick, data, chatterOn, setMarket]); // follows the feed's own read
+  useEffect(() => { if (data && ((marketPick === "chatter" && !chatterOn) || (marketPick === "macro" && !macroOn))) setMarket("news"); }, [marketPick, data, chatterOn, macroOn, setMarket]); // follows the feed's own read
   // Record one Radar visit each time the Radar ideas list becomes visible, so hits seen here do not stay marked new.
   const radarVisible = since !== null && !!data && !failed && !symbol && group === "ideas" && idea === "radar";
   const wasRadarVisible = useRef(false);
@@ -219,18 +224,22 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
     wasRadarVisible.current = radarVisible;
   }, [radarVisible]);
   const items = useMemo(() => {
+    if (filter === "macro" && !symbol) return macro?.items ?? [];
     if ((filter === "chatter" || filter === "unusual" || filter === "scanner") && !symbol) return filter === "chatter" ? chatter?.items ?? [] : [];
     const all = (data?.items ?? []).filter(i => !i.chatter);
     if (symbol) return all.filter(i => i.symbol === symbol);
     // Mine: his book, plans and day. Radar: every Radar event and setup card. News & calendar: the rest that is not his.
     return all.filter(i => filter === "all" || (filter === "mine" ? i.mine : filter === "radar" ? isRadar(i) : !i.mine && !isRadar(i)));
-  }, [data, chatter, filter, symbol]);
+  }, [data, chatter, macro, filter, symbol]);
   const day = data?.day ?? "";
   const notMine = (data?.items ?? []).filter(i => !i.mine).length;
   // Radar's rows today, shown in grey on Ideas while another group is up: Radar is one tap away and says if it has anything.
   const radarCount = (data?.items ?? []).filter(i => !i.chatter && isRadar(i)).length;
   const ideas: readonly (readonly [Idea, string])[] = [["radar", "Radar"], ...(scannerOn ? [["scanner", "Scanner"] as const] : []), ["unusual", "Unusual options"]];
-  const markets: readonly (readonly [MarketPick, string])[] = chatterShown ? [["news", "News & calendar"], ["chatter", "Chatter"]] : [];
+  const marketPicks: readonly (readonly [MarketPick, string])[] = [["news", "News & calendar"], ...(macroOn ? [["macro", "Macro"] as const] : []),
+    ...(chatterShown ? [["chatter", "Chatter"] as const] : [])];
+  const markets = marketPicks.length > 1 ? marketPicks : [];
+  const macroNote = filter === "macro" && !symbol ? macroWhy(macro, day) : null;
   const chatterNote = chatterWhy(chatter);
   const quietLine = data && filter === "mine" && !symbol ? tradingViewQuiet(data) : null;
 
@@ -279,10 +288,11 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
           ))}
         </ol>
       )}
-      {data && filter !== "chatter" && data.total > data.items.length && !symbol && (
+      {data && filter !== "chatter" && filter !== "macro" && data.total > data.items.length && !symbol && (
         <p className="px-1 text-xs text-muted-foreground">Showing the first {data.items.length} of {data.total}.</p>
       )}
       {quietLine && <p data-testid="feed-tradingview-quiet" className="px-1 text-xs text-muted-foreground">{quietLine}</p>}
+      {macroNote && <p data-testid="feed-macro-note" className="px-1 text-xs text-muted-foreground">{macroNote}</p>}
       {chatterNote && filter === "chatter" && <p data-testid="feed-chatter-note" className="px-1 text-xs text-muted-foreground">{chatterNote}</p>}
       </>}
     </section>
@@ -302,6 +312,17 @@ function SubPicks<T extends string>({ label, picks, value, onPick, use }: { labe
       ))}
     </div>
   );
+}
+
+/** Under the Macro pick: how current the wire is and how many of its feeds were not read; nothing when all is well. */
+function macroWhy(macro: DeskMacro | null, day: string): string | null {
+  if (!macro) return null;
+  const parts = [];
+  if (macro.state === "stale" && macro.as_of) parts.push(`Not updated since ${feedWhen({ at: macro.as_of, has_time: true }, day)}.`);
+  if (macro.state === "unavailable") parts.push("The last read failed; these are from the one before.");
+  if (macro.down.length) parts.push(`${macro.down.length} feed${macro.down.length === 1 ? "" : "s"} could not be read.`);
+  parts.push("Headlines from free RSS feeds and the NYT, one row per story with the outlets that carried it.");
+  return parts.join(" ");
 }
 
 /** Under the Chatter filter, which of its sources is not showing: nothing when every set-up source has rows. */

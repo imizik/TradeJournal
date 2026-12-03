@@ -73,7 +73,8 @@ def nyt_enabled() -> bool:
 
 
 def enabled() -> bool:
-    return (wsb_enabled() or nyt_enabled()) and os.environ.get("TJ_DOT_TRIAL_ENABLED") != "true"
+    from app.engine import macro_news
+    return (wsb_enabled() or nyt_enabled() or macro_news.enabled()) and os.environ.get("TJ_DOT_TRIAL_ENABLED") != "true"
 
 
 # --------------------------------------------------------------------------- the saved state
@@ -247,6 +248,28 @@ class Chatter:
             self._read("wsb", lambda client: {"rows": parse_apewisdom(read_apewisdom(client), _known(self.engine))}, now)
         if nyt_enabled() and self._due("nyt", NYT_UNTIL, now, False):
             self._read("nyt", lambda client: {**load("nyt", self.root), "items": read_nyt(client)}, now)
+        self._macro(now)
+
+    def _macro(self, now: float) -> None:
+        """The macro wire (``engine/macro_news.py``) when it is due, then its digest when a slot is open."""
+        from app.engine import macro_news
+        if not macro_news.enabled():
+            return
+        due = self._due(macro_news.STATE, NYT_UNTIL, now, False)
+        slot = macro_news.pings_enabled() and macro_news._slot(now, self.calendar) is not None
+        if not (due or slot):
+            return
+        found = macro_news.book(self.engine)
+        mine, blocked = found if found is not None else (set(), set())
+        if due:
+            self._read(macro_news.STATE, lambda client: macro_news.read(client, mine, now), now)
+        if slot:
+            if found is None:
+                return  # not knowing what he does not follow, no digest this minute
+            try:
+                macro_news.digest(self.engine, self.calendar, now, mine=mine, blocked=blocked, root=self.root)
+            except Exception as error:  # noqa: BLE001 - the readers go on
+                log.warning("Macro digest failed (%s)", type(error).__name__)
 
     def _read(self, name: str, read, now: float) -> None:
         try:

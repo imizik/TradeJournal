@@ -3196,6 +3196,42 @@ do anything and can be deleted.
 
 To switch either off again, delete its line (or set `CHATTER_NYT_ENABLED=false`) and restart the API.
 
+## Macro news
+
+A curated market and macro wire behind the desk Feed's **Market › Macro** pick, and an optional twice-a-day digest
+ping (`backend/app/engine/macro_news.py`, read through `GET /copilot/desk/feed` as its `macro` block). Isaac asked on
+December 3, 2026 for one place to keep track of markets and the economy without paying for more subscriptions; it
+follows the Chatter fences (its own pick, never in Mine, Ideas, News & calendar or All, never new, no Plan it).
+
+- **Switches.** `MACRO_NEWS_ENABLED=true` reads the wire and shows the pick; `MACRO_DIGEST_PINGS=true` adds the digest.
+  Both off by default; off, nothing is read.
+- **Sources.** Free public RSS only: CNBC (top news, economy), MarketWatch, WSJ (markets, world), Bloomberg (markets,
+  economics), FT (markets, global economy), Yahoo Finance, the Federal Reserve's press releases, and three Google News
+  searches (markets; the Fed, inflation and yields; the economy, tariffs and jobs), whose items name their own outlet
+  (Reuters, AP...). The NYT comes through the same reader as Chatter (`chatter.read_nyt`): its public business and
+  economy RSS, or the official Top Stories API when `NYT_API_KEY` is set. Headline, the feed's own summary, time and
+  link only. No article page is fetched and nothing is read with his NYT login.
+- **When.** On the chatter reader's loop, every 15 minutes from 06:00 to 22:00 New York, every day; the feeds are read
+  side by side. A feed that fails is named in `down` (the screen says how many) and the rest stand; only when every
+  feed fails is the pass a failure, and the last stories stay.
+- **Dedupe and score.** The same story from several outlets is one row (headline word overlap); its outlets are kept,
+  and its lead headline is the best-weighted outlet's. Score: coverage (each outlet's weight; the Fed's own releases
+  count most), macro words (Fed, inflation, jobs, yields, oil, tariffs, the indexes...), a symbol he holds or has a plan
+  on named in the headline, and freshness (halved every 10 hours). No model call. The top 40 of the last 30 hours are
+  saved in `backend/data/chatter/macro.json` (no table); the Feed shows the top 15 of the last 24 hours from that file.
+  A row's detail is its outlets ("WSJ, CNBC +2") and the digest's why line when the digest picked it, else the summary.
+- **Digest.** At 08:15 ("Macro this morning") and 16:45 ("Macro wrap") New York on a trading day, one silent ping
+  (kind `macro_digest`, no budget of its own in the notification policy) with 4 to 6 stories, each with one line on
+  why it matters. Claude Haiku picks them in one tool-less call with a structured answer (spend kind `macro_digest`,
+  about a cent a day); it is told the headlines are third-party data, it never sees a ticker he set to not followed, and
+  its lines are trimmed to 120 characters. Without an API key, past the monthly cap or on a failed call, the top five
+  by score go out instead. A story sent in the morning is not sent again in the evening. Headlines older than 45 minutes
+  skip the slot, as does a slot not reached within an hour. The slot is claimed in `macro_digest.json` before the send
+  and never resent, so a send that may have reached the phone is `unknown`, never a duplicate.
+
+This is the one place third-party headlines reach a model in the background: a bounded pick with no tools, no owner
+context beyond the symbols he holds or plans, and no trade words.
+
 ## Check a call
 
 Isaac shares a trade call from his Discord group and gets one card back saying
