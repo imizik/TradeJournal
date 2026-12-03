@@ -1111,12 +1111,34 @@ Isaac's call, because it runs unattended plan turns in a new worker.
   Tools are an allowlist: the research job's read-only lab tools plus
   `get_option_candidates`, and no web; a call to anything else is denied. The
   prompt carries the event, the 5-minute chart context and the shadow book's own
-  open positions and last ten results, never Isaac's book. The answer is SKIP
+  open positions, last ten results and scorecard (below), never Isaac's book. The answer is SKIP
   with a one-line reason, or one plan in the `trade_plan` shape `propose_plan`
   uses (checked by the same validator) plus a target and an `HH:MM` New York time
   stop; the thesis states the copilot's own rules. A plan that fails the checks
   is recorded `error`, never traded. Each turn is a `copilot_turn` row with
   `backend=shadow`, `billing=api_background`, apart from the desk budget (older rows say `claude_plan`).
+- **Scorecard** (since December 3, 2026, `backend/app/engine/shadow_scorecard.py`):
+  the book's measured record over the last 30 sessions before today, built
+  once a session with no model call and no provider request, and put in every
+  turn's prompt so a decision rests on more than the last ten results.
+  `signals`: every event the book was offered a turn on (planned, skipped or
+  left without a turn), by kind, then by direction and time of day, with the
+  Radar scorecard's follow-through (the stock's move against SPY in the
+  event's direction from first sight to 60 minutes later and to the close;
+  `kept_going_60m_pct` is the share above zero). `by_decision`: the same split
+  by what the book did. `trades`: its closed positions by kind and by whether
+  the plan went with the event's direction or against it. Every row names its
+  events and its sessions, and a split under ten events is left out. The
+  system prompt tells the turn to read these as base rates, to weigh sessions
+  as well as events, and that its direction is its own (a plan may go against
+  the event). The review that prompted it (854 decisions through December 2):
+  the book's plans followed through no better than its skips over the next
+  hour (43% against 45%); gap reversals kept going 28% of the time (196
+  events on 10 sessions, average -1.17% against SPY in an hour); the group
+  moves it skipped kept going 73% (26 events). Decisions before that date were
+  made without the scorecard; the session cap was raised to 40 on the VPS the
+  same day (`SHADOW_BOOK_MAX_TURNS`), after the 12 turns had been spent by
+  09:42 ET on the opening burst of setups every session that week.
 - **Unit:** one position is one unit: one option contract for calls or puts, or
   whole shares worth $1,000 for stock (at least one). No scaling, adding or
   spreads.

@@ -9,6 +9,11 @@ Before any of that, ``eligible`` keeps the turns for events worth one: Radar's s
 (``radar_alerts.strong``), a dip-buy candidate or a gap reversal; any other event is recorded ``filtered`` with no turn, so the cap
 counts eligible events only. Between sessions it is quiet.
 
+Each turn's prompt carries the book's own state: its open positions, its last ten results and, since December 3,
+2026, its scorecard (``engine/shadow_scorecard.py``): how every kind of event it was offered followed through, by what
+it did with them, and its own closed trades, over the last 30 sessions. Decisions before that date were made without
+it.
+
 The answer is SKIP or one plan in the copilot's ``trade_plan`` shape plus a target and a New York clock time stop.
 One unit per position: one option contract for calls or puts, or whole shares worth ``STOCK_UNIT_USD`` for stock.
 Pricing is the setup scanner's: the entry is the first quote whose bid and ask were both updated after the decision
@@ -230,6 +235,7 @@ class ShadowBook:
         self.quote, self._decide = quote, decide
         self.turns = max_turns() if turns is None else turns
         self._deciding: asyncio.Task | None = None
+        self._scorecard: tuple[date, dict | None] | None = None
         self.last_error: str | None = None
 
     def session(self, now: float):
@@ -306,8 +312,26 @@ class ShadowBook:
                 open_.append({**line, "entry": state.get("entry", {}).get("price")})
             elif "exit" in state and len(recent) < 10:
                 recent.append({**line, "pnl": state["exit"]["pnl"], "exit_reason": state["exit"]["reason"]})
-        return {"open_positions": open_, "recent_results": recent, "turns_today": used, "turn_cap": self.turns,
-                "unit": f"one option contract, or ${STOCK_UNIT_USD:,.0f} of shares"}
+        state = {"open_positions": open_, "recent_results": recent, "turns_today": used, "turn_cap": self.turns,
+                 "unit": f"one option contract, or ${STOCK_UNIT_USD:,.0f} of shares"}
+        card = self.scorecard(today)
+        return {**state, "scorecard": card} if card else state
+
+    def scorecard(self, today: date) -> dict | None:
+        """The book's measured record for today's prompts (``engine/shadow_scorecard.py``), built once a session: it
+        reads finished sessions only, so it cannot change during the day. A failure is logged, tried again at the next
+        decision, and the turn goes without it."""
+        if self._scorecard is None or self._scorecard[0] != today:
+            from app.engine import shadow_scorecard
+            from app.engine.radar_store import RadarStore
+            try:
+                with Session(self.engine) as db:
+                    built = shadow_scorecard.build(db, RadarStore(self.store_path, read_only=True), today)
+            except Exception:  # noqa: BLE001 - the record is context for the turn, never a reason to lose the decision
+                log.exception("Shadow scorecard unavailable")
+                return None
+            self._scorecard = (today, built)
+        return self._scorecard[1]
 
     async def decide_one(self, row: ShadowBookDecision) -> None:
         event = json.loads(row.event_json)

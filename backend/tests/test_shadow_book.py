@@ -211,6 +211,102 @@ def test_a_radar_event_becomes_one_decision_entered_and_exited_on_paper(engine, 
         assert len(db.exec(select(ShadowBookEvent)).all()) == 3
 
 
+# ------------------------------------------------------------------ the scorecard
+
+
+def scored_history(engine, tmp_path, monkeypatch):
+    """Two finished sessions with hand-worked follow-through, and the decisions the book made in them."""
+    from app.engine import shadow_scorecard
+    from tests.test_radar_scorecard import _pass, _stamp
+
+    monkeypatch.setattr(shadow_scorecard, "MIN_ROW", 2)
+    store = RadarStore(tmp_path / "radar.sqlite")
+    flat = {s: 100.0 for s in ("SPY", "AAA", "BBB", "CCC", "DDD")}
+    rows = []
+    for session, hour in (("2026-10-20", {"AAA": 97.0, "BBB": 98.0, "CCC": 103.0, "SPY": 101.0}),
+                          ("2026-10-21", {"AAA": 99.0, "BBB": 102.0, "CCC": 101.0, "SPY": 100.0})):
+        early, late = _pass(store, "09:36", flat, session=session), _pass(store, "09:50", flat, session=session)
+        _pass(store, "10:36", {**flat, **hour}, session=session)
+        _pass(store, "10:50", {**flat, **hour}, session=session)
+        _pass(store, "15:59", {**flat, "CCC": 104.0}, session=session)
+        rows += [(session, "AAA", "gap_reversal", "up", early, "skip"), (session, "BBB", "gap_reversal", "up", early, "plan"),
+                 (session, "CCC", "group_move", "up", late, "not_decided"), (session, "DDD", "group_move", "up", late, "filtered")]
+    with Session(engine) as db:
+        for i, (session, symbol, kind, direction, seen, status) in enumerate(rows):
+            event = {"event_id": f"h{i}", "kind": kind, "direction": direction, "symbols": [symbol],
+                     "first_seen_at": seen["finished_at"]}
+            row = ShadowBookDecision(radar_event_id=f"h{i}", session_date=date.fromisoformat(session), symbol=symbol,
+                                     event_json=json.dumps(event), status=status,
+                                     claimed_at=datetime.fromisoformat(seen["finished_at"].replace("Z", "+00:00")).replace(tzinfo=None))
+            if status == "plan":  # one went with the event and lost, the other went against it and won
+                short = dict(direction="short", invalidation={"condition": "touches", "price": 119.5}, target=115.0)
+                answer = plan_answer(symbol=symbol, instrument="stock", **({} if session == "2026-10-20" else short))
+                row.plan_json = json.dumps(book.check_plan(answer["plan"], [symbol], at(10, 40), CLOSE))
+            db.add(row)
+            db.flush()
+            if status == "plan":
+                db.add(ShadowBookEvent(decision_id=row.id, event_type="exit", effective_at=row.claimed_at, recorded_at=row.claimed_at,
+                                       data_json=json.dumps({"pnl": -20.0 if session == "2026-10-20" else 15.5, "reason": "target"})))
+        db.commit()
+    assert _stamp  # the helpers are the Radar scorecard's own
+    return str(tmp_path / "radar.sqlite")
+
+
+def test_the_scorecard_measures_every_offered_event_by_kind_decision_and_the_books_own_trades(engine, tmp_path, monkeypatch):
+    from app.engine import shadow_scorecard
+
+    store = scored_history(engine, tmp_path, monkeypatch)
+    with Session(engine) as db:
+        card = shadow_scorecard.build(db, RadarStore(store, read_only=True), DAY)
+        assert shadow_scorecard.build(db, RadarStore(store, read_only=True), date(2026, 10, 20)) is None  # nothing finished yet
+    assert card["window"] == {"sessions": 2, "from": "2026-10-20", "to": "2026-10-21"}
+    gap, group = card["signals"]
+    # Gap reversals called "up": Oct 20 AAA -3% and BBB -2% against SPY +1% (-4, -3); Oct 21 AAA -1%, BBB +2% vs a flat SPY.
+    assert {k: gap[k] for k in ("kind", "events", "sessions", "kept_going_60m_pct", "avg_60m_vs_spy_pct")} == {
+        "kind": "gap_reversal", "events": 4, "sessions": 2, "kept_going_60m_pct": 25, "avg_60m_vs_spy_pct": -1.5}
+    assert gap["splits"] == []  # one direction, one time of day: nothing to split
+    # The filtered DDD never reached a turn, so the group moves are CCC only: +2 and +1 at the hour, +4 at each close.
+    assert (group["events"], group["kept_going_60m_pct"], group["avg_60m_vs_spy_pct"], group["avg_to_close_vs_spy_pct"]) == (2, 100, 1.5, 4.0)
+    assert card["by_decision"] == [
+        {"kind": "gap_reversal", "you": "planned", "events": 2, "sessions": 2, "kept_going_60m_pct": 50, "avg_60m_vs_spy_pct": -0.5,
+         "kept_going_to_close_pct": 0, "avg_to_close_vs_spy_pct": 0.0},
+        {"kind": "gap_reversal", "you": "skipped", "events": 2, "sessions": 2, "kept_going_60m_pct": 0, "avg_60m_vs_spy_pct": -2.5,
+         "kept_going_to_close_pct": 0, "avg_to_close_vs_spy_pct": 0.0},
+        {"kind": "group_move", "you": "no turn", "events": 2, "sessions": 2, "kept_going_60m_pct": 100, "avg_60m_vs_spy_pct": 1.5,
+         "kept_going_to_close_pct": 100, "avg_to_close_vs_spy_pct": 4.0}]
+    assert card["trades"] == [
+        {"kind": "gap_reversal", "side": "against the event", "trades": 1, "sessions": 1, "green": 1, "pnl_usd": 15.5,
+         "avg_win_usd": 15.5, "avg_loss_usd": None},
+        {"kind": "gap_reversal", "side": "with the event", "trades": 1, "sessions": 1, "green": 0, "pnl_usd": -20.0,
+         "avg_win_usd": None, "avg_loss_usd": -20.0}]
+    assert card["all_trades"]["pnl_usd"] == -4.5 and card["all_trades"]["trades"] == 2
+
+
+def test_each_turn_is_handed_the_scorecard_built_once_a_session_and_goes_without_it_on_a_failure(engine, tmp_path, monkeypatch):
+    from app.engine import shadow_scorecard
+
+    scored_history(engine, tmp_path, monkeypatch)
+    store = radar_store(tmp_path, ("NBIS", at(10, 38)), ("AMD", at(10, 39)))
+    skip = {"answer": {"decision": "skip", "reason": "Gap reversals kept going 25% of 4."}}
+    worker, clock, seen = shadow(engine, store, at(10, 40), [dict(skip), dict(skip)])
+    built = []
+    real = shadow_scorecard.build
+    monkeypatch.setattr(shadow_scorecard, "build", lambda *args: built.append(args[2]) or real(*args))
+    for _ in range(2):
+        asyncio.run(worker.decide_one(worker.claim_next()))
+    assert [state["scorecard"]["signals"][0]["kind"] for _, state in seen] == ["gap_reversal", "gap_reversal"]
+    assert built == [DAY]  # finished sessions only: once a session is enough
+    assert '"scorecard"' in shadow_turn.prompt_for(seen[0][0], "chart", seen[0][1], datetime.fromtimestamp(at(10, 40), ET), False)
+    assert "kept_going_60m_pct" in shadow_turn.SYSTEM_PROMPT and "against the event's direction" in shadow_turn.SYSTEM_PROMPT
+
+    def broken(*args):
+        raise RuntimeError("radar file locked")
+    monkeypatch.setattr(shadow_scorecard, "build", broken)
+    fresh, _, _ = shadow(engine, store, at(10, 40), [])
+    state = fresh.book(DAY)
+    assert "scorecard" not in state and state["turn_cap"] == 12  # the decision still has its book
+
+
 def test_skip_stale_cap_and_late_events_are_recorded_without_extra_turns(engine, tmp_path):
     store = radar_store(tmp_path, ("AAA", at(10, 10)), ("BBB", at(10, 39)), ("CCC", at(10, 39, 30)))
     worker, clock, _ = shadow(engine, store, at(10, 40), [{"answer": {"decision": "skip", "reason": "Already extended."}}], turns=1)

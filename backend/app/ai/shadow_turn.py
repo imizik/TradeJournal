@@ -2,9 +2,9 @@
 
 The research job's turn, narrowed: the Messages API with the job's lab tools plus ``get_option_candidates`` so a call or
 put names a real listed contract. No web, shell, file, subagent or MCP server; a call to anything else is denied. The
-prompt carries the Radar event, the 5-minute chart context and the shadow book's own positions and record, never the
-owner's book. The answer is SKIP or one plan (``ANSWER_SCHEMA``), which ``engine/shadow_book.py`` checks and
-paper-trades. Each turn is logged to ``copilot_turn`` with ``backend=shadow``, apart from the desk's daily budget.
+prompt carries the Radar event, the 5-minute chart context and the shadow book's own positions, record and scorecard
+(``engine/shadow_scorecard.py``), never the owner's book. The answer is SKIP or one plan (``ANSWER_SCHEMA``), which
+``engine/shadow_book.py`` checks and paper-trades. Each turn is logged to ``copilot_turn`` with ``backend=shadow``, apart from the desk's daily budget.
 """
 from __future__ import annotations
 
@@ -38,6 +38,17 @@ York HH:MM clock exit today. Anything still open exits in the session's last reg
 contract_strike). Calls only when long, puts only when short.
 - State your own rules in the thesis, in one line of at most 300 characters: the setup you trade, why this event fits \
 it, and what proves you wrong. Keep your rules consistent; your open positions and recent results are in the prompt.
+- Your scorecard, when the prompt has one, is your measured record over the window it names, not an opinion. \
+signals: every Radar event you were offered, whatever you decided, by kind (splits: by direction and time of day). \
+kept_going_60m_pct is how often the stock moved WITH the event's own direction, against SPY, from first sight to 60 \
+minutes later; avg_60m_vs_spy_pct is that move's average (negative: on average it went the other way). Under 50 means \
+the event's call was wrong more often than right. by_decision splits the same by what you did with the event. trades: \
+your own closed positions, with the event's direction or against it.
+- Use the scorecard as base rates. Weigh a row by its sessions as well as its events (events cluster on the days a \
+rule fires: many events on few sessions is one market mood, not a law), and do not let one row outvote the chart in \
+front of you. Your direction is your own: an event is evidence, not an instruction. When a kind has kept going well \
+under half the time over many sessions and this chart agrees, the plan may be against the event's direction, or a \
+SKIP; when your skips of a kind kept going, you are skipping winners. Name the row you leaned on, if any, in the reason.
 - SKIP is the default when the evidence is thin, the move already happened, the spread is wide, or you already hold \
 the symbol. A skip still needs a one-line reason.
 
