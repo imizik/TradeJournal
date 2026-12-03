@@ -332,9 +332,13 @@ class ShadowBook:
         only, so once a day is enough; the whole read of the Radar file is bounded by ``SCORECARD_SECONDS``."""
         from app.engine import shadow_scorecard
         from app.engine.radar_store import RadarStore
+        with Session(self.engine) as db:  # the journal's connection goes back before the Radar file is read
+            history = shadow_scorecard.read(db, today)
+        if history is None:
+            self._scorecard = (today, None)
+            return
         store = RadarStore(self.store_path, read_only=True, read_deadline=time.monotonic() + SCORECARD_SECONDS)
-        with Session(self.engine) as db:
-            self._scorecard = (today, shadow_scorecard.build(db, store, today))
+        self._scorecard = (today, shadow_scorecard.measure(history, store))
 
     async def refresh_scorecard(self) -> None:
         """Builds today's scorecard once, on its own task beside the passes (``loop``), never inside a decision. A

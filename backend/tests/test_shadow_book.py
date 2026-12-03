@@ -2,6 +2,7 @@
 turn, restarts, the record route, and the turn's tool allowlist against a scripted Messages API client. No network."""
 import asyncio
 import json
+import sqlite3
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -267,18 +268,23 @@ def test_the_scorecard_measures_every_offered_event_by_kind_decision_and_the_boo
     # Gap reversals called "up": Oct 20 AAA -3% and BBB -2% against SPY +1% (-4, -3); Oct 21 AAA -1%, BBB +2% vs a flat SPY.
     # The Oct 19 one is offered but its session's quotes are gone: counted, never measured.
     assert {k: v for k, v in gap.items() if k != "splits"} == {
-        "kind": "gap_reversal", "offered": 5, "sessions": 2, "measured_60m": 4, "kept_going_60m_pct": 25, "avg_60m_vs_spy_pct": -1.5,
-        "measured_to_close": 4, "kept_going_to_close_pct": 0, "avg_to_close_vs_spy_pct": 0.0}
+        "kind": "gap_reversal", "offered": 5, "measured_60m": 4, "sessions_60m": 2, "kept_going_60m_pct": 25, "avg_60m_vs_spy_pct": -1.5,
+        "measured_to_close": 4, "sessions_to_close": 2, "kept_going_to_close_pct": 0, "avg_to_close_vs_spy_pct": 0.0}
     assert gap["splits"] == []  # one direction, one time of day: nothing to split
     # The filtered DDD never reached a turn, so the group moves are CCC only: +2 and +1 at the hour, +4 at each close.
     assert (group["offered"], group["kept_going_60m_pct"], group["avg_60m_vs_spy_pct"], group["avg_to_close_vs_spy_pct"]) == (2, 100, 1.5, 4.0)
     # Each horizon is over its own events: EEE (up, +5% and +4% vs SPY at the hour) has no close; FFF (down, -2% at the
     # close: it kept going) was seen at 15:20 and has no 60-minute pass.
     assert {k: v for k, v in stock.items() if k != "splits"} == {
-        "kind": "relative_to_spy", "offered": 4, "sessions": 2, "measured_60m": 2, "kept_going_60m_pct": 100, "avg_60m_vs_spy_pct": 4.5,
-        "measured_to_close": 2, "kept_going_to_close_pct": 100, "avg_to_close_vs_spy_pct": 2.0}
-    assert [(r["direction"], r["offered"], r.get("measured_60m"), r.get("measured_to_close")) for r in stock["splits"]
-            if "direction" in r] == [("down", 2, None, 2), ("up", 2, 2, None)]
+        "kind": "relative_to_spy", "offered": 4, "measured_60m": 2, "sessions_60m": 2, "kept_going_60m_pct": 100, "avg_60m_vs_spy_pct": 4.5,
+        "measured_to_close": 2, "sessions_to_close": 2, "kept_going_to_close_pct": 100, "avg_to_close_vs_spy_pct": 2.0}
+    # A horizon with nothing measured still names its zero counts, and has no rate.
+    assert [(r["direction"], r["offered"], r["measured_60m"], r["sessions_60m"], r["kept_going_60m_pct"], r["measured_to_close"])
+            for r in stock["splits"] if "direction" in r] == [("down", 2, 0, 0, None, 2), ("up", 2, 2, 2, 100, 0)]
+    # Sessions are each horizon's own: ten 60-minute readings on one day beside ten close-only days are one session, not eleven.
+    mixed = [{"session": "d0", "hour": -1.0, "close": None}] * 10 + [{"session": f"c{i}", "hour": None, "close": 1.0} for i in range(10)]
+    assert {k: shadow_scorecard._follow(mixed)[k] for k in ("measured_60m", "sessions_60m", "measured_to_close", "sessions_to_close")} == {
+        "measured_60m": 10, "sessions_60m": 1, "measured_to_close": 10, "sessions_to_close": 10}
     assert [(r["kind"], r["you"], r["offered"], r.get("measured_60m"), r.get("kept_going_60m_pct"), r.get("avg_60m_vs_spy_pct"))
             for r in card["by_decision"]] == [
         ("gap_reversal", "planned", 2, 2, 50, -0.5), ("gap_reversal", "skipped", 3, 2, 0, -2.5),
@@ -302,47 +308,57 @@ def test_each_turn_is_handed_the_scorecard_built_once_a_session_beside_the_passe
     skip = {"answer": {"decision": "skip", "reason": "Gap reversals kept going 25% of 4."}}
     worker, clock, seen = shadow(engine, store, at(10, 40), [dict(skip), dict(skip)])
     built = []
-    real = shadow_scorecard.build
-    monkeypatch.setattr(shadow_scorecard, "build", lambda *args: built.append(args[2]) or real(*args))
+    real = shadow_scorecard.measure
+    monkeypatch.setattr(shadow_scorecard, "measure", lambda *args: built.append("measured") or real(*args))
     assert "scorecard" not in worker.book(DAY)  # not built yet: a decision never builds it itself
     for _ in range(2):
         asyncio.run(worker.refresh_scorecard())
         asyncio.run(worker.decide_one(worker.claim_next()))
     assert [state["scorecard"]["signals"][0]["kind"] for _, state in seen] == ["gap_reversal", "gap_reversal"]
-    assert built == [DAY]  # finished sessions only: once a session is enough
+    assert built == ["measured"]  # finished sessions only: once a session is enough
     assert '"scorecard"' in shadow_turn.prompt_for(seen[0][0], "chart", seen[0][1], datetime.fromtimestamp(at(10, 40), ET), False)
     assert "kept_going_60m_pct" in shadow_turn.SYSTEM_PROMPT and "against the event's direction" in shadow_turn.SYSTEM_PROMPT
+    assert "sessions_60m" in shadow_turn.SYSTEM_PROMPT and "not your filter" in shadow_turn.SYSTEM_PROMPT
     clock.now = at(10, 40, day=date(2026, 10, 23))
     assert worker.scorecard(date(2026, 10, 23)) is None  # yesterday's card is never shown as today's
 
 
-def test_a_stalled_or_failed_scorecard_build_never_delays_or_loses_a_decision(engine, tmp_path, monkeypatch):
+def test_a_stalled_or_failed_scorecard_build_never_delays_or_loses_a_decision(tmp_path, monkeypatch):
     import threading
-    from app.engine import shadow_scorecard
+    from sqlalchemy.pool import QueuePool
+    from app.engine import radar_scorecard, shadow_scorecard
 
+    # One journal connection in all, and a second checkout fails after a second: a build that kept its connection
+    # through the Radar read would starve the decision of it.
+    engine = create_engine(f"sqlite:///{tmp_path / 'journal.db'}", connect_args={"check_same_thread": False},
+                           poolclass=QueuePool, pool_size=1, max_overflow=0, pool_timeout=1)
+    SQLModel.metadata.create_all(engine)
     scored_history(engine, tmp_path, monkeypatch)
     store = radar_store(tmp_path, ("NBIS", at(10, 38)), ("AMD", at(10, 39)))
     skip = {"answer": {"decision": "skip", "reason": "Extended."}}
     worker, clock, seen = shadow(engine, store, at(10, 40), [dict(skip), dict(skip)])
-    release, calls = threading.Event(), []
+    release, reading, calls = threading.Event(), threading.Event(), []
 
-    def stalled(*args):
-        calls.append("build")
+    def stalled(*args):  # the Radar read, after the build's real journal queries
+        calls.append("radar")
+        reading.set()
         release.wait(5)
-        raise RuntimeError("radar file locked")
-    monkeypatch.setattr(shadow_scorecard, "build", stalled)
+        raise sqlite3.OperationalError("Radar read deadline exceeded")
+    monkeypatch.setattr(radar_scorecard, "_after", stalled)
 
     async def session():
         scoring = asyncio.create_task(worker.refresh_scorecard())  # as the loop starts it: beside the pass
-        await asyncio.sleep(0.05)
-        await asyncio.wait_for(worker.decide_one(worker.claim_next()), 2)  # decided while the build is still stuck
+        await asyncio.to_thread(reading.wait, 5)
+        row = await asyncio.to_thread(worker.claim_next)  # a normal pass claims, decides and saves meanwhile
+        await asyncio.wait_for(worker.decide_one(row), 3)
         assert not scoring.done()
         release.set()
         await scoring  # the failure is logged, never raised into the loop
     asyncio.run(session())
-    assert len(seen) == 1 and "scorecard" not in seen[0][1] and seen[0][1]["turn_cap"] == 12  # the ordinary book state
+    [(row, _)] = [d for d in decisions(engine) if d[0].radar_event_id == "e0"]
+    assert row.status == "skip" and len(seen) == 1 and "scorecard" not in seen[0][1] and seen[0][1]["turn_cap"] == 12
     asyncio.run(worker.refresh_scorecard())
-    assert calls == ["build"]  # not retried on every pass
+    assert calls == ["radar"]  # not retried on every pass
     asyncio.run(worker.decide_one(worker.claim_next()))  # later decisions go on, still without a card
     assert len(seen) == 2 and "scorecard" not in seen[1][1]
     clock.now += book.SCORECARD_RETRY_SECONDS
@@ -350,6 +366,7 @@ def test_a_stalled_or_failed_scorecard_build_never_delays_or_loses_a_decision(en
     monkeypatch.setattr(shadow_scorecard, "MIN_ROW", 2)
     asyncio.run(worker.refresh_scorecard())
     assert worker.scorecard(DAY)["window"]["sessions"] == 3  # and the retry succeeds
+    engine.dispose()
 
 
 def test_skip_stale_cap_and_late_events_are_recorded_without_extra_turns(engine, tmp_path):

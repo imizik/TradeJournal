@@ -1122,18 +1122,21 @@ Isaac's call, because it runs unattended plan turns in a new worker.
   model call and no provider request, put in every turn's prompt so a decision
   rests on more than the last ten results. It is built once a day on its own
   task beside the passes (`ShadowBook.refresh_scorecard`, the whole read of the
-  Radar file bounded to 20 seconds, a failure retried ten minutes later),
-  never inside a decision: a turn made before it is ready goes without it.
+  Radar file bounded to 20 seconds, the journal's connection given back before
+  that read starts, a failure retried ten minutes later), never inside a
+  decision: a turn made before it is ready goes without it.
   `signals`: every event the book was offered a turn on (planned, skipped or
   left without a turn), by kind, then by direction and time of day, with the
   Radar scorecard's follow-through (the stock's move against SPY in the
   event's direction from first sight to 60 minutes later and to the close;
   `kept_going_60m_pct` is the share above zero). `by_decision`: the same split
-  by what the book did. `trades`: its closed positions by kind and by whether
+  by what the book did (a description of those events, not a test of the
+  book's filter: the plan's direction, entry and exit are not in it).
+  `trades`: its closed positions by kind and by whether
   the plan went with the event's direction or against it. Every row says what
-  it is measured on: `offered` (every event), `measured_60m` and
-  `measured_to_close` (the events that horizon could be measured for: Radar
-  prunes old quotes and a late event has no 60-minute pass), and `sessions`;
+  it is measured on: `offered` (every event) and, for each horizon, its own
+  `measured_*` events and `sessions_*` (Radar prunes old quotes and a late
+  event has no 60-minute pass), zero included;
   a split under ten measured events is left out. The system prompt tells the
   turn that these rows are a relative price path and not trades (no entry,
   exit or cost; a stock can lead SPY while falling; a group event is measured

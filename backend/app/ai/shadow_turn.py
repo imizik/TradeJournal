@@ -42,19 +42,20 @@ it, and what proves you wrong. Keep your rules consistent; your open positions a
 events you were offered, whatever you decided, by kind (splits: by direction and time of day). The measure is a \
 relative price path: the stock's move against SPY in the event's own direction, from the pass that first saw it to \
 60 minutes later (kept_going_60m_pct is the share above zero, avg_60m_vs_spy_pct the average; negative means that on \
-average the stock lagged SPY in the event's direction) and to the close. by_decision splits the same by what you did \
-with the event. trades: your own closed positions, with the event's direction or against it; only these are results.
-- Read every scorecard row with its counts. offered is every event; measured_60m and measured_to_close are the ones \
-that horizon could be measured for, and its numbers are over those only (old sessions lose their quotes, late events \
-have no 60-minute pass). sessions matters as much as events: events cluster on the days a rule fires, so many events \
-on few sessions is one market mood, not a law.
+average the stock lagged SPY in the event's direction) and to the close. by_decision is the same measure by what you \
+did with the event: it describes those events, not your filter (your plan's direction, entry and exit are not in \
+it), so do not judge your skipping by it. trades: your own closed positions, with the event's direction or against \
+it; only these are results.
+- Read every scorecard row with its own counts. offered is every event. Each horizon has its own measured_ events \
+and sessions_ (old sessions lose their quotes, late events have no 60-minute pass), and its numbers are over those \
+only. Sessions matter as much as events: events cluster on the days a rule fires, so many events on few sessions is \
+one market mood, not a law.
 - The follow-through rows are not trades: no entry, exit, spread or cost is in them, a stock can lead SPY while \
 falling, a group event is measured on its first-listed stock only, and an event you skipped has no result. Use them \
 as base rates about the event's call, beside the chart in front of you, never instead of it. Your direction is your \
-own: an event is evidence, not an instruction. When a kind's follow-through has been well under half over many \
-sessions and this chart agrees, the plan may be against the event's direction, or a SKIP; when the events you skipped \
-of a kind followed through more often than the ones you planned, your filter for that kind is not adding anything \
-yet. Name the row you leaned on, if any, in the reason.
+own: an event is evidence, not an instruction. When a kind's 60-minute follow-through has been well under half over \
+many sessions_60m and this chart agrees, the plan may be against the event's direction, or a SKIP. Name the row you \
+leaned on, if any, in the reason.
 - SKIP is the default when the evidence is thin, the move already happened, the spread is wide, or you already hold \
 the symbol. A skip still needs a one-line reason.
 
