@@ -221,6 +221,18 @@ def test_digest_falls_back_to_the_score_order_and_never_repeats_a_story_that_day
     assert sent == ["Macro this morning"]
 
 
+def test_the_evening_skips_a_morning_story_carried_by_another_outlet_under_new_links(flags, engine):  # noqa: F811
+    digest_setup(flags, stories=[story(1, "Fed holds rates steady as inflation cools")])
+    macro_news.digest(engine, Calendar(), NOW, ask=lambda s, m, t: [], send=lambda *a, **k: None)
+    evening = datetime(2026, 11, 11, 16, 50, tzinfo=ET).timestamp()
+    again = dict(story(9, "Fed holds interest rates steady as inflation cools"), urls=["https://other.example/9"])
+    chatter.save("macro", {"ok_at": evening - 60, "down": [], "stories": [again, story(10, "Oil slips as OPEC weighs output")]})
+    asked = []
+    macro_news.digest(engine, Calendar(), evening, ask=lambda s, m, t: asked.extend(x["id"] for x in s) or [],
+                      send=lambda *a, **k: None)
+    assert asked == ["s10"]
+
+
 def test_digest_skips_old_headlines_closed_days_and_a_send_that_failed_is_never_resent(flags, engine):  # noqa: F811
     digest_setup(flags, at=NOW - 3600)
     assert macro_news.digest(engine, Calendar(), NOW, ask=boom, send=boom) == "skipped"

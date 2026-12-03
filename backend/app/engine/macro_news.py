@@ -386,9 +386,18 @@ def _save_slot(key: str, record: dict, root=None) -> None:
     chatter.save(DIGEST_STATE, {"slots": {k: slots[k] for k in keep}}, root)
 
 
-def _sent_today(day: date, root=None) -> set[str]:
+def _sent_today(day: date, root=None) -> tuple[set[str], list[frozenset[str]]]:
+    """The links and headline words of every story a digest picked that day."""
     slots = chatter.load(DIGEST_STATE, root).get("slots") or {}
-    return {u for k, s in slots.items() if k.startswith(day.isoformat()) for p in s.get("picks") or [] for u in p.get("urls") or []}
+    picks = [p for k, s in slots.items() if k.startswith(day.isoformat()) for p in s.get("picks") or []]
+    return {u for p in picks for u in p.get("urls") or []}, [words(p.get("title") or "") for p in picks]
+
+
+def _was_sent(story: dict, sent: tuple[set[str], list[frozenset[str]]]) -> bool:
+    """Sent already: a shared link, or the same event under another outlet's headline (``same``)."""
+    urls, bags = sent
+    bag = words(story["title"])
+    return bool(set(story["urls"]) & urls) or any(b and same(bag, b) for b in bags)
 
 
 def _ask(stories: list[dict], mine: set[str], moment: datetime) -> list[dict]:
@@ -418,7 +427,7 @@ def digest(engine, calendar, now: float, *, mine: set[str] = frozenset(), blocke
         return "skipped"
     moment = datetime.fromtimestamp(now, ET)
     sent = _sent_today(moment.date(), root)
-    stories = [s for s in state.get("stories") or [] if not _hidden(s, blocked) and not set(s["urls"]) & sent][:MODEL_STORIES]
+    stories = [s for s in state.get("stories") or [] if not _hidden(s, blocked) and not _was_sent(s, sent)][:MODEL_STORIES]
     if not stories:
         record["error"] = "No new story since the last digest, so nothing was sent."
         _save_slot(key, record, root)
