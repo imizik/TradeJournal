@@ -26,6 +26,8 @@ Sources, each read on its own (``today._section``): one that fails reads ``unava
 - ``chatter`` (``app/engine/chatter.py``): r/wallstreetbets buzz (ApeWisdom's counts) and NYT headlines, returned
   apart from ``items`` for the screen's own Chatter filter only: never ranked with the rest, never counted as new, never
   Plan it. ``chatter.sources`` names each source's state (``on``, ``stale``, ``not set up``, ``unavailable``).
+- ``macro`` (``app/engine/macro_news.py``): the curated market and macro wire (free RSS feeds and the NYT, one story per
+  event with its outlets), for the screen's Market › Macro pick only, apart from ``items`` as chatter is.
 
 Rank: items that touch the owner's book or plans (``mine``) first, then the rest, each newest first; then what is still
 ahead (``upcoming``), soonest first. A symbol the owner set to not followed is left out everywhere: an item about it,
@@ -72,7 +74,7 @@ SYMBOL = re.compile(r"[A-Z]{1,6}(\.[A-Z])?")
 PLAN_KINDS = {"entry", "invalidation", "time_stop", "nudge", "no_plan", "link"}
 NOTE_KINDS = {"companion_update", "companion_adopt"}
 SKIP_KINDS = {"prep", "evening_review", "week_review", "day_replay", "research", "radar_setup", "radar_event", "radar_digest",
-              "paper_review", "self_check", "note_digest", "leak_bill"}
+              "paper_review", "self_check", "note_digest", "leak_bill", "macro_digest"}
 HELD = {"merged": "Held back: merged into an earlier ping", "suppressed": "Held back: quiet window",
         "over_cap": "Held back: over the day's budget", "not_followed": "Held back: not followed"}
 RADAR_KIND = {"relative_to_spy": "vs SPY", "relative_to_sector": "vs sector", "group_move": "Group move",
@@ -443,6 +445,15 @@ def _tradingview(db: Session, now: float, mode: str) -> dict:
     return {"state": "ok", "rows": rows}
 
 
+def _macro_wire(now: float, held: set[str], blocked: set[str]) -> dict:
+    from app.engine import macro_news
+    try:
+        return macro_news.view(held, blocked, now)
+    except Exception as exc:  # the macro wire failing leaves the feed alone
+        log.warning("feed macro unavailable: %s", type(exc).__name__)
+        return macro_news.off()
+
+
 # --------------------------------------------------------------------------- the feed
 
 def rank(items: list[dict], now: float) -> list[dict]:
@@ -511,12 +522,14 @@ def build(db: Session, now: float, mode: str = "live") -> dict:
     states = {name: part["state"] for name, part in parts.items()}
     if hidden["state"] == "ok":
         chatter = _chatter(now, book.get("held", set()), blocked)
-    else:  # not knowing what is hidden, chatter (which names tickers) stays out
+        macro = _macro_wire(now, book.get("held", set()), blocked)
+    else:  # not knowing what is hidden, chatter and the macro wire (which name tickers) stay out
+        from app.engine import macro_news
         from app.engine.chatter import off
-        chatter = off()
+        chatter, macro = off(), macro_news.off()
     last = None
     if hidden["state"] == "ok" and tradingview["state"] == "ok":
         last = today._section(db, "feed tradingview last", lambda: {"state": "ok", "at": _last_alert_at(db, now, mode, blocked)})
     return {"as_of": today._iso(now), "now": int(now), "day": day.isoformat(), "items": shown, "total": len(ranked),
             "sources": states, "unavailable": sorted(n for n, s in states.items() if s == "unavailable"),
-            "chatter": chatter, "tradingview": {"last_at": (last or {}).get("at")}}
+            "chatter": chatter, "macro": macro, "tradingview": {"last_at": (last or {}).get("at")}}

@@ -1,0 +1,265 @@
+"""Macro news (docs/copilot-lab.md § Macro news): the curated market and macro wire for the desk Feed's Market › Macro
+pick and its optional twice-a-day digest. Invented headlines only; no feed, the NYT, Anthropic or the phone is ever
+called: HTTP goes through ``httpx.MockTransport`` and the digest's model and send are stand-ins."""
+
+from datetime import UTC, date, datetime
+from email.utils import formatdate
+
+import httpx
+import pytest
+from sqlmodel import Session, select
+
+from app.engine import chatter, macro_news
+from app.engine.chart_math import ET
+from app.models import DayJournalEntry, PhonePing
+from tests.test_browser_access import boundary, signin  # noqa: F401  (the shared access fixture)
+from tests.test_chatter import Calendar, boom
+from tests.test_copilot_desk import desk  # noqa: F401  (the desk app over the shared fixtures)
+from tests.test_copilot_desk_feed import read, reads  # noqa: F401  (feed fixtures)
+from tests.test_copilot_plans import T0, engine, quotes  # noqa: F401  (fixtures)
+from tests.test_today import buy, clock, marks  # noqa: F401  (fixtures)
+
+NOW = datetime(2026, 11, 11, 13, 20, tzinfo=UTC).timestamp()  # 08:20 New York, a Wednesday: the morning slot is open
+
+
+@pytest.fixture
+def flags(monkeypatch, tmp_path):
+    for name in ("CHATTER_WSB_SOURCE", "CHATTER_NYT_ENABLED", "NYT_API_KEY", "TJ_DOT_TRIAL_ENABLED",
+                 "MACRO_NEWS_ENABLED", "MACRO_DIGEST_PINGS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(chatter, "ROOT", tmp_path)
+
+    def on(news=True, pings=False):
+        if news:
+            monkeypatch.setenv("MACRO_NEWS_ENABLED", "true")
+        if pings:
+            monkeypatch.setenv("MACRO_DIGEST_PINGS", "true")
+    return on
+
+
+def rss(*items: tuple[str, str, float, str | None]) -> str:
+    """An RSS document; each item (headline, link, epoch, Google News source or None)."""
+    body = "".join(
+        f"<item><title>{t}</title><link>{u}</link><pubDate>{formatdate(at)}</pubDate>"
+        + (f'<source url="https://example.com">{s}</source>' if s else "")
+        + "<description>&lt;p&gt;Summary of the story.&lt;/p&gt;</description></item>"
+        for t, u, at, s in items)
+    return f'<?xml version="1.0"?><rss version="2.0"><channel>{body}</channel></rss>'
+
+
+def story(n: int, title: str, *, at: float = NOW - 3600, symbols=(), score: float = 5.0) -> dict:
+    return {"id": f"s{n}", "title": title, "summary": "", "url": f"https://news.example/{n}", "outlet": "WSJ",
+            "outlets": ["WSJ", "CNBC", "FT"], "urls": [f"https://news.example/{n}"], "at": at, "terms": [],
+            "symbols": list(symbols), "score": score}
+
+
+# --------------------------------------------------------------------------- reading, dedupe and score
+
+def test_parse_keeps_https_items_takes_google_news_outlets_and_refuses_a_dtd():
+    body = rss(("Fed holds rates steady - Reuters", "https://news.google.com/a", NOW, "Reuters"),
+               ("No link", "http://insecure.example/b", NOW, "AP News"))
+    rows = macro_news.parse(body, "Google News")
+    assert [(r["title"], r["outlet"], r["weight"], r["summary"]) for r in rows] == [
+        ("Fed holds rates steady", "Reuters", 1.3, "")]
+    plain = macro_news.parse(rss(("Stocks slip", "https://cnbc.example/1", NOW, None)), "CNBC")
+    assert plain[0]["summary"] == "Summary of the story." and plain[0]["outlet"] == "CNBC" and plain[0]["weight"] is None
+    with pytest.raises(ValueError):
+        macro_news.parse('<!DOCTYPE x [<!ENTITY a "b">]><rss/>', "CNBC")
+
+
+def test_one_story_per_event_scored_by_coverage_macro_words_his_symbols_and_freshness():
+    rows = [
+        {"title": "Fed holds rates steady as inflation cools", "summary": "", "at": NOW - 1800, "url": "https://a/1",
+         "outlet": "Reuters", "weight": 1.3},
+        {"title": "Fed holds interest rates steady, signals cuts as inflation cools", "summary": "", "at": NOW - 900,
+         "url": "https://a/2", "outlet": "WSJ", "weight": 1.2},
+        {"title": "Fed holds rates steady as inflation cools", "summary": "", "at": NOW - 600, "url": "https://a/1",
+         "outlet": "Reuters", "weight": 1.3},  # the same link twice is one item
+        {"title": "NBIS jumps on a new cloud contract", "summary": "", "at": NOW - 600, "url": "https://a/3",
+         "outlet": "Blog", "weight": 0.5},
+        {"title": "Celebrity chef opens a restaurant", "summary": "", "at": NOW - 600, "url": "https://a/4",
+         "outlet": "NYT", "weight": 1.2},
+        {"title": "Old news about stocks", "summary": "", "at": NOW - 40 * 3600, "url": "https://a/5",
+         "outlet": "CNBC", "weight": 1.0},  # past MAX_AGE_H: not read
+    ]
+    stories = macro_news.curate(rows, {"NBIS"}, NOW)
+    assert [s["title"] for s in stories] == ["Fed holds rates steady as inflation cools",
+                                             "NBIS jumps on a new cloud contract", "Celebrity chef opens a restaurant"]
+    fed = stories[0]
+    assert fed["outlets"] == ["Reuters", "WSJ"] and fed["urls"] == ["https://a/1", "https://a/2"]
+    assert fed["terms"] == ["fed", "inflation"] and fed["at"] == NOW - 1800
+    assert stories[1]["symbols"] == ["NBIS"]
+
+
+def test_read_names_each_feed_that_failed_and_raises_only_when_all_did(flags):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.cnbc.com" and "100003114" in request.url.path:
+            return httpx.Response(200, text=rss(("Stocks rally as yields fall", "https://cnbc.example/1", NOW - 600, None)))
+        return httpx.Response(503)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        state = macro_news.read(client, set(), NOW)
+    assert [s["title"] for s in state["stories"]] == ["Stocks rally as yields fall"]
+    assert "cnbc-top" not in state["down"] and "nyt" in state["down"] and len(state["down"]) == len(macro_news.FEEDS)
+    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(503))) as client, pytest.raises(ConnectionError):
+        macro_news.read(client, set(), NOW)
+
+
+def test_switch_off_nothing_is_read_and_the_feed_says_not_set_up(flags, tmp_path):
+    assert not macro_news.enabled() and chatter.chatter_from_env(None) is None
+    chatter.Chatter(None, Calendar(), clock=lambda: NOW, client_factory=boom).run_once()
+    assert list(tmp_path.iterdir()) == []
+    assert macro_news.view(set(), set(), NOW) == {"state": "not set up", "down": [], "items": []}
+
+
+def test_the_reader_reads_the_wire_every_pass_on_the_chatter_loop(flags, monkeypatch):
+    flags()
+    monkeypatch.setattr(macro_news, "book", lambda _engine: ({"NBIS"}, set()))
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        return httpx.Response(200, text=rss(("NBIS signs a cloud deal", f"https://x.example/{len(calls)}", NOW - 60, None)))
+    now = {"t": NOW}
+    reader = chatter.Chatter(None, Calendar(), clock=lambda: now["t"],
+                             client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)))
+    reader.run_once()
+    first = len(calls)
+    assert first == len(macro_news.FEEDS) + 2  # every feed, and the NYT's two RSS feeds
+    saved = chatter.load("macro")
+    assert saved["ok_at"] == NOW and saved["stories"][0]["symbols"] == ["NBIS"]
+    now["t"] = NOW + 600
+    reader.run_once()  # not due yet
+    assert len(calls) == first
+
+
+# --------------------------------------------------------------------------- the Feed's view
+
+def test_view_shows_fresh_stories_with_outlets_hides_unfollowed_and_marks_stale(flags):
+    flags()
+    chatter.save("macro", {"ok_at": NOW - 300, "down": ["ft-markets"], "stories": [
+        story(1, "Fed holds rates steady"), story(2, "NBIS jumps on a cloud deal", symbols=["NBIS"]),
+        story(3, "RKLB launch slips"), story(4, "Yesterday's story", at=NOW - 30 * 3600)]})
+    chatter.save("macro_digest", {"slots": {"2026-11-11:am": {"at": NOW, "picks": [
+        {"id": "s1", "why": "Rates path for the rest of the year.", "urls": ["https://news.example/1"]}]}}})
+    view = macro_news.view({"NBIS"}, {"RKLB"}, NOW)
+    assert view["state"] == "on" and view["down"] == ["ft-markets"]
+    assert [(i["source"], i["symbol"], i["text"]) for i in view["items"]] == [
+        ("Macro", None, "Fed holds rates steady"), ("Macro", "NBIS", "NBIS jumps on a cloud deal")]
+    assert view["items"][0]["detail"] == "WSJ, CNBC +1 · Rates path for the rest of the year."
+    assert all(i["chatter"] and i["plan"] is None and not i["mine"] and i["publisher"] == "WSJ" for i in view["items"])
+    assert macro_news.view(set(), set(), NOW + 3600)["state"] == "stale"
+
+
+def test_the_feed_carries_macro_apart_from_its_items(desk, engine, reads, flags, clock):  # noqa: F811
+    flags()
+    now = clock["t"]
+    chatter.save("macro", {"ok_at": now, "down": [], "stories": [story(1, "Fed holds rates steady", at=now - 60),
+                                                                  story(2, "NBIS jumps", at=now - 60, symbols=["NBIS"])]})
+    with Session(engine) as db:
+        db.add(DayJournalEntry(operation_id="f1", day=date(2026, 10, 21), kind="follow", symbol="NBIS", text="Not following",
+                               created_at=T0))
+        db.commit()
+    body = read(desk)
+    assert all(i["source"] != "Macro" for i in body["items"])
+    assert [i["text"] for i in body["macro"]["items"]] == ["Fed holds rates steady"]
+
+
+def test_flags_off_the_feed_names_macro_not_set_up(desk, reads, flags):  # noqa: F811
+    assert read(desk)["macro"] == {"state": "not set up", "down": [], "items": []}
+
+
+# --------------------------------------------------------------------------- the digest
+
+def test_clean_picks_keeps_valid_numbers_once_and_trims_the_why():
+    stories = [story(n, f"Story {n}") for n in range(1, 4)]
+    picks = macro_news.clean_picks({"picks": [{"n": 2, "why": "x" * 300}, {"n": 2, "why": "again"}, {"n": 9, "why": "no"},
+                                              {"n": "1", "why": " Rates\nmatter "}, {"why": "no number"}]}, stories)
+    assert [(p["story"]["id"], len(p["why"])) for p in picks] == [("s2", macro_news.WHY_CHARS), ("s1", 12)]
+    assert picks[1]["why"] == "Rates matter"
+
+
+def digest_setup(flags, stories=None, at=NOW):
+    flags(pings=True)
+    chatter.save("macro", {"ok_at": at - 120, "down": [], "stories": stories or [
+        story(1, "Fed holds rates steady"), story(2, "NBIS jumps", symbols=["NBIS"]), story(3, "RKLB slips", symbols=["RKLB"])]})
+
+
+def test_digest_sends_the_models_picks_once_per_slot(flags, engine):  # noqa: F811
+    digest_setup(flags)
+    sent, asked = [], []
+
+    def ask(stories, mine, moment):
+        asked.append(([s["id"] for s in stories], mine, moment.strftime("%H:%M")))
+        return [{"story": stories[1], "why": "His position."}, {"story": stories[0], "why": "Rates path."}]
+    send = lambda title, text, **kw: sent.append((title, text, kw["kind"]))  # noqa: E731
+    state = macro_news.digest(engine, Calendar(), NOW, mine={"NBIS"}, blocked={"RKLB"}, ask=ask, send=send)
+    assert state == "sent"
+    assert asked == [(["s1", "s2"], {"NBIS"}, "08:20")]  # the unfollowed ticker's story never reaches the model
+    assert sent == [("Macro this morning",
+                     "• NBIS jumps (WSJ, CNBC +1)\n  His position.\n• Fed holds rates steady (WSJ, CNBC +1)\n  Rates path.",
+                     "macro_digest")]
+    with Session(engine) as db:
+        row = db.exec(select(PhonePing)).one()
+        assert (row.sender, row.source_id, row.decision) == ("macro_digest", "2026-11-11:am", "sent")
+    assert macro_news.digest(engine, Calendar(), NOW + 60, ask=boom, send=boom) is None  # once per slot
+
+
+def test_digest_falls_back_to_the_score_order_and_never_repeats_a_story_that_day(flags, engine):  # noqa: F811
+    digest_setup(flags)
+    sent = []
+    send = lambda title, text, **kw: sent.append(title)  # noqa: E731
+
+    def no_model(*_a):
+        raise RuntimeError("no key")
+    macro_news.digest(engine, Calendar(), NOW, ask=no_model, send=send)
+    slots = chatter.load("macro_digest")["slots"]
+    assert slots["2026-11-11:am"]["by"] == "score" and len(slots["2026-11-11:am"]["picks"]) == 3
+    evening = datetime(2026, 11, 11, 16, 50, tzinfo=ET).timestamp()
+    chatter.save("macro", {**chatter.load("macro"), "ok_at": evening - 60})
+    assert macro_news.digest(engine, Calendar(), evening, ask=boom, send=send) == "skipped"  # all sent this morning
+    assert chatter.load("macro_digest")["slots"]["2026-11-11:pm"]["error"].startswith("No new story")
+    assert sent == ["Macro this morning"]
+
+
+def test_the_evening_skips_a_morning_story_carried_by_another_outlet_under_new_links(flags, engine):  # noqa: F811
+    digest_setup(flags, stories=[story(1, "Fed holds rates steady as inflation cools")])
+    macro_news.digest(engine, Calendar(), NOW, ask=lambda s, m, t: [], send=lambda *a, **k: None)
+    evening = datetime(2026, 11, 11, 16, 50, tzinfo=ET).timestamp()
+    again = dict(story(9, "Fed holds interest rates steady as inflation cools"), urls=["https://other.example/9"])
+    chatter.save("macro", {"ok_at": evening - 60, "down": [], "stories": [again, story(10, "Oil slips as OPEC weighs output")]})
+    asked = []
+    macro_news.digest(engine, Calendar(), evening, ask=lambda s, m, t: asked.extend(x["id"] for x in s) or [],
+                      send=lambda *a, **k: None)
+    assert asked == ["s10"]
+
+
+def test_digest_skips_old_headlines_closed_days_and_a_send_that_failed_is_never_resent(flags, engine):  # noqa: F811
+    digest_setup(flags, at=NOW - 3600)
+    assert macro_news.digest(engine, Calendar(), NOW, ask=boom, send=boom) == "skipped"
+    assert macro_news.digest(engine, Calendar(open_days=set()), NOW + 86400, ask=boom, send=boom) is None
+    assert macro_news.digest(engine, Calendar(), NOW - 3 * 3600, ask=boom, send=boom) is None  # no slot open
+
+    digest_setup(flags, at=NOW + 86400)
+
+    def broken(*_a, **_k):
+        raise ConnectionError("cut off")
+    tomorrow = NOW + 86400
+    assert macro_news.digest(engine, Calendar(), tomorrow, ask=lambda s, m, t: [], send=broken) == "unknown"
+    assert macro_news.digest(engine, Calendar(), tomorrow + 60, ask=boom, send=boom) is None
+
+
+def test_the_digest_runs_from_the_reader_only_with_its_own_switch(flags, monkeypatch):
+    flags()
+    monkeypatch.setattr(macro_news, "book", lambda _engine: (set(), set()))
+    chatter.save("macro", {"ok_at": NOW - 60, "down": [], "stories": [story(1, "Fed holds")]})
+    ran = []
+    monkeypatch.setattr(macro_news, "digest", lambda *a, **k: ran.append(1))
+    reader = chatter.Chatter(None, Calendar(), clock=lambda: NOW, client_factory=boom)
+    reader.run_once()
+    assert ran == []
+    monkeypatch.setenv("MACRO_DIGEST_PINGS", "true")
+    reader.run_once()
+    assert ran == [1]
+    monkeypatch.setattr(macro_news, "book", lambda _engine: None)
+    reader.run_once()  # not knowing what he does not follow: no digest
+    assert ran == [1]
