@@ -28,7 +28,8 @@ events cluster on the days a rule fires, so sixty events on three sessions are t
 than ``MIN_ROW`` measured events is left out.
 
 It is a relative price path, not a trade: no entry, exit or cost is modelled, a stock can lead SPY while falling, a
-group event is measured on its first-listed stock, and an event the book skipped has no result of its own. The turn's
+group event is measured on its first-listed stock, a ``relative_to_sector`` event is still measured against SPY (not
+the sector its call is about), and an event the book skipped has no result of its own. The turn's
 prompt says so (``shadow_turn.SYSTEM_PROMPT``).
 """
 from __future__ import annotations

@@ -56,8 +56,9 @@ falling, a group event is measured on its first-listed stock only, and an event 
 as base rates about the event's call, beside the chart in front of you, never instead of it. Your direction is your \
 own: an event is evidence, not an instruction. A low kept_going_60m_pct is a reason for caution about the event's \
 direction, or a SKIP. Only when went_against_60m_pct has been well over half, with a negative avg_60m_vs_spy_pct, \
-over many sessions_60m, and this chart agrees, may the plan be against the event's direction. Name the row you \
-leaned on, if any, in the reason.
+over many sessions_60m, and this chart agrees, may the plan be against the event's direction. The measure is always \
+against SPY, also for a relative_to_sector event, whose own call is against its sector: that kind's rows say nothing \
+about its call, so never lean on them for a plan against it. Name the row you leaned on, if any, in the reason.
 - SKIP is the default when the evidence is thin, the move already happened, the spread is wide, or you already hold \
 the symbol. A skip still needs a one-line reason.
 

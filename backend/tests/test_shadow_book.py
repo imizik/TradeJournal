@@ -333,6 +333,7 @@ def test_each_turn_is_handed_the_scorecard_built_once_a_session_beside_the_passe
     assert "kept_going_60m_pct" in shadow_turn.SYSTEM_PROMPT and "against the event's direction" in shadow_turn.SYSTEM_PROMPT
     assert "sessions_60m" in shadow_turn.SYSTEM_PROMPT and "not your filter" in shadow_turn.SYSTEM_PROMPT
     assert "went_against_60m_pct has been well over half" in shadow_turn.SYSTEM_PROMPT and "do not read it as the close" in shadow_turn.SYSTEM_PROMPT
+    assert "also for a relative_to_sector event" in shadow_turn.SYSTEM_PROMPT
     clock.now = at(10, 40, day=date(2026, 10, 23))
     assert worker.scorecard(date(2026, 10, 23)) is None  # yesterday's card is never shown as today's
 
