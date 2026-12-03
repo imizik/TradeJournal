@@ -328,3 +328,18 @@ def test_a_telegram_tap_rates_the_story_and_checks_its_button(flags, engine, mon
     assert bot.named("editMessageReplyMarkup")[0]["reply_markup"]["inline_keyboard"] == [
         keyboard[0], [{"text": "2 👍", "callback_data": "mr:20261111a:2:u"}, {"text": "✓ 2 👎", "callback_data": "mr:20261111a:2:d"}]]
     assert list(chatter.load("macro_ratings")["ratings"]) == ["2026-11-11:am:2"]
+
+
+def test_a_low_scoring_world_story_survives_curation_and_reaches_the_model(flags, engine):  # noqa: F811
+    rows = [{"title": f"Fed official {n} talks rates inflation yields outlook{' x' * n}", "summary": "", "at": NOW - 600,
+             "url": f"https://m/{n}", "outlet": f"Outlet{n}", "weight": 1.0, "world": False} for n in range(45)]
+    rows = [dict(r, title=f"Fed inflation alpha{n} beta{n} gamma{n} delta{n} epsilon{n}") for n, r in enumerate(rows)]
+    rows.append({"title": "Earthquake strikes coastal region", "summary": "", "at": NOW - 600, "url": "https://w/1",
+                 "outlet": "BBC", "weight": 1.0, "world": True})
+    stories = macro_news.curate(rows, set(), NOW)
+    assert len(stories) == macro_news.KEEP + 1 and stories[-1]["world"] and stories[-1]["title"].startswith("Earthquake")
+    digest_setup(flags, stories=stories)
+    offered = []
+    macro_news.digest(engine, Calendar(), NOW, ask=lambda s, m, t: offered.extend(x["title"] for x in s) or [],
+                      send=lambda *a, **k: None)
+    assert offered[-1] == "Earthquake strikes coastal region"

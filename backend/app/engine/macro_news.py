@@ -268,7 +268,9 @@ def curate(rows: list[dict], mine: set[str], now: float, bias: dict[str, float] 
     fresh = [r for r in rows if now - MAX_AGE_H * 3600 <= r["at"] <= now + 600]
     stories = [_story(g, mine, now, bias) for g in cluster(fresh)]
     stories.sort(key=lambda s: (-s["score"], -s["at"]))
-    return stories[:KEEP]
+    kept = stories[:KEEP]
+    # The world stories the digest always offers (``MODEL_WORLD``) are kept past the cut, after the rest.
+    return kept + [s for s in stories[KEEP:] if s["world"]][: max(0, MODEL_WORLD - sum(s["world"] for s in kept))]
 
 
 def read(client, mine: set[str], now: float, root=None) -> dict:
