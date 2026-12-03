@@ -135,7 +135,7 @@ test("⌘K opens the palette: type to filter, Enter opens the thread, Escape and
   // The thread list's rows in list order, tickers first and Main's Radar hits after (pinned rows are the commands), then the commands.
   // The threads, the desk's commands, then every place on the desk with its key.
   await expect(options).toHaveText([/^NBIS/, /^CRWV/, /^APLD/, /^MU/, /^Plan a trade/, /^Review my week/, /^What matters right now\?/, /^Day checklist.*D$/,
-    /^Chart.*C$/, /^Chain.*O$/, /^Ticket.*T$/, /^Check a call.*L$/, /^Position/, /^Notes/, /^Grid.*G$/, /^Feed.*F$/, /^Copilot.*\/$/, /^Book.*B$/, /^Threads.*\[$/,
+    /^Chart.*C$/, /^Chain.*O$/, /^Ticket.*T$/, /^Check a call.*L$/, /^Position/, /^Notes/, /^Grid.*G$/, /^Feed.*F$/, /^Radar.*I$/, /^Copilot.*\/$/, /^Book.*B$/, /^Threads.*\[$/,
     /^Now/, /^Paper book.*P$/, /^My rules/, /^This week's goals/, /^Watchlist.*W$/, /^Note on this position/, /^Data health/,
     /^Replay a past day.*R$/, /^Redo one of my trades/, /^Paper mode/, /^Real mode/, /^What's working/, /^How I use the desk/, /^Research NBIS/, /^Data sync/, /^Journal summary/, /^Scanner history/, /^Radar log/, /^Daily practice/, /^Saved decisions/, /^9:40 scalp shortlist/, /^Decision replay lab/, /^Today: Live 11:00 ET/]);
   await expect(options.first()).toContainText("1.0% from invalidation 92.30");
@@ -283,6 +283,32 @@ test("J and K open the next and previous thread in list order; keys typed in the
   expect(page.url()).not.toContain("context=");
   expect(chats).toEqual([]);
 });
+
+for (const width of [1280, 375]) {
+  test(`the Radar shortcut: Ideas shows Radar's count, and I or ⌘K › Radar opens the Feed on Ideas › Radar, at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width < 768 ? 812 : 900 });
+    await lab(page, { showThreads: false });
+    await openFeed(page, width);
+    const feed = page.getByTestId("desk-feed");
+    const ideas = feed.getByRole("button", { name: "Ideas", exact: true });
+    await expect(ideas).toHaveAttribute("aria-pressed", "false");
+    await expect(ideas.getByTestId("feed-ideas-radar")).toHaveText("1"); // the setup card; nothing else is Radar
+    await page.screenshot({ path: test.info().outputPath(`radar-count-${width}.png`) });
+    // Off the Feed (the book on a phone, the copilot beside it), one key lands on Radar's list.
+    if (width < 768) await page.getByTestId("desk-view-book").click(); else await page.getByRole("tab", { name: "Copilot" }).click();
+    if (width >= 768) {
+      await page.keyboard.press("i");
+    } else {
+      await command(page, "Radar(?! log)");
+    }
+    await expect(ideas).toHaveAttribute("aria-pressed", "true");
+    await expect(feed.getByRole("button", { name: "Radar", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(feed.getByTestId("feed-item")).toHaveCount(1);
+    await expect(feed.getByTestId("feed-item").first()).toContainText("MU dip turning up");
+    await expect(ideas.getByTestId("feed-ideas-radar")).toHaveCount(0); // on Ideas the count is the list itself
+    await page.screenshot({ path: test.info().outputPath(`radar-shortcut-${width}.png`) });
+  });
+}
 
 test("the thread list is a drawer: [ and the top bar open it, Escape closes it, and the cockpit stays under it", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });

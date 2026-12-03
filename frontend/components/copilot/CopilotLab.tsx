@@ -31,7 +31,7 @@ import WatchDayLink from "@/components/replay/WatchDayLink";
 import { planContext } from "@/components/copilot/PlanATrade";
 import { WEEK_REVIEW_CONTEXT } from "@/components/copilot/ReviewMyWeek";
 import DayPlanCard from "@/components/copilot/DayPlanCard";
-import DeskFeed, { feedQuestion, useDeskFeed, useFeedNew, type FeedItem } from "@/components/copilot/DeskFeed";
+import DeskFeed, { feedQuestion, useDeskFeed, useFeedNew, type FeedItem, type FeedPicks } from "@/components/copilot/DeskFeed";
 import { useDeskUnusual } from "@/components/copilot/DeskUnusual";
 import { scannerGuides, useDeskScanner, type DeskScannerRow } from "@/components/copilot/DeskScanner";
 import { FuturesLine, marketWords, useDeskSession } from "@/components/copilot/SessionTape";
@@ -303,6 +303,9 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // The Feed sits beside the copilot, never over the chart: from 1180 px it takes the copilot's column while shown (the
   // Copilot | Feed tabs), from 768 px it is a drawer on the right, and a phone shows it as one of its views (the Feed chip).
   const [feedShown, setFeedShown] = useState(!!feedLink);
+  // Where the Feed is pointed: a ping's ?feed= on load, then the Radar place (I, ⌘K › Radar) puts it on Ideas › Radar.
+  const [feedFocus, setFeedFocus] = useState<FeedLink | null>(feedLink);
+  const feedPicks = useRef<FeedPicks | null>(null);
   const feedKept = useRef(false);
   useEffect(() => { feedKept.current = feedShown; }, [feedShown]);
   // A phone shows one view at a time (its tab bar at the bottom, the Feed chip in its top row). It opens on Positions; a link that names a ticker (a ping's) opens on that ticker's view, under the copilot's sheet.
@@ -334,6 +337,8 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     if (narrow()) { setPhoneView("feed"); toView("feed"); }
     else { setFeedShown(true); if (sheetLayout()) setSheet(false); }
   }, []);
+  // The Radar place (I, ⌘K › Radar): the Feed on Ideas › Radar, wherever the Feed was left.
+  const showRadar = useCallback(() => { setFeedFocus({ kind: "radar", id: null }); showFeed(); }, [showFeed]);
   // The phone's tab bar: Chart (the ticker's view; a Chain the Chain tab opened goes back to the dock's default), Chain
   // (the same view on its Chain, with the ticker chips over it and the chart out of the way) and Orders.
   const showChart = useCallback(() => {
@@ -756,7 +761,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     chart: () => openCentre("chart"), chain: () => openCentre("chain"), ticket: () => openCentre("ticket"), check: () => openCentre("check"),
     position: () => openCentre("position"), notes: () => openCentre("notes"),
     grid: () => openCentre("grid"),
-    feed: showFeed, copilot: focusCopilot, book: focusBook, threads: toggleThreads,
+    feed: showFeed, radar: showRadar, copilot: focusCopilot, book: focusBook, threads: toggleThreads,
     now: () => { goNow(true); showCopilot(); },
     paper: () => reveal(["paper"], "desk-paper", false, "paper"),
     rules: () => reveal([], "rules-toggle", true, "rules"),
@@ -766,7 +771,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     // The top bar's dot while a money source is behind (and on a phone), else the status line: both open the same list.
     health: () => desk.current?.querySelector<HTMLElement>(HEALTH_OPENER)?.click(),
     replay: () => openReplay(), redo: () => openReplay(true), day: toggleDay,
-  }), [openCentre, showFeed, focusCopilot, focusBook, toggleThreads, goNow, showCopilot, reveal, openReplay, toggleDay]);
+  }), [openCentre, showFeed, showRadar, focusCopilot, focusBook, toggleThreads, goNow, showCopilot, reveal, openReplay, toggleDay]);
   // The desk as a move found it, for the move's Undo: the views a place changes, and which lines and editors were open.
   const shownNow = useRef({ grid, dockPick, feedShown, phoneView, threadsShown, dayList, replay, sheet });
   useEffect(() => { shownNow.current = { grid, dockPick, feedShown, phoneView, threadsShown, dayList, replay, sheet }; });
@@ -776,6 +781,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // editor it opened closed again.
   const moveTo = useCallback((place: DeskPlaceId, symbol: string | null = null): (() => void) => {
     const was = shownNow.current;
+    const feedBack = feedPicks.current?.take() ?? null; // the Feed's group, Ideas pick and symbol story (the Radar place moves them)
     const open = new Set(Array.from(desk.current?.querySelectorAll('[aria-expanded="true"]') ?? []));
     if (symbol) { setPicked(symbol); setPickedKey(null); }
     if (place === "threads") setThreadsShown(true);
@@ -789,6 +795,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
       for (const el of opened.reverse()) el.click(); // the editor inside a line first, then the line
       setGrid(was.grid); setDockPick(was.dockPick); setFeedShown(was.feedShown); setPhoneView(was.phoneView); setThreadsShown(was.threadsShown);
       setDayList(was.dayList); setReplay(was.replay); setSheet(was.sheet);
+      feedBack?.();
     };
   }, [placeRun, dayShown, toggleDay, reveal]);
   useEffect(() => { moveRef.current = moveTo; }, [moveTo]);
@@ -877,11 +884,12 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
           return false;
         });
       }
-      // A place by its key: C chart, O chain (options), T ticket, L check a call, G grid, F feed, B book, / the message box.
+      // A place by its key: C chart, O chain (options), T ticket, L check a call, G grid, F feed, I Radar, B book, / the message box.
       else if (!event.repeat) {
         const tab = CENTRE_TABS.find(t => t.key.toLowerCase() === key);
         if (tab) { event.preventDefault(); countTap("keys"); openCentre(tab.id); }
         else if (key === "f") { event.preventDefault(); countTap("keys"); if (feedKept.current) showCopilot(); else showFeed(); }
+        else if (key === "i") { event.preventDefault(); countTap("keys"); showRadar(); }
         else if (key === "b") { event.preventDefault(); countTap("keys"); focusBook(); }
         else if (key === "p") { event.preventDefault(); countTap("keys"); reveal(["paper"], "desk-paper", false, "paper"); }
         else if (key === "w") { event.preventDefault(); countTap("keys"); reveal(["watching"], "desk-watching"); }
@@ -892,7 +900,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [on, replay, step, planTrade, toggleThreads, openCentre, showFeed, focusBook, showCopilot, focusCopilot, reveal, openReplay, toggleDay]);
+  }, [on, replay, step, planTrade, toggleThreads, openCentre, showFeed, showRadar, focusBook, showCopilot, focusCopilot, reveal, openReplay, toggleDay]);
 
   // The open symbol's row in the thread list (a position or a plan): its close question and horizon, as the list shows them.
   const deskRow = useCallback((symbol: string | null | undefined) =>
@@ -1452,7 +1460,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
             {/* Beside the Feed too, what needs a look stays in view (only while something does). */}
             {!phone && !replay && <DeskRightNow rows={booked.rows} day={today} onOpen={select} onAsk={actions.ask} onClose={closeTicketFor} onlyNeeds />}
             <DeskFeed data={feed.data} failed={feed.failed} since={feedNew.since} onAsk={askFeed} onPlan={planFeed} onChart={openFeedChart} unusual={unusual} onUnusual={openUnusual}
-              scanner={scanner} onScanner={openScanner} onScannerPlan={go} focus={feedLink} />
+              scanner={scanner} onScanner={openScanner} onScannerPlan={go} focus={feedFocus} picks={feedPicks} />
           </div>
         )}
         <section aria-label="Conversation" className={styles.thread}>

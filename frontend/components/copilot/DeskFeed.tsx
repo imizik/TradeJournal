@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import Link from "next/link";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import { deskGet, everyDeskMinute } from "@/lib/deskMinute";
@@ -164,7 +164,10 @@ export function useFeedNew(data: DeskFeedBody | null, open: boolean): { count: n
  * the Chain tab. **Scanner** (``DeskScanner``), while the setup scanner is switched on: today's candidates; a row opens
  * the ticker on the desk chart with the scanner's levels. Neither counts as new or mixes into the other picks.
  */
-export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, unusual = null, onUnusual, scanner = null, onScanner, onScannerPlan, focus = null }: {
+/** The Feed's picks as they stand, and a way to put them back: a desk move's Undo (the Radar place) restores them. */
+export type FeedPicks = { take(): () => void };
+
+export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, unusual = null, onUnusual, scanner = null, onScanner, onScannerPlan, focus = null, picks }: {
   data: DeskFeedBody | null; failed: boolean; since: number | null; onAsk(item: FeedItem): void; onPlan(item: FeedItem): void;
   /** A row's Show on chart: its ticker on the desk chart, in place (a TradingView alert's marker sits there). */
   onChart?(symbol: string): void;
@@ -172,6 +175,8 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
   scanner?: DeskScannerReply | null; onScanner?(row: DeskScannerRow): void; onScannerPlan?(href: string): void;
   /** A ping's card (the desk's ?feed=): the Feed opens on Ideas › its kind with that card picked and in view. */
   focus?: FeedLink | null;
+  /** Filled in by the Feed: the desk's Undo of a move that changed its picks. */
+  picks?: MutableRefObject<FeedPicks | null>;
 }) {
   // The picks hold while he stays on the desk (a link that reopens it included), so the Feed is where he left it; the
   // group he picks is also kept in this browser (``GROUP_KEY``), so a reload opens on it. A ping's link is not his pick.
@@ -186,7 +191,15 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
   const [ideaPick, setIdea] = useKeptState<Idea>("desk.feed.idea", "radar");
   const [marketPick, setMarket] = useKeptState<MarketPick>("desk.feed.market", "news");
   const [symbol, setSymbol] = useState<string | null>(null);
-  useEffect(() => { if (focus) { keepGroup("ideas"); setIdea(focus.kind); } }, [focus, keepGroup, setIdea]); // once per link: the desk remounts for each
+  const now = useRef({ group, ideaPick, symbol });
+  useEffect(() => { now.current = { group, ideaPick, symbol }; });
+  useEffect(() => {
+    if (!picks) return;
+    picks.current = { take: () => { const was = now.current; return () => { keepGroup(was.group); setIdea(was.ideaPick); setSymbol(was.symbol); }; } };
+    return () => { picks.current = null; };
+  }, [picks, keepGroup, setIdea]);
+  // Once per link (the desk remounts for each) and per Radar shortcut (I, ⌘K › Radar), off any symbol's story.
+  useEffect(() => { if (focus) { keepGroup("ideas"); setIdea(focus.kind); setSymbol(null); } }, [focus, keepGroup, setIdea]); // eslint-disable-line react-hooks/set-state-in-effect -- a link or the shortcut moves the Feed
   const chatter = data?.chatter ?? null;
   const chatterOn = (chatter?.items.length ?? 0) > 0;
   const scannerOn = !!scanner && scanner.state !== "off";
@@ -214,6 +227,8 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
   }, [data, chatter, filter, symbol]);
   const day = data?.day ?? "";
   const notMine = (data?.items ?? []).filter(i => !i.mine).length;
+  // Radar's rows today, shown in grey on Ideas while another group is up: Radar is one tap away and says if it has anything.
+  const radarCount = (data?.items ?? []).filter(i => !i.chatter && isRadar(i)).length;
   const ideas: readonly (readonly [Idea, string])[] = [["radar", "Radar"], ...(scannerOn ? [["scanner", "Scanner"] as const] : []), ["unusual", "Unusual options"]];
   const markets: readonly (readonly [MarketPick, string])[] = chatterShown ? [["news", "News & calendar"], ["chatter", "Chatter"]] : [];
   const chatterNote = chatterWhy(chatter);
@@ -233,6 +248,9 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
               <button key={id} type="button" aria-pressed={group === id} onClick={() => setGroup(id)} data-use={`feed.${id}`}
                 className={cn("min-h-11 rounded px-2.5 text-xs sm:min-h-7", group === id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground")}>
                 {label}
+                {id === "ideas" && group !== "ideas" && radarCount > 0 && (
+                  <span data-testid="feed-ideas-radar" aria-hidden title={`${radarCount} Radar today`} className="ml-1 tabular-nums text-muted-foreground">{radarCount}</span>
+                )}
               </button>
             ))}
           </div>

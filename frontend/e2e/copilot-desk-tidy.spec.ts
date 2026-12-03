@@ -97,11 +97,13 @@ test("the Feed: four groups, Ideas opens on Radar, and the tab counts only his o
   await page.getByRole("tab", { name: "Feed" }).click();
   const feed = page.getByTestId("desk-feed");
   const show = feed.getByRole("group", { name: "Show" }).getByRole("button");
-  await expect(show).toHaveText(["Mine", "Ideas", "Market", "All"]);
+  // Ideas carries Radar's count (one hit) while another group is up.
+  await expect(show).toHaveText(["Mine", "Ideas1", "Market", "All"]);
   await expect(show.nth(0)).toHaveAttribute("aria-pressed", "true");
   const sources = feed.getByTestId("feed-item").getByTestId("feed-source");
   await expect(feed.getByTestId("feed-item")).toHaveText([/Oracle books a cloud deal/]);
   await show.nth(1).click();
+  await expect(show.nth(1)).toHaveText("Ideas"); // on Ideas the count is the list itself
   // Ideas: Radar, then Unusual options; Scanner only while the scanner is on.
   await expect(feed.getByRole("group", { name: "Ideas" }).getByRole("button")).toHaveText(["Radar", "Unusual options"]);
   await expect(sources).toHaveText(["Radar"]);

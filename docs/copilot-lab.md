@@ -922,7 +922,8 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
   calendar), with a second row **News & calendar** · **Chatter** only while a chatter source has rows; and **All**
   (Mine, Radar and Market's news together; never the Scanner, Unusual or Chatter lists). The Feed opens on the group
   he picked last in this browser (`localStorage` `desk.feed.group.v1`), Mine the first time; a ping's link that opens
-  Ideas is not kept as his pick. Tapping a symbol shows only its story, with **All items** back. Actions: **Ask the copilot** puts the item, quoted, in the box unsent, in the item's plan thread,
+  Ideas is not kept as his pick, nor is the Radar shortcut (**I**, ⌘K › Radar), which opens the Feed on Ideas › Radar.
+  While another group is up, **Ideas** carries a grey count of the Radar rows in the Feed (none when there are none). Tapping a symbol shows only its story, with **All items** back. Actions: **Ask the copilot** puts the item, quoted, in the box unsent, in the item's plan thread,
   else the symbol's open conversation, else the symbol's desk view (an item with no symbol: today's conversation; a
   phone opens the sheet); **Open in Charts**; **Read at <publisher> ↗** for a headline (a new tab); **Open** for a
   Radar event or the brief; and **Plan it** only on a Radar setup card (it opens the desk's Radar card, whose Plan it
@@ -1714,7 +1715,7 @@ prices are marked: the book shows **Updating…** with its P&L dimmed and the to
 a thread header's price block is dimmed until its read lands; "Since you entered" keeps its own as-of time. Only the
 very first load shows "Reading positions…". While not typing in a field: J / K open the next or previous
 conversation as the list shows it (those under Main, then each ticker's
-subthreads when shown, else its newest; folded ones are skipped), N opens Plan a trade (not while the message box holds unsent words), `[` opens or closes the thread list's drawer, a place's key opens it (**C** Chart, **O** Chain, **T** Ticket, **L** Check a call, **G** Grid, **F** the Feed and back to the copilot, **B** the Book, **P** the paper book, **W** the watchlist, **R** Replay, **D** the day's checklist, **/** the copilot's message box), and Escape closes the drawer, else the Feed's drawer, else the copilot's sheet. No desk key fires in an
+subthreads when shown, else its newest; folded ones are skipped), N opens Plan a trade (not while the message box holds unsent words), `[` opens or closes the thread list's drawer, a place's key opens it (**C** Chart, **O** Chain, **T** Ticket, **L** Check a call, **G** Grid, **F** the Feed and back to the copilot, **I** Radar (the Feed on Ideas › Radar, from any group or a symbol's story; also ⌘K › Radar), **B** the Book, **P** the paper book, **W** the watchlist, **R** Replay, **D** the day's checklist, **/** the copilot's message box), and Escape closes the drawer, else the Feed's drawer, else the copilot's sheet. No desk key fires in an
 input, text area or editable field, ⌘K included, and no other browser shortcut
 is taken (**/** is Firefox's quick find outside a field; on the desk it goes to the message box). A one-line key hint sits at the foot of the thread list on a wide
 screen. Browser proof: `frontend/e2e/copilot-desk-keys.spec.ts` (palette,

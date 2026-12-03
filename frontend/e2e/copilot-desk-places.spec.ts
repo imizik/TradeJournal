@@ -159,6 +159,27 @@ test("\"rules\" in ⌘K opens My rules and its editor", async ({ page }) => {
   expect(seen.chats).toBe(0);
 });
 
+test("the copilot's show card with place=radar opens the Feed on Ideas › Radar, and Undo puts the Feed's pick back", async ({ page }) => {
+  const card = { type: "proposal", id: "a_radar", kind: "desk_action", action: "show", symbol: null, timeframe: null, place: "radar",
+    made_at: Date.parse("2026-11-13T15:59:00Z") / 1000 };
+  await open(page, [card]);
+  const feed = page.getByTestId("desk-feed");
+  await page.getByRole("tab", { name: "Feed" }).click();
+  await feed.getByRole("button", { name: "Market", exact: true }).click();
+  await page.getByRole("tab", { name: "Copilot" }).click();
+  await page.getByLabel("Message").fill("Show me Radar");
+  await page.getByLabel("Message").press("Enter");
+  const shown = page.getByTestId("desk-action").and(page.locator('[data-action="show"]'));
+  await expect(shown).toContainText("Moved the desk: Radar");
+  await expect(feed.getByRole("button", { name: "Ideas", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(feed.getByRole("button", { name: "Radar", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("tab", { name: "Copilot" }).click();
+  await shown.getByRole("button", { name: "Undo" }).click();
+  await expect(shown).toContainText("Undone: the desk is back as it was.");
+  await page.getByRole("tab", { name: "Feed" }).click();
+  await expect(feed.getByRole("button", { name: "Market", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
+
 test("the copilot's show card with place=rules opens My rules at once, saving nothing, and Undo puts the desk back", async ({ page }) => {
   const card = { type: "proposal", id: "a_rules", kind: "desk_action", action: "show", symbol: null, timeframe: null, place: "rules",
     made_at: Date.parse("2026-11-13T15:59:00Z") / 1000 };

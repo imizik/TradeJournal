@@ -37,7 +37,7 @@ DESK_TABS = ("chart", "chain", "tape")
 # Every place on the desk a show can move to, with its name: one list, frontend/lib/deskPlaces.ts DESK_PLACES (the ⌘K
 # palette's places are built from it; test_copilot_desk_actions holds the two the same).
 DESK_PLACES = {"chart": "Chart", "chain": "Chain", "ticket": "Ticket", "check": "Check a call", "position": "Position",
-               "notes": "Notes", "grid": "Grid", "feed": "Feed",
+               "notes": "Notes", "grid": "Grid", "feed": "Feed", "radar": "Radar",
                "copilot": "Copilot", "book": "Book", "threads": "Threads", "now": "Now", "paper": "Paper book",
                "rules": "My rules", "goals": "This week's goals", "watchlist": "Watchlist", "note": "Note on this position",
                "health": "Data health", "replay": "Replay a past day", "redo": "Redo one of my trades", "day": "Day checklist"}
