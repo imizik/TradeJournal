@@ -74,9 +74,11 @@ def test_every_background_job_and_timer_is_registered():
         "output (add a Check to CHECKS), or a reason it has none here.")
 
 
-def test_every_loop_in_background_tasks_is_watched():
+def test_every_started_loop_is_in_background_tasks_and_watched():
     source = (REPO / "backend" / "app" / "main.py").read_text()
     tasks = set(re.findall(r'"(\w+)":', re.search(r"background_tasks = \{(.*?)\n    \}", source, re.S).group(1)))
+    starters = set(re.findall(r"def _maybe_start_(\w+)\(", source)) | {"first_pullback"}
+    assert starters - {"job_health"} <= tasks, "a started loop missing from app.state.background_tasks is never watched"
     unwatched = {name for name in tasks if isinstance(COVERAGE[name], tuple) and LOOPS not in COVERAGE[name]}
     unwatched -= {"jo_morning"}  # deploy/alerts.py owns it
     assert not unwatched
@@ -99,9 +101,16 @@ def ctx(engine, day, hhmm, tmp_path, closed=(), app=None):
     return Ctx(engine, at(day, hhmm), Calendar(closed), app, tmp_path)
 
 
+def lab(monkeypatch, on=True):
+    from types import SimpleNamespace
+    from app.ai import copilot
+    monkeypatch.setattr(copilot, "settings", lambda: SimpleNamespace(enabled=on))
+
+
 def test_week_review_held_by_the_budget_is_a_problem(engine, tmp_path, monkeypatch):
     """The Dec 3 bug: 5 of 5 Friday reviews held, nothing noticed."""
     monkeypatch.setenv("WEEK_REVIEW_AUTO_ENABLED", "true")
+    lab(monkeypatch)
     c = ctx(engine, FRI, "19:00", tmp_path)
     assert job_health.run_checks(c, "evening") == [("week_review", "Week review (Fri 16:45): never ran today (no row).")]
     with Session(engine) as db:
@@ -119,6 +128,7 @@ def test_week_review_held_by_the_budget_is_a_problem(engine, tmp_path, monkeypat
 
 def test_week_review_runs_on_the_last_trading_day_only(engine, tmp_path, monkeypatch):
     monkeypatch.setenv("WEEK_REVIEW_AUTO_ENABLED", "true")
+    lab(monkeypatch)
     assert job_health.run_checks(ctx(engine, WED, "19:00", tmp_path), "evening") == []
     wed, fri = THU_HOLIDAY_WEEK[0] - (THU_HOLIDAY_WEEK[0] - date(2026, 11, 25)), THU_HOLIDAY_WEEK[1]
     thanksgiving = {THU_HOLIDAY_WEEK[0]}
@@ -384,3 +394,38 @@ def test_shadow_trader_judged_nothing_while_radar_flagged_events(engine, tmp_pat
         db.commit()
     assert job_health.run_checks(c, "evening") == [
         ("shadow_book", "Shadow trader: all 1 of today's turns errored (API 529).")]
+
+
+def test_prep_and_week_review_are_dormant_while_the_lab_is_off(engine, tmp_path, monkeypatch):
+    monkeypatch.setenv("WEEK_REVIEW_AUTO_ENABLED", "true")
+    monkeypatch.setenv("PREMARKET_PREP_ENABLED", "true")
+    lab(monkeypatch, on=False)
+    assert job_health.run_checks(ctx(engine, FRI, "19:00", tmp_path), "evening") == []
+    lab(monkeypatch, on=True)
+    assert [n for n, _ in job_health.run_checks(ctx(engine, FRI, "19:00", tmp_path), "evening")] == ["premarket_prep", "week_review"]
+
+
+def test_outside_scan_skips_checkpoints_after_an_early_close(engine, tmp_path, monkeypatch):
+    monkeypatch.setenv("RADAR_WHOLE_MARKET_ENABLED", "true")
+
+    class EarlyClose(Calendar):
+        def hours(self, day):
+            return {"status": "open", "open": 570, "close": 780}  # 13:00
+
+    folder = tmp_path / "radar_outside_list" / WED.isoformat()
+    folder.mkdir(parents=True)
+    (folder / "1200.json").write_text(json.dumps({"status": "ok", "rows": []}))
+    c = Ctx(engine, at(WED, "19:00"), EarlyClose(), None, tmp_path)
+    assert [n for n, _ in job_health.run_checks(c, "evening") if n == "outside_scan_pm"] == []
+
+
+def test_only_problems_named_in_the_ping_count_as_reported(engine, tmp_path):
+    sent = []
+    tasks = {f"loop{i:02d}": DeadTask() for i in range(job_health.MAX_LINES + 1)}
+    clock = Clock(at(WED, "10:45"))
+    job = health(engine, tmp_path, clock, sent, tasks=tasks)
+    job.tick()
+    assert sent[0][1].endswith("…and 1 more.")
+    clock.now = at(WED, "19:00")
+    job.tick()
+    assert len(sent) == 2 and sent[1][1].splitlines() == [f"• Loop{job_health.MAX_LINES:02d} loop stopped (ValueError: boom); restart the API."]

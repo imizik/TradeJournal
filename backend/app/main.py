@@ -618,7 +618,7 @@ async def lifespan(_app: FastAPI):
     voice_journal = await _maybe_start_voice_journal(_app)
     # Every loop above, by the name job_health.COVERAGE knows it under: a loop that ends is a job that stopped.
     _app.state.background_tasks = {
-        "telegram_replies": telegram_replies, "market_watch": market_watch, "radar": radar, "premarket_archive": archive,
+        "level_alerts": getattr(level_alerts, "_task", None), "telegram_replies": telegram_replies, "market_watch": market_watch, "radar": radar, "premarket_archive": archive,
         "first_pullback": pullback, "radar_outside_scan": outside_scan, "jo_morning": jo_morning, "research_queue": research,
         "thesis_watch": thesis_watch, "shadow_book": shadow_book, "proving_ground": proving_ground,
         "position_companion": companion, "chatter": chatter, "robinhood_fills": robinhood_fills,

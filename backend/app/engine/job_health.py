@@ -199,7 +199,12 @@ def _premarket_archive(ctx: Ctx) -> str | None:
 def _outside_scan(slots: tuple[str, ...]) -> Callable[[Ctx], str | None]:
     def verify(ctx: Ctx) -> str | None:
         bad = []
+        hours = ctx.calendar.hours(ctx.day) if ctx.calendar is not None else None
+        regular = next((w for w in session_windows(ctx.day, hours) if w[0] == "regular"), None)
+        close = regular[2] if regular else 24 * 60
         for slot in slots:
+            if int(slot[:2]) * 60 + int(slot[2:]) >= close:
+                continue  # an early close: the scan writes no checkpoint at or after it
             record = _json(ctx.data / "radar_outside_list" / ctx.day.isoformat() / f"{slot}.json")
             if record is None:
                 bad.append(f"{slot[:2]}:{slot[2:]} missing")
@@ -347,6 +352,17 @@ def _env(*names: str) -> Callable[[Ctx], bool]:
     return lambda _ctx: all(_on(n) for n in names)
 
 
+def _lab(name: str) -> Callable[[Ctx], bool]:
+    """The job's switch and Copilot Lab: these senders stay dormant (no row at all) while the Lab is off."""
+
+    def active(_ctx: Ctx) -> bool:
+        if not _on(name):
+            return False
+        from app.ai import copilot
+        return copilot.settings().enabled
+    return active
+
+
 def _copilot_live(_ctx: Ctx) -> bool:
     return _on("COPILOT_ENABLED")
 
@@ -357,7 +373,7 @@ def _self_check_on(_ctx: Ctx) -> bool:
 
 
 CHECKS: tuple[Check, ...] = (
-    Check("premarket_prep", "Morning prep (09:00)", "morning", "trading", _env("PREMARKET_PREP_ENABLED"),
+    Check("premarket_prep", "Morning prep (09:00)", "morning", "trading", _lab("PREMARKET_PREP_ENABLED"),
           _outbox_lazy("PremarketPrep", "day", _today)),
     Check("premarket_archive", "Pre-market archive (09:00)", "morning", "trading", _env("PREMARKET_ARCHIVE_ENABLED"),
           _premarket_archive),
@@ -381,7 +397,7 @@ CHECKS: tuple[Check, ...] = (
           _outbox_lazy("DayReplay", "day", _today)),
     Check("evening_review", "Evening review (16:30)", "evening", "trading", _env("EVENING_REVIEW_PING_ENABLED"),
           _outbox_lazy("EveningReview", "day", _today)),
-    Check("week_review", "Week review (Fri 16:45)", "evening", "week_end", _env("WEEK_REVIEW_AUTO_ENABLED"),
+    Check("week_review", "Week review (Fri 16:45)", "evening", "week_end", _lab("WEEK_REVIEW_AUTO_ENABLED"),
           _outbox_lazy("WeekReviewAuto", "week_start", _week_start)),
     Check("sync_pipeline", "Sync Everything (17:00)", "evening", "every", _timer_on("tradejournal-sync-pipeline.timer"),
           _job_ran("full_pipeline", dtime(17, 0))),
@@ -402,7 +418,7 @@ BY_NAME = {c.name: c for c in CHECKS}
 LOOPS = "loops"
 COVERAGE: dict[str, tuple[str, ...] | str] = {
     # app/main.py starters
-    "level_alerts": ("premarket_prep", "day_replay", "evening_review", "week_review", "day_call", "day_call_score"),
+    "level_alerts": ("premarket_prep", "day_replay", "evening_review", "week_review", "day_call", "day_call_score", LOOPS),
     "telegram_replies": (LOOPS,),
     "market_watch": (LOOPS,),
     "premarket_archive": ("premarket_archive", LOOPS),
@@ -626,8 +642,8 @@ class JobHealth:
         if new:
             title, body = message(new)
             result["ping"] = self.ping(title, body, loud=True)
-            if result["ping"] == "sent":
-                state.setdefault("reported", {})[day] = sorted(reported | {name for name, _ in new})
+            if result["ping"] == "sent":  # only the lines the ping named; the rest stay news for the next sweep
+                state.setdefault("reported", {})[day] = sorted(reported | {name for name, _ in new[:MAX_LINES]})
         if sweep == "evening" and ctx.local.weekday() == 6:
             result["weekly"] = self.ping(*self.weekly(state, ctx.day), loud=False)
         state.setdefault("sweeps", {})[f"{day}:{sweep}"] = {"at": now, "problems": len(problems), "new": len(new),
