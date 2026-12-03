@@ -1,5 +1,5 @@
 {
-  "commit": "1246236e4866b656bda8f797feec7ffc68276ac7",
-  "date": "2026-11-29",
-  "note": "Reconciled 54835b2b..1246236e (20 code commits, #922-#940). Fixed: copilot read-only tool count (now twenty-nine, in feature-map and copilot-lab); feature-map names get_my_record and its proof test_copilot_my_record.py (#922); strategy factory's API run also stops on a spent AI_MONTHLY_BUDGET_USD (#923); pre-trade check's chase line quotes the price-measured chase record, not the chase tag (#928). Left alone: feature-map does not list the day call (#931) or the leak replay script (#925), as it does not list the day read either; copilot-lab carries both; live switch states."
+  "commit": "4b31daf3242a02cb43b123c957ec5b9164b78d49",
+  "date": "2026-12-03",
+  "note": "Reconciled 1246236e..4b31daf3 (21 code commits, #942-#961). Fixed: feature-map ping budgets give the week review its own budget of one, no longer shared with prep (#956), and the quiet-window priority order now matches the code (cut line, week review, morning glance); copilot-lab's budget list adds close_note 12 (#953); feature-map proof lists tests/test_macro_news.py and the desk macro and futures e2e specs (#942, #958). Left alone: offsite backup retention (#960, described in deploy/README.md, outside this pass), the market-watch CPU fix (#957, no documented claim changed); live switch states."
 }
