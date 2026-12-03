@@ -478,6 +478,9 @@ class StockWatcher:
                 notices[r["review_id"]] = r
             except Exception:
                 log.exception("Stock review notice refused: %s", path.name)
+        # Read once a pass: re-reading every push attempt per expired notice (338 of them since Nov 6) kept the API at
+        # ~60% CPU around the clock.
+        attempted = {a["review_id"] for a in self.store.records("stock_push_attempt")}
         for r in notices.values():
             alert = alerts[r["alert_id"]]
             if not r["notify"]:
@@ -486,10 +489,7 @@ class StockWatcher:
                 self.status(r["symbol"], "selection_removed", alert_id=r["alert_id"])
                 continue
             if now >= parse_time(alert["expires_at"]):
-                if not any(
-                    a["review_id"] == r["review_id"]
-                    for a in self.store.records("stock_push_attempt")
-                ):
+                if r["review_id"] not in attempted:
                     self.runner._attempt(
                         "stock_push_attempt",
                         now,
