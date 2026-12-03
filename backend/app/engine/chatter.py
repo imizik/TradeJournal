@@ -262,7 +262,7 @@ class Chatter:
         found = macro_news.book(self.engine)
         mine, blocked = found if found is not None else (set(), set())
         if due:
-            self._read(macro_news.STATE, lambda client: macro_news.read(client, mine, now), now)
+            self._read(macro_news.STATE, lambda client: macro_news.read(client, mine, now, self.root), now)
         if slot:
             if found is None:
                 return  # not knowing what he does not follow, no digest this minute

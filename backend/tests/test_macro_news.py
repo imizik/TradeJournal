@@ -191,13 +191,14 @@ def test_digest_sends_the_models_picks_once_per_slot(flags, engine):  # noqa: F8
     def ask(stories, mine, moment):
         asked.append(([s["id"] for s in stories], mine, moment.strftime("%H:%M")))
         return [{"story": stories[1], "why": "His position."}, {"story": stories[0], "why": "Rates path."}]
-    send = lambda title, text, **kw: sent.append((title, text, kw["kind"]))  # noqa: E731
+    send = lambda title, text, **kw: sent.append((title, text, kw["kind"], kw["buttons"]))  # noqa: E731
     state = macro_news.digest(engine, Calendar(), NOW, mine={"NBIS"}, blocked={"RKLB"}, ask=ask, send=send)
     assert state == "sent"
     assert asked == [(["s1", "s2"], {"NBIS"}, "08:20")]  # the unfollowed ticker's story never reaches the model
     assert sent == [("Macro this morning",
-                     "• NBIS jumps (WSJ, CNBC +1)\n  His position.\n• Fed holds rates steady (WSJ, CNBC +1)\n  Rates path.",
-                     "macro_digest")]
+                     "1. NBIS jumps (WSJ, CNBC +1)\n  His position.\n2. Fed holds rates steady (WSJ, CNBC +1)\n  Rates path.",
+                     "macro_digest", (("1 👍", "mr:20261111a:1:u"), ("1 👎", "mr:20261111a:1:d"),
+                                      ("2 👍", "mr:20261111a:2:u"), ("2 👎", "mr:20261111a:2:d")))]
     with Session(engine) as db:
         row = db.exec(select(PhonePing)).one()
         assert (row.sender, row.source_id, row.decision) == ("macro_digest", "2026-11-11:am", "sent")
@@ -263,3 +264,90 @@ def test_the_digest_runs_from_the_reader_only_with_its_own_switch(flags, monkeyp
     monkeypatch.setattr(macro_news, "book", lambda _engine: None)
     reader.run_once()  # not knowing what he does not follow: no digest
     assert ran == [1]
+
+
+# --------------------------------------------------------------------------- the world and his ratings
+
+def test_world_stories_are_offered_to_the_model_even_when_they_score_low(flags, engine):  # noqa: F811
+    markets = [story(n, f"Market story number {n} about yields", score=50 - n) for n in range(1, 40)]
+    world = dict(story(99, "Earthquake strikes coastal region", score=0.1), world=True)
+    digest_setup(flags, stories=markets + [world])
+    offered = []
+    macro_news.digest(engine, Calendar(), NOW, ask=lambda s, m, t: offered.extend(x["id"] for x in s) or [],
+                      send=lambda *a, **k: None)
+    assert len(offered) == macro_news.MODEL_STORIES - macro_news.MODEL_WORLD + 1 and offered[-1] == "s99"
+
+
+def test_a_rating_tap_is_saved_on_the_story_and_moves_the_wire_toward_his_taste(flags, engine):  # noqa: F811
+    liked = dict(story(1, "Fed holds rates steady"), terms=["fed"], outlets=["WSJ"])
+    disliked = dict(story(2, "Bitcoin jumps again"), terms=["bitcoin"], outlets=["Yahoo Finance"])
+    digest_setup(flags, stories=[liked, disliked])
+    macro_news.digest(engine, Calendar(), NOW, ask=lambda s, m, t: [{"story": s[0], "why": None}, {"story": s[1], "why": None}],
+                      send=lambda *a, **k: None)
+    toast, row = macro_news.rate("20261111a:1:u", NOW + 60)
+    assert toast.startswith("Saved 👍 on 1") and row == (("✓ 1 👍", "mr:20261111a:1:u"), ("1 👎", "mr:20261111a:1:d"))
+    macro_news.rate("20261111a:2:u", NOW + 61)
+    macro_news.rate("20261111a:2:d", NOW + 62)  # a second tap replaces the first
+    assert macro_news.rate("20261111a:9:u", NOW) == ("That digest is no longer here.", None)
+    assert macro_news.rate("bogus:1:u", NOW)[1] is None
+    bias = macro_news.learned(NOW + 120)
+    assert bias == {"term:fed": 0.25, "outlet:WSJ": 0.25, "term:bitcoin": -0.25, "outlet:Yahoo Finance": -0.25}
+    assert macro_news.learned(NOW + 61 * 86400) == {}  # too old to count
+    rows = [{"title": "Fed holds rates", "summary": "", "at": NOW - 60, "url": "https://a/1", "outlet": "WSJ", "weight": 1.0},
+            {"title": "Bitcoin rallies hard", "summary": "", "at": NOW - 60, "url": "https://a/2", "outlet": "Yahoo Finance", "weight": 1.0}]
+    plain = {s["title"]: s["score"] for s in macro_news.curate(rows, set(), NOW)}
+    tuned = {s["title"]: s["score"] for s in macro_news.curate(rows, set(), NOW, bias)}
+    assert tuned["Fed holds rates"] > plain["Fed holds rates"] and tuned["Bitcoin rallies hard"] < plain["Bitcoin rallies hard"]
+    assert macro_news.recent_ratings() == (["Fed holds rates steady"], ["Bitcoin jumps again"])
+    message = macro_news.digest_message([liked], set(), datetime(2026, 11, 11, 16, 50, tzinfo=ET), macro_news.recent_ratings())
+    assert "Headlines he liked lately:\n- Fed holds rates steady" in message
+    assert "Headlines he did not want lately:\n- Bitcoin jumps again" in message
+
+
+def test_taste_is_bounded():
+    bias = {"term:fed": 0.9, "term:cpi": 0.9, "outlet:WSJ": 0.9}
+    assert macro_news.taste(bias, ["fed", "cpi"], ["WSJ"]) == macro_news.MAX_LEARNED
+    assert macro_news.taste({"term:fed": -0.9} | {f"outlet:{o}": -0.9 for o in "ABC"}, ["fed"], list("ABC")) == -macro_news.MAX_LEARNED
+
+
+def test_a_telegram_tap_rates_the_story_and_checks_its_button(flags, engine, monkeypatch):  # noqa: F811
+    import asyncio
+    from app.engine import telegram, telegram_replies
+    from tests.test_telegram import CHAT, TOKEN, Bot, tap
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", CHAT)
+    digest_setup(flags)
+    macro_news.digest(engine, Calendar(), NOW, ask=lambda s, m, t: [{"story": s[0], "why": None}, {"story": s[1], "why": None}],
+                      send=lambda *a, **k: None)
+    keyboard = telegram.keyboard(buttons=macro_news.buttons("2026-11-11:am", 2))["inline_keyboard"]
+    assert [[b["text"] for b in row] for row in keyboard] == [["1 👍", "1 👎"], ["2 👍", "2 👎"]]
+    bot = Bot()
+    replies = telegram_replies.Replies(engine, call=bot)
+    assert asyncio.run(replies.handle(tap("mr:20261111a:2:d", keyboard=keyboard))) == "mr"
+    assert bot.named("answerCallbackQuery")[0]["text"].startswith("Saved 👎 on 2")
+    assert bot.named("editMessageReplyMarkup")[0]["reply_markup"]["inline_keyboard"] == [
+        keyboard[0], [{"text": "2 👍", "callback_data": "mr:20261111a:2:u"}, {"text": "✓ 2 👎", "callback_data": "mr:20261111a:2:d"}]]
+    assert list(chatter.load("macro_ratings")["ratings"]) == ["2026-11-11:am:2"]
+
+
+def test_a_low_scoring_world_story_survives_curation_and_reaches_the_model(flags, engine):  # noqa: F811
+    rows = [{"title": f"Fed official {n} talks rates inflation yields outlook{' x' * n}", "summary": "", "at": NOW - 600,
+             "url": f"https://m/{n}", "outlet": f"Outlet{n}", "weight": 1.0, "world": False} for n in range(45)]
+    rows = [dict(r, title=f"Fed inflation alpha{n} beta{n} gamma{n} delta{n} epsilon{n}") for n, r in enumerate(rows)]
+    rows.append({"title": "Earthquake strikes coastal region", "summary": "", "at": NOW - 600, "url": "https://w/1",
+                 "outlet": "BBC", "weight": 1.0, "world": True})
+    stories = macro_news.curate(rows, set(), NOW)
+    assert len(stories) == macro_news.KEEP + 1 and stories[-1]["world"] and stories[-1]["title"].startswith("Earthquake")
+    digest_setup(flags, stories=stories)
+    offered = []
+    macro_news.digest(engine, Calendar(), NOW, ask=lambda s, m, t: offered.extend(x["title"] for x in s) or [],
+                      send=lambda *a, **k: None)
+    assert offered[-1] == "Earthquake strikes coastal region"
+
+
+def test_a_link_a_market_feed_also_carried_stays_a_world_story():
+    copy = {"title": "Earthquake strikes coastal region", "summary": "", "at": NOW - 600, "url": "https://w/1",
+            "outlet": "WSJ", "weight": 1.0}
+    for order in ([dict(copy, world=False), dict(copy, world=True)], [dict(copy, world=True), dict(copy, world=False)]):
+        [only] = macro_news.curate(order, set(), NOW)
+        assert only["world"] is True
