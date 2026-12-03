@@ -225,8 +225,11 @@ def cluster(rows: list[dict]) -> list[dict]:
     earliest time)."""
     first: dict[str, dict] = {}
     for row in rows:
-        if row["url"] not in first or row["at"] < first[row["url"]]["at"]:
-            first[row["url"]] = row
+        kept = first.get(row["url"])
+        if kept is None or row["at"] < kept["at"]:
+            first[row["url"]] = row = dict(row)
+        if kept is not None:  # a link carried by a world feed and a market feed keeps its world membership
+            first[row["url"]]["world"] = bool(kept.get("world") or row.get("world"))
     stories = []
     for row in sorted(first.values(), key=lambda r: -r["at"]):
         bag = words(row["title"])

@@ -343,3 +343,11 @@ def test_a_low_scoring_world_story_survives_curation_and_reaches_the_model(flags
     macro_news.digest(engine, Calendar(), NOW, ask=lambda s, m, t: offered.extend(x["title"] for x in s) or [],
                       send=lambda *a, **k: None)
     assert offered[-1] == "Earthquake strikes coastal region"
+
+
+def test_a_link_a_market_feed_also_carried_stays_a_world_story():
+    copy = {"title": "Earthquake strikes coastal region", "summary": "", "at": NOW - 600, "url": "https://w/1",
+            "outlet": "WSJ", "weight": 1.0}
+    for order in ([dict(copy, world=False), dict(copy, world=True)], [dict(copy, world=True), dict(copy, world=False)]):
+        [only] = macro_news.curate(order, set(), NOW)
+        assert only["world"] is True
