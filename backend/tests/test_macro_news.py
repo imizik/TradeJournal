@@ -191,7 +191,8 @@ def test_digest_sends_the_models_picks_once_per_slot(flags, engine):  # noqa: F8
     def ask(stories, mine, moment):
         asked.append(([s["id"] for s in stories], mine, moment.strftime("%H:%M")))
         return [{"story": stories[1], "why": "His position."}, {"story": stories[0], "why": "Rates path."}]
-    send = lambda title, text, **kw: sent.append((title, text, kw["kind"], kw["buttons"]))  # noqa: E731
+    rich = []
+    send = lambda title, text, **kw: (sent.append((title, text, kw["kind"], kw["buttons"])), rich.append((kw["rich"], kw["path"])))  # noqa: E731
     state = macro_news.digest(engine, Calendar(), NOW, mine={"NBIS"}, blocked={"RKLB"}, ask=ask, send=send)
     assert state == "sent"
     assert asked == [(["s1", "s2"], {"NBIS"}, "08:20")]  # the unfollowed ticker's story never reaches the model
@@ -199,6 +200,7 @@ def test_digest_sends_the_models_picks_once_per_slot(flags, engine):  # noqa: F8
                      "1. NBIS jumps (WSJ, CNBC +1)\n  His position.\n2. Fed holds rates steady (WSJ, CNBC +1)\n  Rates path.",
                      "macro_digest", (("1 👍", "mr:20261111a:1:u"), ("1 👎", "mr:20261111a:1:d"),
                                       ("2 👍", "mr:20261111a:2:u"), ("2 👎", "mr:20261111a:2:d")))]
+    assert rich[0][1] == "/copilot-lab?feed=macro" and '<a href="https://' in rich[0][0] and ">NBIS jumps</a> (WSJ, CNBC +1)" in rich[0][0]
     with Session(engine) as db:
         row = db.exec(select(PhonePing)).one()
         assert (row.sender, row.source_id, row.decision) == ("macro_digest", "2026-11-11:am", "sent")
@@ -291,7 +293,7 @@ def test_a_rating_tap_is_saved_on_the_story_and_moves_the_wire_toward_his_taste(
     assert macro_news.rate("20261111a:9:u", NOW) == ("That digest is no longer here.", None)
     assert macro_news.rate("bogus:1:u", NOW)[1] is None
     bias = macro_news.learned(NOW + 120)
-    assert bias == {"term:fed": 0.25, "outlet:WSJ": 0.25, "term:bitcoin": -0.25, "outlet:Yahoo Finance": -0.25}
+    assert bias == {"term:fed": 0.25, "term:bitcoin": -0.25}  # words only: an outlet is not blamed for its story
     assert macro_news.learned(NOW + 61 * 86400) == {}  # too old to count
     rows = [{"title": "Fed holds rates", "summary": "", "at": NOW - 60, "url": "https://a/1", "outlet": "WSJ", "weight": 1.0},
             {"title": "Bitcoin rallies hard", "summary": "", "at": NOW - 60, "url": "https://a/2", "outlet": "Yahoo Finance", "weight": 1.0}]
@@ -305,9 +307,10 @@ def test_a_rating_tap_is_saved_on_the_story_and_moves_the_wire_toward_his_taste(
 
 
 def test_taste_is_bounded():
-    bias = {"term:fed": 0.9, "term:cpi": 0.9, "outlet:WSJ": 0.9}
-    assert macro_news.taste(bias, ["fed", "cpi"], ["WSJ"]) == macro_news.MAX_LEARNED
-    assert macro_news.taste({"term:fed": -0.9} | {f"outlet:{o}": -0.9 for o in "ABC"}, ["fed"], list("ABC")) == -macro_news.MAX_LEARNED
+    words = ["fed", "cpi", "jobs", "oil"]
+    assert macro_news.taste({f"term:{w}": 0.9 for w in words}, words) == macro_news.MAX_LEARNED
+    assert macro_news.taste({f"term:{w}": -0.9 for w in words}, words) == -macro_news.MAX_LEARNED
+    assert macro_news.taste({"outlet:WSJ": 0.9}, ["fed"]) == 0.0
 
 
 def test_a_telegram_tap_rates_the_story_and_checks_its_button(flags, engine, monkeypatch):  # noqa: F811
@@ -351,3 +354,30 @@ def test_a_link_a_market_feed_also_carried_stays_a_world_story():
     for order in ([dict(copy, world=False), dict(copy, world=True)], [dict(copy, world=True), dict(copy, world=False)]):
         [only] = macro_news.curate(order, set(), NOW)
         assert only["world"] is True
+
+
+def test_a_company_name_counts_as_his_symbol():
+    names = macro_news.company_names({"NBIS", "MU", "AMAT", "COHR", "GOOGL", "ZZZZ"})
+    assert names == {"nebius": "NBIS", "micron": "MU", "applied materials": "AMAT", "google": "GOOGL", "alphabet": "GOOGL"}
+    assert macro_news._named("Nebius signs a new Microsoft deal", {"NBIS", "MU"}, names) == ["NBIS"]
+    assert macro_news._named("Micronesia vote; MU slips", {"NBIS", "MU"}, names) == ["MU"]
+    rows = [{"title": "Nebius jumps on cloud deal", "summary": "", "at": NOW - 60, "url": "https://a/1", "outlet": "WSJ", "weight": 1.0}]
+    assert macro_news.curate(rows, {"NBIS"}, NOW)[0]["symbols"] == ["NBIS"]
+    assert macro_news.curate(rows, set(), NOW)[0]["symbols"] == []
+
+
+def test_digest_headlines_are_links_on_telegram(monkeypatch):
+    from app.engine import telegram
+    picks = [{"story": {"title": "AT&T <cuts> jobs", "url": "https://news.example/a?x=1&y=2", "outlets": ["WSJ"], "outlet": "WSJ"},
+              "why": "Rates & you."}]
+    text = macro_news.rich(picks, "\n+1 more")
+    assert text == ('1. <a href="https://news.example/a?x=1&amp;y=2">AT&amp;T &lt;cuts&gt; jobs</a> (WSJ)\n  Rates &amp; you.\n+1 more')
+    assert telegram.text_for("Macro", "plain", rich=text) == "<b>Macro</b>\n" + text
+    assert telegram.text_for("Macro", "plain", limit=40, rich=text) == "<b>Macro</b>\nplain"  # too long: the plain text
+
+
+def test_titles_escaped_twice_are_read_plain():
+    body = ("<rss><channel><item><title>AT&amp;amp;T beats</title><link>https://x.example/1</link>"
+            "<pubDate>Wed, 11 Nov 2026 12:00:00 GMT</pubDate><description>S&amp;amp;P up</description></item></channel></rss>")
+    row = macro_news.parse(body, "WSJ")[0]
+    assert (row["title"], row["summary"]) == ("AT&T beats", "S&P up")

@@ -31,6 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from email.utils import parsedate_to_datetime
 import hashlib
+import html
 import logging
 import re
 from urllib.parse import quote_plus
@@ -59,7 +60,7 @@ MAX_PICKS = 6
 FALLBACK_PICKS = 5
 MODEL_STORIES = 40
 WHY_CHARS = 120
-PATH = "/copilot-lab"
+PATH = "/copilot-lab?feed=macro"  # the desk with the Feed forward on Market › Macro
 
 _GN = "https://news.google.com/rss/search?q={q}+when:1d&hl=en-US&gl=US&ceid=US:en"
 # (id, outlet, url, weight). Weight: how much one outlet carrying a story counts; the Fed's own releases most.
@@ -144,12 +145,13 @@ def parse(body: str, outlet: str) -> list[dict]:
         raise ValueError("RSS with a DTD is not read")
     rows = []
     for item in ET_XML.fromstring(body).iter("item"):
-        title, link = " ".join((item.findtext("title") or "").split()), (item.findtext("link") or "").strip()
+        # Some feeds escape twice ("AT&amp;amp;T"), so what the XML reader leaves is unescaped once more.
+        title, link = " ".join(html.unescape(item.findtext("title") or "").split()), (item.findtext("link") or "").strip()
         at = _when(item)
         if not title or not link.startswith("https://") or at is None:
             continue
         said = outlet
-        summary = " ".join(_TAG.sub(" ", item.findtext("description") or "").split())
+        summary = " ".join(html.unescape(_TAG.sub(" ", item.findtext("description") or "")).split())
         if outlet == "Google News":
             source = " ".join((item.findtext("source") or "").split())
             if not source:
@@ -243,7 +245,41 @@ def cluster(rows: list[dict]) -> list[dict]:
     return stories
 
 
-def _story(group: dict, mine: set[str], now: float, bias: dict[str, float] | None = None) -> dict:
+GENERIC = frozenset({"advanced", "apollo", "applied", "ares", "arm", "cipher", "coherent", "constellation", "core", "credo",
+                     "digital", "elastic", "intuitive", "onto", "palo", "powell", "western"})  # first words that are plain English
+
+
+def company_names(mine: set[str]) -> dict[str, str]:
+    """Lowercase company names of his symbols ("nebius" for NBIS, "micron" for MU), so a headline that never prints
+    the ticker still counts as his: a name's first word, or the whole name when that word is plain English or short.
+    Names come from the app's own company list; a symbol it does not know matches by ticker alone."""
+    from app.engine import spoken_tickers
+    try:
+        known = spoken_tickers._names()
+    except (OSError, ValueError) as error:
+        log.info("Macro news: company names unavailable (%s)", type(error).__name__)
+        return {}
+    names = {"google": "GOOGL"} if "GOOGL" in mine else {}
+    for symbol in mine:
+        parts = re.findall(r"[a-z0-9]+", (known.get(symbol) or "").lower())
+        if not parts:
+            continue
+        if len(parts[0]) >= 4 and parts[0] not in GENERIC:
+            names[parts[0]] = symbol
+        elif len(parts) > 1:
+            names[" ".join(parts)] = symbol
+    return names
+
+
+def _named(title: str, mine: set[str], names: dict[str, str]) -> list[str]:
+    low = title.lower()
+    found = {s for s in mine if re.search(rf"(?<![A-Za-z]){re.escape(s)}(?![A-Za-z])", title)}
+    found |= {symbol for name, symbol in names.items() if re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", low)}
+    return sorted(found)
+
+
+def _story(group: dict, mine: set[str], now: float, bias: dict[str, float] | None = None,
+           names: dict[str, str] | None = None) -> dict:
     items = group["items"]
     outlets: dict[str, float] = {}
     for row in items:
@@ -252,10 +288,10 @@ def _story(group: dict, mine: set[str], now: float, bias: dict[str, float] | Non
     first = min(r["at"] for r in items)
     text = f"{lead['title']} {lead['summary']}".lower()
     terms = sorted({m.group(1) for m in _TERM.finditer(text)})
-    named = sorted(s for s in mine if re.search(rf"(?<![A-Za-z]){re.escape(s)}(?![A-Za-z])", lead["title"]))
+    named = _named(lead["title"], mine, names or {})
     age_h = max(0.0, (now - first) / 3600)
     ordered = sorted(outlets, key=lambda o: -outlets[o])
-    learned = taste(bias or {}, terms, ordered)
+    learned = taste(bias or {}, terms)
     base = sum(outlets.values()) + min(MAX_TERMS, sum(TERMS[t] for t in terms)) + HELD_BOOST * len(named) + learned
     score = max(0.0, base) * 0.5 ** (age_h / HALF_LIFE_H)
     return {"id": hashlib.sha1(min(r["url"] for r in items).encode()).hexdigest()[:12], "title": lead["title"],
@@ -269,7 +305,8 @@ def curate(rows: list[dict], mine: set[str], now: float, bias: dict[str, float] 
     """The top ``KEEP`` stories of the last ``MAX_AGE_H`` hours, best first; ``bias`` is his learned taste
     (``learned``)."""
     fresh = [r for r in rows if now - MAX_AGE_H * 3600 <= r["at"] <= now + 600]
-    stories = [_story(g, mine, now, bias) for g in cluster(fresh)]
+    names = company_names(mine) if mine else {}
+    stories = [_story(g, mine, now, bias, names) for g in cluster(fresh)]
     stories.sort(key=lambda s: (-s["score"], -s["at"]))
     kept = stories[:KEEP]
     # The world stories the digest always offers (``MODEL_WORLD``) are kept past the cut, after the rest.
@@ -294,23 +331,23 @@ SHOWN_RATINGS = 10  # of each kind, the newest given to the digest's model
 
 
 def learned(now: float, root=None) -> dict[str, float]:
-    """Each macro word (``term:<word>``) and outlet (``outlet:<name>``) he rated in the last ``RATING_DAYS``: (ups -
-    downs) / (ratings + ``PRIOR``), so one tap moves a little and a steady pattern moves up to almost ±1."""
+    """Each macro word (``term:<word>``) he rated in the last ``RATING_DAYS``: (ups - downs) / (ratings + ``PRIOR``),
+    so one tap moves a little and a steady pattern moves up to almost ±1. Outlets are not learned: a 👎 on a bitcoin
+    story says nothing about the outlet that happened to carry it."""
     counts: dict[str, list[int]] = {}
     for row in (chatter.load(RATINGS, root).get("ratings") or {}).values():
         if now - (row.get("at") or 0) > RATING_DAYS * 86400:
             continue
         up = row.get("rating") == "u"
-        for feature in [f"term:{t}" for t in row.get("terms") or []] + [f"outlet:{o}" for o in row.get("outlets") or []]:
-            tally = counts.setdefault(feature, [0, 0])
+        for term in row.get("terms") or []:
+            tally = counts.setdefault(f"term:{term}", [0, 0])
             tally[0 if up else 1] += 1
     return {f: round((u - d) / (u + d + PRIOR), 3) for f, (u, d) in counts.items()}
 
 
-def taste(bias: dict[str, float], terms: list[str], outlets: list[str]) -> float:
-    """What his ratings add to a story's score: its words' and outlets' learned bias, summed, within ±``MAX_LEARNED``."""
-    total = sum(bias.get(f"term:{t}", 0.0) for t in terms) + sum(bias.get(f"outlet:{o}", 0.0) for o in outlets)
-    return max(-MAX_LEARNED, min(MAX_LEARNED, total))
+def taste(bias: dict[str, float], terms: list[str]) -> float:
+    """What his ratings add to a story's score: its words' learned bias, summed, within ±``MAX_LEARNED``."""
+    return max(-MAX_LEARNED, min(MAX_LEARNED, sum(bias.get(f"term:{t}", 0.0) for t in terms)))
 
 
 def _code(key: str) -> str:
@@ -351,8 +388,7 @@ def rate(data: str, now: float, root=None) -> tuple[str, tuple[tuple[str, str], 
     pick = picks[n - 1]
     state = chatter.load(RATINGS, root)
     ratings = state.get("ratings") or {}
-    ratings[f"{key}:{n}"] = {"at": now, "rating": value, "title": pick.get("title"), "terms": pick.get("terms") or [],
-                             "outlets": pick.get("outlets") or []}
+    ratings[f"{key}:{n}"] = {"at": now, "rating": value, "title": pick.get("title"), "terms": pick.get("terms") or []}
     chatter.save(RATINGS, {"ratings": ratings}, root)
     face = "👍" if value == "u" else "👎"
     return f"Saved {face} on {n}. The wire leans toward what you like.", _pair(code, n, value)
@@ -473,6 +509,20 @@ def body(picks: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def rich(picks: list[dict], tail: str = "") -> str:
+    """``body`` as Telegram HTML: each headline is a link to its story, so a tap reads it."""
+    lines = []
+    for n, pick in enumerate(picks, 1):
+        story = pick["story"]
+        title = html.escape(story["title"], quote=False)
+        if story["url"].startswith("https://"):
+            title = f'<a href="{html.escape(story["url"])}">{title}</a>'
+        lines.append(f"{n}. {title} ({html.escape(outlets_line(story), quote=False)})")
+        if pick["why"]:
+            lines.append(f"  {html.escape(pick['why'], quote=False)}")
+    return "\n".join(lines) + html.escape(tail, quote=False)
+
+
 def _slot(now: float, calendar) -> tuple[str, str, str] | None:
     """(key, slot, title) while a digest slot's window is open on a trading day."""
     from app.engine.premarket_prep import _trading_day
@@ -563,7 +613,7 @@ def digest(engine, calendar, now: float, *, mine: set[str] = frozenset(), blocke
                 _save_slot(key, record, root)
                 return "held"
             send(title, text + ticket.append, kind=DIGEST_KIND, priority=2, tags=("newspaper",), path=PATH, direct_click=True,
-                 buttons=buttons(key, len(picks)))
+                 buttons=buttons(key, len(picks)), rich=rich(picks, ticket.append))
             notification_policy.delivered(db, ticket, now)
             db.commit()
     except Exception as error:  # noqa: BLE001 - it may have reached the phone: never resent
