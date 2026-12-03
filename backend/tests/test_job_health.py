@@ -104,7 +104,7 @@ def ctx(engine, day, hhmm, tmp_path, closed=(), app=None):
 def lab(monkeypatch, on=True):
     from types import SimpleNamespace
     from app.ai import copilot
-    monkeypatch.setattr(copilot, "settings", lambda: SimpleNamespace(enabled=on))
+    monkeypatch.setattr(copilot, "settings", lambda: SimpleNamespace(enabled=on, evidence="fixture"))
 
 
 def test_week_review_held_by_the_budget_is_a_problem(engine, tmp_path, monkeypatch):
@@ -482,3 +482,15 @@ def test_options_snapshot_that_read_nothing_is_a_problem(engine, tmp_path, monke
         db.add(OptionSnapshotDay(session_date=WED, underlying="QQQ", status="partial", expirations=8, recorded=6))
         db.commit()
     assert job_health.run_checks(c, "evening") == [("options_snapshot", "Options snapshot (16:20): nothing recorded for SPY.")]
+
+
+def test_self_check_is_expected_only_on_live_evidence(engine, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.ai import copilot
+    from app.engine import futures_line
+    monkeypatch.setattr(futures_line, "rows", lambda now=None: {"rows": [{"symbol": "ES"}, {"symbol": "NQ"}]})
+    monkeypatch.setenv("COPILOT_ENABLED", "true")
+    monkeypatch.setattr(copilot, "settings", lambda: SimpleNamespace(enabled=True, evidence="fixture"))
+    assert job_health.run_checks(ctx(engine, WED, "10:45", tmp_path), "morning") == []
+    monkeypatch.setattr(copilot, "settings", lambda: SimpleNamespace(enabled=True, evidence="live"))
+    assert [n for n, _ in job_health.run_checks(ctx(engine, WED, "10:45", tmp_path), "morning")] == ["self_check"]

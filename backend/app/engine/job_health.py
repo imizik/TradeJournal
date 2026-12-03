@@ -379,8 +379,13 @@ def _copilot_live(_ctx: Ctx) -> bool:
 
 
 def _self_check_on(_ctx: Ctx) -> bool:
+    """The producer's own gates (app/main.py _maybe_start_self_check): its switch and the copilot on live evidence."""
+    from app.ai import copilot
     from app.engine import self_check
-    return _on("COPILOT_ENABLED") and self_check.enabled()
+    if not self_check.enabled():
+        return False
+    found = copilot.settings()
+    return found.enabled and found.evidence == "live"
 
 
 CHECKS: tuple[Check, ...] = (
