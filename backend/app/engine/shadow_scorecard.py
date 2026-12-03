@@ -10,7 +10,10 @@ file's recorded passes and the book's own rows only).
   ``filtered`` event never reaches a turn and is not counted), by kind, then by kind and direction and by kind and
   time of day. Follow-through is the Radar scorecard's own measure (``radar_scorecard._after``): the stock's move
   against SPY in the event's direction, in percent, from the pass that first saw it to the pass nearest 60 minutes
-  later, and to the session's last pass. ``kept_going_60m_pct`` is the share above zero.
+  later (``60m``), and to the session's last usable recorded pass (``to_last_pass``: normally the close, earlier when
+  Radar stopped recording that day, so it is never called the close). ``kept_going_*_pct`` is the share above zero
+  and ``went_against_*_pct`` the share below it; a flat reading is neither, so a low first number alone is not
+  evidence of moves the other way.
 - ``by_decision``: the same measure split by what the book did with the event. It describes the events, not the
   book's filter: the plan's direction, entry and exit are not in it.
 - ``trades``: the book's own closed positions by event kind and by whether the plan went with the event's direction
@@ -44,7 +47,7 @@ from app.models import ShadowBookDecision, ShadowBookEvent
 SESSIONS = 30  # the scorecard's window: the last this many sessions the book decided in, before today
 MIN_ROW = 10  # a split (direction, time of day, decision) with fewer measured events (on either horizon) is left out
 OFFERED = ("plan", "skip", "not_decided", "error")  # a turn was due: everything but ``filtered``
-DECISION = {"plan": "planned", "skip": "skipped", "not_decided": "no turn"}
+DECISION = {"plan": "planned", "skip": "skipped", "not_decided": "no turn", "error": "turn failed"}
 BUCKETS = ((9 * 60 + 45, "09:30-09:45"), (10 * 60 + 30, "09:45-10:30"), (24 * 60, "after 10:30"))
 
 
@@ -58,11 +61,12 @@ def _follow(rows: list[dict]) -> dict:
     """One row's numbers: every event offered, then each horizon over the events, and the sessions, it was measured on
     (always named, zero included, so a row never shows a rate without its own denominator)."""
     out = {"offered": len(rows)}
-    for name, key in (("60m", "hour"), ("to_close", "close")):
+    for name, key in (("60m", "hour"), ("to_last_pass", "close")):
         seen = [r for r in rows if r[key] is not None]
         values = [r[key] for r in seen]
         out.update({f"measured_{name}": len(values), f"sessions_{name}": len({r["session"] for r in seen}),
                     f"kept_going_{name}_pct": round(100 * sum(v > 0 for v in values) / len(values)) if values else None,
+                    f"went_against_{name}_pct": round(100 * sum(v < 0 for v in values) / len(values)) if values else None,
                     f"avg_{name}_vs_spy_pct": round(sum(values) / len(values), 2) if values else None})
     return out
 

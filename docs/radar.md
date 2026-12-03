@@ -1128,8 +1128,11 @@ Isaac's call, because it runs unattended plan turns in a new worker.
   `signals`: every event the book was offered a turn on (planned, skipped or
   left without a turn), by kind, then by direction and time of day, with the
   Radar scorecard's follow-through (the stock's move against SPY in the
-  event's direction from first sight to 60 minutes later and to the close;
-  `kept_going_60m_pct` is the share above zero). `by_decision`: the same split
+  event's direction from first sight to 60 minutes later, and to the
+  session's last usable recorded pass, `to_last_pass`: normally the close,
+  earlier when Radar stopped recording that day; `kept_going_*_pct` is the
+  share above zero and `went_against_*_pct` the share below it, a flat reading
+  being neither). `by_decision`: the same split
   by what the book did (a description of those events, not a test of the
   book's filter: the plan's direction, entry and exit are not in it).
   `trades`: its closed positions by kind and by whether
@@ -1142,7 +1145,9 @@ Isaac's call, because it runs unattended plan turns in a new worker.
   exit or cost; a stock can lead SPY while falling; a group event is measured
   on its first-listed stock; a skipped event has no result), to weigh sessions
   as well as events, and that its direction is its own (a plan may go against
-  the event). The review that prompted it (854 decisions through December 2,
+  the event only when the 60-minute share that went against it has been well
+  over half, with a negative average, over many sessions, and the chart
+  agrees; a low kept-going share alone is a reason for caution or a skip). The review that prompted it (854 decisions through December 2,
   the same measure): the book's plans followed through no more often than its
   skips over the next hour (43% against 45%); gap reversals 28% of the time
   (196 events on 10 sessions, average -1.17% against SPY in an hour); the

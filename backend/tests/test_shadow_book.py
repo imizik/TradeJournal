@@ -268,23 +268,36 @@ def test_the_scorecard_measures_every_offered_event_by_kind_decision_and_the_boo
     # Gap reversals called "up": Oct 20 AAA -3% and BBB -2% against SPY +1% (-4, -3); Oct 21 AAA -1%, BBB +2% vs a flat SPY.
     # The Oct 19 one is offered but its session's quotes are gone: counted, never measured.
     assert {k: v for k, v in gap.items() if k != "splits"} == {
-        "kind": "gap_reversal", "offered": 5, "measured_60m": 4, "sessions_60m": 2, "kept_going_60m_pct": 25, "avg_60m_vs_spy_pct": -1.5,
-        "measured_to_close": 4, "sessions_to_close": 2, "kept_going_to_close_pct": 0, "avg_to_close_vs_spy_pct": 0.0}
+        "kind": "gap_reversal", "offered": 5, "measured_60m": 4, "sessions_60m": 2, "kept_going_60m_pct": 25,
+        "went_against_60m_pct": 75, "avg_60m_vs_spy_pct": -1.5,
+        # flat to the last pass: neither kept going nor went against
+        "measured_to_last_pass": 4, "sessions_to_last_pass": 2, "kept_going_to_last_pass_pct": 0, "went_against_to_last_pass_pct": 0,
+        "avg_to_last_pass_vs_spy_pct": 0.0}
     assert gap["splits"] == []  # one direction, one time of day: nothing to split
     # The filtered DDD never reached a turn, so the group moves are CCC only: +2 and +1 at the hour, +4 at each close.
-    assert (group["offered"], group["kept_going_60m_pct"], group["avg_60m_vs_spy_pct"], group["avg_to_close_vs_spy_pct"]) == (2, 100, 1.5, 4.0)
+    assert (group["offered"], group["kept_going_60m_pct"], group["avg_60m_vs_spy_pct"], group["avg_to_last_pass_vs_spy_pct"]) == (2, 100, 1.5, 4.0)
     # Each horizon is over its own events: EEE (up, +5% and +4% vs SPY at the hour) has no close; FFF (down, -2% at the
     # close: it kept going) was seen at 15:20 and has no 60-minute pass.
     assert {k: v for k, v in stock.items() if k != "splits"} == {
-        "kind": "relative_to_spy", "offered": 4, "measured_60m": 2, "sessions_60m": 2, "kept_going_60m_pct": 100, "avg_60m_vs_spy_pct": 4.5,
-        "measured_to_close": 2, "sessions_to_close": 2, "kept_going_to_close_pct": 100, "avg_to_close_vs_spy_pct": 2.0}
+        "kind": "relative_to_spy", "offered": 4, "measured_60m": 2, "sessions_60m": 2, "kept_going_60m_pct": 100,
+        "went_against_60m_pct": 0, "avg_60m_vs_spy_pct": 4.5, "measured_to_last_pass": 2, "sessions_to_last_pass": 2,
+        "kept_going_to_last_pass_pct": 100, "went_against_to_last_pass_pct": 0, "avg_to_last_pass_vs_spy_pct": 2.0}
     # A horizon with nothing measured still names its zero counts, and has no rate.
-    assert [(r["direction"], r["offered"], r["measured_60m"], r["sessions_60m"], r["kept_going_60m_pct"], r["measured_to_close"])
-            for r in stock["splits"] if "direction" in r] == [("down", 2, 0, 0, None, 2), ("up", 2, 2, 2, 100, 0)]
+    assert [(r["direction"], r["offered"], r["measured_60m"], r["sessions_60m"], r["kept_going_60m_pct"], r["went_against_60m_pct"],
+             r["measured_to_last_pass"]) for r in stock["splits"] if "direction" in r] == [
+        ("down", 2, 0, 0, None, None, 2), ("up", 2, 2, 2, 100, 0, 0)]
     # Sessions are each horizon's own: ten 60-minute readings on one day beside ten close-only days are one session, not eleven.
     mixed = [{"session": "d0", "hour": -1.0, "close": None}] * 10 + [{"session": f"c{i}", "hour": None, "close": 1.0} for i in range(10)]
-    assert {k: shadow_scorecard._follow(mixed)[k] for k in ("measured_60m", "sessions_60m", "measured_to_close", "sessions_to_close")} == {
-        "measured_60m": 10, "sessions_60m": 1, "measured_to_close": 10, "sessions_to_close": 10}
+    assert {k: shadow_scorecard._follow(mixed)[k] for k in ("measured_60m", "sessions_60m", "measured_to_last_pass", "sessions_to_last_pass")} == {
+        "measured_60m": 10, "sessions_60m": 1, "measured_to_last_pass": 10, "sessions_to_last_pass": 10}
+    # Flat readings are neither: eight flat and two up is 20% kept going and nothing against, never a case for the other side.
+    flat = shadow_scorecard._follow([{"session": f"s{i}", "hour": 0.0 if i < 8 else 1.0, "close": None} for i in range(10)])
+    assert (flat["kept_going_60m_pct"], flat["went_against_60m_pct"], flat["avg_60m_vs_spy_pct"]) == (20, 0, 0.2)
+    # A turn that failed is a cohort of its own, never silently dropped from by_decision.
+    failed = [{"session": "2026-10-20", "status": "error", "plan": None, "exit": None,
+               "event": {"kind": "gap_reversal", "direction": "up", "symbols": ["AAA"], "first_seen_at": stamp(at(9, 36, 5, day=date(2026, 10, 20)))}}] * 2
+    assert [(r["you"], r["offered"], r["measured_60m"]) for r in shadow_scorecard.measure(failed, RadarStore(store, read_only=True))["by_decision"]] == [
+        ("turn failed", 2, 2)]
     assert [(r["kind"], r["you"], r["offered"], r.get("measured_60m"), r.get("kept_going_60m_pct"), r.get("avg_60m_vs_spy_pct"))
             for r in card["by_decision"]] == [
         ("gap_reversal", "planned", 2, 2, 50, -0.5), ("gap_reversal", "skipped", 3, 2, 0, -2.5),
@@ -319,6 +332,7 @@ def test_each_turn_is_handed_the_scorecard_built_once_a_session_beside_the_passe
     assert '"scorecard"' in shadow_turn.prompt_for(seen[0][0], "chart", seen[0][1], datetime.fromtimestamp(at(10, 40), ET), False)
     assert "kept_going_60m_pct" in shadow_turn.SYSTEM_PROMPT and "against the event's direction" in shadow_turn.SYSTEM_PROMPT
     assert "sessions_60m" in shadow_turn.SYSTEM_PROMPT and "not your filter" in shadow_turn.SYSTEM_PROMPT
+    assert "went_against_60m_pct has been well over half" in shadow_turn.SYSTEM_PROMPT and "do not read it as the close" in shadow_turn.SYSTEM_PROMPT
     clock.now = at(10, 40, day=date(2026, 10, 23))
     assert worker.scorecard(date(2026, 10, 23)) is None  # yesterday's card is never shown as today's
 
