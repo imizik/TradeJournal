@@ -201,7 +201,8 @@ def confirm_snapshot_minutes(day, totals, snapshots):
         raise ValueError("Snapshot does not confirm the last pre-market minute")
 
 
-def rank_inputs(day, symbols, closes, totals, snapshots=None):
+def rank_inputs(day, symbols, closes, totals, snapshots=None, *, as_of=None, source=None):
+    """``as_of`` and ``source`` label a ranking that is not the 09:00 one (the job's ``delayed-sip`` 08:45 ranking)."""
     rows = []
     without_close = 0
     if snapshots is not None:
@@ -220,8 +221,8 @@ def rank_inputs(day, symbols, closes, totals, snapshots=None):
         raise ValueError("No eligible market data")
     gainers = sorted((r for r in rows if r["pct_change"] > 0), key=lambda r: (-r["pct_change"], r["symbol"]))
     losers = sorted((r for r in rows if r["pct_change"] < 0), key=lambda r: (r["pct_change"], r["symbol"]))
-    return dict(as_of=at(day, 9).isoformat(), feed="sip", whole_market=True,
-                source="contemporaneous" if snapshots is not None else "reconstructed-sip",
+    return dict(as_of=(as_of or at(day, 9)).isoformat(), feed="sip", whole_market=True,
+                source=source or ("contemporaneous" if snapshots is not None else "reconstructed-sip"),
                 ranking_basis="pct_vs_prior_regular_close", universe_size=len(symbols), eligible=len(rows),
                 missing_prior_close=without_close, min_price=MIN_PRICE, min_dollar_volume=MIN_DOLLARS,
                 gainers=gainers[:25], losers=losers[:25])

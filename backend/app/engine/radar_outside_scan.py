@@ -1,4 +1,9 @@
-"""Four optional SIP checkpoints. Kept outside the Radar recorder and its alert pipeline."""
+"""Four optional whole-market checkpoints. Kept outside the Radar recorder and its alert pipeline.
+
+The roster, its 20-session liquidity and the previous closes come from raw SIP daily bars (historical, so any Alpaca
+plan reads them). The checkpoint itself reads Tradier's live quotes (``read_quotes``) since December 3, 2026: the
+batched SIP snapshot it used before needs real-time SIP entitlement, and without it every checkpoint since the scan
+shipped (71 of 71) was saved ``unavailable``."""
 import asyncio
 from datetime import date, datetime, time, timedelta
 import logging
@@ -8,13 +13,16 @@ from pathlib import Path
 import httpx
 
 from app.ai.copilot_breadth import members
-from app.engine.premarket_archive import ET, Market, positive, timestamp
+from app.engine import tradier
+from app.engine.premarket_archive import ET, Market
 from app.engine.premarket_archive_job import now, sleep_until
 from app.engine.radar_store import load_universe
 from app.engine.radar_whole_market import LOOKBACK, MIN_PRICE, daily_inputs, sessions
 from app.engine.scalp_shortlist_store import publish_once, read_record
 
 CHECKPOINTS = (time(9, 45), time(10, 30), time(12), time(14))
+FRESH = timedelta(minutes=5)  # a stock counts only on a trade this recent: an older last price is not the checkpoint's
+QUOTE_BATCH = 1000  # symbols a Tradier quote request (about 2,000 liquid outside-list stocks: two or three requests)
 ROOT = Path(__file__).resolve().parents[2] / "data" / "radar_outside_list"
 log = logging.getLogger(__name__)
 
@@ -59,21 +67,33 @@ def prepare(day):
     return calendar[day], outside, previous, members()[0]
 
 
-def rank(slot, snapshots, outside, previous, sectors):
-    # Use the same completed minute for SPY and every ranked name. The snapshot's
-    # daily bar provides session dollar volume as observed during the checkpoint.
-    required = slot - timedelta(minutes=1)
+def read_quotes(symbols):
+    """Tradier's live quote for each symbol, keyed as asked (Tradier writes BRK.B as BRK/B). One it does not know is
+    absent; a failed request raises, so the checkpoint is saved unavailable, never ranked on part of the market."""
+    asked = {s.replace(".", "/"): s for s in symbols}
+    names, quotes = sorted(asked), {}
+    for i in range(0, len(names), QUOTE_BATCH):
+        for name, quote in tradier.get_quotes(names[i:i + QUOTE_BATCH]).items():
+            if name in asked:
+                quotes[asked[name]] = quote
+    return quotes
 
+
+def rank(slot, quotes, outside, previous, sectors):
+    # SPY and every ranked name are priced on a trade inside the same few minutes before the checkpoint's read. Day
+    # dollar volume is the last price times the day's volume so far (Tradier's quote carries no VWAP).
     def current(symbol):
-        snap = snapshots.get(symbol) or {}
-        minute, daily = snap.get("minuteBar"), snap.get("dailyBar")
-        if not minute or not daily or timestamp(minute) != required or timestamp(daily).date() != slot.date():
+        quote = quotes.get(symbol)
+        if quote is None or not quote.last or quote.last <= 0 or not quote.volume or quote.volume <= 0 or not quote.trade_date:
             return None
-        return float(positive(minute["c"])), float(positive(daily["vw"]) * positive(daily["v"]))
+        traded = datetime.fromtimestamp(quote.trade_date / 1000, ET)
+        if not slot - FRESH <= traded < slot + timedelta(minutes=1):
+            return None
+        return float(quote.last), float(quote.last) * quote.volume
 
     spy = current("SPY")
     if spy is None:
-        raise ValueError("No contemporaneous SPY snapshot")
+        raise ValueError("No fresh SPY quote")
     spy_return = (spy[0] / previous["SPY"] - 1) * 100
     rows = []
     covered = 0
@@ -88,12 +108,13 @@ def rank(slot, snapshots, outside, previous, sectors):
             rows.append(dict(kind="outside_list", symbol=symbol, price=price, move_vs_spy_pp=round(relative, 4),
                              dollar_volume=dollars, avg_dollar_volume=avg, sector=sectors.get(symbol)))
     if not covered:
-        raise ValueError("No fresh outside-list snapshots")
+        raise ValueError("No fresh outside-list quotes")
     rows.sort(key=lambda r: (-abs(r["move_vs_spy_pp"]), r["symbol"]))
-    return dict(as_of=slot.isoformat(), status="ok", covered=covered, requested=len(outside), rows=rows[:10])
+    return dict(as_of=slot.isoformat(), status="ok", source="tradier-quotes", covered=covered, requested=len(outside),
+                rows=rows[:10])
 
 
-def capture(slot, prepared, market, clock=now):
+def capture(slot, prepared, quotes=read_quotes, clock=now):
     path = archive_path(slot)
     if path.exists():
         return
@@ -103,17 +124,16 @@ def capture(slot, prepared, market, clock=now):
         return
     if not slot <= clock() < deadline:
         raise ValueError("Outside the checkpoint minute")
-    snapshots = market.snapshots(sorted({*outside, "SPY"}))
+    read = quotes(sorted({*outside, "SPY"}))
     observed = clock()
     if not slot <= observed < deadline:
-        raise ValueError("Snapshot pass missed the checkpoint")
-    record = rank(slot, snapshots, outside, previous, sectors)
+        raise ValueError("Quote pass missed the checkpoint")
+    record = rank(slot, read, outside, previous, sectors)
     return publish_once(path, dict(record, snapshot_finished_at=observed.isoformat()))
 
 
 def collect(slot, prepared):
-    with httpx.Client(timeout=25) as client:
-        capture(slot, prepared, Market(client, os.environ))
+    capture(slot, prepared)
 
 
 async def scan_day(day):
@@ -128,11 +148,11 @@ async def scan_day(day):
                 prepared = await asyncio.to_thread(prepare, day)
             if not prepared or t >= prepared[0]:
                 break  # holiday or early close
-            # Allow the bar that just closed to reach the batched snapshot endpoint.
+            # A few seconds past the minute, so the checkpoint's own trades are in the quotes.
             await sleep_until(slot + timedelta(seconds=5))
             await asyncio.to_thread(collect, slot, prepared)
         except Exception as exc:
-            # A denied snapshot (or missing input) never becomes an empty ranking.
+            # A failed quote read (or missing input) never becomes an empty ranking.
             log.warning("Outside-list checkpoint unavailable at %s (%s)", slot, type(exc).__name__)
             await sleep_until(slot)
             publish_once(archive_path(slot), dict(as_of=slot.isoformat(), status="unavailable", rows=[]))

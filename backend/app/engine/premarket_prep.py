@@ -30,6 +30,8 @@ exists:
 - while ``PREMARKET_ARCHIVE_ENABLED`` is on, ``movers``: the whole market's biggest pre-market gainers and losers at
   09:00 from the archive's SIP ranking (``premarket_archive``; at most ``MAX_MOVERS`` a side), not only the owner's
   names. The archive saves by 09:01, so a prep started at or after 09:00 waits up to ``MOVERS_WAIT_UNTIL`` for it.
+  Without real-time SIP the archive saves its 08:45 ranking at 09:00 instead (``premarket_archive_job``), and ``as_of``
+  says so.
 
 One Copilot Lab turn (``run_turn``, the lab's backend and system prompt as
 configured, its turn budget cap included) writes at most 10 lines from it. The turn may search the web (``web=True``:
@@ -318,12 +320,16 @@ def _archive_on() -> bool:
 
 
 def read_movers(today: date) -> dict | None:
-    """The archive's saved 09:00 whole-market ranking for ``today``, or ``None`` when it is not saved (yet)."""
+    """The archive's saved whole-market ranking for ``today``: the 09:00 one, else the 08:45 one it saves at 09:00
+    without real-time SIP (``premarket_archive_job.capture_delayed``); ``None`` when neither is saved (yet)."""
     from app.engine.premarket_archive import ROOT
-    try:
-        return json.loads((ROOT / f"{today.isoformat()}.json").read_text())
-    except FileNotFoundError:
-        return None
+    from app.engine.premarket_archive_job import DELAYED
+    for root in (ROOT, ROOT / DELAYED):
+        try:
+            return json.loads((root / f"{today.isoformat()}.json").read_text())
+        except FileNotFoundError:
+            continue
+    return None
 
 
 def _sleep(seconds: float) -> None:
@@ -349,7 +355,11 @@ def _movers(today: date, now: float) -> dict:
     def side(name: str) -> list[dict]:
         return [{"symbol": r["symbol"], "change_pct": round(r["pct_change"], 1), "price": round(r["price"], 2),
                  "dollar_volume_m": round(r["dollar_volume"] / 1e6, 1)} for r in record.get(name, [])[:MAX_MOVERS]]
-    return {"state": "ok", "as_of": "09:00 ET",
+    try:  # the 08:45 ranking says so: the brief must not call a 15-minute-old move a 09:00 one
+        as_of = datetime.fromisoformat(record["as_of"]).astimezone(ET).strftime("%H:%M ET")
+    except (KeyError, TypeError, ValueError):
+        as_of = "09:00 ET"
+    return {"state": "ok", "as_of": as_of,
             "universe": f"every US stock at ${record.get('min_price', 2):g}+ with ${record.get('min_dollar_volume', 1e6) / 1e6:g}M+ "
                         "traded pre-market, change vs the prior regular close (SIP)",
             "gainers": side("gainers"), "losers": side("losers")}
@@ -478,7 +488,8 @@ def prompt(pack: dict) -> str:
             f"Write at most {MAX_LINES} short plain lines, no headings: first two lines on the market (the index proxies, "
             "the macro calendar, VIX, the headlines and the overnight driver) and what it means for the owner's names, "
             "with each name's own pre-market move (premarket) where it traded; then, when movers is present, one line "
-            "naming the whole market's few biggest 09:00 gainers and losers worth a look (big move on real dollar volume), "
+            "naming the whole market's few biggest pre-market gainers and losers worth a look (big move on real dollar volume; "
+            "they are as of movers.as_of, so say that time when it is not 09:00), "
             "owned or not; then what expires today or sits nearest a "
             "trigger; then earnings this week; last, one thing to decide before the open. "
             "If web_search is offered, search for the market's overnight driver and for the catalyst behind any held or "
@@ -525,7 +536,7 @@ def _movers_line(movers: dict) -> str | None:
         return None
     parts = [label + " " + ", ".join(f"{r['symbol']} {r['change_pct']:+.1f}%" for r in movers.get(side, [])[:3])
              for side, label in (("gainers", "up"), ("losers", "down")) if movers.get(side)]
-    return "Movers 09:00: " + "; ".join(parts) + "." if parts else None
+    return f"Movers {str(movers.get('as_of') or '09:00')[:5]}: " + "; ".join(parts) + "." if parts else None
 
 
 def fallback_lines(pack: dict) -> list[str]:

@@ -288,7 +288,7 @@ for (const [size, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
     await expect(panel).toContainText("827/830 stocks with fresh data");
     await expect(panel).toContainText("$32.1M");
     await expect(panel).toContainText("Utilities");
-    await expect(panel).toContainText("9:45 AM ET · SIP scan unavailable");
+    await expect(panel).toContainText("9:45 AM ET · scan unavailable");
     await panel.scrollIntoViewIfNeeded();
     await page.screenshot({ path: test.info().outputPath(`radar-outside-${size}.png`) });
     await panel.getByText(/10:30 AM ET/).click();

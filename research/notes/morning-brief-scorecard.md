@@ -96,6 +96,15 @@ access, Alpaca paper-calendar access and **real-time SIP snapshot and bar
 entitlement**. A denied or missed capture leaves the day open for explicitly
 labelled reconstruction. The isolated assistant trial does not run this job.
 
+Without that entitlement (Alpaca's free plan answers 403 to any SIP request
+ending inside the last 15 minutes) the 08:45 warm-up is refused, and since
+December 3, 2026 the job then saves what the delay allows for the morning
+brief: the same ranking from the same raw minutes, 04:00 through 08:44, read at
+09:00:20 and saved once as `delayed/<date>.json` beside the daily files, with
+`source: delayed-sip` and `as_of` 08:45. It is never a daily file: the
+endpoint below, the baselines export and reconstruction see only 09:00 data.
+Before that date the job had never saved a day on the free plan.
+
 The universe is the paginated US stocks market's CS and ETF types marked
 active **on that session date** by Polygon/Massive. It includes listings since
 delisted and excludes the provider's separate OTC market. These are

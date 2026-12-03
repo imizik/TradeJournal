@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
+import json
 import sys
 from types import SimpleNamespace
 
@@ -83,6 +84,81 @@ def test_no_late_partial_or_failed_snapshot(tmp_path):
     with pytest.raises(ValueError, match="does not confirm"):
         job.capture(DAY, m.symbols, *m.warmup(), m, tmp_path, lambda: CUT)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_without_realtime_sip_the_0845_ranking_is_saved_at_0900_beside_the_canonical_files(tmp_path, monkeypatch):
+    class DelayedMarket(FixtureMarket):  # Alpaca's free plan: any read ending inside the last 15 minutes is refused
+        def __init__(self, clock):
+            super().__init__()
+            self.clock = clock
+
+        def calendar(self, start, end):
+            return [PRIOR, DAY]
+
+        def bars(self, group, timeframe, start, end, asof):
+            if timeframe == "1Min" and end > self.clock() - job.DELAY:
+                request = httpx.Request("GET", "https://data.alpaca.markets/v2/stocks/bars")
+                raise httpx.HTTPStatusError("403", request=request, response=httpx.Response(403, request=request))
+            for symbol in group:
+                if timeframe == "1Day":
+                    if symbol != "IPO":
+                        yield symbol, [{"t": arch.at(PRIOR, 0).isoformat(), "c": 4}]
+                    continue
+                early, late = CUT - timedelta(minutes=40), CUT - timedelta(minutes=16)  # 08:20 and 08:44
+                rows = [bar(arch.at(DAY, 4), 4, 100_000, 4), bar(early, 5, 50_000, 5), bar(late, *self.amounts[symbol]),
+                        bar(CUT - timedelta(minutes=1), 99, 1, 99)]  # the 08:59 minute is never part of this ranking
+                self.calls.append((timeframe, start, end))
+                yield symbol, [row for row in rows if start <= arch.timestamp(row) <= end]
+
+    clock = [CUT - timedelta(minutes=15)]
+    m = DelayedMarket(lambda: clock[0])
+    m.symbols = lambda day, _names=m.symbols: _names
+    monkeypatch.setattr(job, "Market", lambda *_: m)
+    monkeypatch.setattr(job, "ROOT", tmp_path)
+    *warmed, live = job.prepare(DAY)
+    assert live is False and warmed[0] == m.symbols(DAY)
+    assert warmed[2]["GAIN"].when == CUT - timedelta(minutes=40)  # warmed through 08:29: the 08:44 minute is not read yet
+    assert job.capture_delayed(DAY, *warmed, m, tmp_path, clock=lambda: CUT - timedelta(seconds=1)) is None  # too early
+    clock[0] = CUT + timedelta(seconds=20)
+    job.capture_delayed(DAY, *warmed, m, tmp_path, clock=lambda: clock[0])
+    saved = json.loads((tmp_path / job.DELAYED / f"{DAY}.json").read_text())
+    assert (saved["source"], saved["as_of"], saved["feed"]) == ("delayed-sip", (CUT - timedelta(minutes=15)).isoformat(), "sip")
+    assert saved["gainers"][0] == dict(symbol="GAIN", price=8, prior_regular_close=4, volume=300_000, dollar_volume=1_250_000,
+                                       pct_change=100)  # 04:00 + 08:20 + 08:44, priced on the 08:44 minute
+    assert {(start, end) for frame, start, end in m.calls if frame == "1Min"} == {
+        (arch.at(DAY, 4), CUT - timedelta(minutes=31)), (CUT - timedelta(minutes=30), CUT - timedelta(minutes=16))}
+    assert not (tmp_path / f"{DAY}.json").exists()  # the canonical 09:00 file stays open for a labelled reconstruction
+    assert job.capture_delayed(DAY, *warmed, m, tmp_path, clock=lambda: clock[0]) is None  # written once
+    assert json.loads((tmp_path / job.DELAYED / f"{DAY}.json").read_text()) == saved
+    routed = []
+    monkeypatch.setattr(job, "capture_delayed", lambda *args: routed.append("delayed"))
+    monkeypatch.setattr(job, "capture", lambda *args: routed.append("live"))
+    job.collect(DAY, (*warmed, False))
+    job.collect(DAY, (*warmed, True))
+    assert routed == ["delayed", "live"]
+    # The morning brief reads it when there is no 09:00 file, and says its time.
+    from app.engine import premarket_prep
+    monkeypatch.setattr(arch, "ROOT", tmp_path)
+    movers = premarket_prep._movers(DAY, (CUT + timedelta(seconds=40)).timestamp())
+    assert movers["state"] == "ok" and movers["as_of"] == "08:45 ET" and movers["gainers"][0]["symbol"] == "GAIN"
+    assert premarket_prep._movers_line(movers).startswith("Movers 08:45: up GAIN")
+
+
+def test_a_refusal_that_is_not_the_delay_still_fails_the_day(monkeypatch):
+    class Refused(FixtureMarket):
+        def calendar(self, start, end):
+            return [PRIOR, DAY]
+
+        def bars(self, group, timeframe, start, end, asof):
+            request = httpx.Request("GET", "https://data.alpaca.markets/v2/stocks/bars")
+            raise httpx.HTTPStatusError("500", request=request, response=httpx.Response(500, request=request))
+            yield  # pragma: no cover
+
+    m = Refused()
+    m.symbols = lambda day, _names=m.symbols: _names
+    monkeypatch.setattr(job, "Market", lambda *_: m)
+    with pytest.raises(httpx.HTTPStatusError):
+        job.prepare(DAY)
 
 
 def test_write_once_concurrent_and_read_only_route(tmp_path, monkeypatch):

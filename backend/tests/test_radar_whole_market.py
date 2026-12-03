@@ -1,6 +1,8 @@
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
+import pytest
+
 from app.engine.premarket_archive import ET
 from app.engine.radar_whole_market import daily_inputs
 from scripts.radar_whole_market_replay import first_seen
@@ -55,38 +57,57 @@ def test_v0_first_seen_uses_completed_minutes_and_closing_side():
 
 def test_checkpoint_filters_both_sides_caps_and_publishes_once(tmp_path, monkeypatch):
     from app.engine import radar_outside_scan as scan
-    from types import SimpleNamespace
+    from app.engine.tradier import TradierQuote
 
     monkeypatch.setattr(scan, "ROOT", tmp_path)
     slot = datetime.combine(DAY, time(9, 45), ET)
-    def snapshot(price, minutes=1):
-        return dict(minuteBar=dict(t=(slot-timedelta(minutes=minutes)).isoformat(), c=price),
-                    dailyBar=dict(t=slot.replace(hour=0, minute=0).isoformat(), v=1000, vw=30))
+    def quote(price, minutes=1, volume=1000):
+        return TradierQuote("X", last=price, volume=volume, trade_date=int((slot - timedelta(minutes=minutes)).timestamp() * 1000))
 
     outside = {f"UP{i:02}": 20_000_000 for i in range(11)}
-    outside.update(dict.fromkeys(["BEHIND", "PENNY", "STALE", "QUIET"], 30_000_000))
+    outside.update(dict.fromkeys(["BEHIND", "PENNY", "STALE", "QUIET", "UNTRADED", "UNKNOWN"], 30_000_000))
     previous = dict.fromkeys([*outside, "SPY"], 10)
-    prices = {s: snapshot(11) for s in outside}
-    prices.update(SPY=snapshot(10.2), BEHIND=snapshot(8), PENNY=snapshot(4), STALE=snapshot(20, 2),
-                  QUIET=snapshot(10.24))
+    prices = {s: quote(11) for s in outside if s != "UNKNOWN"}  # Tradier leaves a symbol it does not know out
+    prices.update(SPY=quote(10.2), BEHIND=quote(8), PENNY=quote(4), STALE=quote(20, 6), QUIET=quote(10.24),
+                  UNTRADED=quote(20, volume=0))
     calls = []
-    def snapshots(group):
+    def quotes(group):
         calls.append(group)
         return prices
 
     prepared = (time(16), outside, previous, {"BEHIND": "Utilities"})
-    market = SimpleNamespace(snapshots=snapshots)
-    record = scan.capture(slot, prepared, market, clock=lambda: slot)
-    assert record["covered"] == 14 and record["requested"] == 15
+    record = scan.capture(slot, prepared, quotes, clock=lambda: slot)
+    assert record["covered"] == 14 and record["requested"] == 17 and record["source"] == "tradier-quotes"
     assert [r["symbol"] for r in record["rows"]] == ["BEHIND", *(f"UP{i:02}" for i in range(9))]
     assert record["rows"][0] == dict(kind="outside_list", symbol="BEHIND", sector="Utilities", price=8,
-        move_vs_spy_pp=-22, avg_dollar_volume=30_000_000, dollar_volume=30_000)
-    scan.capture(slot, prepared, market, clock=lambda: slot)
+        move_vs_spy_pp=-22, avg_dollar_volume=30_000_000, dollar_volume=8_000)
+    scan.capture(slot, prepared, quotes, clock=lambda: slot)
     assert calls == [sorted([*outside, "SPY"])]
     assert scan.checkpoints(DAY.isoformat()) == [record]
+    # A stale SPY, or a read that finishes after the checkpoint's minute, is no ranking at all.
+    later = slot.replace(hour=10, minute=30)
+    with pytest.raises(ValueError, match="No fresh SPY quote"):
+        scan.capture(later, prepared, quotes, clock=lambda: later)
+    times = iter([later, later + timedelta(minutes=1)])
+    with pytest.raises(ValueError, match="missed the checkpoint"):
+        scan.capture(later, prepared, quotes, clock=lambda: next(times))
 
 
-def test_denied_sip_records_unavailability_only_during_session(tmp_path, monkeypatch):
+def test_quotes_are_read_in_batches_under_tradiers_own_symbol_names(monkeypatch):
+    from app.engine import radar_outside_scan as scan
+    from app.engine.tradier import TradierQuote
+
+    calls = []
+    def get_quotes(symbols):
+        calls.append(symbols)
+        return {s: TradierQuote(s, last=1.0) for s in symbols if s != "GONE"}
+    monkeypatch.setattr(scan.tradier, "get_quotes", get_quotes)
+    monkeypatch.setattr(scan, "QUOTE_BATCH", 2)
+    read = scan.read_quotes(["SPY", "BRK.B", "GONE"])
+    assert calls == [["BRK/B", "GONE"], ["SPY"]] and set(read) == {"SPY", "BRK.B"}  # keyed as asked
+
+
+def test_a_failed_quote_read_records_unavailability_only_during_session(tmp_path, monkeypatch):
     import asyncio
     from app.engine import radar_outside_scan as scan
 
@@ -102,7 +123,7 @@ def test_denied_sip_records_unavailability_only_during_session(tmp_path, monkeyp
         return time(13), {}, {}, {}
     monkeypatch.setattr(scan, "prepare", prepare)
     def denied(*args):
-        raise PermissionError("SIP refused")
+        raise PermissionError("quotes refused")
     monkeypatch.setattr(scan, "collect", denied)
     asyncio.run(scan.scan_day(DAY))
     assert prepared == [DAY]

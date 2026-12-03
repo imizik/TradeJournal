@@ -32,7 +32,7 @@ function OutsideList({ checkpoints }: { checkpoints: OutsideCheckpoint[] }) {
     {!checkpoints.length && <p className="mt-2 text-xs">No checkpoint saved for this session.</p>}
     {checkpoints.map((scan, i) => <details key={scan.as_of} open={i === 0} className="mt-2 border-t">
       <summary className="cursor-pointer py-2 text-xs font-medium">
-        {nyTime(scan.as_of)} ET · {scan.status === "unavailable" ? "SIP scan unavailable" : `${scan.rows.length} shown · ${scan.covered}/${scan.requested} stocks with fresh data`}
+        {nyTime(scan.as_of)} ET · {scan.status === "unavailable" ? "scan unavailable" : `${scan.rows.length} shown · ${scan.covered}/${scan.requested} stocks with fresh data`}
       </summary>
       {scan.status === "ok" && (scan.rows.length ? <table className="w-full text-xs">
         <thead className="text-muted-foreground"><tr><th className="text-left">Stock</th><th className="text-right">vs SPY</th><th className="text-right">Day $ volume</th></tr></thead>

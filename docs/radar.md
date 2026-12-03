@@ -187,17 +187,25 @@ and 14:00 New York time, skipping checkpoints at or after an early close.
 
 The dated common-stock roster and split references come from R6’s Polygon
 reader. Raw SIP daily VWAP times volume must average at least $20M across
-all 20 preceding exchange sessions. The collector excludes every Radar roster
-symbol before requesting batched SIP snapshots, apart from SPY as the benchmark.
-At each checkpoint it compares the last completed minute’s close to the
-split-comparable previous close for the stock and SPY. Stocks priced at least
+all 20 preceding exchange sessions (historical bars, which any Alpaca plan
+reads). The collector excludes every Radar roster symbol, apart from SPY as the
+benchmark, then reads Tradier’s live quotes for the rest in batches of 1,000
+(`radar_outside_scan.read_quotes`). At each checkpoint it compares the last
+trade to the split-comparable previous close for the stock and SPY; a stock
+counts only when that trade is at most five minutes old, and without a fresh
+SPY quote there is no ranking. Stocks priced at least
 $5 and at least 4.5 percentage points ahead of or behind SPY qualify. At most
 ten rows are saved, ranked by absolute relative move, with alphabetical ties.
-Day dollar volume uses the snapshot’s daily VWAP times volume. Sector comes
-from the local S&P 500 reference when available.
+Day dollar volume is the last price times the day’s volume so far (the quote
+carries no VWAP). Sector comes from the local S&P 500 reference when available.
+
+Until December 3, 2026 the checkpoint read batched SIP snapshots, which need
+real-time SIP entitlement; on the free Alpaca plan every checkpoint since the
+scan shipped (71 of 71) was saved unavailable. Records since then carry
+`source: tradier-quotes`.
 
 The section shows the number of stocks with fresh data over those requested.
-A missed or denied SIP read appears as unavailable when attempted. The worker
+A missed or failed quote read appears as unavailable when attempted. The worker
 does not backfill missed checkpoints after a restart. Entries use kind
 `outside_list` in a separate feed field, outside the recorder, phone delivery,
 ratings and frozen rule evaluations. The [90-session research replay](../research/notes/radar-whole-market-2026-11-04.md) measures the frozen
