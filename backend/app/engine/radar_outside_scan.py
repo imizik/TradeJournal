@@ -21,7 +21,8 @@ from app.engine.radar_whole_market import LOOKBACK, MIN_PRICE, daily_inputs, ses
 from app.engine.scalp_shortlist_store import publish_once, read_record
 
 CHECKPOINTS = (time(9, 45), time(10, 30), time(12), time(14))
-FRESH = timedelta(minutes=5)  # a stock counts only on a trade this recent: an older last price is not the checkpoint's
+FRESH = timedelta(minutes=5)  # a stock counts only on a trade this long before the read: an older price is not the checkpoint's
+SKEW = timedelta(seconds=2)  # a trade stamped this far past our own clock is still the read's (two clocks, one market)
 QUOTE_BATCH = 1000  # symbols a Tradier quote request (about 2,000 liquid outside-list stocks: two or three requests)
 ROOT = Path(__file__).resolve().parents[2] / "data" / "radar_outside_list"
 log = logging.getLogger(__name__)
@@ -69,25 +70,30 @@ def prepare(day):
 
 def read_quotes(symbols):
     """Tradier's live quote for each symbol, keyed as asked (Tradier writes BRK.B as BRK/B). One it does not know is
-    absent; a failed request raises, so the checkpoint is saved unavailable, never ranked on part of the market."""
+    absent. A failed request raises, and so does a batch that comes back with no quote at all (a fault body under
+    HTTP 200 parses as none): the checkpoint is then saved unavailable, never ranked on part of the market."""
     asked = {s.replace(".", "/"): s for s in symbols}
     names, quotes = sorted(asked), {}
     for i in range(0, len(names), QUOTE_BATCH):
-        for name, quote in tradier.get_quotes(names[i:i + QUOTE_BATCH]).items():
+        found = tradier.get_quotes(names[i:i + QUOTE_BATCH])
+        if not found:
+            raise ValueError("Tradier returned no quotes for a batch")
+        for name, quote in found.items():
             if name in asked:
                 quotes[asked[name]] = quote
     return quotes
 
 
-def rank(slot, quotes, outside, previous, sectors):
-    # SPY and every ranked name are priced on a trade inside the same few minutes before the checkpoint's read. Day
-    # dollar volume is the last price times the day's volume so far (Tradier's quote carries no VWAP).
+def rank(slot, quotes, outside, previous, sectors, observed):
+    # ``slot`` is the checkpoint's label; ``observed`` is when the quotes were read, a few seconds into its minute.
+    # SPY and every ranked name are priced on a trade inside the same FRESH before that read. Day dollar volume is the
+    # last price times the day's volume so far (Tradier's quote carries no VWAP).
     def current(symbol):
         quote = quotes.get(symbol)
         if quote is None or not quote.last or quote.last <= 0 or not quote.volume or quote.volume <= 0 or not quote.trade_date:
             return None
         traded = datetime.fromtimestamp(quote.trade_date / 1000, ET)
-        if not slot - FRESH <= traded < slot + timedelta(minutes=1):
+        if not observed - FRESH <= traded <= observed + SKEW:
             return None
         return float(quote.last), float(quote.last) * quote.volume
 
@@ -110,8 +116,8 @@ def rank(slot, quotes, outside, previous, sectors):
     if not covered:
         raise ValueError("No fresh outside-list quotes")
     rows.sort(key=lambda r: (-abs(r["move_vs_spy_pp"]), r["symbol"]))
-    return dict(as_of=slot.isoformat(), status="ok", source="tradier-quotes", covered=covered, requested=len(outside),
-                rows=rows[:10])
+    return dict(as_of=slot.isoformat(), status="ok", source="tradier-quotes", observed_at=observed.isoformat(),
+                covered=covered, requested=len(outside), rows=rows[:10])
 
 
 def capture(slot, prepared, quotes=read_quotes, clock=now):
@@ -128,8 +134,7 @@ def capture(slot, prepared, quotes=read_quotes, clock=now):
     observed = clock()
     if not slot <= observed < deadline:
         raise ValueError("Quote pass missed the checkpoint")
-    record = rank(slot, read, outside, previous, sectors)
-    return publish_once(path, dict(record, snapshot_finished_at=observed.isoformat()))
+    return publish_once(path, rank(slot, read, outside, previous, sectors, observed))
 
 
 def collect(slot, prepared):

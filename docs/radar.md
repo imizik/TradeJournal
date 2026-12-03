@@ -192,8 +192,11 @@ reads). The collector excludes every Radar roster symbol, apart from SPY as the
 benchmark, then reads Tradier’s live quotes for the rest in batches of 1,000
 (`radar_outside_scan.read_quotes`). At each checkpoint it compares the last
 trade to the split-comparable previous close for the stock and SPY; a stock
-counts only when that trade is at most five minutes old, and without a fresh
-SPY quote there is no ranking. Stocks priced at least
+counts only when that trade is at most five minutes older than the read
+(`observed_at`, a few seconds into the checkpoint's minute; `as_of` stays the
+checkpoint's label), and without a fresh SPY quote there is no ranking. A
+failed request, or a batch that comes back with no quotes, saves the
+checkpoint unavailable rather than rank part of the market. Stocks priced at least
 $5 and at least 4.5 percentage points ahead of or behind SPY qualify. At most
 ten rows are saved, ranked by absolute relative move, with alphabetical ties.
 Day dollar volume is the last price times the day’s volume so far (the quote

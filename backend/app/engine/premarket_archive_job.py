@@ -25,21 +25,32 @@ def now():
     return datetime.now(ET)
 
 
+def realtime(market, day):
+    """Whether this account may read SIP data newer than ``DELAY``: one small read of the last minutes, so the choice
+    of path never depends on when the big warm-up read happens to run (an 08:44 end is refused at 08:50 and served at
+    09:00 on the same plan)."""
+    moment = now()
+    try:
+        for _ in market.bars(["SPY"], "1Min", moment - timedelta(minutes=5), moment, day):
+            pass
+        return True
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 403:
+            raise
+        return False
+
+
 def prepare(day):
     with httpx.Client(timeout=30) as client:
         market = Market(client, os.environ)
         days = market.calendar(day - timedelta(days=14), day)
         if days[-1] == day:
+            live = realtime(market, day)
             symbols = market.symbols(day)
-            # Finish historical setup ahead of the time-critical 09:00 batch.
-            through = at(day, 9) - timedelta(minutes=16)
-            try:
-                return symbols, *inputs(market, day, days[-2], symbols, through), True
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code != 403:
-                    raise
-            # No real-time SIP: warm up with the minutes the delay allows; ``capture_delayed`` reads the rest.
-            return symbols, *inputs(market, day, days[-2], symbols, through - DELAY), False
+            # Finish historical setup ahead of the time-critical 09:00 batch. Without real-time SIP, warm up with the
+            # minutes the delay allows at 08:45; ``capture_delayed`` reads the rest.
+            through = at(day, 9) - timedelta(minutes=16) - (timedelta(0) if live else DELAY)
+            return symbols, *inputs(market, day, days[-2], symbols, through), live
     return None
 
 

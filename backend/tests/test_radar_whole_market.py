@@ -76,12 +76,14 @@ def test_checkpoint_filters_both_sides_caps_and_publishes_once(tmp_path, monkeyp
         return prices
 
     prepared = (time(16), outside, previous, {"BEHIND": "Utilities"})
-    record = scan.capture(slot, prepared, quotes, clock=lambda: slot)
+    read_at = slot + timedelta(seconds=5)
+    record = scan.capture(slot, prepared, quotes, clock=lambda: read_at)
     assert record["covered"] == 14 and record["requested"] == 17 and record["source"] == "tradier-quotes"
+    assert record["as_of"] == slot.isoformat() and record["observed_at"] == read_at.isoformat()  # the label and the read
     assert [r["symbol"] for r in record["rows"]] == ["BEHIND", *(f"UP{i:02}" for i in range(9))]
     assert record["rows"][0] == dict(kind="outside_list", symbol="BEHIND", sector="Utilities", price=8,
         move_vs_spy_pp=-22, avg_dollar_volume=30_000_000, dollar_volume=8_000)
-    scan.capture(slot, prepared, quotes, clock=lambda: slot)
+    scan.capture(slot, prepared, quotes, clock=lambda: read_at)
     assert calls == [sorted([*outside, "SPY"])]
     assert scan.checkpoints(DAY.isoformat()) == [record]
     # A stale SPY, or a read that finishes after the checkpoint's minute, is no ranking at all.
@@ -91,6 +93,16 @@ def test_checkpoint_filters_both_sides_caps_and_publishes_once(tmp_path, monkeyp
     times = iter([later, later + timedelta(minutes=1)])
     with pytest.raises(ValueError, match="missed the checkpoint"):
         scan.capture(later, prepared, quotes, clock=lambda: next(times))
+    # Freshness is judged from the read, not the label: a read at 09:45:25 takes a 09:45:20 trade, a trade stamped a
+    # second ahead of our clock, and nothing older than five minutes before the read, SPY included.
+    read = slot + timedelta(seconds=25)
+    def at_read(seconds_before, price=11):
+        return TradierQuote("X", last=price, volume=1000, trade_date=int((read - timedelta(seconds=seconds_before)).timestamp() * 1000))
+    fresh = {"SPY": at_read(1, 10.2), "UP00": at_read(5), "UP01": at_read(-1), "UP02": at_read(301), "UP03": at_read(-10)}
+    ranked = scan.rank(slot, fresh, outside, previous, {}, read)
+    assert ranked["covered"] == 2 and [r["symbol"] for r in ranked["rows"]] == ["UP00", "UP01"]
+    with pytest.raises(ValueError, match="No fresh SPY quote"):
+        scan.rank(slot, {**fresh, "SPY": at_read(324, 10.2)}, outside, previous, {}, read)  # 09:40:01 at a 09:45:25 read
 
 
 def test_quotes_are_read_in_batches_under_tradiers_own_symbol_names(monkeypatch):
@@ -105,6 +117,11 @@ def test_quotes_are_read_in_batches_under_tradiers_own_symbol_names(monkeypatch)
     monkeypatch.setattr(scan, "QUOTE_BATCH", 2)
     read = scan.read_quotes(["SPY", "BRK.B", "GONE"])
     assert calls == [["BRK/B", "GONE"], ["SPY"]] and set(read) == {"SPY", "BRK.B"}  # keyed as asked
+    # A batch with no quote at all is a fault (Tradier's parser reads a fault body under HTTP 200 as none): never a
+    # ranking on the other batches alone.
+    monkeypatch.setattr(scan.tradier, "get_quotes", lambda symbols: {} if "SPY" in symbols else {s: TradierQuote(s, last=1.0) for s in symbols})
+    with pytest.raises(ValueError, match="no quotes for a batch"):
+        scan.read_quotes(["SPY", "BRK.B", "GONE"])
 
 
 def test_a_failed_quote_read_records_unavailability_only_during_session(tmp_path, monkeypatch):

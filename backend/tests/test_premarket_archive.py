@@ -115,8 +115,16 @@ def test_without_realtime_sip_the_0845_ranking_is_saved_at_0900_beside_the_canon
     m.symbols = lambda day, _names=m.symbols: _names
     monkeypatch.setattr(job, "Market", lambda *_: m)
     monkeypatch.setattr(job, "ROOT", tmp_path)
+    monkeypatch.setattr(job, "now", lambda: clock[0])
     *warmed, live = job.prepare(DAY)
     assert live is False and warmed[0] == m.symbols(DAY)
+    # The path never depends on when the warm-up runs: started late, at 08:59:15, an 08:44 end would be served, and
+    # the 09:00 live capture would then be refused with nothing saved. The small probe still says delayed.
+    clock[0] = CUT - timedelta(seconds=45)
+    assert job.realtime(m, DAY) is False and job.prepare(DAY)[-1] is False
+    m.calls.clear()
+    clock[0] = CUT - timedelta(minutes=15)
+    *warmed, live = job.prepare(DAY)
     assert warmed[2]["GAIN"].when == CUT - timedelta(minutes=40)  # warmed through 08:29: the 08:44 minute is not read yet
     assert job.capture_delayed(DAY, *warmed, m, tmp_path, clock=lambda: CUT - timedelta(seconds=1)) is None  # too early
     clock[0] = CUT + timedelta(seconds=20)
@@ -157,8 +165,22 @@ def test_a_refusal_that_is_not_the_delay_still_fails_the_day(monkeypatch):
     m = Refused()
     m.symbols = lambda day, _names=m.symbols: _names
     monkeypatch.setattr(job, "Market", lambda *_: m)
+    monkeypatch.setattr(job, "now", lambda: CUT - timedelta(minutes=15))
     with pytest.raises(httpx.HTTPStatusError):
         job.prepare(DAY)
+
+
+def test_an_entitled_account_keeps_the_live_path(monkeypatch):
+    m = FixtureMarket()
+    m.calendar = lambda start, end: [PRIOR, DAY]
+    names = m.symbols
+    m.symbols = lambda day: names
+    bars = m.bars
+    m.bars = lambda group, *rest: iter(()) if group == ["SPY"] else bars(group, *rest)  # the probe's read is served
+    monkeypatch.setattr(job, "Market", lambda *_: m)
+    monkeypatch.setattr(job, "now", lambda: CUT - timedelta(minutes=15))
+    *warmed, live = job.prepare(DAY)
+    assert live is True and warmed[2]["GAIN"].when == arch.at(DAY, 4)  # warmed through 08:44, as before
 
 
 def test_write_once_concurrent_and_read_only_route(tmp_path, monkeypatch):
