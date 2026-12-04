@@ -596,10 +596,12 @@ produces nothing. With `JOB_HEALTH_ENABLED=true` in
 `/etc/tradejournal/backend.env`, the API looks for every switched-on job's
 output at 10:45 and 19:00 New York and sends one Telegram ping listing what is
 missing (see [the output health check](../docs/agent/background-jobs.md#output-health-check)).
-After a deploy, check it by hand without sending anything:
+After a deploy, check it by hand without sending anything. `systemd-run` reads
+the env files as the API service does (they are root-only, and bash cannot
+source every line of them):
 
 ```bash
-sudo -u tradejournal bash -c 'set -a; . /etc/tradejournal/backend.env; cd /opt/tradejournal/current/backend && .venv/bin/python -m app.engine.job_health'
+sudo systemd-run --quiet --pipe --wait -p User=tradejournal -p EnvironmentFile=/etc/tradejournal/backend.env -p EnvironmentFile=-/etc/tradejournal/alerts.env -p WorkingDirectory=/opt/tradejournal/current/backend /opt/tradejournal/current/backend/.venv/bin/python -m app.engine.job_health
 ```
 
 ### Telegram
