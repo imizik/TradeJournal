@@ -5,6 +5,25 @@ separate workers execute them. This supports a single Linux or macOS host with
 SQLite or a hosted PostgreSQL, including the VPS database production now uses.
 It does not change database credentials or move the database.
 
+## Output health check
+
+A job that runs without error can still produce nothing: on December 3, 2026 an
+audit found the Friday week review held by a shared budget 5 weeks of 5, the
+desk's futures line always empty, every outside-list checkpoint `unavailable`
+and the desk value line saving nothing, all with green tests and switches on.
+`backend/app/engine/job_health.py` (`JOB_HEALTH_ENABLED=true`) looks at each
+job's output at 10:45 and 19:00 New York: outbox rows sent or skipped, dated
+files present and `ok`, Radar passes usable, timer jobs succeeded since their
+slot, the API's background loops still running, and CPU, memory and disk. New
+problems go to the phone in one `job_health` ping; a clean sweep is silent and
+Sunday evening adds a one-line weekly summary. `python -m app.engine.job_health`
+prints today's due checks without sending anything.
+
+**Every new background job registers here.** Add it to `COVERAGE` in that
+module with the `Check` that proves its output (or a reason it has none);
+`backend/tests/test_job_health.py` fails for any `_maybe_start_*` starter or
+loop in `app/main.py`, or timer in `deploy/systemd`, that is not listed.
+
 ## Ownership and recovery
 
 `backend/app/engine/job_runtime.py` claims a queued row atomically and records

@@ -557,6 +557,18 @@ async def _maybe_start_morning_glance(_app: FastAPI):
     return asyncio.create_task(day_card.MorningGlance(engine, chart_calendar).loop())
 
 
+async def _maybe_start_job_health(app_: FastAPI):
+    """The background-job health check (app/engine/job_health.py): twice a day, did every job produce its output; one
+    Telegram ping for what is missing. Off unless JOB_HEALTH_ENABLED=true."""
+    if os.environ.get("TJ_DOT_TRIAL_ENABLED") == "true":
+        return None
+    from app.engine import job_health
+    if not job_health.enabled():
+        return None
+    from app.engine.chart_calendar import chart_calendar
+    return asyncio.create_task(job_health.JobHealth(engine, chart_calendar, app=app_).loop())
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Alembic owns the schema. The app used to call create_all() here, which
@@ -604,11 +616,23 @@ async def lifespan(_app: FastAPI):
     leak_bill = await _maybe_start_leak_bill(_app)
     morning_glance = await _maybe_start_morning_glance(_app)
     voice_journal = await _maybe_start_voice_journal(_app)
+    # Every loop above, by the name job_health.COVERAGE knows it under: a loop that ends is a job that stopped.
+    _app.state.background_tasks = {
+        "level_alerts": getattr(level_alerts, "_task", None), "telegram_replies": telegram_replies, "market_watch": market_watch, "radar": radar, "premarket_archive": archive,
+        "first_pullback": pullback, "radar_outside_scan": outside_scan, "jo_morning": jo_morning, "research_queue": research,
+        "thesis_watch": thesis_watch, "shadow_book": shadow_book, "proving_ground": proving_ground,
+        "position_companion": companion, "chatter": chatter, "robinhood_fills": robinhood_fills,
+        "paper_runner": paper_runner, "self_check": self_check, "note_digest": note_digest, "leak_bill": leak_bill,
+        "morning_glance": morning_glance, "voice_journal": voice_journal,
+    }
+    job_health = await _maybe_start_job_health(_app)
     from app.routers.copilot_desk import warm_at_start
     warm_at_start()  # the desk's market calendar, on its own thread
     try:
         yield
     finally:
+        if job_health is not None:
+            job_health.cancel()
         if self_check is not None:
             self_check.cancel()
         if note_digest is not None:
