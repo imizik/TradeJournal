@@ -47,7 +47,7 @@ function nbisChart() {
     time_stop: null, events: { earnings: null, macro: [], note: null } };
 }
 
-async function open(page: Page, body: unknown) {
+async function open(page: Page, body: unknown, viewport = { width: 1440, height: 900 }) {
   const reads: Record<string, unknown> = {
     "/copilot/desk/threads": THREADS,
     "/copilot/desk/session": SESSION,
@@ -61,7 +61,7 @@ async function open(page: Page, body: unknown) {
     "/copilot/scanner": { state: "off", rows: [] },
     "/copilot/exposure": { line: null },
   };
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize(viewport);
   await page.clock.install({ time: NOW });
   await page.route("**/api/backend/**", route => route.fulfill({ status: 404, json: { detail: "Not in this test." } }));
   await page.route("**/copilot/status", route => route.fulfill({ json: ON }));
@@ -92,7 +92,7 @@ test("an alert that fired today: a row under Mine, counted as new, and Show on c
   await expect(row).toContainText("NBIS");
   await expect(row).toContainText("ORB break long · 5m at 94.12");
   await expect(row.getByRole("link", { name: "On Signals" })).toHaveAttribute("href", `/signals/${encodeURIComponent(ALERT_ID)}`);
-  await expect(row.getByRole("button", { name: "Plan it" })).toBeVisible();
+  await expect(row.getByRole("button", { name: "Plan it" })).toHaveCount(0);
   await expect(row.getByRole("button", { name: "Ask the copilot" })).toBeVisible();
   await expect(feedList.getByTestId("feed-tradingview-quiet")).toHaveCount(0);
   await row.getByRole("button", { name: "Show on chart" }).click();
@@ -118,4 +118,21 @@ test("no alert ever: no line at all", async ({ page }) => {
   await page.getByRole("tab", { name: "Feed" }).click();
   await expect(page.getByTestId("desk-feed").getByText("Nothing on your book or plans yet today.", { exact: false })).toBeVisible();
   await expect(page.getByTestId("feed-tradingview-quiet")).toHaveCount(0);
+});
+
+
+test.describe("touch Feed", () => {
+  test.use({ hasTouch: true });
+  test("the TradingView item's Signals link is in its ticker story", async ({ page }) => {
+    await open(page, feed([ALERT, MARKET], epoch("2026-11-13T15:46:00Z")), { width: 390, height: 844 });
+    await page.getByTestId("desk-top-more").click();
+    await page.getByTestId("desk-top-feed").click();
+    const row = page.getByTestId("desk-feed").getByTestId("feed-item");
+    await expect(row.getByRole("button", { name: "Show on chart" })).toBeVisible();
+    await expect(row.getByTestId("feed-more")).toBeHidden();
+    await row.getByRole("button", { name: "NBIS", exact: true }).tap();
+    await expect(row.getByTestId("feed-more")).toBeVisible();
+    await expect(row.getByRole("link", { name: "On Signals" })).toHaveAttribute("href", `/signals/${encodeURIComponent(ALERT_ID)}`);
+    await expect(row.getByRole("button", { name: "Ask the copilot" })).toBeVisible();
+  });
 });

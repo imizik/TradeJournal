@@ -19,7 +19,7 @@ const NBIS_CALL = "NBIS261120C00100000";
 const ORCL = {
   key: `trade:${ORCL_ID}`, group: "watch", symbol: "ORCL", title: "ORCL 11/20/26 250C", instrument: "11/20/26 250C", trade_id: ORCL_ID,
   value: null, status: { text: "On plan", tone: "muted" }, path: null, hidden: false, meter: null, investigation_id: PLAN, radar_event_id: null,
-  changed_at: null, book: { usd: -420, pct: -33.9, expiry: "2026-11-20", days_held: 1, track: null, state: "on_plan", planned: true, stop_pct: null,
+  changed_at: null, book: { usd: -420, pct: -33.9, expiry: "2026-11-20", days_held: 1, track: null, state: "on_plan", planned: true, stop_pct: null, cut_line: 378,
     account: { label: "Roth IRA", masked: "••8267" }, plan_levels: { stop: 240, target: 258 },
     tick: { quote: ORCL_CALL, scale: 100, cost: 620, quantity: 2, sign: 1 },
     option: { side: "call", strike: 250, expiry: "2026-11-20", direction: "long", quantity: 2, multiplier: 100, cost: 620,
@@ -64,12 +64,12 @@ function orclChart() {
 const ALERT = { id: "i1", symbol: "ORCL", price: 240, created_on: "2026-11-12", condition: "crosses", interval: null, session: "regular", direction: "down",
   source_kind: "copilot", source_id: PLAN, label: "ORCL invalidation", state: "active", armed_at: epoch("2026-11-12T15:00:00Z"), event: null, plan_role: "invalidation" };
 
-async function open(page: Page, { width = 375, height = 812, path = LINK, card = CARD }: { width?: number; height?: number; path?: string; card?: object } = {}) {
+async function open(page: Page, { width = 390, height = 844, path = LINK, card = CARD, threads = THREADS }: { width?: number; height?: number; path?: string; card?: object; threads?: object } = {}) {
   const writes: Request[] = [];
   await page.setViewportSize({ width, height });
   await page.clock.install({ time: NOW });
   await page.route("**/copilot/status", route => route.fulfill({ json: ON }));
-  await page.route("**/copilot/desk/threads", route => route.fulfill({ json: THREADS }));
+  await page.route("**/copilot/desk/threads", route => route.fulfill({ json: threads }));
   await page.route("**/copilot/desk/session", route => route.fulfill({ json: SESSION }));
   await page.route("**/copilot/desk/pings*", route => route.fulfill({ json: { day: "2026-11-13", since: "2026-11-12", alerts: { state: "ok", rows: [] }, radar: { state: "off", reason: null, rows: [] } } }));
   await page.route("**/copilot/desk/feed", route => route.fulfill({ json: { as_of: "2026-11-13T16:00:00Z", now: epoch("2026-11-13T16:00:00Z"), day: "2026-11-13", total: 0, sources: {}, unavailable: [], items: [] } }));
@@ -84,7 +84,7 @@ async function open(page: Page, { width = 375, height = 812, path = LINK, card =
   await page.route("**/copilot/desk/ticks?*", async route => {
     const at = Math.floor(await page.evaluate(() => Date.now() / 1000));
     return route.fulfill({ json: { state: "ok", as_of: "", poll_seconds: 5, closes_at: epoch("2026-11-13T21:00:00Z"), rows: {
-      [ORCL_CALL]: { last: 4.1, change_pct: null, prev_close: null, at }, ORCL: { last: 247, change_pct: -1.0, prev_close: 249.5, at },
+      [ORCL_CALL]: { last: 4.1, change_pct: null, prev_close: null, at }, ORCL261120C00255000: { last: 4.2, change_pct: null, prev_close: null, at }, ORCL: { last: 247, change_pct: -1.0, prev_close: 249.5, at },
       [NBIS_CALL]: { last: 3.8, change_pct: null, prev_close: null, at }, NBIS: { last: 98.2, change_pct: 1.1, prev_close: 97.1, at },
     } } });
   });
@@ -112,27 +112,43 @@ const COPY = { ...CARD, broker: null };
 const posted = (writes: Request[]) => writes.filter(w => w.url().endsWith("/entries")).map(w => w.postDataJSON().text);
 
 test("a give-back ping on a phone lands on its card, not the copilot's sheet", async ({ page }) => {
-  await open(page);
+  const writes = await open(page);
   const c = card(page);
   await expect(c.getByTestId("ping-card-trigger")).toContainText("Give-back · 10:57 AM");
   await expect(c.getByTestId("ping-card-habit")).toHaveText("Held past 5 give-back pings (30 days): selling at the ping would have made $1,240 more.");
   await page.clock.runFor(6_000); // the live ticks land
   const figures = c.getByTestId("ping-card-figures");
+  await expect(figures).toContainText("P&L now");
+  await expect(figures).toContainText(/Cut\s*\$3\.78/);
   await expect(figures).toContainText("−$420"); // 2 × (410 − 620)
   await expect(figures).toContainText("3.95 / 4.10"); // the ping's bid a share, the mid now
   await expect(figures).not.toContainText("Exit order"); // the Robinhood feed is off: no claim about exit orders, not even "unknown"
-  await expect(figures).not.toContainText("At expiry"); // worth $0 if the stock stays: the line is left out, it says nothing new
+  await expect(c).not.toContainText("At expiry"); // worth $0 if the stock stays: the line is left out, it says nothing new
   // Robinhood is where he sells: the main button opens the position there; Cut it and Holding record the choice.
   await expect(c.getByTestId("ping-card-robinhood")).toHaveText("Open ORCL in Robinhood");
   await expect(c.getByTestId("ping-card-robinhood")).toHaveAttribute("href", "https://robinhood.com/stocks/ORCL");
   await expect(c.getByTestId("ping-card-cut")).toHaveText("I cut it");
-  await expect(c.getByTestId("ping-card-holding")).toHaveText("Still holding…");
+  await expect(c.getByTestId("ping-card-holding")).toHaveText("Still holding +15m");
   await expect(c.getByTestId("ping-card-close")).toHaveCount(0);
   await expect(page.getByLabel("Message")).not.toBeInViewport(); // the sheet waits behind Ask
   const box = (await c.getByTestId("ping-card-robinhood").boundingBox())!;
   expect(box.height).toBeGreaterThanOrEqual(48);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
-  await c.screenshot({ path: test.info().outputPath("ping-card-phone.png") });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expect(page.getByTestId("desk-book")).toBeHidden();
+  await expect(page.getByTestId("desk-top-more")).toBeHidden();
+  const bottom = (await page.getByTestId("desk-view-book").boundingBox())!.y;
+  for (const id of ["ping-card-trigger", "ping-card-figures", "ping-card-robinhood", "ping-card-cut", "ping-card-holding"]) {
+    const bounds = (await c.getByTestId(id).boundingBox())!;
+    expect(bounds.y).toBeGreaterThanOrEqual(0);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(bottom);
+  }
+  await page.screenshot({ path: test.info().outputPath("ping-card-phone.png") });
+  await page.context().route("https://robinhood.com/**", route => route.fulfill({ body: "Broker fixture" }));
+  const popup = page.waitForEvent("popup");
+  await c.getByTestId("ping-card-robinhood").click();
+  await (await popup).close();
+  expect(posted(writes)).toEqual([]); // opening Robinhood is not a journal decision
+
 });
 
 test("Cut it logs one exiting decision and points at Robinhood", async ({ page }) => {
@@ -151,13 +167,10 @@ test("with no Robinhood link, Copy Close all copies the order lines and logs one
   await expect.poll(() => posted(writes)).toEqual(["Exiting. Give-back ping at 10:57 AM; copied close all 2 at bid 3.95."]);
 });
 
-test("Keep holding is not one tap: it asks for a check-in time or a price stop first", async ({ page }) => {
+test("Still holding +15m saves the timed hold in one tap", async ({ page }) => {
   const writes = await open(page);
+  await expect(card(page).getByTestId("ping-card-hold-pick")).toHaveCount(0);
   await card(page).getByTestId("ping-card-holding").click();
-  expect(posted(writes)).toEqual([]);
-  const pick = card(page).getByTestId("ping-card-hold-pick");
-  await expect(pick.getByRole("button")).toHaveText(["+15m", "+30m", "Price stop", "Cancel"]);
-  await pick.getByRole("button", { name: "+15m" }).click();
   await expect(card(page).getByTestId("ping-card-done")).toHaveText("Holding. Check again at 11:15 AM.");
   await expect.poll(() => posted(writes)).toEqual(["Holding. Give-back ping at 10:57 AM; check again at 11:15 AM."]);
   // The hold carries its check-in, so the server can ping again then (when its switch is on).
@@ -166,8 +179,11 @@ test("Keep holding is not one tap: it asks for a check-in time or a price stop f
 
 test("with check-in pings on, Keep holding says it will ping at that time", async ({ page }) => {
   const writes = await open(page, { card: { ...CARD, check_in_pings: true } });
-  await card(page).getByTestId("ping-card-holding").click();
-  await card(page).getByTestId("ping-card-hold-pick").getByRole("button", { name: "+30m" }).click();
+  await card(page).getByTestId("ping-card-hold").click();
+  expect(posted(writes)).toEqual([]);
+  const pick = card(page).getByTestId("ping-card-hold-pick");
+  await expect(pick.getByRole("button")).toHaveText(["+30m", "Price stop", "Set stop"]);
+  await pick.getByRole("button", { name: "+30m" }).click();
   await expect(card(page).getByTestId("ping-card-done")).toHaveText("Holding. I'll ping you at 11:30 AM if it's still open.");
   await expect.poll(() => writes.filter(w => w.url().endsWith("/entries")).map(w => w.postDataJSON().check_in))
     .toEqual([{ minutes: 30, alert: ALERT_ID }]);
@@ -179,18 +195,22 @@ test("a stale bid prices at the mid and says so; the card puts away to the chart
   await expect(card(page).getByTestId("ping-card-close")).toHaveText("Copy Close all 2 @ mid 4.10");
   await card(page).getByRole("button", { name: "Put the card away" }).click();
   await expect(card(page)).toHaveCount(0);
+  await expect(page.getByTestId("desk-book")).toBeVisible();
+  await expect(page.getByTestId("desk-top-more")).toBeVisible();
 });
 
 test("a ping on a position that has since closed offers no copy buttons", async ({ page }) => {
   await open(page, { card: { ...CARD, position: { trade_id: ORCL_ID, open: false } } });
   await expect(card(page).getByTestId("ping-card-closed")).toHaveText("This ORCL position is closed.");
   await expect(card(page).getByTestId("ping-card-close")).toHaveCount(0);
+  await expect(card(page).getByTestId("ping-card-figures")).toHaveCount(0);
 });
 
 test("a ping names its own position: another ORCL row on the desk is not it", async ({ page }) => {
   await open(page, { card: { ...CARD, position: { trade_id: "99999999-9999-4999-8999-999999999999", open: true } } });
   await expect(card(page).getByTestId("ping-card-closed")).toContainText("not on the desk now");
   await expect(card(page).getByTestId("ping-card-close")).toHaveCount(0);
+  await expect(card(page).getByTestId("ping-card-figures")).toHaveCount(0);
 });
 
 test("only a working closing order counts as the exit: a working buy to open is a scale-in", () => {
@@ -210,4 +230,44 @@ test("a risk ping's Trim button lands on the card pointing at Trim, without copy
   await expect(trim).toBeFocused();
   await expect(card(page).getByTestId("ping-card-close")).not.toHaveAttribute("data-asked");
   expect(posted(writes)).toEqual([]);
+});
+
+
+test("standalone Set stop saves the stop without recording a hold", async ({ page }) => {
+  await page.route("**/charts/alerts", route => route.fulfill({ json: { alerts: [ALERT], phone: false } }));
+  await page.route("**/copilot/quote?*", route => route.fulfill({ json: { symbol: "ORCL", last: 247.2, fresh: true } }));
+  await page.route("**/charts/alerts/i1/rearm", route => route.fulfill({ json: { alerts: [], phone: false } }));
+  const writes = await open(page);
+  await card(page).getByTestId("ping-card-hold").click();
+  await card(page).getByTestId("ping-card-stop").click();
+  const editor = card(page).getByTestId("position-levels-editor");
+  await editor.getByLabel("Stop (stock price)").fill("242.5");
+  await editor.getByTestId("position-levels-save").click();
+  await expect(card(page).getByTestId("ping-card-done")).toContainText("stop 242.50");
+  expect(writes.find(w => w.url().endsWith("/rearm"))?.postDataJSON()).toEqual({ price: 242.5, reference: 247.2 });
+  expect(posted(writes)).toEqual([]);
+});
+
+test("a laptop card owns only the matched contract's cut statement", async ({ page }) => {
+  const unplanned = { ...ORCL, investigation_id: null, book: { ...ORCL.book, planned: false, plan_levels: null, cut_line: 450 } };
+  const other = { ...unplanned, key: "trade:other", trade_id: "other", title: "ORCL 11/20/26 255C", instrument: "11/20/26 255C",
+    book: { ...unplanned.book, tick: { ...unplanned.book.tick, quote: "ORCL261120C00255000" }, option: { ...unplanned.book.option, strike: 255 }, cut_line: 460 } };
+  await open(page, { width: 1440, height: 900, threads: { ...THREADS, threads: [other, unplanned] } });
+  await expect(card(page).getByTestId("ping-card-figures")).toContainText(/Cut\s*\$4\.50/);
+  await page.clock.runFor(6_000);
+  await expect(page.getByTestId("needs-you-title")).toContainText("255C");
+  await expect(page.getByTestId("needs-you-title")).not.toContainText("250C");
+  await expect(page.getByTestId("position-cut")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Conversation" })).toBeHidden();
+  await page.screenshot({ path: test.info().outputPath("ping-card-laptop.png") });
+  await card(page).getByRole("button", { name: "Put the card away" }).click();
+  await expect(page.getByTestId("position-cut")).toContainText("Cut $4.50");
+});
+
+
+test("a matched position without a known cut line shows no cut figure", async ({ page }) => {
+  await open(page, { threads: { ...THREADS, threads: [{ ...ORCL, book: { ...ORCL.book, cut_line: null } }] } });
+  const figures = card(page).getByTestId("ping-card-figures");
+  await expect(figures).toBeVisible();
+  await expect(figures).not.toContainText("Cut");
 });

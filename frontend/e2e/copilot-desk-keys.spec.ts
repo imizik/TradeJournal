@@ -913,20 +913,27 @@ test("the palette finds a saved conversation that is not on the list, by what it
 });
 
 for (const width of [1440, 375] as const) {
-  test(`the Feed: Mine, Ideas, Market and All; a symbol's story; Ask puts the item in its thread's box; Plan it only on his own items and a setup card, at ${width} px`, async ({ page }) => {
+  test(`the Feed: Mine, Ideas, Market and All; a symbol's story; Ask puts the item in its thread's box; no Plan it in Real mode, at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: width < 768 ? 812 : 900 });
     const { chats } = await lab(page, { showThreads: false });
     await openFeed(page, width);
     const feed = page.getByTestId("desk-feed");
     const rows = feed.getByTestId("feed-item");
+    await expect(page.getByTestId("desk-feed-pane").getByTestId("right-now")).toHaveCount(0);
     // Mine (the default): his alert, a headline on his name, his brief, then what is ahead under Coming up.
     await expect(rows.getByTestId("feed-source")).toHaveText(["Alert", "News", "Copilot note", "Plan"]);
     await expect(rows.nth(3)).toContainText(/Coming up\s*Plan\s*14:30\s*CRWV/);
-    await expect(rows.nth(0).getByRole("button", { name: "Plan it" })).toBeVisible();
+    await expect(rows.nth(0).getByRole("button", { name: "Plan it" })).toHaveCount(0);
     await expect(rows.nth(1).getByRole("button", { name: "Plan it" })).toHaveCount(0); // never on news
+    if (width < 768) {
+      await expect(rows.nth(1).getByTestId("feed-more")).toBeHidden();
+      await rows.nth(1).getByRole("button", { name: "NBIS", exact: true }).click();
+      await expect(rows.nth(1).getByTestId("feed-more")).toBeVisible();
+    }
     await expect(rows.nth(1).getByRole("link", { name: /Read at Benzinga/ })).toHaveAttribute("href", "https://news.example/nbis");
     await expect(rows.nth(1).getByRole("link", { name: /Read at Benzinga/ })).toHaveAttribute("target", "_blank");
     await expect(rows.nth(0).getByRole("link", { name: "Open in Charts" })).toHaveAttribute("href", "/charts?symbol=NBIS");
+    if (width < 768) await feed.getByRole("button", { name: "All items" }).click();
     await expect(feed).not.toContainText("Could not read"); // a source that failed is left out quietly
     await expect(feed.getByText(/\b(buy|sell|hold)\b/i)).toHaveCount(0); // facts, never orders
     // Ideas opens on Radar: the Radar setup card with its level, contract and his record.
@@ -952,15 +959,20 @@ for (const width of [1440, 375] as const) {
     await feed.getByRole("button", { name: "All items" }).click();
     await expect(rows).toHaveCount(6);
     // Ask the copilot about the headline: NBIS's own thread, the item quoted in the box, nothing sent.
+    if (width < 768) await rows.nth(1).getByRole("button", { name: "NBIS", exact: true }).click();
     await rows.nth(1).getByRole("button", { name: "Ask the copilot" }).click();
     await expect(conversation(page).getByLabel("Message")).toHaveValue(/^About the Benzinga headline on NBIS \(10:20\), quoted: "Nebius signs a compute deal"\./);
     expect(chats).toEqual([]);
     // Asking brought the copilot forward; the Feed is one tap back, where he left it (All).
     if (width < 768) await page.getByRole("button", { name: "Back to the desk" }).click();
     else await page.getByRole("tab", { name: "Feed" }).click();
+    if (width < 768) await feed.getByRole("button", { name: "All items" }).click();
     await expect(rows).toHaveCount(6);
-    // Plan it on the setup card opens the desk's Radar card, which has the setup's own Plan it.
-    await feed.getByRole("button", { name: "Plan it" }).nth(1).click();
+    // Open retains the route to the Radar card; no Plan it prompt on the Real Feed.
+    const radar = rows.filter({ hasText: "MU dip turning up" });
+    await expect(radar.getByRole("button", { name: "Plan it" })).toHaveCount(0);
+    if (width < 768) await radar.getByRole("button", { name: "MU", exact: true }).click();
+    await radar.getByRole("link", { name: "Open", exact: true }).click();
     await expect(page).toHaveURL(`/copilot-lab?symbol=MU&radar=${EVENT}`);
     expect(chats).toEqual([]);
   });

@@ -3,10 +3,9 @@
 /**
  * The ping card (docs/copilot-lab.md § Where a ping opens): where a position ping lands, ahead of the copilot's sheet.
  * It leads with what fired and what holding past that kind of ping has done for him in dollars, then the position as it
- * stands (P&L, bid and mid, contracts, whether an exit order is working (left out when the feed cannot say), what it is worth at expiry if the stock stays
- * flat), then thumb-sized actions: Open in Robinhood (primary, where he sells), Cut it and Holding…, with Set stop
- * under them; with no Robinhood link, Copy Close all at the bid, Copy Trim half and Set stop as before. Holding is not
- * one tap: it asks for a check-in time (+15m or +30m) or a price stop first. A check-in time rides on the hold's journal
+ * stands (P&L now, bid/mid, cut when known, contracts and working exits), then thumb-sized actions: Open in Robinhood,
+ * I cut it and Still holding +15m. Other hold choices contain +30m, price stop and standalone Set stop.
+ * Without Robinhood, the copy-only close and trim path remains. A check-in time rides on the hold's journal
  * entry, and with HOLD_CHECK_IN_PINGS on the server pings again then if the position is still open (engine/hold_check_ins.py).
  *
  * Copy only: an order's lines go on the clipboard, to paste into Robinhood. Nothing here places, sizes or sends an
@@ -93,18 +92,18 @@ export async function readPingCard(card: CardLink, symbol: string | null, signal
  * ``onAsk`` opens the copilot with a question in the box (unsent), ``onPlan`` the plan flow for a position with no plan,
  * ``onDismiss`` puts the card away (the chart and its Position panel are under it).
  */
-export default function PingCard({ card, rows, ordersLive, onSymbol, onAsk, onPlan, onDismiss }: {
-  card: CardLink; rows: readonly DeskThread[]; ordersLive: boolean; onSymbol(symbol: string): void; onAsk(text: string): void;
+export default function PingCard({ card, rows, ordersLive, onSymbol, onRead, onAsk, onPlan, onDismiss }: {
+  card: CardLink; rows: readonly DeskThread[]; ordersLive: boolean; onSymbol(symbol: string): void; onRead(body: PingCardBody): void; onAsk(text: string): void;
   onPlan(symbol: string): void; onDismiss(): void;
 }) {
   const [body, setBody] = useState<PingCardBody | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    readPingCard(card, null, controller.signal).then(read => { setBody(read); if (read.symbol) onSymbol(read.symbol); })
+    readPingCard(card, null, controller.signal).then(read => { setBody(read); onRead(read); if (read.symbol) onSymbol(read.symbol); })
       .catch(e => { if (!controller.signal.aborted) setFailed(e instanceof Error ? e.message : "Could not read the ping."); });
     return () => controller.abort();
-  }, [card, onSymbol]);
+  }, [card, onSymbol, onRead]);
   const row = body ? pingRow(body, rows) : null;
   return (
     <section aria-label="Ping" data-testid="ping-card" className="relative m-2 space-y-3 rounded-xl border-2 border-primary/60 bg-card p-3 sm:m-3">
@@ -179,7 +178,7 @@ function Act({ act, body, row, rows, ordersLive, onAsk, onPlan }: {
   const copyable = !!standing && !!option && option.direction === "long" && (option.side === "call" || option.side === "put") && option.strike != null && option.expiry
     && held != null && Number.isInteger(held) && held >= 1 && sellAt !== null && sellAt > 0;
   const half = held && held >= 2 ? trimCount(held, { half: true }) : null;
-    const working = ordersLive ? exitOrders(book.orders) : null;
+  const working = ordersLive ? exitOrders(book.orders) : null;
   const atExpiry = standing?.standing.atExpiry ?? null;
   const stockNow = standing?.stock?.last ?? null;
   const plan: PanelPlan | null = row.investigationId && book.plan_levels?.stop != null
@@ -219,6 +218,8 @@ function Act({ act, body, row, rows, ordersLive, onAsk, onPlan }: {
   const keepFor = async (minutes: 15 | 30) => {
     const at = Date.now() / 1000 + minutes * 60;
     setHolding(false);
+    setStopping(null);
+    setError(null);
     try {
       await log("Holding", `check again at ${hhmm(at)}`, minutes);
       setDone({ text: body.check_in_pings ? `Holding. I'll ping you at ${hhmm(at)} if it's still open.` : `Holding. Check again at ${hhmm(at)}.` });
@@ -228,7 +229,7 @@ function Act({ act, body, row, rows, ordersLive, onAsk, onPlan }: {
   return (
     <div className="space-y-3">
       <dl data-testid="ping-card-figures" className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-sm tabular-nums">
-        <Figure label="P&L">
+        <Figure label="P&L now">
           <span className={pnl.usd == null ? "text-muted-foreground" : pnl.usd > 0 ? "text-emerald-300" : pnl.usd < 0 ? "text-rose-300" : ""}>
             {pnl.usd != null ? money(pnl.usd) : "—"}{pnl.pct != null && ` (${signedPct(pnl.pct, 0)})`}
           </span>
@@ -237,16 +238,11 @@ function Act({ act, body, row, rows, ordersLive, onAsk, onPlan }: {
         <Figure label="Bid / mid">
           {freshBid !== null ? priceText(freshBid) : "—"} / {mark ? <span className={cn(!mark.live && "opacity-60")}>{priceText(mark.share)}</span> : "—"}
         </Figure>
+        {book.cut_line != null && <Figure label="Cut">${priceText(book.cut_line / 100)}</Figure>}
         {working !== null && <Figure label="Exit order">
           {working.length ? <span className="text-emerald-300">{working.map(o => `${o.action} ${o.quantity ?? ""}${o.limit != null ? ` @ ${priceText(o.limit)}` : ""}`).join(", ")}</span>
             : <span data-testid="ping-card-no-exit" className="font-medium text-amber-300">None working</span>}
         </Figure>}
-        {/* Only when it would still be worth something: "$0 if it stays here" says nothing he does not know. */}
-        {atExpiry !== null && atExpiry > 0 && stockNow !== null && (
-          <Figure label={`At expiry if ${symbol} stays ${priceText(stockNow)}`} wide>
-            <span>{usd0(atExpiry).replace("+", "")}</span>
-          </Figure>
-        )}
       </dl>
 
       <div role="group" aria-label="Act on this position" className="space-y-2">
@@ -256,7 +252,7 @@ function Act({ act, body, row, rows, ordersLive, onAsk, onPlan }: {
             className={cn(BIG, "bg-primary text-primary-foreground", act && ASKED)}>Open {symbol} in {body.broker.label}</a>
           <div className="grid grid-cols-2 gap-2">
             <button type="button" data-testid="ping-card-cut" onClick={() => void cutIt()} className={cn(BIG, "border text-foreground hover:bg-secondary")}>I cut it</button>
-            <button type="button" data-testid="ping-card-holding" onClick={() => setHolding(true)} className={cn(BIG, "border text-foreground hover:bg-secondary")}>Still holding…</button>
+            <button type="button" data-testid="ping-card-holding" onClick={() => void keepFor(15)} className={cn(BIG, "border text-foreground hover:bg-secondary")}>Still holding +15m</button>
           </div>
         </> : copyable ? <>
           <button type="button" data-testid="ping-card-close" data-asked={act === "close" || undefined} autoFocus={act === "close"}
@@ -267,14 +263,32 @@ function Act({ act, body, row, rows, ordersLive, onAsk, onPlan }: {
             {half ? <button type="button" data-testid="ping-card-trim" data-asked={act === "trim" || undefined} autoFocus={act === "trim"}
               onClick={() => void copyClose(half)} className={cn(BIG, "border text-foreground hover:bg-secondary", act === "trim" && ASKED)}>Copy Trim {half}</button>
               : <span />}
-            <button type="button" data-testid="ping-card-stop" onClick={() => plan && side ? setStopping(stopping === "stop" ? null : "stop") : onPlan(symbol)}
-              className={cn(BIG, "border text-foreground hover:bg-secondary")}>Set stop</button>
+            <button type="button" data-testid="ping-card-holding" onClick={() => void keepFor(15)}
+              className={cn(BIG, "border text-foreground hover:bg-secondary")}>Still holding +15m</button>
           </div>
         </> : (
-          <p className="text-sm text-muted-foreground">Close and Trim copy a single long call or put with a price; use the Position panel below for this one.</p>
+          <>
+            <p className="text-sm text-muted-foreground">Close and Trim copy a single long call or put with a price; use the Position panel below for this one.</p>
+            <button type="button" data-testid="ping-card-holding" onClick={() => void keepFor(15)} className={cn(BIG, "border text-foreground hover:bg-secondary")}>Still holding +15m</button>
+          </>
+        )}
+        <div className="flex items-center gap-3 text-sm">
+          <button type="button" data-testid="ping-card-hold" aria-expanded={holding} onClick={() => { setHolding(!holding); setStopping(null); }}
+            className="min-h-11 px-1 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Other hold choices</button>
+          <button type="button" onClick={() => onAsk(`${fired} on ${symbol}. Should I close, trim or hold here, and why?`)}
+            className="ml-auto min-h-11 px-1 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Ask copilot</button>
+        </div>
+        {holding && (
+          <div data-testid="ping-card-hold-pick" className="flex flex-wrap items-center gap-2 text-sm">
+            <button type="button" onClick={() => void keepFor(30)} className="min-h-11 rounded-md border px-3 font-medium hover:bg-secondary">+30m</button>
+            <button type="button" onClick={() => { if (plan && side) setStopping("hold"); else onPlan(symbol); }}
+              className="min-h-11 rounded-md border px-3 font-medium hover:bg-secondary">Price stop</button>
+            <button type="button" data-testid="ping-card-stop" onClick={() => plan && side ? setStopping(stopping === "stop" ? null : "stop") : onPlan(symbol)}
+              className="min-h-11 rounded-md border px-3 font-medium hover:bg-secondary">Set stop</button>
+          </div>
         )}
         {stopping && plan && side && (
-          <LevelsEditor symbol={symbol} side={side} last={stockNow} stop={plan.stop} target={plan.target} needStop
+          <LevelsEditor key={stopping} symbol={symbol} side={side} last={stockNow} stop={plan.stop} target={plan.target} needStop
             save={async (stop, target) => {
               const saved = await savePlanLevels({ symbol, plan, side, stop, target });
               if (stopping === "hold") await log("Holding", `stop moved to ${saved.stop != null ? priceText(saved.stop) : "none"}`);
@@ -284,27 +298,14 @@ function Act({ act, body, row, rows, ordersLive, onAsk, onPlan }: {
             onDone={words => { setStopping(null); if (words) setDone({ text: words }); }}
             note={<p className="text-[11px] text-muted-foreground">A stock price. It re-arms the plan&apos;s stop alert; nothing is sent to Robinhood.</p>} />
         )}
-        {holding ? (
-          <div data-testid="ping-card-hold-pick" className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="text-muted-foreground">Keep holding until:</span>
-            <button type="button" onClick={() => void keepFor(15)} className="min-h-11 rounded-md border px-3 font-medium hover:bg-secondary">+15m</button>
-            <button type="button" onClick={() => void keepFor(30)} className="min-h-11 rounded-md border px-3 font-medium hover:bg-secondary">+30m</button>
-            <button type="button" onClick={() => { setHolding(false); if (plan && side) setStopping("hold"); else onPlan(symbol); }}
-              className="min-h-11 rounded-md border px-3 font-medium hover:bg-secondary">Price stop</button>
-            <button type="button" onClick={() => setHolding(false)} className="min-h-11 px-2 text-muted-foreground hover:text-foreground">Cancel</button>
-          </div>
-        ) : (
-          <div className="flex items-center gap-3 text-sm">
-            {body.broker
-              ? <button type="button" data-testid="ping-card-stop" onClick={() => plan && side ? setStopping(stopping === "stop" ? null : "stop") : onPlan(symbol)}
-                  className="min-h-11 px-1 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Set stop</button>
-              : <button type="button" data-testid="ping-card-hold" onClick={() => setHolding(true)}
-                  className="min-h-11 px-1 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Keep holding…</button>}
-            <button type="button" onClick={() => onAsk(`${fired} on ${symbol}. Should I close, trim or hold here, and why?`)}
-              className="ml-auto min-h-11 px-1 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Ask copilot</button>
-          </div>
-        )}
       </div>
+      {atExpiry !== null && atExpiry > 0 && stockNow !== null && (
+        <dl className="text-sm tabular-nums">
+          <Figure label={`At expiry if ${symbol} stays ${priceText(stockNow)}`} wide>
+            <span>{usd0(atExpiry).replace("+", "")}</span>
+          </Figure>
+        </dl>
+      )}
       {done && (
         <p role="status" data-testid="ping-card-done" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-emerald-300">
           {done.text}

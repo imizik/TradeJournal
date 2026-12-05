@@ -49,6 +49,15 @@ for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844
     await expect(page.getByTestId("proof-leak-number")).toHaveText("$0");
     await expect(page.getByTestId("proof-leak-weeks").locator("div")).toHaveCount(12);
     await page.getByTestId("proof-leak").screenshot({ path: test.info().outputPath(`proof-leak-${size}.png`) });
+    const remainder = page.locator("details").filter({ hasText: "Exit habits and other evidence" });
+    await expect(page.getByRole("region", { name: "Which pings you acted on" })).toBeVisible();
+    await expect(page.getByText("Did I act on my cut pings, and what did holding cost?", { exact: true })).toBeVisible();
+    await expect(remainder).not.toHaveAttribute("open", "");
+    await expect(page.getByTestId("proof-alerts-verdict")).toBeHidden();
+    await expect(remainder.locator("details")).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath(`proof-primary-${size}.png`) });
+    await remainder.locator("summary").click();
+    await expect(remainder).toHaveAttribute("open", "");
     // Alerts: every seeded trade predates the alerts, so nothing is claimed.
     const alerts = page.getByTestId("proof-alerts-verdict");
     await expect(alerts).toContainText("Not enough data");
@@ -199,6 +208,7 @@ for (const [size, width, height, symbol] of [["desktop", 1440, 1000, "AAPL"], ["
     await form.screenshot({ path: test.info().outputPath(`alert-feedback-edit-${size}.png`) });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await page.goto("/proof");
+    await page.getByText("Exit habits and other evidence", { exact: true }).click();
     const summary = page.getByTestId("proof-alert-feedback");
     await expect(summary).toContainText(`${saved.feedback.responded} of 3 alerts have feedback.`);
     await expect(page.getByTestId("exit-habits-alert").filter({ hasText: symbol })).toContainText("Your feedback: Already aware");
@@ -241,6 +251,10 @@ for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844
     await page.setViewportSize({ width, height });
     await page.goto("/proof");
     const section = page.getByTestId("paper-cut");
+    await expect(page.getByRole("region", { name: "Which pings you acted on" }).getByTestId("paper-cut")).toHaveCount(0);
+    await expect(section).toBeHidden();
+    await page.getByText("Exit habits and other evidence", { exact: true }).click();
+    await expect(section).toBeVisible();
     await expect(section).toContainText("Paper auto-exit: 3 days or less to expiry, down 20% after 60 min");
     await expect(page.getByTestId("paper-cut-line")).toHaveText(
       "Selling automatically would have made $240 more across 2 closed positions (better on 1, worse on 1); 1 still open.");
@@ -248,7 +262,7 @@ for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844
     await expect(section).toContainText("paper $300, still open");
     await expect(section).toContainText("still use 30%");
     expect(await section.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await page.getByRole("region", { name: "Which pings you acted on" }).screenshot({ path: test.info().outputPath(`proof-paper-cut-${size}.png`) });
+    await section.screenshot({ path: test.info().outputPath(`proof-paper-cut-${size}.png`) });
     expect(errors).toEqual([]);
   });
 }
@@ -260,6 +274,7 @@ test("the paper auto-exit stays hidden while off with nothing recorded", async (
       paper_better: 0, paper_worse: 0, paper_minus_actual_usd: null, rows: [] } } }));
   await page.goto("/proof");
   await expect(page.getByTestId("ping-week-this")).toContainText("No position pings.");
+  await page.getByText("Exit habits and other evidence", { exact: true }).click();
   await expect(page.getByTestId("paper-cut")).toHaveCount(0);
 });
 
@@ -276,6 +291,7 @@ test("proving ground card shows graduation progress toward 40 trades on desktop 
   for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844]] as const) {
     await page.setViewportSize({ width, height });
     await page.goto("/proof");
+    await page.getByText("Exit habits and other evidence", { exact: true }).click();
     const card = page.getByRole("region", { name: "Proving ground graduation" });
     await expect(card).toContainText("1 of 5 sources graduated: Radar setup.");
     await expect(card).toContainText("40 closed paper trades");
@@ -311,10 +327,11 @@ test("proving ground card shows graduation progress toward 40 trades on desktop 
 
 test("proving ground card handles off-with-zero-trades and error states", async ({ page }) => {
   await page.route(PROVING_GROUND, async route => {
-    await expect(page.getByRole("region", { name: "Proving ground graduation" }).getByRole("status")).toHaveText("Loading proving ground…");
+    await expect(page.getByRole("region", { name: "Proving ground graduation", includeHidden: true }).getByRole("status", { includeHidden: true })).toHaveText("Loading proving ground…");
     await route.fulfill({ json: PROVING_EMPTY });
   }, { times: 1 });
   await page.goto("/proof");
+  await page.getByText("Exit habits and other evidence", { exact: true }).click();
   const card = page.getByRole("region", { name: "Proving ground graduation" });
   await expect(card.getByText("Off", { exact: true })).toBeVisible();
   await expect(card).toContainText("Proving ground is off; no closed paper trades yet.");
@@ -322,6 +339,7 @@ test("proving ground card handles off-with-zero-trades and error states", async 
 
   await page.route(PROVING_GROUND, route => route.fulfill({ status: 500 }));
   await page.reload();
+  await page.getByText("Exit habits and other evidence", { exact: true }).click();
   await expect(card.getByRole("status")).toHaveText("Proving ground could not load.");
 });
 
@@ -341,6 +359,7 @@ for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844
           premium: 300, pnl: { as_traded: 90, deeper: 110 } }] } }));
     await page.setViewportSize({ width, height });
     await page.goto("/proof");
+    await page.getByText("Exit habits and other evidence", { exact: true }).click();
     await expect(page.getByTestId("expressions-line")).toHaveText(
       "A debit spread would have made $180 more than your contract across 6 closed positions (better on 4).");
     await expect(page.getByTestId("expressions-spread")).toContainText("Debit spread6+$180+$60+$1204 of 6");
@@ -357,6 +376,7 @@ for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844
 test("the spread comparison names its switch while the recorder is off", async ({ page }) => {
   await page.route("**/analytics/expressions", route => route.fulfill({ json: { enabled: false, recording: false } }));
   await page.goto("/proof");
+  await page.getByText("Exit habits and other evidence", { exact: true }).click();
   await expect(page.getByTestId("expressions-line")).toHaveText("Off. Switch: EXPRESSION_RECORDER_ENABLED.");
   await expect(page.getByTestId("expressions-table")).toHaveCount(0);
 });
@@ -368,6 +388,7 @@ test("the spread line says when counted positions had no spread to build", async
     "past the entry session": { positions: 0, spread: alt(0, 0, 0), deeper: alt(0, 0, 0), later: alt(0, 0, 0), shares: alt(0, 0, 0) },
     recent: [] } }));
   await page.goto("/proof");
+  await page.getByText("Exit habits and other evidence", { exact: true }).click();
   await expect(page.getByTestId("expressions-line")).toHaveText("2 closed positions counted; no spread could be built for any of them yet.");
   await expect(page.getByTestId("expressions-deeper")).toContainText("+$30");
 });
