@@ -130,13 +130,14 @@ def test_the_week_adds_up_once_and_names_what_it_could_not_price(engine):
         asked = []
         bill = leak_bill.week_bill(db, date(2026, 11, 16), date(2026, 11, 22), lambda t: asked.append(t.ticker) or bars.get(t.ticker))
         assert sorted(asked) == ["MU", "NBIS", "SNDK"]
-        assert (bill["trades"], bill["broke"], bill["broke_pnl"], bill["saved"], bill["unpriced"]) == (4, 2, -580.0, 320.0, 1)
+        assert (bill["trades"], bill["pnl"], bill["broke"], bill["broke_pnl"], bill["saved"], bill["unpriced"]) == (4, -620.0, 2, -580.0, 320.0, 1)
         assert bill["by_rule"] == {"deep_red": {"trades": 2, "saved": 220.0}, "add": {"trades": 1, "saved": 100.0},
                                    "past_1pm": {"trades": 0, "saved": 0.0}}
         title, body = leak_bill.render(bill, "Nov 16")
     assert title == "LEAK BILL · $320"
     assert body.splitlines() == [
         "Week of Nov 16: breaking your leak rules cost $320.",
+        "Your week: -$620 on 4 option trades.",
         "2 of 4 option trades broke one and ended -$580; by the rules, -$260.",
         "Held short-dated down 30%+ past an hour: 2 trades, cost $220.",
         "Added below cost: 1 trade, cost $100.",

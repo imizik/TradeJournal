@@ -4397,10 +4397,10 @@ test("on the charts page the journal navigation is a rail that expands and is re
   await expect(page).toHaveURL(/\/fills$/);
   await expect(page.getByRole("button", { name: "Expand navigation" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Trade Journal", exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: "AI Buildout", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Company Research", exact: true })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "Open menu" }).click();
-  await expect(page.getByRole("dialog", { name: "Menu" }).getByRole("link", { name: "AI Buildout", exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Menu" }).getByRole("link", { name: "Company Research", exact: true })).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("navigation-menu-phone.png") });
 });
 

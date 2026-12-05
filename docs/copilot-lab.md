@@ -2403,7 +2403,9 @@ digest ("Expires today: acted on 1 of 2. Ignoring 1 cost $450.") and the "Which 
 (`GET /copilot/desk/ping-week`: the last full digest week and the week so far; read-only, served while the lab is off).
 
 **Sunday leak bill** (`backend/app/engine/leak_bill.py`, off unless `LEAK_BILL_ENABLED=true`; the owner's switch): on
-Sunday at or after 18:00 New York, one ping whose title is one dollar number, "LEAK BILL · $1,240": what breaking the
+Sunday at or after 18:00 New York, one ping whose title is one dollar number, "LEAK BILL · $1,240" (its second line is
+the week's result, "Your week: -$620 on 4 option trades.", the realized P&L of the trades it judged, so since December 5,
+2026 it is the one weekly message and the Friday week review ping, `WEEK_REVIEW_AUTO_ENABLED`, is meant to stay off): what breaking the
 November 24, 2026 edge audit's leak rules cost over the long option trades that closed that New York week (Monday to
 Sunday, Webull left out). Each trade's fills are replayed first in, first out against the contract's minute bars: a buy
 below cost with 3 days or less to expiry is billed what those contracts lost (the rule: do not buy it); the open

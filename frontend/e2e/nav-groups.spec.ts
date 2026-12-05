@@ -45,8 +45,9 @@ test("the sidebar shows four links and two collapsed groups; the current page's 
   await sidebar.getByRole("link", { name: "Dashboard", exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
   await sidebar.getByRole("button", { name: "More pages", exact: true }).click();
-  await sidebar.getByRole("link", { name: "Research Studio", exact: true }).click();
-  await expect(page).toHaveURL(/\/research-studio/);
+  for (const name of ["Signals", "Jo", "Experiments", "Advisor review", "Strategy Lab", "Level 2 lab", "Research Studio", "AI Buildout"]) await expect(sidebar.getByRole("link", { name, exact: true })).toHaveCount(0);  // left the menu; their addresses still open
+  await sidebar.getByRole("link", { name: "Company Research", exact: true }).click();
+  await expect(page).toHaveURL(/\/research\/companies/);
   await expect(sidebar.getByRole("link", { name: "Dashboard", exact: true })).not.toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("button", { name: "Journal", exact: true })).toHaveAttribute("aria-expanded", "false");
   await page.screenshot({ path: test.info().outputPath("nav-groups-desktop.png") });

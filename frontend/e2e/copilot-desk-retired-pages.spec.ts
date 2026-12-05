@@ -267,17 +267,19 @@ test("old /scanner and /radar URLs open their desk drawers and phone rating link
   await expect(page.getByTestId("desk-radar-log").getByTestId("shadow-book")).toBeVisible();
 });
 
-test("while the desk is home the menu drops Radar, Scanner and Daily Practice; Signals and Advisor review stay", async ({ page }) => {
+test("while the desk is home the menu drops Radar, Scanner and Daily Practice; Theses and Company Research stay", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: /open menu|menu/i }).first().click();
   const market = page.getByRole("button", { name: "More pages", exact: true });
   if ((await market.getAttribute("aria-expanded")) !== "true") await market.click();
-  await expect(page.getByRole("link", { name: "Signals", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Theses", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Signals", exact: true })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Radar", exact: true })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Scanner", exact: true })).toHaveCount(0);
   const practice = page.getByRole("button", { name: "More pages", exact: true });
   if ((await practice.getAttribute("aria-expanded")) !== "true") await practice.click();
-  await expect(page.getByRole("link", { name: "Advisor review", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Company Research", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Advisor review", exact: true })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Daily Practice", exact: true })).toHaveCount(0);
 });
 
