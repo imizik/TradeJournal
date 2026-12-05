@@ -40,7 +40,7 @@ def test_the_cut_line_is_the_cent_the_phone_shows():
     # A minute at exactly the shown price is a cross in the leak bill too.
     fills = [{"id": 1, "key": "a", "role": "entry", "side": "buy_to_open", "contracts": 1.0, "price": 90.0,
               "executed_at": datetime(2026, 10, 21, 10, 0)}]
-    bars = [{"t": "2026-10-21T14:05:00Z", "c": 0.63}]
+    bars = [{"t": "2026-10-21T14:05:00Z", "l": 0.63, "c": 0.63}]
     assert leak_bill.follow(True, fills, bars)["state"] == "ignored"
 
 
