@@ -11,12 +11,16 @@ On October 22, 2026 the owner set [TradeJournal's end goal](docs/product-roadmap
 first prove that position alerts and Radar help, then connect the loop. Weigh
 new work against it.
 
-The owner selected **Dots functionality first on October 11, 2026**. Before
-selecting new roadmap work, read [the shared priorities](docs/product-roadmap.md#selected-priorities--october-11-2026)
-and [Dots delivery board](docs/agent/dots-integration.md#current-delivery-board);
-the board holds current status and next work, so it is not restated here.
-Detailed feature contracts still own scope and acceptance; this priority does
-not activate services or broaden grants.
+The working priority since late November 2026 is **the desk plus exit pings,
+with the cut-line and leak-bill proof first**: show on `/proof` and in the
+Sunday leak bill that the cut-line pings get followed and save money before
+adding surfaces, pings or pages. The owner stopped using Jo on November 27,
+2026, so the October 11 "Dots functionality first" selection no longer directs
+work; [the shared priorities](docs/product-roadmap.md#selected-priorities--october-11-2026)
+and the [Dots delivery board](docs/agent/dots-integration.md#current-delivery-board)
+remain the record of what was built and switched on there. Detailed feature
+contracts still own scope and acceptance; this priority does not activate
+services or broaden grants.
 
 ## Work directly; look up only what you need
 

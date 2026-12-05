@@ -5,7 +5,7 @@ repository. This is an on-demand lookup, not a required reading list.
 `CLAUDE.md` is the working agreement for every coding agent and
 points here rather than restating this; `AGENTS.md` points at `CLAUDE.md`.
 
-**Current selection:** [Dots functionality first](../product-roadmap.md#selected-priorities--october-11-2026).
+**Current selection:** the desk plus exit pings, with the cut-line and leak-bill proof first (see `CLAUDE.md`). The October 11 [Dots functionality first](../product-roadmap.md#selected-priorities--october-11-2026) selection no longer directs work: Jo was stopped on November 27, 2026.
 The [Dots delivery board](dots-integration.md#current-delivery-board) owns what
 is built, activated, observed and accepted, and the next-work sequence. Check it
 before starting another roadmap slice.
