@@ -385,7 +385,7 @@ function paperCutRow(r: PaperCutRow): string {
 // The paper auto-exit (app/engine/paper_cut.py): the audit's leak sold automatically on paper, against what he did.
 function PaperCutSection({ p }: { p: PaperCut }) {
   const v = p.paper_minus_actual_usd;
-  return <div className="space-y-1 border-t pt-3" data-testid="paper-cut">
+  return <div className="space-y-1 rounded-lg border bg-card p-4" data-testid="paper-cut">
     <h3 className="text-[13.5px] font-semibold tracking-tight">{`Paper auto-exit: ${p.rule.days} days or less to expiry, down ${p.rule.down_pct}% after ${p.rule.minutes} min`}</h3>
     <p className={`text-sm ${v != null && v > 0 ? "text-red-400" : ""}`} data-testid="paper-cut-line">{paperCutLine(p)}</p>
     {p.rows.length > 0 && <ul className="space-y-0.5 text-xs tabular-nums text-muted-foreground">{p.rows.map(r =>
@@ -424,8 +424,7 @@ function PingWeekList({ title, kinds, coverage, testId }: { title: string; kinds
 }
 
 // The weekly ping scorecard (alert_scorecard.week_by_kind): per ping type, acted on or ignored, and what ignoring cost.
-function PingWeekCard() {
-  const { body, error } = useJson<PingWeek>("/copilot/desk/ping-week");
+function PingWeekCard({ body, error }: { body: PingWeek | null; error: boolean }) {
   return <DashboardCard title="Which pings you acted on">
     {body ? <div className="space-y-3">
       <PingWeekList title={`Week ending ${weekDay(body.last_week.ended)}`} kinds={body.last_week.kinds} coverage={body.last_week.cut_coverage} testId="ping-week-last" />
@@ -433,7 +432,6 @@ function PingWeekCard() {
       <p className="text-xs text-muted-foreground">{`Acted: sold within ${body.act_minutes} minutes of the ping`} or logged Exiting. Each position
         counts once per ping type. Cost is what the ignored ones fetched against selling at the ping&apos;s bid, closed positions only.
         No-exit-order pings ask for an order, not a sale, so they are left out. Weeks run Sunday 6 PM to Sunday 6 PM New York.</p>
-      {body.paper_cut && (body.paper_cut.enabled || body.paper_cut.observed > 0) && <PaperCutSection p={body.paper_cut} />}
     </div> : <Status error={error} what="Ping scorecard" />}
   </DashboardCard>;
 }
@@ -505,6 +503,17 @@ function ExpressionsCard() {
 
 export default function ProofView() {
   const habits = useJson<ExitHabitsBody>("/analytics/exit-habits");
+  const pings = useJson<PingWeek>("/copilot/desk/ping-week");
+  const paperCut = pings.body?.paper_cut;
   return <div className="space-y-4">{habits.body?.leak && <LeakHeadline leak={habits.body.leak} />}
-    <PingWeekCard /><AlertsProof body={habits.body} error={habits.error} /><RadarProofCard /><ProvingGroundCard /><ExpressionsCard /><PlanningProofCard /><OutcomesCard /></div>;
+    <PingWeekCard body={pings.body} error={pings.error} />
+    <details>
+      <summary className="cursor-pointer rounded-lg border bg-card p-4 text-sm font-semibold">Exit habits and other evidence</summary>
+      <div className="mt-3 space-y-4">
+        <AlertsProof body={habits.body} error={habits.error} />
+        {paperCut && (paperCut.enabled || paperCut.observed > 0) && <PaperCutSection p={paperCut} />}
+        <RadarProofCard /><ProvingGroundCard /><ExpressionsCard /><PlanningProofCard /><OutcomesCard />
+      </div>
+    </details>
+  </div>;
 }

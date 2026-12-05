@@ -85,7 +85,8 @@ export function useInView<T extends HTMLElement = HTMLLIElement>(on: boolean) {
   return ref;
 }
 
-export function ScannerList({ reply, onOpen, onPlan, focused = null }: {
+export function ScannerList({ reply, onOpen, onPlan, focused = null, paperMode = false }: {
+  paperMode?: boolean;
   reply: DeskScannerReply | null; onOpen(row: DeskScannerRow): void; onPlan(href: string): void;
   /** The candidate a scanner ping opened the desk on. */
   focused?: string | null;
@@ -110,7 +111,7 @@ export function ScannerList({ reply, onOpen, onPlan, focused = null }: {
         </p>
       ) : (
         <ol className={cn("divide-y rounded-lg border bg-card", stale && "opacity-60")} data-stale={stale || undefined}>
-          {reply.rows.map(row => <ScannerRow key={row.id} row={row} onOpen={onOpen} onPlan={onPlan} focused={row.id === focused} />)}
+          {reply.rows.map(row => <ScannerRow key={row.id} row={row} paperMode={paperMode} onOpen={onOpen} onPlan={onPlan} focused={row.id === focused} />)}
         </ol>
       )}
       <p className="px-1 text-xs text-muted-foreground">The scanner&apos;s rules paper trades, shown as found: one contract, not your trades. Nothing here places an order.</p>
@@ -118,7 +119,7 @@ export function ScannerList({ reply, onOpen, onPlan, focused = null }: {
   );
 }
 
-function ScannerRow({ row, onOpen, onPlan, focused }: { row: DeskScannerRow; onOpen(row: DeskScannerRow): void; onPlan(href: string): void; focused: boolean }) {
+function ScannerRow({ row, onOpen, onPlan, focused, paperMode }: { paperMode: boolean; row: DeskScannerRow; onOpen(row: DeskScannerRow): void; onPlan(href: string): void; focused: boolean }) {
   const at = useInView(focused);
   const levels = [row.trigger !== null ? `Trigger ${two(row.trigger)}` : null, `Stop ${two(row.stop)}`, `Target ${two(row.target)}`].filter(Boolean).join(" · ");
   const result = row.pnl !== null ? ` · ${EXIT_REASON[row.exit_reason ?? ""] ?? row.exit_reason ?? "Closed"} ${money(row.pnl)}` : "";
@@ -142,7 +143,7 @@ function ScannerRow({ row, onOpen, onPlan, focused }: { row: DeskScannerRow; onO
         {row.radar && <span className="block text-xs text-muted-foreground">Radar: {row.radar.levels_line}</span>}
       </button>
       {/* Paper it while the pick is live: once the scanner's own paper trade is out, the idea is over. */}
-      {((row.radar && row.radar.plan_state === "none") || row.status !== "exit") && (
+      {paperMode && ((row.radar && row.radar.plan_state === "none") || row.status !== "exit") && (
         <div className="flex flex-wrap gap-1.5 px-3 pb-2">
           {row.radar && row.radar.plan_state === "none" && <button type="button" onClick={() => onPlan(row.radar!.href)} className={ACTION}>Plan it</button>}
           {row.status !== "exit" && <ScannerPaperIt row={row} />}

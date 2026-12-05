@@ -151,13 +151,13 @@ type Open = "levels" | "trim" | "note" | null;
  * ``plan`` its saved plan (null: none), ``levels`` the plan lines the chart drew (for the What if…, when there is no
  * ``plan`` to edit), ``earnings`` the next report's date and ``onPlan`` the plan flow for a symbol.
  */
-export function DeskPosition({ row, rows, fallback = null, change = null, plan, levels = {}, earnings = null, onAsk, ordersLive = false }: {
+export function DeskPosition({ row, rows, fallback = null, change = null, plan, levels = {}, earnings = null, onAsk, ordersLive = false, hideCut = false }: {
   row: DeskThread; rows: readonly DeskThread[]; fallback?: { last: number; at: number } | null; change?: number | null;
   plan: PanelPlan | null; levels?: PlanLevels; earnings?: string | null; onPlan?(symbol: string): void;
   /** Asks the desk's copilot about this position, in the desk's conversation (``Cut or add?``). */
   onAsk?(text: string): void;
   /** The Robinhood feed is live: its working orders on this position show (none from a stale or signed-out read). */
-  ordersLive?: boolean;
+  ordersLive?: boolean; hideCut?: boolean;
 }) {
   const book = row.book;
   const symbol = row.symbol ?? "";
@@ -237,7 +237,7 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
         {stock && book.option && <StockNow symbol={symbol} last={stock.last} change={stock.change} live={stock.live} />}
       </div>
       {/* The line he goes by, in one bold line: the price now against his cut line (a short-dated long option with no plan). */}
-      {!shown && cut != null && (
+      {!hideCut && !shown && cut != null && (
         <p data-testid="position-cut" className={cn("text-sm font-semibold tabular-nums text-foreground md:text-base", pastLine && "text-rose-100")}>
           {mark && <>Now ${priceText(mark.share)} · </>}<span className={pastLine ? "text-rose-300" : "text-muted-foreground"}>Cut</span> ${priceText(cut)}
           {overCut != null && (overCut <= 0

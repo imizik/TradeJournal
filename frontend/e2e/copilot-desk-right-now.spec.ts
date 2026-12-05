@@ -134,6 +134,7 @@ test("a Feed row keeps one first step in view and the rest as quiet links on hov
   await open(page, 1440, 900);
   await page.getByRole("tablist", { name: "Side" }).getByRole("tab").nth(1).click();
   await page.getByTestId("desk-feed").getByRole("button", { name: "All", exact: true }).click();
+  await expect(page.getByTestId("desk-feed-pane").getByTestId("right-now")).toHaveCount(0);
   const rows = page.getByTestId("feed-item");
   const radar = rows.filter({ hasText: "CRWV volume" });
   await expect(radar.getByRole("button", { name: "Show on chart" })).toBeVisible();
