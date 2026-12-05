@@ -7,7 +7,6 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useCopilotOn } from "@/components/copilot/useCopilotOn";
 import PlanATrade from "@/components/copilot/PlanATrade";
-import PlanStreakChip from "@/components/PlanStreak";
 import { openJournal } from "@/components/copilot/DeskJournal";
 import { Bot, Crosshair, LayoutDashboard, MessagesSquare, FileText, BarChart2, ChartCandlestick, Activity, ClipboardList, FlaskConical, GitBranch, Radio, Radar, Rocket, Scale, SlidersHorizontal, Target, Telescope, ChevronRight, ClipboardCheck, Lightbulb, Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -67,7 +66,9 @@ const PRIMARY: NavItem[] = [
   { href: "/trades", label: "Trades", icon: FileText },
 ];
 
-/** Everything else, folded away until asked for: the journal's other pages, then every rarely used page in one group. */
+/** Everything else, folded away until asked for: the journal's other pages, then the few other pages still in use. Signals,
+ * Jo, Experiments, Advisor review, Strategy Lab, Level 2 lab, Research Studio and AI Buildout left the menu on December 5,
+ * 2026 (unused); their addresses still open. */
 const GROUPS: { name: string; items: NavItem[] }[] = [
   { name: "Journal", items: [
     { href: "/fills", label: "Fills", icon: Activity },
@@ -77,17 +78,9 @@ const GROUPS: { name: string; items: NavItem[] }[] = [
   { name: "More pages", items: [
     { href: "/radar", label: "Radar", icon: Telescope },
     { href: "/scanner", label: "Scanner", icon: Radar },
-    { href: "/signals", label: "Signals", icon: Radio },
-    { href: "/morning", label: "Jo", icon: Bot },
     { href: "/theses", label: "Theses", icon: Lightbulb },
     { href: "/practice", label: "Daily Practice", icon: Target },
-    { href: "/experiments", label: "Experiments", icon: FlaskConical },
-    { href: "/advisor-review", label: "Advisor review", icon: Scale },
-    { href: "/strategy-lab", label: "Strategy Lab", icon: GitBranch },
-    { href: "/level2-lab", label: "Level 2 lab", icon: FlaskConical },
-    { href: "/research-studio", label: "Research Studio", icon: FlaskConical },
     { href: "/research/companies", label: "Company Research", icon: FileText },
-    { href: "/research/ai-buildout", label: "AI Buildout", icon: FileText },
   ] },
 ];
 
@@ -373,7 +366,6 @@ export function Nav({ owner = true, journal = true }: { owner?: boolean; journal
           <h1 className="truncate text-sm font-semibold text-foreground">Trade Journal</h1>
           {owner && <SyncStatusLine inline />}
         </div>
-        {owner && <PlanStreakChip variant="compact" />}
         {owner && <SyncTrigger open={panelOpen} running={anyRunning} onToggle={() => setPanelOpen((o) => !o)} />}
       </header>
 
@@ -385,7 +377,6 @@ export function Nav({ owner = true, journal = true }: { owner?: boolean; journal
               <div className="min-w-0">
                 <h2 className="flex items-center gap-2.5 text-base font-semibold tracking-tight text-foreground"><span aria-hidden className="h-[22px] w-[22px] shrink-0 rounded-md bg-primary" />Trade Journal</h2>
                 {owner && <SyncStatusLine />}
-                {owner && <PlanStreakChip variant="menu" onNavigate={() => setMenuOpen(false)} />}
                 {/* The charts page hides the phone title bar; the Sync drawer stays reachable here. */}
                 {owner && <div className="mt-2 -ml-2"><SyncTrigger open={panelOpen} running={anyRunning} onToggle={() => { setMenuOpen(false); setPanelOpen(true); }} /></div>}
                 {/* The desk's wide-screen menu: the remembered choice to keep the labelled sidebar open instead. */}
@@ -446,7 +437,6 @@ export function Nav({ owner = true, journal = true }: { owner?: boolean; journal
             <Menu className="h-4 w-4" />
           </button></NavHint>
           <div className="mt-auto" />
-          {owner && <NavHint label="Plan streak"><PlanStreakChip variant="rail" /></NavHint>}
           {owner && <SyncStatusDot />}
           {owner && <SyncTrigger open={panelOpen} running={anyRunning} onToggle={() => setPanelOpen((o) => !o)} compact />}
         </nav>
@@ -458,7 +448,6 @@ export function Nav({ owner = true, journal = true }: { owner?: boolean; journal
           <div className="min-w-0">
             <h1 className="flex items-center gap-2.5 text-sm font-semibold tracking-tight text-foreground"><span aria-hidden className="h-[22px] w-[22px] shrink-0 rounded-md bg-primary" />Trade Journal</h1>
             {owner && <SyncStatusLine />}
-            {owner && <PlanStreakChip />}
           </div>
           {chartsRoute && (
             <button

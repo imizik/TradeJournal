@@ -243,7 +243,7 @@ def _bars(trade, fast: bool = False) -> list[dict] | None:
 
 def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bars) -> dict:
     """The week's bill over the long option trades closed ``monday`` to ``sunday`` (New York dates, Webull left out):
-    ``trades`` judged, ``broke`` (at least one rule), their realized ``broke_pnl``, ``saved`` (the number), per-rule
+    ``trades`` judged, their realized ``pnl``, ``broke`` (at least one rule), their realized ``broke_pnl``, ``saved`` (the number), per-rule
     trades and dollars in ``by_rule``, and ``unpriced`` short-dated trades held past the hour with no usable bar.
     ``cut_line`` tallies the cut-line pings (``follow``) and names each in ``rows``: ``position`` (account and first buy's key, as a position alert's), ``contract``, ``at`` (the cross,
     naive New York, None when not crossed), ``state`` and ``usd`` (``follow``'s cost, None when not priced); ``pings``
@@ -269,7 +269,7 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
               .replace(second=0, microsecond=0) for r in db.exec(select(FillInterrupt).where(
                   FillInterrupt.kinds.contains("cut_line"), FillInterrupt.delivery.in_(alert_scorecard.SENT))).all()
               if "cut_line" in r.kinds.split(",")} if trades else {}
-    out = {"trades": 0, "broke": 0, "broke_pnl": 0.0, "saved": 0.0, "unpriced": 0,
+    out = {"trades": 0, "pnl": 0.0, "broke": 0, "broke_pnl": 0.0, "saved": 0.0, "unpriced": 0,
            "by_rule": {rule: {"trades": 0, "saved": 0.0} for rule, _ in RULES},
            "cut_line": {"pings": 0, "acted": 0, "ignored": 0, "not_hit": 0, "unpriced": 0, "ignored_cost": 0.0, "ignored_priced": 0,
                         "rows": []}}
@@ -280,6 +280,7 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
         if not entries or any(f["side"] != "buy_to_open" for f in entries):
             continue
         out["trades"] += 1
+        out["pnl"] += float(trade.realized_pnl or 0)
         first, closed = min(f["executed_at"] for f in entries), wall_time(trade.closed_at)
         held = 0 <= (trade.expiration - closed.date()).days <= SHORT_DATED_DAYS and closed >= first + timedelta(minutes=HOLD_MINUTES)
         ordered = sorted(entries, key=lambda f: (f["executed_at"], f["key"]))
@@ -311,7 +312,7 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
             out["saved"] += dollars
     for row in (out, *out["by_rule"].values()):
         row["saved"] = round(row["saved"], 2)
-    out["broke_pnl"] = round(out["broke_pnl"], 2)
+    out["broke_pnl"], out["pnl"] = round(out["broke_pnl"], 2), round(out["pnl"], 2)
     out["cut_line"]["ignored_cost"] = round(out["cut_line"]["ignored_cost"], 2)
     start = datetime.combine(monday, datetime.min.time(), ET).astimezone(UTC).replace(tzinfo=None)
     end = datetime.combine(sunday + timedelta(days=1), datetime.min.time(), ET).astimezone(UTC).replace(tzinfo=None)
@@ -351,6 +352,8 @@ def render(bill: dict, week_of: str) -> tuple[str, str]:
                 lines.append(f"{label}: {_trades(row['trades'])}, {what}.")
         if any(bill["by_rule"][rule]["trades"] for rule in ("deep_red", "past_1pm")):
             lines.append("Priced at that minute's last trade, not a quote.")
+    if bill.get("pnl") is not None:  # the week's result, so this is the one weekly message (the Friday week review ping is retired)
+        lines.insert(1, f"Your week: {_signed(bill['pnl'])} on {_trades(n).replace('trade', 'option trade')}.")
     if bill["unpriced"]:
         lines.append(f"{_trades(bill['unpriced'])} held short-dated past an hour had no minute prices: not in the number.")
     lines += follow_lines(bill)

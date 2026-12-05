@@ -1933,9 +1933,10 @@ A saved plan is tied to the trade it was for by the user; nothing links itself.
   trades in the journal, measures capture rather than discipline or results,
   and never nags. The count refreshes with the strip when a new journal fill
   reaches the chart, not on a timer of its own.
-- **Plan streak.** A small owner-only chip in the nav (`components/PlanStreak.tsx`:
-  under the sidebar title, a flame and count in the charts rail and the phone
-  title bar, and in the phone menu) counts the latest entries in a row with a
+- **Plan streak.** The nav chip was removed on December 5, 2026 (the owner
+  does not plan before entry, so it sat at zero); the desk's This week still
+  shows the count from the same read (`components/PlanStreak.tsx`). The chip
+  it describes below counted the latest entries in a row with a
   linked plan received before entry: "4 planned", or "0 planned · last: NBIS
   100C 10:12" naming the most recent unplanned entry. Entries are first entries
   in Robinhood accounts (Webull is left out), the tracked accounts since the

@@ -62,10 +62,8 @@ test("private journal opens saved checks without requesting the isolated advisor
   const trialReads: string[] = [];
   page.on("request", request => { if (request.url().includes("/api/advisor-owner")) trialReads.push(request.url()); });
   await connect(page, await nvda(page));
-  await page.goto("/");
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByRole("button", { name: "More pages", exact: true }).click();
-  await page.getByRole("link", { name: "Advisor review", exact: true }).click();
+  await page.goto("/advisor-review");  // off the menu since December 5, 2026; the address still opens
   await expect(page.getByTestId("pretrade-check-row")).toHaveCount(1);
   await expect(page.getByTestId("advisor-owner-review")).toHaveCount(0);
   await page.getByTestId("pretrade-check-row").getByRole("button").click();

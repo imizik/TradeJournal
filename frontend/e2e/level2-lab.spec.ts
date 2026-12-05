@@ -93,9 +93,6 @@ test("ladder, heatmap and failure states are truthful on desktop and phone", asy
   await expect(page.getByLabel("Replay position")).toHaveValue("2");
   await page.getByRole("button", { name: "Reset", exact: true }).click();
   await expect(page.locator("svg rect[data-column='1']")).toHaveCount(0);
-  await page.getByRole("button", { name: "Open menu" }).click();
-  await expect(page.getByRole("dialog", { name: "Menu" }).getByRole("link", { name: "Level 2 lab" })).toBeVisible();
-  await page.getByRole("button", { name: "Close menu" }).click();
   expect(errors).toEqual([]);
   expect(forbiddenRequests).toEqual([]);
   expect(sockets).toEqual([]);
