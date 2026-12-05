@@ -34,6 +34,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.engine import day_call, day_lock, day_plan, hold_check_ins, expression_recorder, fill_interrupts, intraday_momentum_book, level_alerts, notification_policy, overnight_book, phone, ping_images, practice_goal, provisional_alerts
+from app.engine import position_alerts
 from app.engine.chart_feed import ChartFeedError
 from app.engine.chart_math import ET, chart_bars, normalize_bars, session_windows
 from app.models import LevelAlert, LevelAlertEvent
@@ -184,12 +185,18 @@ class LevelAlertMonitor:
                     if self.scanner is not None:
                         await asyncio.to_thread(self.scanner.run)
                 finally:
+                    cut_first = self.interrupts is not None and fill_interrupts.cut_line_enabled() and position_alerts.cut_cross_enabled()
                     try:
-                        if self.positions is not None:
-                            try:
-                                await asyncio.to_thread(self.positions.run)
-                            finally:
-                                await asyncio.to_thread(self.positions.deliver)
+                        try:
+                            # Send the entry line before a recovered cross can hold it in the quiet window.
+                            if cut_first:
+                                await self._run_interrupts()
+                        finally:
+                            if self.positions is not None:
+                                try:
+                                    await asyncio.to_thread(self.positions.run)
+                                finally:
+                                    await asyncio.to_thread(self.positions.deliver)
                     finally:
                         try:
                             if self.nudges is not None:
@@ -241,11 +248,8 @@ class LevelAlertMonitor:
                                                             await asyncio.to_thread(self.paper_review.deliver)
                                             finally:
                                                 try:
-                                                    if self.interrupts is not None:
-                                                        try:
-                                                            await asyncio.to_thread(self.interrupts.run)
-                                                        finally:
-                                                            await asyncio.to_thread(self.interrupts.deliver)
+                                                    if self.interrupts is not None and not cut_first:
+                                                        await self._run_interrupts()
                                                 finally:
                                                     try:
                                                         if self.expressions is not None:
@@ -268,6 +272,12 @@ class LevelAlertMonitor:
                                                         if self.follow_ups is not None:
                                                             await asyncio.to_thread(self.follow_ups.run)
                                                         await asyncio.to_thread(self.settle_expired)  # never raises
+
+    async def _run_interrupts(self):
+        try:
+            await asyncio.to_thread(self.interrupts.run)
+        finally:
+            await asyncio.to_thread(self.interrupts.deliver)
 
     def settle_expired(self) -> None:
         """Every ``EXPIRY_REBUILD_SECONDS``: when an option is still open past its expiration (from 16:30 New York on

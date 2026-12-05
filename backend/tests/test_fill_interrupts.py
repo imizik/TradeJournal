@@ -806,7 +806,7 @@ def test_a_short_dated_buy_gets_its_cut_line_once_ahead_of_the_pattern_lines(eng
     tick(clock, interrupts, "10:06")
     found = rows(engine)
     assert [(r.ticker, r.kinds, r.delivery) for r in found] == [
-        ("AMD", "cut_line", "sent"), ("PLTR", "", "none"), ("NBIS", "cut_line,put_entry", "sent"), ("NBIS", "add_to_loser", "sent")]
+        ("NVDA", "cut_line", "expired"), ("AMD", "cut_line", "sent"), ("PLTR", "", "none"), ("NBIS", "cut_line,put_entry", "sent"), ("NBIS", "add_to_loser", "sent")]
     assert [(t, b) for t, b, _ in sent] == [
         ("Cut line $1.05: AMD 210C", "Cut line $1.05: 30% under your $1.50 entry, −$90 on 2 contracts\nExpires today: flat by 1 PM New York"),
         ("Cut line $2.17: NBIS 160P", "Cut line $2.17: 30% under your $3.10 entry, −$186 on 2 contracts\n"
@@ -819,3 +819,75 @@ def test_a_short_dated_buy_gets_its_cut_line_once_ahead_of_the_pattern_lines(eng
         # Its own kind: no budget (the pattern lines' one message is the add's), and the add is not held by the quiet window.
         assert [(p.kind, p.decision) for p in pings] == [("cut_line", "sent"), ("cut_line", "sent"), ("interrupt", "sent")]
         assert pings[1].anchor == pings[2].anchor
+
+
+@pytest.mark.parametrize("age,late", [(69, False), (20 * 60, True)])
+def test_entry_recovers_across_restart_once(engine, sent, monkeypatch, age, late):
+    monkeypatch.setenv("FILL_INTERRUPTS_ENABLED", "true")
+    monkeypatch.setenv("CUT_LINE_PINGS", "true")
+    # The email rounds a 10:00:39 execution to 10:00. The 10:01:09 restart is only 30 s after the buy.
+    fill(engine, ny("10:00"), option_type="call")
+    clock = Clock(at("10:00") + age)
+    for _ in range(2):
+        runner = FillInterrupts(engine, Calendar(), clock=clock)
+        runner.run()
+        runner.deliver()
+    [row] = rows(engine)
+    assert (row.delivery, row.kinds, bool(row.late_reason)) == ("sent", "cut_line", late)
+    assert len(sent) == 1 and ("late: bought at 10:00" in sent[0][1]) == late
+
+
+@pytest.mark.parametrize("case,why", [("closed", "Position already closed"), ("after_hours", "Market closed"),
+                                     ("old", "Fill older than today")])
+def test_unsent_first_buy_has_a_durable_reason(engine, sent, monkeypatch, case, why):
+    monkeypatch.setenv("FILL_INTERRUPTS_ENABLED", "true")
+    fill(engine, ny("10:00"), option_type="call")
+    if case == "closed":
+        fill(engine, ny("10:02"), option_type="call", side="sell_to_close")
+    clock = Clock(at("10:20" if case != "after_hours" else "16:01", FRI if case == "old" else WED))
+    runner = FillInterrupts(engine, Calendar(), clock=clock)
+    runner.run()
+    assert rows(engine) == []
+    monkeypatch.setenv("CUT_LINE_PINGS", "true")
+    clock.now += 31
+    runner.run()
+    runner.deliver()
+    [row] = rows(engine)
+    assert row.kinds == "cut_line" and row.delivery == "expired" and why in row.last_error
+    assert sent == []
+
+
+def test_a_late_earlier_entry_does_not_repeat_an_existing_cut_line(engine, sent, monkeypatch):
+    monkeypatch.setenv("FILL_INTERRUPTS_ENABLED", "true")
+    monkeypatch.setenv("CUT_LINE_PINGS", "true")
+    clock = Clock(at("10:06"))
+    runner = FillInterrupts(engine, Calendar(), clock=clock)
+    fill(engine, ny("10:05"), option_type="call")
+    tick(clock, runner, "10:07")
+    fill(engine, ny("10:00"), option_type="call")
+    tick(clock, runner, "10:30")
+    assert len(sent) == 1
+    old, delivered = rows(engine)
+    assert old.delivery == "none" and "already" in old.last_error.lower()
+    assert old.position_key == delivered.position_key and delivered.delivery == "sent"
+
+
+def test_monitor_sends_the_late_line_before_the_recovered_cross(engine, sent, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from app.engine.position_alerts import PositionAlerts
+    from tests.test_position_alerts import Quotes
+    for switch in ("FILL_INTERRUPTS_ENABLED", "CUT_LINE_PINGS", "POSITION_ALERTS_ENABLED", "POSITION_CUT_LINE_ALERTS"):
+        monkeypatch.setenv(switch, "true")
+    monkeypatch.setenv("RADAR_ENABLED", "false")
+    monkeypatch.setattr("app.engine.leak_bill._bars", lambda *args, **kwargs: [{"t": "2026-10-21T14:04:00Z", "l": 1.90}])
+    fill(engine, ny("10:00"), option_type="call")
+    clock = Clock(at("10:20"))
+    quotes = Quotes(clock)
+    quotes.set(3.40)
+    positions = PositionAlerts(engine, Calendar(), clock=clock, quotes=quotes)
+    monitor = LevelAlertMonitor(engine, calendar=Calendar(), clock=clock, positions=positions)
+    monkeypatch.setattr(monitor, "_run_alerts", AsyncMock())
+    monkeypatch.setattr(monitor, "settle_expired", lambda: None)
+    asyncio.run(monitor.run_once())
+    assert len(sent) == 2 and "late: bought at 10:00" in sent[0][1] and "Minute bar" in sent[1][1]

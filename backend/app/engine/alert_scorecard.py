@@ -26,6 +26,7 @@ contract. Alert and journal times are naive UTC; fill and trade times are naive 
 from datetime import UTC, datetime, timedelta
 import uuid
 
+from sqlalchemy import case, func
 from sqlmodel import Session, select
 
 from app.engine.chart_math import ET
@@ -66,6 +67,11 @@ def _trade(db: Session, alert: PositionAlert, found: dict) -> Trade | None:
     key = (alert.account_id, alert.source_key)
     if key not in found:
         found[key] = position_trade(db, alert.account_id, (alert.contract or "").split(" ")[0], alert.source_key, alert.trade_id)
+        if found[key] is None and alert.kind == "cut_cross":
+            # An earlier buy arriving late can replace the trade id and first entry. The ping's own entry still belongs to it.
+            found[key] = db.exec(select(Trade).join(TradeFill, TradeFill.trade_id == Trade.id).join(Fill, Fill.id == TradeFill.fill_id)
+                                 .where(Trade.account_id == alert.account_id, TradeFill.role == "entry",
+                                        Fill.raw_email_id == alert.source_key)).first()
     return found[key]
 
 
@@ -99,6 +105,9 @@ def _outcome(db: Session, alert: PositionAlert, trade: Trade | None, sold_before
     price, basis = (alert.bid, "bid") if alert.bid is not None else (alert.mark, "mark")
     if trade is None or price is None or not alert.contracts:
         return {"state": "not_measured", "why": "trade not found" if trade is None else "no price at the alert"}
+    if getattr(alert, "cross_source", None) and (alert.delivered_at is None or
+            alert.delivered_at.replace(second=0, microsecond=0) != alert.detected_at.replace(second=0, microsecond=0)):
+        return {"state": "not_measured", "why": "no price at delivery"}
     entries = _fills(db, trade.id, "entry")
     if any(f.side == "sell_to_open" for f in entries):
         return {"state": "not_measured", "why": "a short position"}
@@ -139,15 +148,27 @@ def _outcome(db: Session, alert: PositionAlert, trade: Trade | None, sold_before
             "vs_alert_usd": round(actual - at_alert, 2), "ended_at": _epoch_ny(ended) if ended else None}
 
 
+def _ping_time():
+    return case((PositionAlert.kind == "cut_cross",
+                 func.coalesce(PositionAlert.delivered_at, PositionAlert.claimed_at, PositionAlert.detected_at)),
+                else_=PositionAlert.detected_at)
+
+
+def _told(alert: PositionAlert) -> datetime:
+    if alert.kind == "cut_cross":
+        return alert.delivered_at or alert.claimed_at or alert.detected_at
+    return alert.detected_at
+
+
 def _rows(db: Session, now: float, days: int) -> list[dict]:
     """Every scored alert of the window, oldest first (``scorecard``'s rows before they are cut)."""
     since = datetime.fromtimestamp(now, UTC).replace(tzinfo=None) - timedelta(days=days)
-    alerts = list(db.exec(select(PositionAlert).where(PositionAlert.detected_at >= since, PositionAlert.delivery.in_(SENT),
-                                                      PositionAlert.kind.not_in(NOT_SCORED))
-                          .order_by(PositionAlert.detected_at)).all())
+    when = _ping_time()
+    alerts = list(db.exec(select(PositionAlert).where(when >= since, PositionAlert.delivery.in_(SENT), PositionAlert.kind.not_in(NOT_SCORED))
+                          .order_by(when, PositionAlert.id)).all())
     later: dict[int, datetime] = {}
     for i, alert in enumerate(alerts):
-        nxt = next((other.detected_at for other in alerts[i + 1:]
+        nxt = next((_told(other) for other in alerts[i + 1:]
                     if other.account_id == alert.account_id and other.source_key == alert.source_key), None)
         if nxt is not None:
             later[i] = nxt
@@ -160,12 +181,14 @@ def _rows(db: Session, now: float, days: int) -> list[dict]:
     for i, alert in enumerate(alerts):
         symbol = (alert.contract or "").split(" ")[0]
         until = later.get(i)
-        day = _ny(alert.detected_at).date()
-        decided = next((d for d in decisions if d.symbol == symbol and d.created_at >= alert.detected_at
+        told = _told(alert)
+        day = _ny(told).date()
+        decided = next((d for d in decisions if d.symbol == symbol and d.created_at >= told
+                        and (not alert.cross_source or alert.delivered_at is not None)
                         and _ny(d.created_at).date() == day and (until is None or d.created_at < until) and _choice(d)), None)
         rows.append({
             "position": f"{alert.account_id}:{alert.source_key}",
-            "at": _epoch_utc(alert.detected_at), "kind": alert.kind, "kind_label": KIND.get(alert.kind, "Position alert"),
+            "at": _epoch_utc(told), "kind": alert.kind, "kind_label": KIND.get(alert.kind, "Position alert"),
             "contract": alert.contract, "symbol": symbol,
             "pnl_pct_at_alert": round(alert.gain_pct * 100, 1) if alert.gain_pct is not None else None,
             "decision": _choice(decided) if decided else None,
@@ -287,9 +310,10 @@ def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[di
     ping, epoch), ``state`` (``acted``; ``ignored`` once closed; else ``open`` or ``not_measured``) and ``usd``, what
     ignoring it cost against selling at the ping (positive: it cost that much; None unless ignored and closed). The no-exit-order ping asks for an exit order, not a sale, so it is left out (``NOT_SCORED``).
     Types with no ping in the window are left out; the rest come in ``KIND`` order."""
-    alerts = db.exec(select(PositionAlert).where(PositionAlert.detected_at >= start_utc, PositionAlert.detected_at < end_utc,
+    when = _ping_time()
+    alerts = db.exec(select(PositionAlert).where(when >= start_utc, when < end_utc,
                                                  PositionAlert.delivery.in_(SENT), PositionAlert.kind.not_in(NOT_SCORED))
-                     .order_by(PositionAlert.detected_at)).all()
+                     .order_by(when, PositionAlert.id)).all()
     first: dict = {}
     for alert in alerts:
         first.setdefault((alert.kind, alert.account_id, alert.source_key), alert)
@@ -311,23 +335,34 @@ def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[di
         row["pings"] += 1
         trade = _trade(db, alert, found)
         symbol = (alert.contract or "").split(" ")[0]
-        day = _ny(alert.detected_at).date()
-        told = alert.delivered_at or alert.detected_at  # the clock starts when the phone got it, not at detection
-        decided = any(_answers(d, alert, symbol, tapped) and d.created_at >= min(told, alert.detected_at) and _ny(d.created_at).date() == day
-                      for d in exiting)
+        told = alert.delivered_at or _told(alert)
+        day = _ny(told if kind == "cut_cross" else alert.detected_at).date()
+        event = {"position": f"{alert.account_id}:{alert.source_key}", "contract": alert.contract,
+                 "at": _epoch_utc(alert.crossed_at or alert.detected_at)}
+        if kind == "cut_cross":
+            event["delivered_at"] = _epoch_utc(alert.delivered_at) if alert.delivered_at else None
+            if alert.cross_source and (alert.delivered_at is None or
+                                       trade and trade.closed_at and trade.closed_at < _ny(told).replace(second=0, microsecond=0)):
+                row["unscored"] = row.get("unscored", 0) + 1
+                row["rows"].append({**event, "state": "unconfirmed" if alert.delivered_at is None else "already_closed", "usd": None})
+                continue
+        decided = any(_answers(d, alert, symbol, tapped) and d.created_at >= (told if kind == "cut_cross" else min(told, alert.detected_at))
+                      and _ny(d.created_at).date() == day for d in exiting)
         sold = False
         if trade is not None:
             after = _ny(told).replace(second=0, microsecond=0)
             sold = any(after <= f.executed_at <= after + timedelta(minutes=ACT_MINUTES) for f in _fills(db, trade.id, "exit"))
         if decided or sold:
             row["acted"] += 1
-            row["rows"].append({"position": f"{alert.account_id}:{alert.source_key}", "contract": alert.contract,
-                                "at": _epoch_utc(alert.detected_at), "state": "acted", "usd": None})
+            row["rows"].append({**event, "state": "acted", "usd": None})
+            continue
+        if alert.cross_source and end_utc <= told + timedelta(minutes=ACT_MINUTES):
+            row["unscored"] = row.get("unscored", 0) + 1
+            row["rows"].append({**event, "state": "awaiting", "usd": None})
             continue
         row["ignored"] += 1
         outcome = _outcome(db, alert, trade)
-        row["rows"].append({"position": f"{alert.account_id}:{alert.source_key}", "contract": alert.contract,
-                            "at": _epoch_utc(alert.detected_at), "state": "ignored" if outcome["state"] == "closed" else outcome["state"],
+        row["rows"].append({**event, "state": "ignored" if outcome["state"] == "closed" else outcome["state"],
                             "usd": round(-outcome["vs_alert_usd"], 2) if outcome["state"] == "closed" else None})
         if outcome["state"] == "closed":
             row["ignored_closed"] += 1

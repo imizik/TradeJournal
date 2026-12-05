@@ -96,7 +96,7 @@ monitor's loop (``level_alert_monitor.py``), at most every ``RUN_SECONDS``:
 - **Crossed the cut line.** Also off unless ``POSITION_CUT_LINE_ALERTS=true``. The owner's cut line
   (``fill_interrupts.cut_line``: 30% under a long option's first buy, for one bought with 3 calendar days or less to
   expiry; the line the desk shows and the at-entry cut-line ping states) used to show only on the desk once crossed. The
-  first pass that sees the position's judged mark at or under that line sends one alert (kind ``cut_cross``, once per
+  first pass with a qualifying quote midpoint, dated last trade or one-minute low at or under the line sends one alert (kind ``cut_cross``, once per
   position: generation 0, so an add does not re-arm it; a position already under its line at switch-on fires on the
   first pass). The message names the line, the mark and what it is down; no Claude call, no "Why?": the November 27, 2026 leak
   replay found Claude's cut-or-hold calls lost to always cutting, so the cut stays a plain rule. On Telegram the reply
@@ -162,7 +162,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from app.engine import (alert_feedback, exit_habits, notification_policy, ntfy, paper_cut, phone, ping_images, position_alert_context, practice_goal,
+from app.engine import (alert_feedback, cut_coverage, exit_habits, notification_policy, ntfy, paper_cut, phone, ping_images, position_alert_context, practice_goal,
                         telegram_replies)
 from app.engine.chart_journal import OPEN_SIDES, contract_label, open_lots
 from app.engine.chart_math import ET, session_windows
@@ -653,6 +653,7 @@ def open_positions(db: Session) -> list[dict]:
             continue  # nothing held, or a short: these alerts judge long premium only
         out.append({
             "trade": trade, "account_id": trade.account_id, "source_key": anchor(entries), "opened_at": entries[0].executed_at,
+            "entry_keys": [f.raw_email_id or str(f.id) for f in entries],
             "contract": contract_label(trade.ticker, "option", trade.option_type, trade.strike, trade.expiration),
             "occ": occ_symbol(trade.ticker, trade.expiration, trade.option_type or "", float(trade.strike)),
             "contracts": lots["open"], "avg_cost": lots["avg_cost"], "expiration": trade.expiration,
@@ -798,7 +799,16 @@ def _base_message(alert: PositionAlert, close_label: str | None = None, minutes_
     if alert.kind == "cut_cross":
         cut = facts.get("cut")
         line = f"past your cut line ${cut / 100:,.2f}" if cut is not None else "past your cut line"
-        return f"{name} {pnl}, {line}. Cut it.", _lines(held + ".", "Your rule: 30% under the first buy is out."), 4
+        rule = "Your rule: 30% under the first buy is out."
+        when = alert.crossed_at.replace(tzinfo=UTC).astimezone(ET) if alert.crossed_at else None
+        evidence = f"Quote midpoint reached the line at {when:%H:%M} ET." if when else "Quote midpoint reached the line."
+        if alert.cross_source in ("last_trade", "minute_bar") and when:
+            source = "Last trade" if alert.cross_source == "last_trade" else "Minute bar low"
+            level = f"your ${cut / 100:,.2f} cut line" if cut is not None else "your cut line"
+            earlier = "Earlier cross. " if alert.crossed_at.replace(second=0, microsecond=0) < alert.detected_at.replace(second=0, microsecond=0) else ""
+            return (f"{name} crossed {level} at {when:%H:%M} ET.",
+                    _lines(f"{earlier}{source}: {_premium(alert.cross_price)} at {when:%b %d %H:%M} ET.", held + ".", rule), 4)
+        return f"{name} {pnl}, {line}. Cut it.", _lines(held + ".", rule, evidence), 4
     if alert.kind == "no_exit":
         return (f"{name}: no sell order set, {pnl}",
                 _lines(f"Bought {NO_EXIT_MINUTES} min ago, {held}. Nothing working on Robinhood: set your stop and target "
@@ -991,7 +1001,8 @@ class PositionAlerts:
             positions = open_positions(db)
         if not positions:
             return
-        marks = self._marks(positions, now)
+        quotes = self._quotes(positions)
+        marks = {s: m for s, q in quotes.items() if (m := judged_quote(q, now))}
         found = []
         eve = eve_due(regular)
         tomorrow = (next(iter(trading_days_after(self.calendar, today, 1)), None) if eve <= minute < eve + FIRST_GRACE_MINUTES
@@ -999,7 +1010,7 @@ class PositionAlerts:
         with Session(self.engine) as db:
             for position in positions:
                 mark = marks.get(position["occ"])
-                found.extend(self._judge(db, position, mark, today, minute, regular, now))
+                found.extend(self._judge(db, position, mark, today, minute, regular, now, quotes.get(position["occ"])))
                 if tomorrow is not None and position["expiration"] == tomorrow:
                     found.append(self._alert(position, "expiry_eve", 0, mark, *self._gain(position, mark), None, now))
             if no_exit_enabled():
@@ -1015,13 +1026,12 @@ class PositionAlerts:
             except Exception:  # noqa: BLE001 - a paper test never takes the alerts down
                 log.warning("Paper auto-exit pass failed", exc_info=True)
 
-    def _marks(self, positions: list[dict], now: float) -> dict:
+    def _quotes(self, positions: list[dict]) -> dict:
         try:
-            quotes = self.quotes(sorted({p["occ"] for p in positions if p["occ"]}))
+            return self.quotes(sorted({p["occ"] for p in positions if p["occ"]}))
         except TradierError as exc:
             log.info("Open-trade alerts: no option quotes this pass: %s", exc)
             return {}
-        return {symbol: judged for symbol, quote in quotes.items() if (judged := judged_quote(quote, now))}
 
     @staticmethod
     def _gain(position: dict, mark: dict | None) -> tuple[float | None, float | None]:
@@ -1030,7 +1040,7 @@ class PositionAlerts:
             return None, None
         return round((price - cost) * held, 2), (price - cost) / cost
 
-    def _judge(self, db: Session, position: dict, mark: dict | None, today: date, minute: int, regular, now: float) -> list[PositionAlert]:
+    def _judge(self, db: Session, position: dict, mark: dict | None, today: date, minute: int, regular, now: float, quote=None) -> list[PositionAlert]:
         found = []
         held, cost = position["contracts"], position["avg_cost"]
         price = mark["mark"] if mark else None
@@ -1073,9 +1083,17 @@ class PositionAlerts:
             due = hold_due(position["opened_at"], today, regular, position["expiration"] == today)
             if due is not None and due <= minute < due + FIRST_GRACE_MINUTES:
                 found.append(self._alert(position, "hold_hour", watch.generation, mark, gain, gain_pct, watch, now))
-        if (cut_cross_enabled() and price is not None and (cut := position_cut(position)) is not None and price <= cut
-                and after_entry(mark, position["opened_at"])):
-            found.append(self._alert(position, "cut_cross", 0, mark, gain, gain_pct, watch, now))  # once: _record dedups
+        if cut_cross_enabled() and today <= position["expiration"] and (cut := position_cut(position)) is not None:
+            key = (position["account_id"], position["source_key"])
+            if db.exec(select(PositionAlert.id).where(PositionAlert.account_id == key[0], PositionAlert.source_key.in_(position["entry_keys"]),
+                                                       PositionAlert.kind == "cut_cross")).first() is None:
+                opened = position["opened_at"]
+                cut_coverage.observe(db, *key, quote, mark, opened, now)
+                cross = cut_coverage.find_cross(position["trade"], opened, cut, quote, mark, now, watch)
+                if cross:
+                    alert = self._alert(position, "cut_cross", 0, mark, gain, gain_pct, watch, now)
+                    alert.cross_source, alert.crossed_at, alert.cross_price = cross.source, cross.at, cross.price
+                    found.append(alert)
         if wrong_way_enabled():
             due = wrong_way_due(position["opened_at"], today, regular)
             if due is not None and due <= minute < due + WRONG_WAY_GRACE and db.exec(select(PositionAlert.id).where(
@@ -1181,8 +1199,10 @@ class PositionAlerts:
                 from app.engine import provisional_alerts
                 early = provisional_alerts.adopt(self.engine, alert.kind, alert.account_id, alert.source_key, alert.trade_id)
                 if early is not None:
-                    alert.delivery, alert.delivered_at = "sent", early.delivered_at
-                    alert.last_error = provisional_alerts.early_note(early)
+                    if provisional_alerts.waiting(early, self.clock()):
+                        alert.last_error = provisional_alerts.WAIT_RECEIPT
+                    else:
+                        provisional_alerts.apply_receipt(alert, early)
             alert.context_snapshot_json = position_alert_context.capture(self.engine, alert, _epoch(alert.detected_at), regular)
             db.add(alert)
             try:
@@ -1216,6 +1236,16 @@ class PositionAlerts:
             if claimed.rowcount != 1:
                 return  # another process or pass has it
             alert = db.get(PositionAlert, alert_id)
+            from app.engine import provisional_alerts
+            if alert.kind == "cut_cross" and alert.last_error == provisional_alerts.WAIT_RECEIPT:
+                early = provisional_alerts.adopt(self.engine, alert.kind, alert.account_id, alert.source_key, alert.trade_id)
+                if early is not None:
+                    if provisional_alerts.waiting(early, now):
+                        alert.delivery, alert.next_attempt_at = "pending", _utc(now + RUN_SECONDS)
+                    else:
+                        provisional_alerts.apply_receipt(alert, early)
+                    db.commit()
+                    return
             if now - _epoch(alert.detected_at) > EXPIRE_SECONDS:
                 alert.delivery, alert.last_error = "expired", "Not sent within 15 minutes, so it was not sent late."
                 db.commit()

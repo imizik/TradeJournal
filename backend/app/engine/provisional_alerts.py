@@ -8,8 +8,8 @@ three of the owner's own rules early, for a long option's **first** buy that the
 
 - ``cut_line``: the at-entry cut-line ping (``fill_interrupts.cut_line`` and ``cut_lines``: 30% under the buy, for an
   option with 3 calendar days or less to expiry), when ``FILL_INTERRUPTS_ENABLED`` and ``CUT_LINE_PINGS`` are on.
-  Only for a buy seen within ``fill_interrupts.STALE_SECONDS`` and after this process started, as the email path.
-- ``cut_cross``: the judged mark (Tradier, ``position_alerts.judged_quote``) at or under that line, when
+  A late same-day buy still held in regular hours names its original buy minute.
+- ``cut_cross``: a usable midpoint, dated last trade or minute-bar low at or under that line, when
   ``POSITION_ALERTS_ENABLED`` and ``POSITION_CUT_LINE_ALERTS`` are on.
 - ``no_exit``: no working ``sell_to_close`` for the contract ``position_alerts.NO_EXIT_MINUTES`` after the buy, from
   the same order read and with the same rules, when ``POSITION_ALERTS_ENABLED`` and ``POSITION_NO_EXIT_ALERTS`` are on.
@@ -31,10 +31,7 @@ regular sender sends its own.
 
 What it skips: an order whose email is in (the order history pairs it ``matched``, or the journal holds a fill in that
 contract and account from the buy's time on), an add (the journal holds an open position in the contract), a two-leg
-order, a buy already sold on Robinhood, and anything older than ``MAX_AGE``. Known limits: a pass that sends just as
-the email is imported can send a ping the regular sender sends again; ``adopt`` cannot see a ping the email path wrote
-first; and when the email's first buy also fires a pattern line (back in after a loss), that message goes without the
-cut line and its row does not list ``cut_line``, so the leak bill does not score that early ping. Webull is not read.
+order, a buy already sold on Robinhood, and an old buy outside the current session. The cut senders check the provisional claim across concurrent imports. An email that also fires a pattern line sends the pattern separately. The leak bill can read the original cut-line receipt. Webull is not read.
 
 Off unless ``PROVISIONAL_FILL_ALERTS=true``. It needs the order history running (``ROBINHOOD_FILLS_ENABLED`` ``shadow``
 or ``true``, and the read feed signed in); without a current read it does nothing. Runs on the level alert monitor's
@@ -52,13 +49,14 @@ from types import SimpleNamespace
 from typing import Callable
 import uuid
 
+from sqlalchemy import and_, or_, update
 from sqlmodel import Session, select
 
-from app.engine import fill_interrupts, notification_policy, phone, position_alerts
+from app.engine import cut_coverage, fill_interrupts, notification_policy, phone, position_alerts
 from app.engine.chart_journal import contract_label
 from app.engine.chart_math import ET, session_windows
 from app.engine.occ import occ_symbol
-from app.models import Account, Fill, PhonePing, PositionAlert, RobinhoodExecution, RobinhoodReconciliation, Trade, TradeFill
+from app.models import Account, Fill, PhonePing, PositionAlert, PositionWatch, CutUnpricedInterval, RobinhoodExecution, RobinhoodReconciliation, Trade, TradeFill
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +67,7 @@ MAX_AGE = timedelta(minutes=30)  # robinhood_fills.EMAIL_GRACE: past it the orde
 MATCH = timedelta(minutes=5)  # robinhood_fills.WINDOW: the email's minute against the order's executions
 KINDS = ("cut_line", "cut_cross", "no_exit")
 NOTE = "Seen on Robinhood; the fill email is not in yet."
+WAIT_RECEIPT = "Waiting for the provisional send to finish."
 EARLY = "Sent {at} from Robinhood's order history, before the fill email arrived, so it was not sent again."
 
 
@@ -87,8 +86,10 @@ class Buy:
     expiration: date
     contracts: float  # still held on Robinhood: bought less any sale since
     price: float  # the first buy's dollars per contract, the journal's convention: the cut line's base
-    opened_at: datetime  # New York wall clock, the order's last execution
+    opened_at: datetime  # New York wall clock, the buy that opened this position
     avg_cost: float = 0.0  # what is still held, first in first out, dollars per contract: the P&L's base
+
+    order_filled_at: datetime | None = None  # last execution, the original no-exit timer
 
     @property
     def contract(self) -> str:
@@ -149,9 +150,11 @@ def buys(db: Session, lines: list[dict], now: float) -> list[Buy]:
                 steps.append((o["filled_at"], float(o["filled"]), float(o["avg"] or 0) * 100, o))
         lots: list[list[float]] = []  # [contracts, dollars per contract], first in first out
         start = None
-        for _at, qty, price, o in sorted(steps, key=lambda e: (e[0], e[3]["action"] != "buy_to_open")):
+        opened = None
+        for executed, qty, price, o in sorted(steps, key=lambda e: (e[0], e[3]["action"] != "buy_to_open")):
             if o["action"] == "buy_to_open":
-                start = o if not lots else start
+                if not lots:
+                    start, opened = o, executed
                 lots.append([qty, price])
                 continue
             left = qty
@@ -165,13 +168,13 @@ def buys(db: Session, lines: list[dict], now: float) -> list[Buy]:
         if (net <= 1e-9 or start is None or start.get("pairing") not in (None, "provisional") or start.get("legs", 1) != 1
                 or start.get("avg") is None):
             continue  # flat on Robinhood, or the held position's first buy is already paired with its email, or a roll
-        if now - start["filled_at"] > MAX_AGE.total_seconds():
+        if now - start["filled_at"] > MAX_AGE.total_seconds() and not (fill_interrupts.cut_line_enabled() or position_alerts.cut_cross_enabled()):
             continue
         o = start
         account = accounts[o["last4"]]
         buy = Buy(account, o["order_id"], o["symbol"].upper(), o["option_type"], float(o["strike"]),
-                  date.fromisoformat(o["expiry"][:10]), net, round(float(o["avg"]) * 100, 4), _wall(o["filled_at"]),
-                  round(sum(q * p for q, p in lots) / net, 4))
+                  date.fromisoformat(o["expiry"][:10]), net, round(float(o["avg"]) * 100, 4), _wall(opened),
+                  round(sum(q * p for q, p in lots) / net, 4), _wall(o["filled_at"]))
         if not _in_journal(db, buy):
             out.append(buy)
     return out
@@ -260,7 +263,6 @@ class ProvisionalAlerts:
         self.orders = orders or position_alerts.read_working_orders  # its working orders, for the no-exit check
         self.quotes = quotes  # Tradier, for the cut-line cross (position_alerts' own reader when None)
         self.send = send or phone.send
-        self.started_at = clock()
         self._last_run = 0.0
 
     def run(self) -> None:
@@ -292,20 +294,39 @@ class ProvisionalAlerts:
             found = buys(db, lines, now)
         if not found:
             return
-        marks = self._marks(found, now) if cross else {}
+        quotes = self._quotes(found) if cross else {}
+        marks = {s: m for s, q in quotes.items() if (m := position_alerts.judged_quote(q, now))}
         working = None
         for buy in found:
             cut = fill_interrupts.cut_line(buy.fill, [])
-            if (cut_ping and cut is not None and buy.opened_at >= _wall(self.started_at) - timedelta(minutes=1)
-                    and now - buy.opened_at.replace(tzinfo=ET).timestamp() <= fill_interrupts.STALE_SECONDS):
+            if cut_ping and cut is not None:
                 label = fill_interrupts.short_label(buy.ticker, "option", buy.option_type, buy.strike)
+                lines = fill_interrupts.cut_lines(buy.fill, cut)
+                late = fill_interrupts.late_cut_note(buy.opened_at, now)
+                if late:
+                    lines.append(late)
                 self._ping(buy, "cut_line", f"Cut line {fill_interrupts.quoted(cut)}: {label}",
-                           "\n".join([*fill_interrupts.cut_lines(buy.fill, cut), NOTE]), now, sound=True)
+                           "\n".join([*lines, NOTE]), now, sound=True,
+                           details={"late_reason": fill_interrupts.LATE_REASON} if late else None)
             mark = marks.get(buy.occ)
-            if (cross and cut is not None and mark is not None and mark.get("mark") is not None and mark["mark"] <= cut
-                    and position_alerts.after_entry(mark, buy.opened_at)):
-                self._alert_ping(buy, "cut_cross", mark, now, {"cut": cut})
-            due = position_alerts.no_exit_due(buy.opened_at, today, regular) if no_exit else None
+            if cross and cut is not None:
+                with Session(self.engine) as db:
+                    seen = db.exec(select(PhonePing.id).where(PhonePing.sender == SENDER,
+                                   PhonePing.source_id == f"{buy.order_id}:cut_cross")).first()
+                    if seen is None:
+                        key = (buy.account.id, PREFIX + buy.order_id)
+                        watch = db.exec(select(PositionWatch).where(PositionWatch.account_id == key[0],
+                                                                    PositionWatch.source_key == key[1])).first()
+                        if watch is None:
+                            watch = PositionWatch(account_id=key[0], source_key=key[1], contracts=buy.contracts, avg_cost=buy.avg_cost)
+                            db.add(watch)
+                        watch.updated_at = position_alerts._utc(now)
+                        cut_coverage.observe(db, *key, quotes.get(buy.occ), mark, buy.opened_at, now)
+                        hit = cut_coverage.find_cross(buy, buy.opened_at, cut, quotes.get(buy.occ), mark, now, watch)
+                        db.commit()
+                        if hit:
+                            self._alert_ping(buy, "cut_cross", mark, now, {"cut": cut}, hit)
+            due = position_alerts.no_exit_due(buy.order_filled_at or buy.opened_at, today, regular) if no_exit else None
             if due is not None and due <= minute < due + position_alerts.NO_EXIT_GRACE:
                 working = working if working is not None else (self.orders(now) or False)
                 if not working:
@@ -316,16 +337,15 @@ class ProvisionalAlerts:
                 if read_at >= deadline and not position_alerts.exit_order_working(orders, buy.account.last4, trade):
                     self._alert_ping(buy, "no_exit", marks.get(buy.occ), now, None)
 
-    def _marks(self, found: list[Buy], now: float) -> dict:
+    def _quotes(self, found: list[Buy]) -> dict:
         quotes = self.quotes or position_alerts.get_quotes_once
         try:
-            got = quotes(sorted({b.occ for b in found}))
+            return quotes(sorted({b.occ for b in found}))
         except Exception as exc:  # noqa: BLE001 - no quote, no cross this pass
             log.info("Provisional fill pings: no option quotes this pass: %s", exc)
             return {}
-        return {symbol: judged for symbol, quote in got.items() if (judged := position_alerts.judged_quote(quote, now))}
 
-    def _alert_ping(self, buy: Buy, kind: str, mark: dict | None, now: float, facts: dict | None) -> None:
+    def _alert_ping(self, buy: Buy, kind: str, mark: dict | None, now: float, facts: dict | None, cross: cut_coverage.Cross | None = None) -> None:
         """The position alert's own words, from a transient (never saved) alert row."""
         price = mark["mark"] if mark else None
         cost = buy.avg_cost or buy.price  # what is still held; the cut line stays on the first buy
@@ -334,18 +354,33 @@ class ProvisionalAlerts:
                               contract=buy.contract, contracts=buy.contracts, avg_cost=round(cost, 2),
                               mark=price, bid=mark["bid"] if mark else None, gain=gain,
                               gain_pct=None if price is None else (price - cost) / cost)
+        details = None
+        if cross:
+            alert.detected_at = position_alerts._utc(now)
+            alert.cross_source, alert.crossed_at, alert.cross_price = cross.source, cross.at, cross.price
+            details = alert.model_dump(mode="json", include={"contract", "contracts", "avg_cost", "mark", "bid", "gain", "gain_pct",
+                                                              "cross_source", "crossed_at", "cross_price"})
         title, body, _ = position_alerts._base_message(alert, facts=facts)
         if gain is not None:
             title = ("🔴 " if gain < 0 else "🟢 ") + title
-        self._ping(buy, kind, title, body + "\n" + NOTE, now, sound=True)
+        self._ping(buy, kind, title, body + "\n" + NOTE, now, sound=True, details=details)
 
-    def _ping(self, buy: Buy, kind: str, title: str, body: str, now: float, *, sound: bool) -> None:
+    def _ping(self, buy: Buy, kind: str, title: str, body: str, now: float, *, sound: bool, details: dict | None = None) -> None:
         with Session(self.engine) as db:
             ticket = notification_policy.decide(db, sender=SENDER, source_id=f"{buy.order_id}:{kind}", kind=kind, title=title,
                                                 body=body, now=now, anchor=buy.anchor, symbol=buy.ticker, new_only=True)
             if ticket.held:
                 db.commit()
                 return
+            if kind in ("cut_line", "cut_cross") and ticket.id:
+                # Publish the claim before checking the journal again. Whichever sender sees the other's
+                # claim yields, even if a fill is imported while the provisional transport is in progress.
+                row = db.get(PhonePing, ticket.id)
+                row.cut_details = {**(details or {}), "in_flight": True}
+                db.commit()
+                if _in_journal(db, buy):
+                    self._failed(db, ticket, "The journal received the fill before this send.")
+                    return
             if not phone.configured():
                 self._failed(db, ticket, "Phone alerts are not set up on this server.")
                 return
@@ -360,11 +395,15 @@ class ProvisionalAlerts:
                 if position_alerts._surely_unsent(exc):
                     self._failed(db, ticket, f"Not sent: {exc}")  # at most once: the email path sends its own
                     return
+                if kind in ("cut_line", "cut_cross") and ticket.id:
+                    db.get(PhonePing, ticket.id).cut_details = {**(details or {}), "unconfirmed": True}
                 notification_policy.delivered(db, ticket, now)  # may have reached the phone: counts as said
                 db.commit()
                 log.warning("Provisional %s ping may not have been sent: %s", kind, exc)
                 return
-            notification_policy.delivered(db, ticket, now)
+            if kind in ("cut_line", "cut_cross") and ticket.id:
+                row.cut_details = details
+            notification_policy.delivered(db, ticket, self.clock())
             db.commit()
             log.info("Provisional %s ping for %s", kind, buy.contract)
 
@@ -373,6 +412,8 @@ class ProvisionalAlerts:
         row = db.get(PhonePing, ticket.id) if ticket.id else None
         if row is not None:
             row.reason = reason[:500]
+            if (row.cut_details or {}).get("in_flight"):
+                row.cut_details = {**row.cut_details, "in_flight": False}
             db.add(row)
         db.commit()
 
@@ -395,7 +436,8 @@ def adopt(engine, kind: str, account_id: uuid.UUID, source_key: str, trade_id: u
             if first is None or account is None or first.instrument_type != "option" or first.strike is None:
                 return None
             pings = db.exec(select(PhonePing).where(PhonePing.sender == SENDER, PhonePing.kind == kind, PhonePing.symbol == first.ticker,
-                                                    PhonePing.decision == "sent", PhonePing.delivered_at.is_not(None))).all()
+                                                    PhonePing.decision == "sent", or_(PhonePing.delivered_at.is_not(None),
+                                                    PhonePing.cut_details["in_flight"].as_boolean().is_(True)))).all()
             target = notification_policy.anchor(account_id, source_key)
             for ping in sorted(pings, key=lambda p: p.decided_at):
                 # Unclaimed, or already this position's: a ping another position adopted (a close and reopen minutes
@@ -404,6 +446,9 @@ def adopt(engine, kind: str, account_id: uuid.UUID, source_key: str, trade_id: u
                     continue
                 if not _same_buy(db, ping, account, first):
                     continue
+                if ping.delivered_at is None:
+                    db.expunge(ping)
+                    return ping  # caller waits for a receipt or a definitely-unsent result
                 _attach(ping, target, trade_id)
                 db.add(ping)
                 db.commit()
@@ -429,16 +474,71 @@ def _attach(ping: PhonePing, anchor: str, trade_id: uuid.UUID | None) -> None:
         ping.then = ping.then_minutes = ping.judged_at = None
 
 
+def waiting(ping: PhonePing, now: float) -> bool:
+    return ping.delivered_at is None and now - position_alerts._epoch(ping.decided_at) < position_alerts.CLAIM_SECONDS
+
+
+def unconfirmed(ping: PhonePing) -> bool:
+    return ping.delivered_at is None or bool((ping.cut_details or {}).get("unconfirmed"))
+
+
+def apply_receipt(alert: PositionAlert, ping: PhonePing) -> None:
+    """Adopt the original observation and delivery even when the journal sees a different price later."""
+    details = ping.cut_details or {}
+    if alert.kind == "cut_cross":
+        for name in ("contract", "contracts", "avg_cost", "mark", "bid", "gain", "gain_pct", "cross_source", "cross_price"):
+            if name in details:
+                setattr(alert, name, details[name])
+        if details.get("crossed_at"):
+            alert.crossed_at = datetime.fromisoformat(details["crossed_at"])
+        else:  # legacy provisional crosses were midpoint-only and have no price snapshot
+            alert.cross_source, alert.crossed_at, alert.cross_price = "quote", ping.decided_at, None
+            alert.mark = alert.bid = alert.gain = alert.gain_pct = None
+        alert.detected_at = ping.decided_at
+    alert.delivery = "unknown" if unconfirmed(ping) else "sent"
+    alert.delivered_at = None if unconfirmed(ping) else ping.delivered_at
+    alert.last_error = early_note(ping)
+
+
+def _attach_watches(db: Session, now: float) -> None:
+    """Carry the interval and last bar check across the order-to-journal handoff, including buys with no ping yet."""
+    watches = db.exec(select(PositionWatch).where(PositionWatch.source_key.startswith(PREFIX),
+                      PositionWatch.updated_at >= position_alerts._utc(now - 4 * 86400))).all()
+    for watch in watches:
+        account = db.get(Account, watch.account_id)
+        fill = order_fill(db, watch.source_key[len(PREFIX):], account) if account else None
+        if fill is None:
+            continue
+        trade = db.exec(select(TradeFill.trade_id).where(TradeFill.fill_id == fill.id)).first()
+        anchor = notification_policy.position_anchor(db, trade) if trade else None
+        if anchor is None:
+            continue
+        key = anchor.split(":", 1)[1]
+        db.exec(update(CutUnpricedInterval).where(CutUnpricedInterval.account_id == watch.account_id,
+                CutUnpricedInterval.source_key == watch.source_key).values(source_key=key))
+        existing = db.exec(select(PositionWatch).where(PositionWatch.account_id == watch.account_id, PositionWatch.source_key == key)).first()
+        if existing is None:
+            watch.source_key = key
+        else:
+            if watch.cut_bars_checked_at and (not existing.cut_bars_checked_at or existing.cut_bars_checked_at < watch.cut_bars_checked_at):
+                existing.cut_bars_checked_at, existing.cut_bars_issue = watch.cut_bars_checked_at, watch.cut_bars_issue
+            db.delete(watch)  # this transient watch has no journal peak or arming
+
+
 def reanchor(engine, now: float) -> None:
     """Move every delivered early ping still on its order's anchor to its journal position once the email is in, whether
     or not the regular sender fires the same ping, so the quiet window and the follow-through judging see one position.
     Never raises."""
     try:
         with Session(engine) as db:
-            pings = [p for p in db.exec(select(PhonePing).where(PhonePing.sender == SENDER, PhonePing.decision == "sent",
-                                                                PhonePing.delivered_at.is_not(None),
-                                                                PhonePing.decided_at >= notification_policy._utc(now - 2 * 86400))).all()
-                     if f":{PREFIX}" in (p.anchor or "")]
+            pending = and_(PhonePing.anchor.contains(f":{PREFIX}"), PhonePing.decided_at >= notification_policy._utc(now - 2 * 86400))
+            if position_alerts.cut_cross_enabled():
+                _attach_watches(db, now)
+                # A delivered cross may have been attached while the cross switch was off, or its email arrived days later.
+                pending = or_(pending, and_(PhonePing.kind == "cut_cross", PhonePing.cut_details["cross_source"].as_string().is_not(None),
+                                            PhonePing.cut_details["recorded"].as_boolean().is_not(True)))
+            pings = db.exec(select(PhonePing).where(PhonePing.sender == SENDER, PhonePing.decision == "sent",
+                                                   PhonePing.delivered_at.is_not(None), pending)).all()
             for ping in pings:
                 account = db.get(Account, uuid.UUID(ping.anchor.split(":", 1)[0]))
                 if account is None:
@@ -450,6 +550,19 @@ def reanchor(engine, now: float) -> None:
                 anchor = notification_policy.position_anchor(db, link) if link else None
                 if anchor is None:
                     continue
+                if ping.kind == "cut_cross" and ping.cut_details and position_alerts.cut_cross_enabled():
+                    key = anchor.split(":", 1)[1]
+                    recorded = db.exec(select(PositionAlert.id).where(PositionAlert.account_id == account.id,
+                                       PositionAlert.source_key == key, PositionAlert.kind == "cut_cross")).first()
+                    if recorded is None:
+                        alert = PositionAlert(kind="cut_cross", generation=0, account_id=account.id, source_key=key, trade_id=link)
+                        apply_receipt(alert, ping)
+                        db.add(alert)
+                    else:
+                        alert = db.get(PositionAlert, recorded)
+                        if alert.last_error == WAIT_RECEIPT:
+                            apply_receipt(alert, ping)
+                    ping.cut_details = {**ping.cut_details, "recorded": True}
                 _attach(ping, anchor, link)
                 db.add(ping)
             db.commit()
@@ -458,5 +571,7 @@ def reanchor(engine, now: float) -> None:
 
 
 def early_note(ping: PhonePing) -> str:
-    clock = ping.delivered_at.replace(tzinfo=UTC).astimezone(ET)  # stored as naive UTC
+    clock = (ping.delivered_at or ping.decided_at).replace(tzinfo=UTC).astimezone(ET)
+    if unconfirmed(ping):
+        return f"Robinhood order ping attempted at {clock:%H:%M} ET. Delivery unconfirmed."
     return EARLY.format(at=f"{clock.hour % 12 or 12}:{clock.minute:02d} {'AM' if clock.hour < 12 else 'PM'}")

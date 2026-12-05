@@ -56,6 +56,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(reconstructor, "expiry_cutoff", lambda now=None: _Wednesday.today())
     for name in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "ALERT_APP_URL", "COPILOT_ENABLED", "PING_QUIET_MINUTES"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("app.engine.leak_bill._bars", lambda *args, **kwargs: [])
     for name in SWITCHES:
         monkeypatch.setenv(name, "true")
     monkeypatch.setenv("RADAR_ENABLED", "false")
@@ -243,7 +244,7 @@ def test_a_working_sell_order_or_no_current_read_keeps_the_no_exit_check_quiet(e
     assert sent == []
 
 
-@pytest.mark.parametrize("case", ["matched", "two_legs", "sold", "add", "longer_dated", "switch_off", "stale", "after_hours"])
+@pytest.mark.parametrize("case", ["matched", "two_legs", "sold", "add", "longer_dated", "switch_off", "after_hours"])
 def test_what_the_order_history_does_not_speak_for(engine, world, monkeypatch, case):
     clock, book, quotes, sent, early = world
     early.started_at = at("09:00")
@@ -260,7 +261,7 @@ def test_what_the_order_history_does_not_speak_for(engine, world, monkeypatch, c
     if case == "after_hours":
         run_at(clock, early, "16:01")
     else:
-        run_at(clock, early, "10:40" if case == "stale" else "10:01")
+        run_at(clock, early, "10:01")
     assert sent == []  # a longer-dated buy has no cut line; its no-exit check is not due until 10:05
 
 
@@ -372,7 +373,7 @@ def test_an_early_cross_joins_the_journal_position_even_when_the_cross_does_not_
     with Session(engine) as db:
         rows = {a.kind: (a.delivery, a.source_key) for a in db.exec(select(PositionAlert)).all()}
     assert rows["no_exit"][0] == "held"  # the quiet window sees the early cross on the same position
-    assert "cut_cross" not in rows and regular_sends == []
+    assert rows["cut_cross"] == ("sent", rows["no_exit"][1]) and regular_sends == []
     assert pings(engine)[0].anchor == f"{ROTH}:{rows['no_exit'][1]}"
     assert (pings(engine)[0].then, pings(engine)[0].judged_at) == (None, None)  # judged again on the journal position
 
@@ -482,3 +483,79 @@ def test_a_partial_order_history_read_gives_no_provisional_lines(monkeypatch):
 
     poller._desk = {"at": 995.0, "orders": [line], "whole": True}
     assert provisional_alerts._read_filled(1_000.0) == [line]
+
+
+def test_a_restart_recovers_a_late_provisional_buy_and_its_bar_cross(engine, world, monkeypatch, regular_sends):
+    from app.engine import cut_coverage
+    clock, book, quotes, sent, early = world
+    book.buy("10:00")
+    clock.now = at("10:40")
+    quotes.bid = 3.80
+    early = ProvisionalAlerts(engine, Calendar(), clock=clock, filled=book.filled, orders=book.orders, quotes=quotes,
+                              send=lambda title, body, **kw: sent.append((title, body, kw)))
+    monkeypatch.setattr("app.engine.leak_bill._bars", lambda *args, **kw: [{"t": "2026-10-21T14:04:00Z", "l": 2.75, "c": 3.20}])
+    early.run()
+    assert [kwargs["kind"] for _, _, kwargs in sent] == ["cut_line", "cut_cross"]
+    assert "late: bought at 10:00" in sent[0][1] and "10:04" in sent[1][0] and "Minute bar" in sent[1][1]
+    email_fill(engine, "2026-10-21T10:00")
+    clock.now = at("10:42")
+    watcher = PositionAlerts(engine, Calendar(), clock=clock, quotes=quotes, orders=book.orders)
+    watcher.run()
+    watcher.deliver()
+    interrupts = FillInterrupts(engine, Calendar(), clock=clock)
+    interrupts.run()
+    interrupts.deliver()
+    assert regular_sends == []
+    with Session(engine) as db:
+        cross = db.exec(select(PositionAlert).where(PositionAlert.kind == "cut_cross")).one()
+        assert (cross.cross_source, cross.crossed_at, cross.delivered_at) == (
+            "minute_bar", datetime(2026, 10, 21, 14, 4), datetime(2026, 10, 21, 14, 40))
+        coverage = cut_coverage.week(db, datetime(2026, 10, 20), datetime(2026, 10, 22))
+        assert (coverage["late"], coverage["minute_bar"]) == (1, 1)
+
+
+def test_switch_off_at_email_handoff_preserves_the_original_cross_when_reenabled(engine, world, monkeypatch, regular_sends):
+    clock, book, quotes, sent, early = world
+    monkeypatch.setenv("CUT_LINE_PINGS", "false")
+    monkeypatch.setenv("POSITION_NO_EXIT_ALERTS", "false")
+    book.buy("10:00")
+    quotes.bid = 2.70
+    run_at(clock, early, "10:01")
+    email_fill(engine, "2026-10-21T10:00")
+    monkeypatch.setenv("POSITION_CUT_LINE_ALERTS", "false")
+    watcher = PositionAlerts(engine, Calendar(), clock=clock, quotes=quotes)
+    run_at(clock, watcher, "10:03")
+    with Session(engine) as db:
+        assert db.exec(select(PositionAlert)).all() == []
+    monkeypatch.setenv("POSITION_CUT_LINE_ALERTS", "true")
+    quotes.bid = 3.90
+    run_at(clock, watcher, "10:10")
+    watcher.deliver()
+    with Session(engine) as db:
+        row = db.exec(select(PositionAlert)).one()
+        assert (row.cross_source, row.cross_price, row.bid, row.detected_at, row.delivered_at) == (
+            "quote", 272, 270, datetime(2026, 10, 21, 14, 1), datetime(2026, 10, 21, 14, 1))
+    assert len(sent) == 1 and regular_sends == []
+
+
+def test_email_arriving_during_a_provisional_cross_send_waits_for_its_receipt(engine, world, regular_sends, monkeypatch):
+    clock, book, quotes, sent, early = world
+    monkeypatch.setenv("CUT_LINE_PINGS", "false")
+    monkeypatch.setenv("POSITION_NO_EXIT_ALERTS", "false")
+    book.buy("10:00")
+    quotes.bid = 2.70
+    watcher = PositionAlerts(engine, Calendar(), clock=clock, quotes=quotes)
+    def arrive_during_send(title, body, **kwargs):
+        sent.append(title)
+        email_fill(engine, "2026-10-21T10:00")
+        watcher.run()
+        watcher.deliver()
+    early.send = arrive_during_send
+    run_at(clock, early, "10:01")
+    quotes.bid = 3.80
+    run_at(clock, watcher, "10:02")
+    watcher.deliver()
+    with Session(engine) as db:
+        row = db.exec(select(PositionAlert)).one()
+        assert (row.delivery, row.cross_price, row.delivered_at) == ("sent", 272, datetime(2026, 10, 21, 14, 1))
+    assert len(sent) == 1 and regular_sends == []

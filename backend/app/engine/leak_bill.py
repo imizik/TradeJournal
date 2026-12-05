@@ -22,11 +22,10 @@ A positive bill means the rules would have kept that much more; a week where the
 
 Did the cut pings get followed (``follow``). The bill above prices the rules whether or not a ping fired; this part asks
 whether he acted when one did. Each week's trade whose first buy sent a cut-line ping (``FillInterrupt`` with kind
-``cut_line``, reached the phone or may have) is replayed on the same minute bars: the first regular-session minute the
-contract traded at or under the line (``fill_interrupts.CUT_PCT`` under that first buy, the line the ping named), from
-the minute the ping went out (delivered, else claimed, else detected), is the cross. Sold within ``alert_scorecard.ACT_MINUTES`` of it is ``acted``; otherwise ``ignored``, and what the contracts held
-at the cross fetched (first in, first out, nothing for any that expired) against selling them at that minute's price is
-the cost of ignoring it. A line never traded through is ``not_hit``; no bars, ``unpriced``. The held-an-hour (the
+``cut_line``, reached the phone or may have) uses the recorded crossing minute where available. A sale within
+the 15 minutes after delivery is acted on. A position already closed at delivery or an unconfirmed cross is unscored.
+Cost uses a bid or mark from the delivery minute. Without a recorded cross, the original replay uses minute closes
+after the entry line was sent. The held-an-hour (the
 short-dated, deep-red case is the only one sent) and 1 PM same-day pings come from ``alert_scorecard.week_by_kind``:
 acted is a sale within the same minutes or an Exiting decision logged after it. Together they read how often the cut
 pings change an exit, the evidence for or against an automatic exit.
@@ -88,13 +87,13 @@ def _minute(moment: datetime) -> int:
     return moment.hour * 60 + moment.minute
 
 
-def marks(bars: list[dict] | None) -> list[tuple[datetime, float]]:
+def marks(bars: list[dict] | None, field: str = "c") -> list[tuple[datetime, float]]:
     """Regular-session minute bars as (naive New York minute, last trade in dollars per contract), oldest first."""
     out = []
     for bar in bars or ():
         try:
             at = datetime.fromisoformat(str(bar["t"]).replace("Z", "+00:00"))
-            close = float(bar["c"]) * 100
+            close = float(bar[field]) * 100
         except (KeyError, TypeError, ValueError):
             continue
         at = (at if at.tzinfo else at.replace(tzinfo=UTC)).astimezone(ET).replace(tzinfo=None, second=0, microsecond=0)
@@ -181,29 +180,44 @@ def unpriced(expiration: date, fills: list[dict], closed: datetime, bars: list[d
     return not usable or (past_one and not any(_minute(at) >= AFTERNOON_MINUTE for at in usable))
 
 
-def follow(expired: bool, fills: list[dict], bars: list[dict] | None, sent: datetime | None = None) -> dict:
+def follow(expired: bool, fills: list[dict], bars: list[dict] | None, sent: datetime | None = None, *, cross=None, pinged_key: str | None = None) -> dict:
     """What he did once the contract traded at or under the cut line his first buy was pinged: ``state`` (``acted``,
     ``ignored``, ``not_hit`` or ``unpriced``), and for a cross the minute (``at``), the contracts open then (``held``) and
     ``cost``, selling them at that minute's price minus what they fetched (positive: holding past the line cost that much).
     ``sent`` (naive New York) is when the ping went out: a cross before it, when he had not been told the line yet, is
-    not judged."""
+    not judged. A recorded cross supplies its evidence minute and starts the action window at actual delivery."""
     ordered = sorted(fills, key=lambda f: (f["executed_at"], 0 if f["side"] in OPEN_SIDES else 1, str(f["id"])))
     entries = [f for f in ordered if f["role"] == "entry"]
     found = marks(bars)
+    response_at = None
+    if cross is not None:
+        at = wall_time(cross.crossed_at.replace(tzinfo=UTC)).replace(second=0, microsecond=0)
+        if not cross.delivered_at:
+            state = "unconfirmed" if cross.delivery in ("sent", "unknown", "sending") else "not_delivered"
+            return {"state": state, "at": at}
+        response_at = wall_time(cross.delivered_at.replace(tzinfo=UTC)).replace(second=0, microsecond=0)
+        found = [(at, cross.cross_price)]
     if not entries or not found:
         return {"state": "unpriced"}
     # The pinged buy: the first entry as the ping chose it (time, then source identity, never the fill UUID).
     first = min(entries, key=lambda f: (f["executed_at"], f.get("key") or str(f["id"])))
-    line = cut_price(first["price"])
+    named = next((f for f in entries if pinged_key and f.get("key") == pinged_key), first)
+    line = cut_price(named["price"])
     judged = False
     for at, price in found:
         # Fills carry minutes only: one in the cross's own minute is counted after it, so a sale then is acting on it.
-        before = [f for f in ordered if f["executed_at"].replace(second=0, microsecond=0) < at]
+        act_from = response_at or at
+        before = [f for f in ordered if f["executed_at"].replace(second=0, microsecond=0) < act_from or
+                  (response_at and f["role"] == "entry" and f["executed_at"].replace(second=0, microsecond=0) == act_from)]
         held = sum(f["contracts"] * (1 if f["role"] == "entry" else -1) for f in before)
-        if at < first["executed_at"] or (sent is not None and at < sent) or held <= EPS:
+        if cross is not None:
+            held = min(held, cross.contracts)
+        if response_at and held <= EPS:
+            return {"state": "already_closed", "at": at}
+        if not response_at and (at < first["executed_at"] or (sent is not None and at < sent) or held <= EPS):
             continue
         judged = True  # a price while he held it and knew the line
-        if price > line + EPS:
+        if not response_at and price > line + EPS:
             continue
         exits = [f for f in ordered if f["role"] == "exit" and f not in before]
         taken = proceeds = 0.0
@@ -215,14 +229,19 @@ def follow(expired: bool, fills: list[dict], bars: list[dict] | None, sent: date
             rolled |= str(fill.get("key") or "").startswith("roll:")  # a derived roll close is not a sale price
             proceeds += used * float(fill["price"])
             taken += used
-        acted = any(f["executed_at"] < at + timedelta(minutes=ACT_MINUTES + 1) for f in exits)
-        cost = price * held - proceeds if not rolled and (taken >= held - EPS or expired) else None
+        acted = any(f["executed_at"].replace(second=0, microsecond=0) <= act_from + timedelta(minutes=ACT_MINUTES) for f in exits)
+        if cross is not None:
+            # The historical low is evidence only. Compare proceeds with the bid/mark available at delivery.
+            price = cross.bid if cross.bid is not None else cross.mark
+            if cross.detected_at.replace(second=0, microsecond=0) != cross.delivered_at.replace(second=0, microsecond=0):
+                price = None
+        cost = price * held - proceeds if price is not None and not rolled and (taken >= held - EPS or expired) else None
         return {"state": "acted" if acted else "ignored", "at": at, "held": held,
                 "cost": None if cost is None else round(cost, 2)}
     return {"state": "not_hit" if judged else "unpriced"}
 
 
-def _bars(trade, fast: bool = False) -> list[dict] | None:
+def _bars(trade, fast: bool = False, *, through: datetime | None = None) -> list[dict] | None:
     """The contract's minute bars over the trade (the window the path metrics fetch, so their cache serves it); None
     when it has no contract symbol, runs too long, or the read fails. ``fast``: one try, no waits (a request path)."""
     from app.engine.alpaca import fetch_option_bars
@@ -231,7 +250,9 @@ def _bars(trade, fast: bool = False) -> list[dict] | None:
     if trade.strike is None or not trade.option_type:
         return None
     symbol = occ_symbol(trade.ticker, trade.expiration, trade.option_type, float(trade.strike))
-    opened, closed = wall_time(trade.opened_at), wall_time(trade.closed_at)
+    opened, closed = wall_time(trade.opened_at), through or wall_time(trade.closed_at)
+    if through is not None:
+        opened = opened.replace(second=0, microsecond=0)
     if not symbol or (closed.date() - opened.date()).days + 1 > MAX_PATH_WINDOW_DAYS:
         return None
     try:
@@ -251,7 +272,7 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
     rules each trade broke (``voice_journal.said_vs_did``), None when no trade has a tagged note. ``monday`` to ``sunday`` may be one day: the daily
     review (``day_card.review``) reads a single day with this same function, so its numbers are the bill's."""
     from app.engine import alert_scorecard
-    from app.models import Account, Fill, FillInterrupt, Trade, TradeFill
+    from app.models import Account, Fill, FillInterrupt, PhonePing, PositionAlert, Trade, TradeFill
     trades = db.exec(select(Trade).join(Account, Account.id == Trade.account_id).where(
         Trade.instrument_type == "option", Trade.status.in_(("closed", "expired")), Trade.closed_at.is_not(None),
         Trade.expiration.is_not(None), or_(Account.broker.is_(None), Account.broker != "webull"))).all()
@@ -269,6 +290,16 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
               .replace(second=0, microsecond=0) for r in db.exec(select(FillInterrupt).where(
                   FillInterrupt.kinds.contains("cut_line"), FillInterrupt.delivery.in_(alert_scorecard.SENT))).all()
               if "cut_line" in r.kinds.split(",")} if trades else {}
+    # An adopted line can share the fill with a separate pattern interrupt. Its original receipt is authoritative.
+    anchors = {f"{trade.account_id}:{f['key']}": (trade.account_id, f["key"]) for trade in trades
+               for f in fills_of[trade.id] if f["role"] == "entry"}
+    for ping in db.exec(select(PhonePing).where(PhonePing.sender == "provisional_fills", PhonePing.kind == "cut_line",
+                        PhonePing.anchor.in_(anchors), PhonePing.delivered_at.is_not(None))).all():
+        if not (ping.cut_details or {}).get("unconfirmed"):
+            pinged[anchors[ping.anchor]] = wall_time(ping.delivered_at.replace(tzinfo=UTC)).replace(second=0, microsecond=0)
+    crosses = {(a.account_id, a.source_key): a for a in db.exec(select(PositionAlert).where(
+        PositionAlert.kind == "cut_cross", PositionAlert.crossed_at.is_not(None),
+        PositionAlert.source_key.in_([k for _, k in anchors.values()]))).all()}
     out = {"trades": 0, "pnl": 0.0, "broke": 0, "broke_pnl": 0.0, "saved": 0.0, "unpriced": 0,
            "by_rule": {rule: {"trades": 0, "saved": 0.0} for rule, _ in RULES},
            "cut_line": {"pings": 0, "acted": 0, "ignored": 0, "not_hit": 0, "unpriced": 0, "ignored_cost": 0.0, "ignored_priced": 0,
@@ -284,13 +315,15 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
         first, closed = min(f["executed_at"] for f in entries), wall_time(trade.closed_at)
         held = 0 <= (trade.expiration - closed.date()).days <= SHORT_DATED_DAYS and closed >= first + timedelta(minutes=HOLD_MINUTES)
         ordered = sorted(entries, key=lambda f: (f["executed_at"], f["key"]))
-        cut_pinged = (trade.account_id, ordered[0]["key"]) in pinged
-        bars = bars_for(trade) if held or cut_pinged else None
-        if cut_pinged:
+        keys = [(trade.account_id, f["key"]) for f in ordered]
+        receipt = next((k for k in keys if k in pinged), None)
+        cross = next((crosses[k] for k in keys if k in crosses), None)
+        bars = bars_for(trade) if held or (receipt and cross is None) else None
+        if receipt:
             row = out["cut_line"]
-            seen = follow(trade.status == "expired", fills, bars, pinged[(trade.account_id, ordered[0]["key"])])
+            seen = follow(trade.status == "expired", fills, bars, pinged[receipt], cross=cross, pinged_key=receipt[1])
             row["pings"] += 1
-            row[seen["state"]] += 1
+            row[seen["state"]] = row.get(seen["state"], 0) + 1
             row["rows"].append({"position": f"{trade.account_id}:{ordered[0]['key']}",
                                 "contract": contract_label(trade.ticker, "option", trade.option_type, trade.strike, trade.expiration),
                                 "at": seen.get("at"), "state": seen["state"], "usd": seen.get("cost")})
@@ -367,11 +400,18 @@ def follow_lines(bill: dict) -> list[str]:
     out = []
     cut = bill.get("cut_line") or {}
     if cut.get("pings"):
-        crossed = cut["acted"] + cut["ignored"]
+        unscored = cut.get("already_closed", 0) + cut.get("unconfirmed", 0) + cut.get("not_delivered", 0)
+        crossed = cut["acted"] + cut["ignored"] + unscored
         line = f"Cut line: {cut['pings']} pinged, {crossed} traded through it"
         if crossed:
             line += f", you sold within {ACT_MINUTES} min on {cut['acted']}"
         line += "."
+        if cut.get("already_closed"):
+            line += f" {cut['already_closed']} closed before delivery."
+        if cut.get("not_delivered"):
+            line += f" {cut['not_delivered']} crossed without a delivered cross ping."
+        if cut.get("unconfirmed"):
+            line += f" {cut['unconfirmed']} had unconfirmed delivery."
         if cut["ignored_priced"]:
             total = cut["ignored_cost"]
             what = f"cost ${total:,.0f}" if total > 0.5 else f"paid ${-total:,.0f}" if total < -0.5 else "came out even"

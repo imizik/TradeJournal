@@ -2402,6 +2402,11 @@ measures it. No-exit-order pings are left out (they ask for an order, not a sale
 digest ("Expires today: acted on 1 of 2. Ignoring 1 cost $450.") and the "Which pings you acted on" card on /proof
 (`GET /copilot/desk/ping-week`: the last full digest week and the week so far; read-only, served while the lab is off).
 
+Each week on `/proof` also shows late cut-line deliveries and their reasons, crosses caught by last trade or
+minute bar, and observed minutes without a usable midpoint summed across armed positions. The response window for
+a recorded cross starts at delivery. Historical trade prices and bar lows identify the cross minute. The dollar
+comparison uses the available bid or mark at the ping, and stays unpriced when delivery came in a later minute.
+
 **Sunday leak bill** (`backend/app/engine/leak_bill.py`, off unless `LEAK_BILL_ENABLED=true`; the owner's switch): on
 Sunday at or after 18:00 New York, one ping whose title is one dollar number, "LEAK BILL · $1,240" (its second line is
 the week's result, "Your week: -$620 on 4 option trades.", the realized P&L of the trades it judged, so since December 5,
@@ -2417,9 +2422,8 @@ against following the rules, and one line per rule. The price is a last trade, n
 past the hour with no minute bar where a rule could have fired is counted apart and named, never billed as zero. A week where the breaks paid says
 so under a $0 title; a week with no closed long option trade sends nothing. Its own ping kind, `leak_bill`, one a day,
 claimed once a week through the policy (`new_only`). Its tap opens `/proof`. It ends with "Did you follow the cut pings?" (`leak_bill.follow`):
-for each of the week's trades whose first buy sent a cut-line ping, the first minute after the ping went out that the contract traded at or under that
-line, whether he sold within 15 minutes of it, and what holding past it cost against selling at that minute (nothing
-for contracts that expired); then the deep-red held-an-hour and 1 PM same-day pings acted on against ignored, from the
+for each of the week's trades whose first buy sent a cut-line ping, the recorded cross minute and whether he sold within 15 minutes of its delivery. For trades without a recorded cross,
+the bill retains its minute-close replay after the entry line went out (contracts that expired fetched zero); then the deep-red held-an-hour and 1 PM same-day pings acted on against ignored, from the
 weekly ping scorecard. This is the evidence for or against an automatic exit: following pings needs no auto exit. No
 page, route or stored value.
 
@@ -5056,9 +5060,8 @@ close or a rebuild), so a fill never waits on a heavy query. The message opens
 the trade page on the interrupt; **Noted** opens it with the acknowledgement
 recorded once (`POST /trades/{trade_id}/fill-interrupts/{id}/noted`, owner only).
 
-It runs on the level alert monitor's loop every 30 seconds in the regular
-session; only fills since the process started and in the last 15 minutes
-count; Webull is left out. Each entry fill is judged once, anchored in its own
+Pattern interrupts run every 30 seconds in the regular session on fills seen since startup and in the last 15 minutes.
+The cut line also catches eligible first buys missed during a restart. Webull is left out. Each entry fill is judged once, anchored in its own
 source identity (`fill_interrupt` table, additive migration `c6e2a8f4d1b7`), so a
 rebuild never re-sends; a fill that fired nothing is kept as `none`. Delivery is
 at most once, and a message not sent within 3 minutes or before the close is
@@ -5094,6 +5097,16 @@ never holds it, and a pattern, no-exit or one-hour ping for the position
 minutes later is not held by it (a plan nudge or companion update inside the
 quiet window is). It is not shown on the desk's play check. Its own switch on
 top of the interrupts': `CUT_LINE_PINGS=true`, off by default.
+
+A same-day first buy first seen more than 15 minutes later still sends the line while the position is open during
+regular hours. The message includes “late: bought at HH:MM ET”. A closed position, a closed market or a buy from a
+previous day leaves a fill-interrupt row with the reason. Where both the line and a cross are due, the line goes first.
+
+With `POSITION_ALERTS_ENABLED` and `POSITION_CUT_LINE_ALERTS` on, the first usable quote midpoint or dated Tradier last
+trade at or below the line fires one cross. Both must be from the first buy’s minute or later. While the position is
+armed, the monitor also checks the leak bill’s Alpaca one-minute bars every three minutes. A qualifying low names the
+earlier minute on the phone, even if the midpoint has recovered. Missing, zero-bid, stale and wide quotes leave dated
+intervals. Coverage ends at the cross. The same evidence checks apply to an eligible provisional Robinhood buy.
 
 **Switch on (the owner's switch):** `FILL_INTERRUPTS_ENABLED=true` in the API's
 environment (needs `NTFY_URL` or Telegram), restart the API. Off by default.

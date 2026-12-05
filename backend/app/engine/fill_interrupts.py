@@ -68,8 +68,8 @@ and a later pattern, no-exit or one-hour ping for the position is not held by it
 check.
 
 Off unless ``FILL_INTERRUPTS_ENABLED=true`` (the owner's switch). It runs on the level alert monitor's loop, at
-most every ``RUN_SECONDS``, in the regular session only. Only fills since this process started, and in the last
-``STALE_SECONDS``, count, so switching it on (or a restart, or a late backfill) never interrupts old fills. Webull
+most every ``RUN_SECONDS``. Pattern lines use the original startup and freshness window. The cut line uses the
+first buy's identity across restarts and sends late same-day buys still open in regular hours. Unsent cut lines carry a reason. Webull
 is dormant and left out. Each entry fill is judged once, anchored in its own source identity (``FillInterrupt``,
 unique per account and fill key); a fill that fired nothing is recorded ``none``. A fill that fires several rules
 sends one message listing each. Delivery is at-most-once, as plan nudges': a send that may have reached the phone
@@ -98,7 +98,7 @@ from typing import Callable
 from urllib.parse import urlencode
 import uuid
 
-from sqlalchemy import func, or_, update
+from sqlalchemy import and_, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -113,7 +113,7 @@ log = logging.getLogger(__name__)
 
 RUN_SECONDS = 30
 EXPIRE_SECONDS = 3 * 60
-STALE_SECONDS = 15 * 60  # a fill first seen later than this after it happened is too late to interrupt
+STALE_SECONDS = 15 * 60  # pattern cutoff; a later cut line carries the buy minute
 MIN_SAMPLE = 5
 LATE_AT = clock_time(14, 0)
 SHORT_DATED_DAYS = 2
@@ -421,6 +421,25 @@ def quoted(per_contract: float) -> str:
     return f"${per_contract / 100:,.2f}"
 
 
+LATE_REASON = "Fill first seen over 15 minutes after the buy"
+
+
+def late_cut_note(opened_at: datetime, now: float) -> str | None:
+    if now - opened_at.replace(tzinfo=ET).timestamp() > STALE_SECONDS:
+        return f"late: bought at {opened_at:%H:%M} ET"
+    return None
+
+
+def cut_skip_reason(opened_at: datetime, status: str, now: float, market_open: bool) -> str | None:
+    if opened_at.date() != _naive_ny(now).date():
+        return "Fill older than today."
+    if status != "open":
+        return "Position already closed."
+    if not market_open:
+        return "Market closed."
+    return None
+
+
 def cut_lines(fill: dict, cut: float) -> list[str]:
     """The cut line's own lines: the price and what the fill loses there; for a same-day option bought before
     ``FLAT_BY``, the time to be flat by."""
@@ -483,7 +502,7 @@ class FillInterrupts:
         self.engine = engine
         self.calendar = calendar
         self.clock = clock
-        self.started_at = clock()  # fills before this are never judged
+        self.started_at = clock()  # legacy pattern interrupts still start with this process
         self._last_run = 0.0
         self._history: tuple | None = None  # (signature, rows)
 
@@ -494,35 +513,50 @@ class FillInterrupts:
         self._last_run = now
         moment = datetime.fromtimestamp(now, ET)
         regular = _regular(self.calendar, moment.date())
-        if regular is None or not regular[1] <= moment.hour * 60 + moment.minute < regular[2]:
+        market_open = regular is not None and regular[1] <= moment.hour * 60 + moment.minute < regular[2]
+        if not market_open and not cut_line_enabled():
             return
         with Session(self.engine) as db:
-            fresh = self._new_fills(db, now)
+            fresh = self._new_fills(db, now, market_open)
             if not fresh:
                 return
-            rows = self.history(db, moment.date())
-        for fill in fresh:  # one at a time: a fill judged after another in this pass sees what that one already said
+            rows = self.history(db, moment.date()) if any(f["patterns"] for f in fresh) else []
+        older = 0
+        for fill in fresh:
+            historical = fill["executed_at"].date() < moment.date()
+            if historical and older >= 20:  # drain old unjudged buys over passes without delaying today's sends
+                break
             with Session(self.engine) as db:
-                draft = self._judge(db, fill, rows, now)
-            self._record(draft)
+                draft = self._judge(db, fill, rows, now, market_open)
+            if draft is not None:
+                self._record(draft)
+                older += historical
 
-    def _new_fills(self, db: Session, now: float) -> list[dict]:
-        """Entry fills since start and in the last ``STALE_SECONDS``, outside Webull, not judged yet."""
-        since = _naive_ny(max(self.started_at - 60, now - STALE_SECONDS))  # a whole-minute fill time
+    def _new_fills(self, db: Session, now: float, market_open: bool) -> list[dict]:
+        """Unjudged pattern entries in their original window, plus cut-line first buys of any age."""
+        at = _naive_ny(now)
+        since = _naive_ny(max(self.started_at - 60, now - STALE_SECONDS))
+        eligible = and_(market_open, Fill.executed_at > since)
+        if cut_line_enabled():
+            eligible = or_(eligible, and_(Fill.instrument_type == "option", Fill.side == "buy_to_open",
+                                          Fill.expiration.is_not(None), Trade.opened_at == Fill.executed_at, Fill.executed_at <= at))
+        seen = select(FillInterrupt.id).where(FillInterrupt.account_id == Fill.account_id,
+                                               FillInterrupt.fill_key == Fill.raw_email_id).exists()
         rows = db.exec(select(TradeFill.trade_id, Fill.id, Fill.account_id, Fill.raw_email_id, Fill.side, Fill.contracts, Fill.price,
                               Fill.executed_at, Fill.instrument_type, Fill.option_type, Fill.expiration)
-                       .join(TradeFill, TradeFill.fill_id == Fill.id).join(Account, Account.id == Fill.account_id)
-                       .where(TradeFill.role == "entry", Fill.executed_at > since,
+                       .join(TradeFill, TradeFill.fill_id == Fill.id).join(Trade, Trade.id == TradeFill.trade_id)
+                       .join(Account, Account.id == Fill.account_id)
+                       .where(TradeFill.role == "entry", eligible, ~seen,
                               or_(Account.broker.is_(None), Account.broker != "webull"))).all()
-        if not rows:
-            return []
-        keys = [r.raw_email_id or str(r.id) for r in rows]
-        seen = {(a, k) for a, k in db.exec(select(FillInterrupt.account_id, FillInterrupt.fill_key).where(FillInterrupt.fill_key.in_(keys)))}
-        return [{"trade_id": r.trade_id, "id": r.id, "key": r.raw_email_id or str(r.id), "account_id": r.account_id, "side": r.side,
-                 "contracts": float(r.contracts), "price": float(r.price), "executed_at": wall_time(r.executed_at),
-                 "instrument_type": r.instrument_type, "option_type": r.option_type, "expiration": r.expiration}
-                for r in sorted(rows, key=lambda r: (r.executed_at, r.raw_email_id or ""))
-                if (r.account_id, r.raw_email_id or str(r.id)) not in seen]
+        out = []
+        for r in sorted(rows, key=lambda r: (r.executed_at.date() < at.date(), r.executed_at, r.raw_email_id or "")):
+            patterns = market_open and r.executed_at > since
+            if not patterns and not (r.expiration and 0 <= (r.expiration - r.executed_at.date()).days <= BUILT_DAYS):
+                continue
+            out.append({"trade_id": r.trade_id, "id": r.id, "key": r.raw_email_id or str(r.id), "account_id": r.account_id,
+                        "side": r.side, "contracts": float(r.contracts), "price": float(r.price), "executed_at": wall_time(r.executed_at),
+                        "instrument_type": r.instrument_type, "option_type": r.option_type, "expiration": r.expiration, "patterns": patterns})
+        return out
 
     def history(self, db: Session, today: date) -> list[dict]:
         """The record rows, rebuilt only on a new day or when the closed trades' count or realized total moved."""
@@ -531,8 +565,10 @@ class FillInterrupts:
             self._history = (signature, load_history(db))
         return self._history[1]
 
-    def _judge(self, db: Session, fill: dict, rows: list[dict], now: float) -> FillInterrupt:
+    def _judge(self, db: Session, fill: dict, rows: list[dict], now: float, market_open: bool) -> FillInterrupt | None:
         trade = db.get(Trade, fill["trade_id"])
+        if trade is None:
+            return None  # rebuilt between selection and judgment; select the new link next pass
         links = db.exec(select(TradeFill.role, Fill.id, Fill.raw_email_id, Fill.side, Fill.contracts, Fill.price, Fill.executed_at)
                         .join(Fill, Fill.id == TradeFill.fill_id).where(TradeFill.trade_id == trade.id)).all()
         fills = sorted(({"id": f.id, "key": f.raw_email_id or str(f.id), "role": f.role, "side": f.side, "contracts": float(f.contracts),
@@ -544,6 +580,48 @@ class FillInterrupts:
             FillInterrupt.account_id == fill["account_id"], FillInterrupt.fill_key.in_([f.raw_email_id or str(f.id) for f in entries]))
             .order_by(FillInterrupt.detected_at)).first() or anchor(entries)
         prior = [f for f in fills if _order(f) < _order(fill)]
+        cut = cut_line(fill, prior) if cut_line_enabled() else None
+        if cut is None and not fill["patterns"]:
+            return None
+        label = short_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike)
+        base = dict(account_id=fill["account_id"], fill_key=fill["key"], position_key=position, trade_id=trade.id, ticker=trade.ticker,
+                    contract=contract_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike, trade.expiration),
+                    executed_at=fill["executed_at"], detected_at=_utc(now))
+        # The put, green-day and late-buy rules describe the position: once each, so scaling in does not repeat them.
+        earlier = db.exec(select(FillInterrupt.id, FillInterrupt.kinds, FillInterrupt.delivery).where(
+            FillInterrupt.account_id == fill["account_id"], FillInterrupt.position_key == position)).all()
+        # A held row the policy merged into another ping still being sent was said there.
+        merged = set(db.exec(select(PhonePing.source_id).where(
+            PhonePing.sender == "fill_interrupts", PhonePing.decision == "merged",
+            PhonePing.source_id.in_([str(r.id) for r in earlier if r.delivery == "held"]))).all())
+        said = {k for r in earlier if r.delivery in SAID or str(r.id) in merged for k in r.kinds.split(",")}
+        if cut is not None and "cut_line" in said:
+            base["last_error"] = "Cut line already recorded for this position."
+            cut = None
+            if not fill["patterns"]:
+                return FillInterrupt(**base, kinds="", title=label, body="", delivery="none")
+        early = None
+        if cut is not None:
+            from app.engine import provisional_alerts
+            early = provisional_alerts.adopt(self.engine, "cut_line", fill["account_id"], fill["key"], trade.id)
+            reason = cut_skip_reason(fill["executed_at"], trade.status, now, market_open)
+            late = late_cut_note(fill["executed_at"], now)
+            title = f"Cut line {quoted(cut)}: {label}"
+            cut_body = "\n".join(cut_lines(fill, cut) + ([late] if late else []))
+            if early and provisional_alerts.waiting(early, now):
+                return None
+            if early and provisional_alerts.unconfirmed(early):
+                return FillInterrupt(**base, kinds="cut_line", title=early.title, body=early.body, delivery="unknown",
+                                     last_error=provisional_alerts.early_note(early))
+            if early and (late or reason or not fill["patterns"]):
+                return FillInterrupt(**base, kinds="cut_line", title=early.title, body=early.body, delivery="sent",
+                                     delivered_at=early.delivered_at, late_reason=(early.cut_details or {}).get("late_reason"),
+                                     last_error=provisional_alerts.early_note(early))
+            if reason:
+                return FillInterrupt(**base, kinds="cut_line", title=title, body=cut_body, delivery="expired", last_error=reason)
+            if late or not fill["patterns"]:
+                return FillInterrupt(**base, kinds="cut_line", title=title, body=cut_body, delivery="pending",
+                                     late_reason=LATE_REASON if late else None)
         start = datetime.combine(fill["executed_at"].date(), clock_time())
         closes = db.exec(select(Trade.closed_at, Trade.realized_pnl).where(
             Trade.account_id == fill["account_id"], Trade.id != trade.id, Trade.status.in_(("closed", "expired")),
@@ -554,36 +632,19 @@ class FillInterrupts:
             Trade.account_id == fill["account_id"], Trade.id != trade.id, Trade.status.in_(("closed", "expired")),
             Trade.closed_at >= fill["executed_at"], Trade.closed_at < minute + timedelta(minutes=1))).all()
         last = last_close([(wall_time(c), _num(p) or 0.0) for c, p in [*closes, *same_minute]], fill["executed_at"])
-        # The put, green-day and late-buy rules describe the position: once each, so scaling in does not repeat them.
-        earlier = db.exec(select(FillInterrupt.id, FillInterrupt.kinds, FillInterrupt.delivery).where(
-            FillInterrupt.account_id == fill["account_id"], FillInterrupt.position_key == position)).all()
-        # A held row the policy merged into another ping still being sent was said there.
-        merged = set(db.exec(select(PhonePing.source_id).where(
-            PhonePing.sender == "fill_interrupts", PhonePing.decision == "merged",
-            PhonePing.source_id.in_([str(r.id) for r in earlier if r.delivery == "held"]))).all())
-        said = {k for r in earlier if r.delivery in SAID or str(r.id) in merged for k in r.kinds.split(",")}
         key = anchor(entries)
         recs = {"ticker_record": record(rows, "ticker_record", key, ticker=trade.ticker),
                 "large_size": record(rows, "large_size", key, day=fill["executed_at"].date()),
                 "size_by_adding": record(rows, "size_by_adding", key, day=fill["executed_at"].date())}
         kinds = [k for k in fired(fill, prior, day, recs["ticker_record"], recs["large_size"], recs["size_by_adding"], last)
                  if k not in NOT_SENT and (k not in said or k not in ONCE_PER_POSITION)]
-        label = short_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike)
         paid = {"size_by_adding": position_premium(fill, prior)}
         title, body = message(label, [line(k, recs.get(k) or record(rows, k, key), day, paid.get(k, premium(fill)), last, fill["executed_at"])
                                       for k in kinds],
                               practice_line(db, kinds, fill["executed_at"].date()))
-        cut = cut_line(fill, prior) if cut_line_enabled() and "cut_line" not in said else None
-        early = None
-        if cut is not None:  # said a minute after the buy from Robinhood's order history (``provisional_alerts``)?
-            from app.engine import provisional_alerts
-            early = provisional_alerts.adopt(self.engine, "cut_line", fill["account_id"], fill["key"], trade.id)
         if early is not None and not kinds:  # recorded as sent then, never sent twice
-            title, body = f"Cut line {quoted(cut)}: {label}", "\n".join(cut_lines(fill, cut))
             return FillInterrupt(
-                account_id=fill["account_id"], fill_key=fill["key"], position_key=position, trade_id=trade.id, ticker=trade.ticker,
-                contract=contract_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike, trade.expiration),
-                kinds="cut_line", title=title, body=body, executed_at=fill["executed_at"], detected_at=_utc(now),
+                **base, kinds="cut_line", title=early.title, body=early.body, late_reason=(early.cut_details or {}).get("late_reason"),
                 delivery="sent", delivered_at=early.delivered_at, last_error=provisional_alerts.early_note(early))
         if early is not None:
             cut = None  # the pattern lines still go; the cut line was already said
@@ -591,9 +652,7 @@ class FillInterrupts:
             title, body = f"Cut line {quoted(cut)}: {label}", "\n".join(cut_lines(fill, cut) + ([body] if kinds else []))
             kinds = ["cut_line", *kinds]
         return FillInterrupt(
-            account_id=fill["account_id"], fill_key=fill["key"], position_key=position, trade_id=trade.id, ticker=trade.ticker,
-            contract=contract_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike, trade.expiration),
-            kinds=",".join(kinds), title=title, body=body, executed_at=fill["executed_at"], detected_at=_utc(now),
+            **base, kinds=",".join(kinds), title=title, body=body,
             delivery="pending" if kinds else "none")
 
     def _record(self, row: FillInterrupt) -> None:
@@ -638,6 +697,15 @@ class FillInterrupts:
                 row.last_error = f"Not sent within {EXPIRE_SECONDS // 60} minutes of the fill or before the close, so it was not sent late."
                 db.commit()
                 return
+            if "cut_line" in row.kinds.split(",") and cut_line_enabled():
+                from app.engine.alert_scorecard import position_trade
+                trade = position_trade(db, row.account_id, row.ticker, row.fill_key, row.trade_id)
+                reason = cut_skip_reason(row.executed_at, trade.status if trade else "closed", now,
+                                         regular[1] <= moment.hour * 60 + moment.minute < regular[2])
+                if reason:
+                    row.delivery, row.last_error = "expired", reason
+                    db.commit()
+                    return
             if not phone.configured():
                 row.delivery, row.next_attempt_at = "pending", _utc(now + BACKOFF[-1])
                 row.last_error = "Phone alerts are not set up on this server (NTFY_URL is not set)."

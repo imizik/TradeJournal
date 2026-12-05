@@ -212,12 +212,17 @@ test("the ping scorecard says per ping type what he acted on and what ignoring c
     kind: k, kind_label: label, pings, acted, ignored: pings - acted, ignored_closed: closed, ignored_open: open,
     ignored_better: usd > 0 ? 1 : 0, ignored_worse: usd < 0 ? 1 : 0, ignored_vs_alert_usd: usd });
   await page.route("**/copilot/desk/ping-week", route => route.fulfill({ json: { act_minutes: 15,
-    last_week: { ended: "2026-11-22", kinds: [kind("giveback", "Give-back", 3, 1, 1, 1, 100), kind("expiry_first", "Expires today", 2, 1, 1, 0, -450)] },
+    last_week: { ended: "2026-11-22", cut_coverage: { late: 1, late_reasons: { "Fill first seen over 15 minutes after the buy": 1 },
+      last_trade: 2, minute_bar: 3, unpriced_minutes: 4.5 }, kinds: [kind("giveback", "Give-back", 3, 1, 1, 1, 100), kind("expiry_first", "Expires today", 2, 1, 1, 0, -450)] },
     this_week: { since: "2026-11-22", kinds: [] } } }));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/proof");
   const last = page.getByTestId("ping-week-last");
   await expect(last).toContainText("Week ending Nov 22");
+  await expect(last).toContainText("Late cut-line pings: 1");
+  await expect(last).toContainText("Fill first seen over 15 minutes after the buy (1)");
+  await expect(last).toContainText("Crosses caught by last trade: 2 · By minute bar: 3");
+  await expect(last).toContainText("Minutes without a usable midpoint across positions: 4.5");
   await expect(last.getByTestId("ping-week-kind").first()).toContainText("Give-backacted on 1 of 3Ignoring 1 paid $100 (1 still open).");
   await expect(page.getByRole("region", { name: "Which pings you acted on" })).toContainText("sold within 15 minutes of the ping");
   await expect(last.getByTestId("ping-week-kind").nth(1)).toContainText("Ignoring 1 cost $450.");

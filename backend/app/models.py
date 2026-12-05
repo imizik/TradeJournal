@@ -10,6 +10,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    JSON,
     Numeric,
     String,
     Text,
@@ -571,7 +572,23 @@ class PositionWatch(SQLModel, table=True):
     peak_mark: Optional[float] = None  # per contract: the best midpoint seen this generation
     peak_at: Optional[datetime] = None  # UTC
     armed_at: Optional[datetime] = None  # UTC: the gain first reached the arming threshold this generation
+    cut_bars_checked_at: Optional[datetime] = None  # UTC, including failed reads
+    cut_bars_issue: Optional[str] = None
     updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class CutUnpricedInterval(SQLModel, table=True):
+    """Observed regular-session time without a usable midpoint while waiting for a cut cross."""
+    __tablename__ = "cut_unpriced_interval"
+    __table_args__ = (Index("ix_cut_interval_position", "account_id", "source_key", "started_at", unique=True),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    account_id: uuid.UUID
+    source_key: str
+    started_at: datetime  # UTC
+    ended_at: datetime  # last observation, or the first usable quote
+    reason: str
+    resolved: bool = False
 
 
 class PositionAlert(SQLModel, table=True):
@@ -602,6 +619,9 @@ class PositionAlert(SQLModel, table=True):
     peak_gain_pct: Optional[float] = None
     quoted_at: Optional[datetime] = None  # UTC, Tradier's bid time
     detected_at: datetime = Field(default_factory=datetime.utcnow)
+    cross_source: Optional[str] = None  # quote | last_trade | minute_bar
+    crossed_at: Optional[datetime] = None  # UTC, evidence time
+    cross_price: Optional[float] = None  # dollars per contract, separate from the quote at detection
     # Frozen optional Radar context at detection; legacy alerts remain null.
     context_snapshot_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
     delivery: str = Field(default="pending", index=True)  # pending | sending | sent | expired | unknown | held (notification policy)
@@ -811,6 +831,7 @@ class FillInterrupt(SQLModel, table=True):
     claimed_at: Optional[datetime] = None
     delivered_at: Optional[datetime] = None
     last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    late_reason: Optional[str] = None
     noted_at: Optional[datetime] = None  # the owner tapped Noted
 
 
@@ -1041,6 +1062,7 @@ class PhonePing(SQLModel, table=True):
     then: Optional[str] = None  # entered | no_entry | closed | trimmed | held | linked | not_linked | unmatched
     then_minutes: Optional[int] = None  # minutes from the ping to the fill or link that answered it
     image: Optional[str] = None  # attached | none (sent as text alone) | off (PING_IMAGES_ENABLED=false); engine/ping_images.py
+    cut_details: Optional[dict] = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))
     judged_at: Optional[datetime] = None  # UTC: when ``then`` was decided from the fills
 
 
