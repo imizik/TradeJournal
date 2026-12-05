@@ -147,6 +147,11 @@ def review(db: Session, day: date, bars_for: Callable | None = None) -> dict:
              "state": r["state"], "usd": r["usd"], "unmeasured_contracts": r.get("unmeasured_contracts", 0)} for r in bill["cut_line"]["rows"] if r["state"] in ("acted", "ignored", "same_minute", "not_measured")]
     rows += [{"kind": k["kind"], "label": k["kind_label"], "position": r["position"], "contract": r["contract"], "at": _epoch(r["at"]),
               "state": r["state"], "usd": r["usd"], "unmeasured_contracts": r.get("unmeasured_contracts", 0)} for k in bill["pings"] for r in k["rows"]]
+    for r in rows:
+        # In words he reads on the phone: a cut-line row that could not be measured is a holding that did not
+        # reconcile; a ping row is an ignored ping whose cost could not be priced.
+        if r["state"] == "not_measured":
+            r["state"] = "unreconciled" if r["kind"] == "cut_line" else "ignored"
     rows.sort(key=lambda r: r["at"] if r["at"] is not None else float("inf"))  # the full moment: a cross can be days back
     for r in rows:
         r["time"] = _clock(r["at"], day)
