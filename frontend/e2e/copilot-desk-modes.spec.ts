@@ -75,14 +75,19 @@ async function open(page: Page, { width = 1440, sources = SOURCES, threads = THR
 }
 
 const headSwitch = (page: Page) => page.locator("header [data-testid=\"mode-switch\"]");
+// The real desk has no switch in its top bar (Dec 5, 2026): ⌘K's Paper mode opens Paper, and the switch shows from then on.
+async function paperByPalette(page: Page) {
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.keyboard.type("Paper mode");
+  await page.getByRole("dialog", { name: "Jump to" }).getByRole("option", { name: /^Paper mode/ }).click();
+}
 
 test("the switch's three states: Real as it was, Paper framed with its value beside the real, Replay on its own screen", async ({ page }) => {
   const { sent } = await open(page);
   const modes = headSwitch(page);
   const status = page.getByTestId("desk-status-line");
-  // Real: the desk as it always was, the status line naming the account by its label and masked number.
-  await expect(modes).toHaveAttribute("data-mode", "real");
-  await expect(modes.getByRole("radio", { name: "Real" })).toHaveAttribute("aria-checked", "true");
+  // Real: the desk as it always was, with no switch in the top bar; the status line names the account.
+  await expect(modes).toHaveCount(0);
   await expect(page.locator("#desk-centre")).toHaveAttribute("data-mode", "real");
   await expect(page.getByTestId("desk-centre-paper")).toHaveCount(0);
   await expect(page.getByTestId("desk-paper-value")).toHaveCount(0);
@@ -90,7 +95,7 @@ test("the switch's three states: Real as it was, Paper framed with its value bes
   await expect(status.getByTestId("mode-mark")).toHaveText("Real · Roth IRA ••8267");
 
   // Paper: the dashed frame and its chip, the paper value beside the real accounts (each marked); the real book stays.
-  await modes.getByRole("radio", { name: "Paper" }).click();
+  await paperByPalette(page);
   await expect(modes).toHaveAttribute("data-mode", "paper");
   await expect(page.locator("#desk-centre")).toHaveAttribute("data-mode", "paper");
   await expect(page.locator("#desk-centre")).toHaveCSS("border-top-style", "dashed");
@@ -112,7 +117,7 @@ test("the switch's three states: Real as it was, Paper framed with its value bes
   // One tap back to Real.
   await replaySwitch.getByRole("radio", { name: "Real" }).click();
   await expect(page.getByTestId("desk-replay")).toHaveCount(0);
-  await expect(headSwitch(page)).toHaveAttribute("data-mode", "real");
+  await expect(headSwitch(page)).toHaveCount(0); // back on the real desk, the switch leaves the top bar
   await expect(page.locator("#desk-centre")).toHaveAttribute("data-mode", "real");
   // A view only: nothing was sent (the desk's own opening of today's Main chat aside).
   expect(sent.filter(path => !path.endsWith("/copilot/main-chat"))).toEqual([]);
@@ -132,7 +137,7 @@ test("Replay opened by R shows on the switch; its Paper returns in one tap", asy
 
 test("Paper is kept across a reload; Replay never is", async ({ page }) => {
   await open(page);
-  await headSwitch(page).getByRole("radio", { name: "Paper" }).click();
+  await paperByPalette(page);
   await expect(headSwitch(page)).toHaveAttribute("data-mode", "paper");
   await page.reload();
   await expect(page.getByTestId("desk-book")).toBeVisible();
@@ -244,8 +249,10 @@ for (const width of [1440, 375]) {
   test(`replay keeps one REAL line of the live book; a tap lists the positions and working orders, read only, at ${width}px`, async ({ page }) => {
     const { sent } = await open(page, { width, threads: HELD, session: ALERTED });
     await replayStubs(page);
-    if (width < 768) await page.getByTestId("desk-top-more").click(); // a phone's switch is under More
-    await page.getByTestId("mode-switch").filter({ visible: true }).getByRole("radio", { name: "Replay" }).click();
+    if (width < 768) {
+      await page.getByTestId("desk-top-more").click(); // a phone's switch is under More
+      await page.getByTestId("mode-switch").filter({ visible: true }).getByRole("radio", { name: "Replay" }).click();
+    } else await page.keyboard.press("r"); // the real desk's top bar has no switch: R opens Replay
     const replay = page.getByTestId("desk-replay");
     await expect(replay).toBeVisible();
     await expect(page.locator("#desk-cockpit")).toBeHidden(); // the live desk itself stays out of the way

@@ -547,7 +547,7 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
 - **Where things live** (the layout pass of 2026-11-13; `frontend/e2e/copilot-desk-layout.spec.ts`). The order follows
   his day. What needs a decision keeps the top (the Needs-you strip) and his positions the left (the book, always
   first in its column). The centre is the selected ticker's tools and nothing else: the **Chart** always on top, and
-  under it **the dock** (since 2026-11-16): **Position | Chain | Ticket | Notes | Check a call**, with a **Grid** button
+  under it **the dock** (since 2026-11-16): **Position | Chain | Ticket | Notes** (Check a call left the strip on 2026-12-05: L and ⌘K open it, and its tab shows while it is open), with a **Grid** button
   at the dock's right that opens the Grid over the whole centre until **Back to chart**. Going from an idea to its chart,
   its chain, a contract and the ticket never hides the price. The right side is the copilot, with the **Feed**
   (his own items, ideas, the market) behind the tab beside it (**Copilot | Feed**), so the chart stays on show while he
@@ -627,9 +627,9 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
   top item with its own answers, and **+N more** opens every other item at once, each with its own answers. The rules
   (`lib/desk.ts` `deskNeeds`), followed tickers only, in this order:
   0. (since 2026-11-27, after the leak replay found the plain cut rule beat the copilot's calls) a position trading at
-     or under his cut line at the desk's live prices (the book's Past cut line test): "ORCL 11/14/26 250C: past your cut
-     line $3.78 · now $3.35", **Close ticket** (the Ticket's closing ticket for all of it at the mark now, copy only,
-     nothing sent) and **Open it**. While it leads, the strip is red and says **Cut line** instead of Needs you. Opening
+     or under his cut line at the desk's live prices (the book's Past cut test): "ORCL 11/14/26 250C · now $3.35 · cut
+     $3.78" and one button, **Review position** (since 2026-12-05: the position's panel, where the price, the cut line and
+     Open in Robinhood sit together; the copy-only closing ticket stays on the panel and the Ticket). While it leads, the strip is red and says **Cut line** instead of Needs you. Opening
      the ticker does not clear it: only the price back over the line or the position closed does. A give-back or other
      alert on the same position is left out while it shows;
   1. a position alert that fired today and is not answered yet (give-back, wrong way, held an hour; the session

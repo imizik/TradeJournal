@@ -192,9 +192,18 @@ function markShape(mark: DeskChartMark): SeriesMarkerShape {
   return mark.kind === "radar" ? "square" : "circle";
 }
 
-function seriesMarkers(byCandle: Map<number, DeskChartMark[]>): SeriesMarker<Time>[] {
+/** On daily candles a held name's many fills (adds, trims, averaging down) stack into a wall of arrows; there each
+ * candle draws at most one small, faded buy arrow under it and one sell arrow over it, clear of the candle bodies. The hover still lists every fill. */
+function dailyFills(marks: DeskChartMark[]): DeskChartMark[] {
+  const real = marks.filter(m => m.kind === "fill" && m.side !== null);
+  const firstBuy = real.find(m => m.side !== "sell"), firstSell = real.find(m => m.side === "sell");
+  return marks.filter(m => !real.includes(m) || m === firstBuy || m === firstSell);
+}
+
+function seriesMarkers(byCandle: Map<number, DeskChartMark[]>, daily = false): SeriesMarker<Time>[] {
   const out: SeriesMarker<Time>[] = [];
-  for (const [time, marks] of [...byCandle.entries()].sort((a, b) => a[0] - b[0])) {
+  for (const [time, all] of [...byCandle.entries()].sort((a, b) => a[0] - b[0])) {
+    const marks = daily ? dailyFills(all) : all;
     marks.forEach((mark, i) => {
       const at = time as UTCTimestamp;
       const id = `${mark.kind}:${mark.at}:${i}`;
@@ -205,6 +214,7 @@ function seriesMarkers(byCandle: Map<number, DeskChartMark[]>): SeriesMarker<Tim
         const look = mark.kind === "paper" ? { color: COLOR.paper, text: "P", size: 0.7 }
           : mark.kind === "momentum" ? { color: COLOR.momentum, text: "M", size: 0.7 } : { color: COLOR.fill };
         if (mark.side === null) { out.push({ id, time: at, position: "belowBar", shape, size: 0.8, ...look }); return; }
+        if (daily && mark.kind === "fill") { out.push({ id, time: at, position: buy ? "belowBar" : "aboveBar", shape, size: 0.5, color: `${COLOR.fill}${FADE}` }); return; }
         out.push(mark.price != null
           ? { id, time: at, position: "atPriceMiddle", price: mark.price, shape, ...look }
           : { id, time: at, position: buy ? "belowBar" : "aboveBar", shape, ...look });
@@ -570,7 +580,7 @@ function paint(current: Parts, read: Read, state: Painted, host: HTMLElement | n
   if (pick !== null) {
     current.lines.push(current.candles.createPriceLine({ price: pick, color: COLOR.pick, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "" }));
   }
-  current.markers.setMarkers(seriesMarkers(state.byCandle));
+  current.markers.setMarkers(seriesMarkers(state.byCandle, state.shown?.timeframe === "1D"));
   current.shade.update();
   current.stop.set(next.timeframe === "1D" ? null : next.time_stop);  // a clock time has no place on daily candles
   // Clock ticks on the intraday candles, dates on the daily ones.

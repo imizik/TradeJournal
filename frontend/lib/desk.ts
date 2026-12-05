@@ -980,7 +980,7 @@ export function deskNeeds({ rows, alerts = [], plans = [], day, closing, fills, 
     if (now === undefined || row.book?.cut_line == null) continue;
     cutKeys.add(row.key);
     needs.push({ key: `cut:${row.key}`, kind: "cut", rank: 0, symbol: row.symbol, row, at: null,
-      title: `${row.title}: past your cut line $${(row.book.cut_line / 100).toFixed(2)} · now $${now.toFixed(2)}`, detail: null });
+      title: `${row.title} · now $${now.toFixed(2)} · cut $${(row.book.cut_line / 100).toFixed(2)}`, detail: null });
     seen.add(`cut:${row.key}`);
   }
   for (const alert of alerts) {

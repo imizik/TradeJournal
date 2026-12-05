@@ -7,14 +7,13 @@
  * ask about it. The line opens the position on the desk; the button asks the copilot. With nothing needing him, one
  * quiet line says so; a cut line with no price yet is never called clear. It reads nothing of its own: the thread list's rows and the shared live prices, as the book does.
  * Past a cut line or stop there is no question for Claude (the Nov 27, 2026 leak replay: Claude's cut-or-hold calls lost
- * to always cutting, so the cut stays a plain rule): the closing ticket (copy only), Robinhood, and Cut it / Holding
+ * to always cutting, so the cut stays a plain rule): Robinhood, and Cut it / Holding
  * +15m, each saved as a ``decision`` day-journal entry. Nothing here places an order.
  */
 
 import { needRank, overCut, pastCut, positionRows, rowNow } from "@/components/copilot/Cockpit";
 import { useState } from "react";
 import { daysTo, saveCutDecision, type DeskThread } from "@/lib/desk";
-import { closable } from "@/lib/deskPosition";
 import { useDeskTicks } from "@/lib/deskTicks";
 import { cn } from "@/lib/utils";
 
@@ -63,10 +62,8 @@ export function rightNowItem(row: DeskThread, day: string, ticks: ReturnType<typ
   return { row, rank: needRank(row, day, ticks), risk, cut, what: parts.join(" · "), ask, button };
 }
 
-export function DeskRightNow({ rows, day, onOpen, onAsk, onClose, onlyNeeds = false }: {
+export function DeskRightNow({ rows, day, onOpen, onAsk, onlyNeeds = false }: {
   rows: DeskThread[]; day: string; onOpen(row: DeskThread): void; onAsk(text: string): void;
-  /** Past a cut line or stop: the closing ticket (copy only), the first button. */
-  onClose?(row: DeskThread): void;
   /** Beside the Feed: nothing at all unless something needs a look. */
   onlyNeeds?: boolean;
 }) {
@@ -110,13 +107,6 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onClose, onlyNeeds = fa
                 <span className="block truncate text-sm font-semibold text-foreground">{item.row.title}</span>
                 <span data-testid="right-now-what" className={cn("block text-xs tabular-nums", item.risk ? "text-rose-300" : "text-muted-foreground")}>{item.what}</span>
               </button>
-              {item.cut && onClose && closable(item.row, rows) && (
-                <button type="button" data-testid="right-now-close" onClick={() => onClose(item.row)}
-                  title="A closing ticket for all of it at the mark now, to copy into Robinhood. Nothing is sent."
-                  className="inline-flex min-h-11 shrink-0 items-center rounded-md border border-rose-400 bg-rose-500 px-2.5 text-xs font-semibold text-white hover:bg-rose-500/90 sm:min-h-8">
-                  Close ticket
-                </button>
-              )}
               {item.cut && item.row.book?.robinhood_url && (
                 <a href={item.row.book.robinhood_url} target="_blank" rel="noreferrer" data-testid="right-now-robinhood"
                   className={SMALL}>Robinhood</a>

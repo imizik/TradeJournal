@@ -95,14 +95,14 @@ test("the copilot's empty column says what needs a look right now, most urgent f
   expect((await asked).postData()).toContain("MU 11/21/26 240P is giving back its gain.");
 });
 
-test("past the cut line there is no question for Claude: close ticket, Robinhood, Cut it or Holding +15m", async ({ page }) => {
+test("past the cut line there is no question for Claude: Robinhood, Cut it or Holding +15m", async ({ page }) => {
   const threads = { ...THREADS, threads: THREADS.threads.map(t => t.symbol === "ORCL"
     ? { ...t, book: { ...t.book, robinhood_url: "https://robinhood.com/options/abc" } } : t) };
   await open(page, 1440, 900, threads);
   const orcl = rightNow(page).getByTestId("right-now-item").nth(0);
   await expect(orcl.getByTestId("right-now-ask")).toHaveCount(0);
   await expect(orcl.getByText("Cut or hold?")).toHaveCount(0);
-  await expect(orcl.getByTestId("right-now-close")).toBeVisible();
+  await expect(orcl.getByTestId("right-now-close")).toHaveCount(0); // he sells in Robinhood, not from a copied ticket
   await expect(orcl.getByTestId("right-now-robinhood")).toHaveAttribute("href", "https://robinhood.com/options/abc");
   let saved = "", fail = true;
   await page.route("**/day-journal/*/entries", r => { saved = r.request().postData() ?? ""; return fail ? r.fulfill({ status: 503, json: { detail: "down" } }) : r.fulfill({ json: { id: "e1" } }); });
@@ -126,7 +126,7 @@ test("the book row of a position with no plan says how far over its cut line it 
   await open(page, 1440, 900);
   const book = page.getByTestId("desk-book");
   await expect(book.getByTestId("book-over-cut")).toHaveCount(1);
-  await expect(book.getByTestId("book-over-cut")).toHaveText("31% over cut $5.60");
+  await expect(book.getByTestId("book-over-cut")).toHaveText("cut $5.60");
   await expect(book.getByRole("button", { name: "NBIS 11/20/26 100C" })).toContainText("3.1% to stop");
 });
 
@@ -196,16 +196,18 @@ test("with the day call off the column is as before", async ({ page }) => {
   await expect(page.getByTestId("day-call")).toHaveCount(0);
 });
 
-test("past the cut line: a red strip on top with Close ticket, and Close ticket first in Right now", async ({ page }) => {
+test("past the cut line: a red strip on top with one Review position, opening its Position panel", async ({ page }) => {
   await open(page, 1440, 900);
   const strip = page.getByTestId("needs-you");
   await expect(strip).toHaveAttribute("data-kind", "cut");
-  await expect(strip.getByTestId("needs-you-title")).toHaveText("ORCL 11/14/26 250C: past your cut line $3.78 · now $3.35");
+  await expect(strip.getByTestId("needs-you-title")).toHaveText("ORCL 11/14/26 250C · now $3.35 · cut $3.78");
+  await expect(strip.getByRole("button")).toHaveText(["Review position"]);
   // The give-back alert on the same position gives way to it.
   await expect(strip).not.toContainText("give-back");
   await strip.getByTestId("needs-you-primary").click();
-  await expect(page.getByTestId("desk-dock").getByRole("tab", { name: "Ticket" })).toHaveAttribute("aria-selected", "true");
-  await expect(rightNow(page).getByTestId("right-now-item").first().getByTestId("right-now-close")).toHaveText("Close ticket");
+  await expect(page.getByTestId("desk-dock").getByRole("tab", { name: "Position" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("desk-position")).toContainText("Cut $3.78");
+  await expect(rightNow(page).getByTestId("right-now-close")).toHaveCount(0);
 });
 
 test("options down 90% or more wait behind one grey line", async ({ page }) => {
@@ -217,7 +219,7 @@ test("options down 90% or more wait behind one grey line", async ({ page }) => {
   await expect(book.getByRole("button", { name: /^DRAM / })).toBeVisible();
 });
 
-test("one leg of a spread past its cut line: Open it only, never a ticket that closes the long leg alone", async ({ page }) => {
+test("one leg of a spread past its cut line: Review position only, never a ticket that closes the long leg alone", async ({ page }) => {
   const orcl = THREADS.threads.find(t => t.symbol === "ORCL")!;
   const short = T("55555555-5555-4555-8555-555555555555", "ORCL", "11/14/26 260C", ["+$80.00", "win"], ["", "muted"],
     { usd: 80, pct: 40, expiry: "2026-11-14", days_held: 1, track: null, state: "no_plan", planned: false, stop_pct: null, quantity: 2, mark: 120, cut_line: null,
@@ -227,6 +229,6 @@ test("one leg of a spread past its cut line: Open it only, never a ticket that c
   const strip = page.getByTestId("needs-you");
   await expect(strip).toHaveAttribute("data-kind", "cut");
   await expect(strip.getByRole("button", { name: "Close ticket" })).toHaveCount(0);
-  await expect(strip.getByTestId("needs-you-primary")).toHaveText("Open it");
+  await expect(strip.getByTestId("needs-you-primary")).toHaveText("Review position");
   await expect(rightNow(page).getByTestId("right-now-close")).toHaveCount(0);
 });

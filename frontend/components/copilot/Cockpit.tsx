@@ -30,7 +30,6 @@ import {
 } from "@/lib/desk";
 import { staleSince, tickFor, tickedBook, useDeskTicks } from "@/lib/deskTicks";
 import { Flash, PricesAsOf } from "@/components/copilot/Ticks";
-import { OptionStandingLine } from "@/components/copilot/OptionStanding";
 import { DeskPaperPosition, DeskPosition } from "@/components/copilot/DeskPosition";
 import type { PanelPlan } from "@/lib/deskPosition";
 import type { PaperPosition, PaperWorkingOrder } from "@/lib/paperBook";
@@ -350,7 +349,7 @@ export const noExit = (row: DeskThread, read: boolean) => read && row.book?.opti
  * and those sit behind "N not followed" at the bottom. The selected row (and its standing line) carry ``data-selected``:
  * a phone's ticker view keeps just that row above the chart (CopilotLab.module.css).
  */
-export function Book({ rows, sparks, selected, selectedKey = null, day, read, updating = false, live = null, earnings = null, risk = null, filter = null, accounts = null, realized = null, onRefreshLive, onSelect, onFollow, children }: {
+export function Book({ rows, selected, selectedKey = null, day, read, updating = false, live = null, earnings = null, risk = null, filter = null, accounts = null, realized = null, onRefreshLive, onSelect, onFollow, children }: {
   rows: DeskThread[]; sparks: DeskSparks | null; selected: string | null; selectedKey?: string | null; day: string; read: boolean;
   /** The book narrowed to one account (an account chip): "Showing Roth IRA only · Show all" under the heading. */
   filter?: { label: string; onShowAll(): void } | null;
@@ -447,31 +446,22 @@ export function Book({ rows, sparks, selected, selectedKey = null, day, read, up
                       <span className="min-w-0 truncate text-xs tabular-nums text-muted-foreground">{contract}{count}</span>
                     </span>
                     {book ? <Track track={book.track} /> : <span className="block truncate text-xs text-muted-foreground">{row.status.text}</span>}
-                    {/* Wraps rather than spilling: a tag never runs under the sparkline or the P&L, at any width. On a phone the
-                        price and today's move lead this line (as Robinhood's list does), so a row is two lines and about
-                        eight positions fit a screen. */}
-                    {/* The plain flags first, in words: what makes this row need him now. */}
-                    {book && (pastCut(book, ticks) || state === EXPIRES_TODAY) && (
-                      <span data-testid="book-flags" className="mb-0.5 flex flex-wrap gap-1 text-[11px] font-semibold">
-                        {pastCut(book, ticks) && <span data-testid="book-past-cut" className="rounded bg-rose-500/20 px-1.5 py-px text-rose-200">
-                          Past cut line {premium(book.cut_line! / 100)}</span>}
-                        {state === EXPIRES_TODAY && <span data-testid="book-expires-today" className="rounded bg-amber-400/20 px-1.5 py-px text-amber-200">Expires today</span>}
-                      </span>
-                    )}
                     <span data-testid="book-meta" className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground [&>*]:max-w-full [&>*]:truncate [&>*]:whitespace-nowrap">
+                      {/* What makes this row need him now leads the line, in words; the cut price itself is in the strip and the panel. */}
+                      {book && pastCut(book, ticks) && <span data-testid="book-past-cut" title={`Your cut line ${premium(book.cut_line! / 100)}`}
+                        className="rounded bg-rose-500/20 px-1.5 py-px font-semibold text-rose-200">Past cut</span>}
+                      {book && state === EXPIRES_TODAY && <span data-testid="book-expires-today" className="rounded bg-amber-400/20 px-1.5 py-px font-semibold text-amber-200">Expires today</span>}
                       {/* Only what is known: no dash stands in for a missing price or move. */}
-                      {book && (now.price != null || now.today != null) && <span data-testid="book-now" className={cn("tabular-nums md:hidden", now.stale && "opacity-50")}>
+                      {book && now.price != null && <span data-testid="book-now" className={cn("tabular-nums md:hidden", now.stale && "opacity-50")}>
                         {now.price != null && <span data-testid="book-price">{premium(now.price)}</span>}
-                        {now.price != null && now.today != null && " · "}
-                        {now.today != null && <>today <span data-testid="book-today" className={tone(now.today)}>{money(now.today)}</span></>}
                       </span>}
                       {/* On a phone the price leads the line: a dot keeps it from running into what follows. */}
-                      {book && (now.price != null || now.today != null) && (book.expiry || book.stop_pct != null) && <span aria-hidden className="md:hidden">·</span>}
+                      {book && now.price != null && (book.expiry || book.stop_pct != null) && <span aria-hidden className="md:hidden">·</span>}
                       {mixed && book?.account && <span data-testid="book-account" title={`${book.account.label} ${book.account.masked}`}>{book.account.label}</span>}
                       {book?.stop_pct != null && <span className="tabular-nums">{Math.abs(book.stop_pct).toFixed(1)}% to stop</span>}
                       {/* No plan: his cut line and how far over it the price is, so the line he goes by is on the row. */}
-                      {(() => { const over = overCut(book, ticks); return over != null && <span data-testid="book-over-cut" className="tabular-nums" title="Your cut line: 30% under the first buy">
-                        {Math.round(over)}% over cut {premium(book!.cut_line! / 100)}</span>; })()}
+                      {(() => { const over = overCut(book, ticks); return over != null && <span data-testid="book-over-cut" className="tabular-nums" title={`Your cut line: 30% under the first buy; ${Math.round(over)}% over it now`}>
+                        cut {premium(book!.cut_line! / 100)}</span>; })()}
                       {book && left(book.expiry, day) && state !== EXPIRES_TODAY && <span className="tabular-nums">{left(book.expiry, day)}</span>}
                       {/* Risk first: a same-day option's time left, no exit order working, a size well over his usual. */}
                       {book && zeroDte(row, day) && <ZeroDte now={nowS} />}
@@ -508,7 +498,6 @@ export function Book({ rows, sparks, selected, selectedKey = null, day, read, up
               </li>
               <NoteLines notes={notes} id={row.key} trade={rowTrade(row)} target={rowTrade(row) ? { trade_id: rowTrade(row)! } : null} selected={on}
                 label="this position" className={cn("px-3 pb-1.5", on && "bg-secondary shadow-[inset_2px_0_0_hsl(var(--foreground))]")} as="li" />
-              {on && book?.option && <li data-selected className="bg-secondary shadow-[inset_2px_0_0_hsl(var(--foreground))]"><OptionStandingLine row={row} rows={held} fallback={sparkPrice(sparks, row.symbol)} /></li>}
             </Fragment>);
           })}
         </ul>
