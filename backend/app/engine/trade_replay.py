@@ -245,21 +245,20 @@ def build(db: Session, trade: Trade, stock_bars: Callable = _stock_bars, option_
     # Rules: only for a long option (every entry a buy to open), as the leak bill judges.
     cut = cut_line = None
     long_option = option and expiration is not None and entries and all(f["side"] == "buy_to_open" for f in entries)
-    if long_option and option_all:
-        raw = [{"t": at.replace(tzinfo=ET).isoformat(), "c": row["close"]} for at, row in option_all]
+    if long_option:
+        raw = [{"t": at.replace(tzinfo=ET).isoformat(), "c": row["close"], "l": row["low"]} for at, row in option_all]
         found_cut = leak_bill.bill_trade(expiration, status == "expired", fills, raw)["cut"]
         if found_cut:
             cut = {"rule": found_cut["rule"], "time": _epoch(found_cut["at"]), "price": round(found_cut["price"], 2)}
-    if long_option:
         first = min(entries, key=lambda f: (f["executed_at"], f["key"]))  # the pinged buy, as leak_bill.follow picks it
         line = fill_interrupts.cut_line({**first, "instrument_type": "option", "expiration": expiration}, [])
         if line is not None:
             crossed = None
             if option_all:
-                raw = [{"t": at.replace(tzinfo=ET).isoformat(), "c": row["close"]} for at, row in option_all]
-                seen = leak_bill.follow(status == "expired", fills, raw, cut_sent)
+                seen = leak_bill.follow(status == "expired", fills, raw, cut_sent, closed=closed)
                 if seen.get("at") is not None:
-                    crossed = {"time": _epoch(seen["at"]), "state": seen["state"], "held": seen["held"], "cost": seen["cost"]}
+                    crossed = {k: v for k, v in seen.items() if k != "at"}
+                    crossed["time"] = _epoch(seen["at"])
             cut_line = {"price": round(line, 2), "crossed": crossed}
 
     left = sum(f["contracts"] * (1 if f["side"] in OPEN_SIDES else -1) for f in fills)

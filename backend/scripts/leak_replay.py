@@ -52,7 +52,7 @@ from sqlmodel import Session, select
 from app.ai import copilot
 from app.engine import leak_bill
 from app.engine.analytics import wall_time
-from app.engine.chart_journal import OPEN_SIDES
+from app.engine.fill_interrupts import _order
 from app.engine.position_alerts import DEEP_RED_PCT, HOLD_MINUTES, SHORT_DATED_DAYS
 
 MODEL = "claude-sonnet-5-5"
@@ -79,7 +79,7 @@ SCHEMA = {"type": "object", "required": ["call", "confidence", "reason"],
 
 def _position_at(fills: list[dict], at: datetime) -> tuple[float, float, int]:
     """Contracts open, their cost (first in, first out) and the number of buys, over the fills up to ``at``."""
-    ordered = sorted(fills, key=lambda f: (f["executed_at"], 0 if f["side"] in OPEN_SIDES else 1, str(f["id"])))
+    ordered = sorted(fills, key=_order)
     lots: list[list[float]] = []
     buys = 0
     for fill in ordered:
@@ -140,9 +140,9 @@ def find_moments(db: Session, bars_for: Callable = leak_bill._bars, stock_bars: 
     fills_of: dict = defaultdict(list)
     if trades:
         for f in db.exec(select(TradeFill.trade_id, TradeFill.role, Fill.id, Fill.side, Fill.contracts, Fill.price,
-                                Fill.executed_at).join(Fill, Fill.id == TradeFill.fill_id)
+                                Fill.executed_at, Fill.raw_email_id).join(Fill, Fill.id == TradeFill.fill_id)
                          .where(TradeFill.trade_id.in_([t.id for t in trades]))).all():
-            fills_of[f.trade_id].append({"id": f.id, "role": f.role, "side": f.side, "contracts": float(f.contracts),
+            fills_of[f.trade_id].append({"id": f.id, "key": f.raw_email_id, "role": f.role, "side": f.side, "contracts": float(f.contracts),
                                          "price": float(f.price), "executed_at": wall_time(f.executed_at)})
     found, history = [], []
     for trade in trades:
@@ -158,6 +158,8 @@ def find_moments(db: Session, bars_for: Callable = leak_bill._bars, stock_bars: 
         bars = bars_for(trade)
         cut = leak_bill.bill_trade(trade.expiration, trade.status == "expired", fills, bars)
         if not cut["cut"] or cut["cut"]["rule"] != "deep_red":
+            continue
+        if cut["unmeasured_contracts"].get("deep_red") and "deep_red" not in cut["saved"]:
             continue
         at, mark = cut["cut"]["at"], cut["cut"]["price"]
         held, cost, buys = _position_at(fills, at)

@@ -174,7 +174,8 @@ const owed = (usd: number) => usd > 0.5 ? `cost ${usd0(usd).replace("+", "")}` :
 function reviewed(r: DayReview["rows"][number]) {
   if (r.state === "acted") return "acted";
   if (r.state === "open") return "ignored, still open";
-  return r.state === "ignored" && r.usd != null ? `ignored, ${owed(r.usd)}` : "ignored";
+  if (r.state === "same_minute") return "same-minute sale, order unknown";
+  return r.state === "ignored" && r.usd != null ? `ignored, ${owed(r.usd)}` : "unmeasured";
 }
 /** "tomorrow" only when the next session is the next calendar day; a Friday card names Monday (as the 4:30 ping does). */
 function nextLabel(day: string, next: string | null) {
@@ -213,18 +214,22 @@ function Headline({ card }: { card: NonNullable<Report["card"]> }) {
                   {r.time && <span className="tabular-nums text-muted-foreground">{r.time}</span>}
                   <span className="font-medium text-foreground">{r.contract}</span>
                   <span className="text-muted-foreground">{r.label.charAt(0).toLowerCase() + r.label.slice(1)}</span>
-                  <span className={r.state === "acted" ? "text-emerald-300" : "text-amber-300"}>{reviewed(r)}</span>
+                  <span className={r.state === "acted" ? "text-emerald-300" : "text-amber-300"}>{reviewed(r)}{r.unmeasured_contracts ? ` · ${r.unmeasured_contracts} rolled, unmeasured` : ""}</span>
                 </li>
               ))}
             </ul>
           )}
         </div>
       )}
+      {!!card.review?.unpriced_cut_lines && (
+        <p className="text-xs text-muted-foreground">Cut lines with incomplete minute prices: {card.review.unpriced_cut_lines}.</p>
+      )}
       {card.review && card.review.leak.broke > 0 && (
         <p data-testid="day-card-leak" className="text-sm">
           <span className="text-muted-foreground">Leak rules: </span>{card.review.leak.broke} of {card.review.leak.trades} broke one,{" "}
-          <span className={cn("font-semibold tabular-nums", card.review.leak.saved > 0.5 ? "text-amber-300" : "text-foreground")}>
-            {owed(card.review.leak.saved)}</span>
+          <span className={cn("font-semibold tabular-nums", (card.review.leak.saved ?? 0) > 0.5 ? "text-amber-300" : "text-foreground")}>
+            {card.review.leak.saved == null ? "unmeasured" : owed(card.review.leak.saved)}
+            {card.review.leak.unmeasured_contracts ? ` · ${card.review.leak.unmeasured_contracts} rolled, unmeasured` : ""}</span>
           <span className="text-muted-foreground"> (in Sunday&apos;s bill)</span>
         </p>
       )}
