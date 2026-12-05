@@ -151,7 +151,7 @@ type Open = "levels" | "trim" | "note" | null;
  * ``plan`` its saved plan (null: none), ``levels`` the plan lines the chart drew (for the What if…, when there is no
  * ``plan`` to edit), ``earnings`` the next report's date and ``onPlan`` the plan flow for a symbol.
  */
-export function DeskPosition({ row, rows, fallback = null, change = null, plan, levels = {}, earnings = null, onPlan, onAsk, ordersLive = false }: {
+export function DeskPosition({ row, rows, fallback = null, change = null, plan, levels = {}, earnings = null, onAsk, ordersLive = false }: {
   row: DeskThread; rows: readonly DeskThread[]; fallback?: { last: number; at: number } | null; change?: number | null;
   plan: PanelPlan | null; levels?: PlanLevels; earnings?: string | null; onPlan?(symbol: string): void;
   /** Asks the desk's copilot about this position, in the desk's conversation (``Cut or add?``). */
@@ -233,7 +233,7 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
             {pnl.usd != null ? money(pnl.usd) : "—"}{pnl.pct != null && ` (${signedPct(pnl.pct, 1)})`}
           </span>
         </Fig>
-        {mark && <Fig label="Now" testId="position-mark" className={cn(!mark.live && "opacity-60")}>{priceText(mark.share)}{book.option ? " a share" : ""}</Fig>}
+        {mark && (shown || cut == null) && <Fig label="Now" testId="position-mark" className={cn(!mark.live && "opacity-60")}>{priceText(mark.share)}{book.option ? " a share" : ""}</Fig>}
         {stock && book.option && <StockNow symbol={symbol} last={stock.last} change={stock.change} live={stock.live} />}
       </div>
       {/* The line he goes by, in one bold line: the price now against his cut line (a short-dated long option with no plan). */}
@@ -265,18 +265,23 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
         {working.length > 0 && <span data-testid="position-orders" className="min-w-0"><OrderLines orders={working} /></span>}
       </div>
       <div role="group" aria-label="Manage this position" data-testid="position-actions" className="flex flex-wrap items-center gap-1.5">
+        {book.robinhood_url && (
+          <a href={book.robinhood_url} target="_blank" rel="noreferrer" data-testid="position-robinhood"
+            title="Sell it in Robinhood, where your contracts are. Nothing is sent from here."
+            className={cn(BUTTON, pastLine && "border-rose-400 bg-rose-500 px-6 text-sm font-semibold text-white hover:bg-rose-500/90 sm:min-h-9")}>Open in Robinhood</a>
+        )}
         {current && side ? (
           <button type="button" data-testid="position-levels" aria-expanded={open === "levels"} onClick={() => toggle("levels")}
             title="Move the plan's stop or target (stock prices). The stop's alert is armed again at the new price. Nothing is sent." className={BUTTON}>Stop / target</button>
         ) : null}
         {closeAll && held! >= 2 && (
           <button type="button" data-testid="position-trim" aria-expanded={open === "trim"} onClick={openTrim}
-            title="Sell part of it: a closing ticket at the mark now, to copy into Robinhood. Nothing is sent." className={cn(BUTTON, pastLine && "px-5 text-sm sm:min-h-9")}>Trim</button>
+            title="Sell part of it: a closing ticket at the mark now, to copy into Robinhood. Nothing is sent." className={cn(BUTTON, pastLine && !book.robinhood_url && "px-5 text-sm sm:min-h-9")}>Trim</button>
         )}
         {closeAll && (
           <button type="button" data-testid="position-close" onClick={() => { setOpen(null); openClosingTicket(closeAll); }}
             title={`Close all ${held}: a closing ticket at the mark now, to copy into Robinhood. Nothing is sent.`}
-            className={cn(BUTTON, pastLine && "border-rose-400 bg-rose-500 px-6 text-sm font-semibold text-white hover:bg-rose-500/90 sm:min-h-9")}>Close</button>
+            className={cn(BUTTON, pastLine && !book.robinhood_url && "border-rose-400 bg-rose-500 px-6 text-sm font-semibold text-white hover:bg-rose-500/90 sm:min-h-9")}>Close</button>
         )}
         {floorStop && (
           <button type="button" data-testid="position-breakeven-stop"
@@ -312,10 +317,6 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
         {onAsk && book.option?.direction === "long" && !pastLine && (
           <button type="button" data-testid="position-cut-or-add" onClick={() => { setOpen(null); onAsk(`Cut or add? My ${symbol} ${contract}${held != null ? ` x${held}` : ""}`); }}
             title="Ask the copilot: your cut line, your record of adding below cost and your breakeven floor first, then the tape. Nothing is sent to Robinhood." className={BUTTON}>Cut or add?</button>
-        )}
-        {!(current && side) && !book.planned && onPlan && (
-          <button type="button" data-testid="position-plan-it" onClick={() => onPlan(symbol)}
-            title="This position has no saved plan: plan its stop and target. Nothing is sent." className={QUIET}>Plan it</button>
         )}
       </div>
       {open === "levels" && current && side && (

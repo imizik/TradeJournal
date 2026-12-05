@@ -101,7 +101,7 @@ test("a held call and a held put show where they stand; the stock-price figures 
   await expect(head.getByTestId("standing-iv")).toHaveText("IV 44%");
   await expect(head.getByTestId("standing-greeks")).toHaveText(/^Greeks · Robinhood 10:59/);
   await expect(head.getByTestId("option-expiry-line")).toBeVisible();
-  await expect(book(page).getByTestId("book-standing")).toHaveText("BE 256.20 +3.7% · $820 time value · −$62/day · +$76 per $1 · IV 44%");
+  await expect(book(page).getByTestId("book-standing")).toHaveCount(0); // the panel has it; the row stays two lines
 
   // The stock runs to 258 and the call to 9.50: past break-even, $1,600 at expiry, $1,900 now.
   feed.orcl = 258;

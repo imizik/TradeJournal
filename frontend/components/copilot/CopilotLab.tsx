@@ -36,7 +36,6 @@ import { useDeskUnusual } from "@/components/copilot/DeskUnusual";
 import { scannerGuides, useDeskScanner, type DeskScannerRow } from "@/components/copilot/DeskScanner";
 import { FuturesLine, marketWords, useDeskSession } from "@/components/copilot/SessionTape";
 import { Book, CentreChart, DayFacts, warmCharts, NeedsStrip, RiskWord, SinceYouLooked, dayMoneyWords, pastCut, positionRows, rowNow, useSparks } from "@/components/copilot/Cockpit";
-import { closable, heldContracts, panelCloseTicket } from "@/lib/deskPosition";
 import { useDeskTicks } from "@/lib/deskTicks";
 import type { DeskChartActions, DeskGuide } from "@/components/copilot/DeskChart";
 import MorningBrief from "@/components/copilot/MorningBrief";
@@ -110,6 +109,7 @@ const DOCK_TABS: readonly { id: DockTab; label: string; key?: string; use: strin
   { id: "chain", label: "Chain", key: "O", use: "tab.chain" },
   { id: "ticket", label: "Ticket", key: "T", use: "tab.ticket" },
   { id: "notes", label: "Notes", use: "tab.notes" },
+  // Off the tab strip (Dec 5, 2026): L and ⌘K still open it, and its tab shows while it is open.
   { id: "check", label: "Check a call", key: "L", use: "tab.check" },
 ];
 /** A place in the centre (the copilot's view cards and ⌘K name these): the chart, a dock tab, or the Grid. */
@@ -1131,13 +1131,6 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   }));
   const needs = on && rowsRead ? deskNeeds({ rows, alerts: session.data?.to_answer?.alerts?.rows ?? [], plans, day: nyDay(), closing: closingNow,
     fills: fills.waiting.length, opened, pastCut: pastCutNow }) : [];
-  // The closing ticket for all of a held long option, at the mark now (copy only: nothing is sent), on the desk's Ticket.
-  const closeTicketFor = (row: DeskThread) => {
-    const held = heldContracts(row.book);
-    const ticket = held ? panelCloseTicket(row, cutTicks, held) : null;
-    setPicked(row.symbol); setPickedKey(row.key); setGrid(false); showCentre();
-    if (ticket) openClosingTicket(ticket);
-  };
   // What the strip could not check: said in one quiet line instead of an empty strip that looks like "nothing waits".
   const unchecked = !on ? null : rowsFailed || sections?.positions === "unavailable" ? "positions"
     : sections?.plans === "unavailable" ? "plans" : session.error ? "today's alerts"
@@ -1148,14 +1141,15 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // The same words as the copilot's own "Why is it moving?" about that ticker, sent in today's conversation.
   const askWhy = (need: DeskNeed) => actions.ask(`Why is ${need.symbol} moving today?`);
   const openSymbol = (need: DeskNeed) => need.row ? openNeed(need.row) : need.symbol ? (setPicked(need.symbol), go(`/copilot-lab?${new URLSearchParams({ symbol: need.symbol })}`)) : undefined;
+  const reviewNeed = (need: DeskNeed) => {
+    if (!need.row) { openSymbol(need); return; }
+    select(need.row); setDockPick("position"); showCentre();
+  };
   const needActions = (need: DeskNeed) => {
     const row = need.row;
     switch (need.kind) {
-      // One leg of a spread, or anything the panel's own Close would not offer: Open it only, and the panel says why.
-      case "cut": return row && closable(row, rows)
-        ? [{ label: "Close ticket", primary: true, run: () => closeTicketFor(row), title: "A closing ticket for all of it at the mark now, to copy into Robinhood. Nothing is sent." },
-          { label: "Open it", run: () => openSymbol(need) }]
-        : [{ label: "Open it", primary: true, run: () => openSymbol(need) }];
+      // One button: the position's own panel, where the price and the cut line sit together (and Robinhood, where he sells).
+      case "cut": return [{ label: "Review position", primary: true, run: () => reviewNeed(need) }];
       case "alert": return [{ label: "Open it", primary: true, run: () => openSymbol(need) }, { label: "Ask why", run: () => askWhy(need) }];
       case "level": return [{ label: "Open the plan", primary: true, run: () => openSymbol(need) }, { label: "Ask why", run: () => askWhy(need) }];
       case "card": return [{ label: "Open the card", primary: true, run: () => { setPicked(row!.symbol); pick(row!); } }];
@@ -1282,8 +1276,9 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
           </button>
         )}
         <h1 className={styles.title}><MessagesSquare size={17} aria-hidden />Desk</h1>
-        {/* Real, Paper or Replay: a view only (a phone has it at the top of Positions). */}
-        {on && <div className={cn("contents", styles.wideOnly)}><ModeSwitch mode={mode} onPick={pickMode} /></div>}
+        {/* Real, Paper or Replay: a view only (a phone has it in its top menu). On the real desk it waits in ⌘K (Paper mode,
+            Replay, R) and shows only once he is in Paper or Replay, as the way back (Dec 5, 2026: he trades real). */}
+        {on && mode !== "real" && <div className={cn("contents", styles.wideOnly)}><ModeSwitch mode={mode} onPick={pickMode} /></div>}
         {/* One row (the calm pass): the market's line (the clock, SPY / QQQ / VIX) and the day's money are not here. The
             money is the book's (its heading's hover has Open and Realized today, a live account line sits under it); the
             market's line is ⌘K's "Today" and the status line's hover. */}
@@ -1315,9 +1310,9 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
             {/* A phone shows the strip on its Book view; on the other two the Book's button carries the amber count. */}
             {needs.length > 0 && <div className={styles.needs} data-use="needs"><NeedsStrip needs={needs} actions={needActions} /></div>}
             {unchecked && <p data-testid="needs-you-unchecked" className="px-1 pt-1 text-xs text-muted-foreground">Needs you could not check {unchecked} just now; it will read again in a minute.</p>}
-            {/* What's moving: one thin row across the book and the centre, folded until opened; a tile selects its symbol in
-                place, as a watched name does. A phone puts it under the book. */}
-            <div className={styles.moving}><Fold id="moving"><MovingStrip on={on} selected={centreSymbol} onSelect={selectWatched} /></Fold></div>
+            {/* What's moving, folded until opened; a tile selects its symbol in place, as a watched name does. A phone puts it
+                under the book; a wider desk keeps it under the book too (Dec 5, 2026: above it, it pushed positions down). */}
+            {phone && <div className={styles.moving}><Fold id="moving"><MovingStrip on={on} selected={centreSymbol} onSelect={selectWatched} /></Fold></div>}
           </div>
         )}
         {on && (
@@ -1345,6 +1340,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
               accounts={!phone && <div className={cn("min-w-0 px-3 pb-1.5", styles.wideOnly)}><Fold id="accounts" compact><DeskAccounts live={rowsFresh && liveOn(live) ? live : null} rows={rows} active={account} onPick={setAccount} stacked /></Fold></div>}
               filter={account ? { label: live?.accounts?.find(a => a.masked === account)?.label ?? account, onShowAll: () => setAccount(null) } : null}
               live={booked.live} onRefreshLive={() => { refreshRobinhood().catch(() => { /* the line says so on the next read */ }).finally(() => setRefresh(n => n + 1)); }} /></div>
+            {!phone && <div className={styles.moving}><Fold id="moving"><MovingStrip on={on} selected={centreSymbol} onSelect={selectWatched} /></Fold></div>}
             {/* After 14 days of desk use: one quiet card offering to fold what he never opens. Never folds unasked. */}
             {!phoneLean && <FoldSuggestion />}
             <Fold id="watching"><Watching data={rowsRead ? watching.data : null} failed={watching.failed} sparks={sparks} earnings={events} held={held} selected={centreSymbol}
@@ -1400,7 +1396,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
                         ⌘K still open it. */}
                     <div className={cn(styles.dockTabs, "flex items-center gap-1 pr-1.5 shadow-[inset_0_-1px_0_hsl(var(--border))]")}>
                       <div role="tablist" aria-label="Centre" className="flex min-w-0 flex-1 overflow-x-auto px-1 pt-1 [scrollbar-width:none] sm:gap-1 sm:px-2">
-                        {DOCK_TABS.filter(t => !use.hidden(t.use) || dockTab === t.id).map(({ id, label, key, use: piece }) => (
+                        {DOCK_TABS.filter(t => (t.id !== "check" && !use.hidden(t.use)) || dockTab === t.id).map(({ id, label, key, use: piece }) => (
                           <button key={id} type="button" role="tab" aria-selected={dockTab === id} onClick={() => setDockPick(id)} title={key ? `${label} ( ${key} )` : label} data-use={piece}
                             className={cn("min-h-11 shrink-0 whitespace-nowrap border-b-2 px-1.5 text-sm sm:min-h-9 sm:px-2.5",
                               dockTab === id ? "border-foreground text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
@@ -1458,7 +1454,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
               </button>
             </div>
             {/* Beside the Feed too, what needs a look stays in view (only while something does). */}
-            {!phone && !replay && <DeskRightNow rows={booked.rows} day={today} onOpen={select} onAsk={actions.ask} onClose={closeTicketFor} onlyNeeds />}
+            {!phone && !replay && <DeskRightNow rows={booked.rows} day={today} onOpen={select} onAsk={actions.ask} onlyNeeds />}
             <DeskFeed data={feed.data} failed={feed.failed} since={feedNew.since} onAsk={askFeed} onPlan={planFeed} onChart={openFeedChart} unusual={unusual} onUnusual={openUnusual}
               scanner={scanner} onScanner={openScanner} onScannerPlan={go} focus={feedFocus} picks={feedPicks} />
           </div>
@@ -1525,7 +1521,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
           <CopilotPanel variant="page" link={link} desk={hooks} daily={daily}
             rightNow={on && !replay && (dayCall?.enabled && dayCall.calls.length > 0 || positionRows(booked.rows).some(r => !r.hidden && r.book)) && <>
               {dayCall?.enabled && dayCall.calls.length > 0 && <DeskDayCall found={dayCall} />}
-              {positionRows(booked.rows).some(r => !r.hidden && r.book) && <DeskRightNow rows={booked.rows} day={today} onOpen={select} onAsk={actions.ask} onClose={closeTicketFor} />}
+              {positionRows(booked.rows).some(r => !r.hidden && r.book) && <DeskRightNow rows={booked.rows} day={today} onOpen={select} onAsk={actions.ask} />}
             </>} />
         </section>
         </div>
