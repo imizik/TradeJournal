@@ -219,3 +219,48 @@ def test_a_recorded_cross_without_delivery_is_never_an_ignored_ping(db):
     [row] = bill["cut_line"]["rows"]
     assert (row["state"], row["usd"], bill["cut_line"]["ignored"]) == ("not_delivered", None, 0)
     assert "without a delivered cross ping" in " ".join(leak_bill.follow_lines(bill))
+
+
+def _watch():
+    from types import SimpleNamespace
+    return SimpleNamespace(cut_bars_checked_at=None, cut_bars_issue=None)
+
+
+def test_a_price_from_before_the_buy_is_not_a_cross(monkeypatch):
+    # Bought at $0.30 at 10:00:45 after the contract traded at $0.20 earlier that minute: no cross on the $0.21 line.
+    from types import SimpleNamespace
+    from app.engine import cut_coverage
+    opened, cut = datetime(2026, 12, 4, 10, 0, 45), 21.0
+    now = datetime(2026, 12, 4, 10, 2, tzinfo=ET).timestamp()
+    trade = SimpleNamespace(ticker="SPY", strike=600.0, option_type="call", expiration=date(2026, 12, 4), opened_at=opened)
+    early = SimpleNamespace(last=0.20, trade_date=int(datetime(2026, 12, 4, 10, 0, 10, tzinfo=ET).timestamp() * 1000), bid=None)
+    monkeypatch.setattr(leak_bill, "_bars", lambda *a, **k: [{"t": "2026-12-04T15:00:00Z", "l": 0.20, "c": 0.30},
+                                                             {"t": "2026-12-04T15:01:00Z", "l": 0.29, "c": 0.30}])
+    assert cut_coverage.find_cross(trade, opened, cut, early, None, now, _watch()) is None
+    # A trade after the buy at the line, and a later minute's low under it, both count.
+    after = SimpleNamespace(last=0.21, trade_date=int(datetime(2026, 12, 4, 10, 0, 50, tzinfo=ET).timestamp() * 1000), bid=None)
+    assert cut_coverage.find_cross(trade, opened, cut, after, None, now, _watch()).source == "last_trade"
+    monkeypatch.setattr(leak_bill, "_bars", lambda *a, **k: [{"t": "2026-12-04T15:01:00Z", "l": 0.20, "c": 0.30}])
+    assert cut_coverage.find_cross(trade, opened, cut, None, None, now, _watch()).source == "minute_bar"
+
+
+def test_a_whole_minute_email_fill_counts_trades_from_the_next_minute(monkeypatch):
+    from types import SimpleNamespace
+    from app.engine import cut_coverage
+    opened, cut = datetime(2026, 12, 4, 10, 0), 21.0
+    now = datetime(2026, 12, 4, 10, 2, tzinfo=ET).timestamp()
+    trade = SimpleNamespace(ticker="SPY", strike=600.0, option_type="call", expiration=date(2026, 12, 4), opened_at=opened)
+    monkeypatch.setattr(leak_bill, "_bars", lambda *a, **k: [])
+    same = SimpleNamespace(last=0.20, trade_date=int(datetime(2026, 12, 4, 10, 0, 30, tzinfo=ET).timestamp() * 1000), bid=None)
+    assert cut_coverage.find_cross(trade, opened, cut, same, None, now, _watch()) is None
+
+
+def test_a_dip_in_an_earlier_session_is_not_pinged_today(monkeypatch):
+    from types import SimpleNamespace
+    from app.engine import cut_coverage
+    opened, cut = datetime(2026, 12, 3, 10, 0), 21.0
+    now = datetime(2026, 12, 4, 10, 30, tzinfo=ET).timestamp()
+    trade = SimpleNamespace(ticker="SPY", strike=600.0, option_type="call", expiration=date(2026, 12, 5), opened_at=opened)
+    monkeypatch.setattr(leak_bill, "_bars", lambda *a, **k: [{"t": "2026-12-03T16:00:00Z", "l": 0.15, "c": 0.20},
+                                                             {"t": "2026-12-04T15:10:00Z", "l": 0.28, "c": 0.30}])
+    assert cut_coverage.find_cross(trade, opened, cut, None, None, now, _watch()) is None

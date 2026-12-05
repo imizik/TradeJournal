@@ -59,16 +59,21 @@ def find_cross(trade, opened_at, cut, quote, mark, now, watch):
     from app.engine.position_alerts import _utc, after_entry
     if mark and mark["mark"] is not None and mark["mark"] <= cut and after_entry(mark, opened_at):
         return Cross("quote", _utc(max(mark["quoted_at"], mark["ask_at"])), mark["mark"])
-    start = opened_at.replace(tzinfo=ET, second=0, microsecond=0)
+    # Trades strictly after the buy: a fill time with seconds (a Robinhood execution) is itself the bound; a whole-minute
+    # email fill could have come at any second of its minute, so its trades count from the next minute.
+    after = opened_at if opened_at.second or opened_at.microsecond else opened_at + timedelta(minutes=1)
     last, stamp = getattr(quote, "last", None), getattr(quote, "trade_date", None)
-    if stamp and start.timestamp() <= stamp / 1000 <= now and last and 0 < last * 100 <= cut + 1e-9:
+    if stamp and after.replace(tzinfo=ET).timestamp() <= stamp / 1000 <= now and last and 0 < last * 100 <= cut + 1e-9:
         return Cross("last_trade", _utc(stamp / 1000), round(last * 100, 6))
     if watch.cut_bars_checked_at and _utc(now) - watch.cut_bars_checked_at < timedelta(seconds=BAR_SECONDS):
         return None
     watch.cut_bars_checked_at = _utc(now)
     end = datetime.fromtimestamp(now, ET).replace(tzinfo=None)
     bars = leak_bill._bars(trade, fast=True, through=end)
-    lows = [(at, low) for at, low in leak_bill.marks(bars, field="l") if start.replace(tzinfo=None) <= at <= end]
+    # Bars after the buy's own minute (its low may predate the fill), and from today's session only: a dip in an earlier
+    # session is not a ping now.
+    first = max((opened_at + timedelta(minutes=1)).replace(second=0, microsecond=0), end.replace(hour=0, minute=0, second=0, microsecond=0))
+    lows = [(at, low) for at, low in leak_bill.marks(bars, field="l") if first <= at <= end]
     watch.cut_bars_issue = None if lows else "No usable one-minute lows returned."
     for at, low in lows:
         if low <= cut + 1e-9:
