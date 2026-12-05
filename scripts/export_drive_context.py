@@ -16,7 +16,6 @@ import datetime as dt
 import os
 import re
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
