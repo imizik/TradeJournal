@@ -4757,7 +4757,7 @@ all hit one position within minutes. Jo's senders (Codex) are not gated.
   ranked just above `radar_event`), `radar_event` 4 (Radar's other single
   pings), `radar_digest` 2, `thesis_watch` 2, `research` 1, `paper` 6 (his
   [paper book](#paper)'s PAPER pings), `paper_review` 1 (the Friday [paper review](#paper)), `self_check` 1 (the
-  [open self-check](#open-self-check)'s line) `note_digest` 1 (the [Sunday digest](#notes-on-telegram)) and `leak_bill` 1 (the Sunday leak bill, same section), ranked last. Before 09:30
+  [open self-check](#open-self-check)'s line) `note_digest` 1 (the [Sunday digest](#notes-on-telegram)) `leak_bill` 1 (the Sunday leak bill, same section) and `close_note` 12 (the [voice journal](#notes-on-a-trade)'s ask for a note on each closed trade), ranked last. Before 09:30
   New York these kinds together also have `PING_PREOPEN_ALLOWANCE` (default 2)
   pings, so pre-open headlines cannot spend the day. While the
   [morning brief](#pre-market-prep) is on and not yet decided today, one of them
