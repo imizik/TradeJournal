@@ -538,8 +538,12 @@ class FillInterrupts:
         since = _naive_ny(max(self.started_at - 60, now - STALE_SECONDS))
         eligible = and_(market_open, Fill.executed_at > since)
         if cut_line_enabled():
-            eligible = or_(eligible, and_(Fill.instrument_type == "option", Fill.side == "buy_to_open",
-                                          Fill.expiration.is_not(None), Trade.opened_at == Fill.executed_at, Fill.executed_at <= at))
+            # A first buy with at most BUILT_DAYS to expiry has expired within that many days, so older ones can never
+            # need a cut line: bound the any-age read to them (no full-history scan each pass, no backlog on a deploy).
+            recent = at.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=BUILT_DAYS)
+            eligible = or_(eligible, and_(Fill.instrument_type == "option", Fill.side == "buy_to_open", Fill.expiration.is_not(None),
+                                          Fill.expiration >= recent.date(), Trade.opened_at == Fill.executed_at,
+                                          Fill.executed_at >= recent, Fill.executed_at <= at))
         seen = select(FillInterrupt.id).where(FillInterrupt.account_id == Fill.account_id,
                                                FillInterrupt.fill_key == Fill.raw_email_id).exists()
         rows = db.exec(select(TradeFill.trade_id, Fill.id, Fill.account_id, Fill.raw_email_id, Fill.side, Fill.contracts, Fill.price,

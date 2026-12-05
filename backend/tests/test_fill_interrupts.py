@@ -806,7 +806,8 @@ def test_a_short_dated_buy_gets_its_cut_line_once_ahead_of_the_pattern_lines(eng
     tick(clock, interrupts, "10:06")
     found = rows(engine)
     assert [(r.ticker, r.kinds, r.delivery) for r in found] == [
-        ("NVDA", "cut_line", "expired"), ("AMD", "cut_line", "sent"), ("PLTR", "", "none"), ("NBIS", "cut_line,put_entry", "sent"), ("NBIS", "add_to_loser", "sent")]
+        # The history's NVDA first buy (two weeks old, long expired) is never read again: no backlog row.
+        ("AMD", "cut_line", "sent"), ("PLTR", "", "none"), ("NBIS", "cut_line,put_entry", "sent"), ("NBIS", "add_to_loser", "sent")]
     assert [(t, b) for t, b, _ in sent] == [
         ("Cut line $1.05: AMD 210C", "Cut line $1.05: 30% under your $1.50 entry, −$90 on 2 contracts\nExpires today: flat by 1 PM New York"),
         ("Cut line $2.17: NBIS 160P", "Cut line $2.17: 30% under your $3.10 entry, −$186 on 2 contracts\n"
