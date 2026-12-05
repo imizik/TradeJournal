@@ -24,6 +24,7 @@ Units follow the journal: an option fill's ``price`` and the alert's ``bid``/``m
 contract. Alert and journal times are naive UTC; fill and trade times are naive New York wall clock (domain rules).
 """
 from datetime import UTC, datetime, timedelta
+import uuid
 
 from sqlmodel import Session, select
 
@@ -81,6 +82,9 @@ def position_trade(db: Session, account_id, symbol: str, source_key: str, trade_
         if entries and anchor(entries) == source_key:
             return candidate
     return None
+
+
+TAP_PREFIX = "telegram-cut-"  # ``telegram_replies._cut``'s operation id, then the alert's id
 
 
 def _choice(entry: DayJournalEntry) -> str | None:
@@ -255,12 +259,29 @@ def cost_line(cost: dict) -> str | None:
 ACT_MINUTES = 15  # a sell of the pinged contract this soon after the ping counts as acting on it
 
 
+def _tap_id(operation_id: str) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(operation_id[len(TAP_PREFIX):])
+    except ValueError:
+        return None
+
+
+def _answers(decision: DayJournalEntry, alert: PositionAlert, symbol: str, tapped: dict) -> bool:
+    """A decision answers this alert: a phone tap on an alert of the same position (``telegram_replies._cut`` names the
+    alert; ``tapped`` maps its operation id to that alert's account and source key), or an untied decision on the same
+    ticker. A tap on another position never counts here, even on the same ticker in another account."""
+    if decision.operation_id.startswith(TAP_PREFIX):
+        return tapped.get(decision.operation_id) == (alert.account_id, alert.source_key)
+    return decision.symbol == symbol
+
+
 def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[dict]:
     """The weekly ping scorecard: per ping type, the positions it pinged in the window (naive UTC), how many he acted on
     and what ignoring the rest did. Each position is counted once per type, from that type's first ping in the window.
 
-    Acted: a closing fill of the position within ``ACT_MINUTES`` of the ping (fills carry minutes only), or an Exiting
-    decision logged after it that New York day. Ignored: neither. For the ignored ones that have closed,
+    Acted: a closing fill of the position within ``ACT_MINUTES`` of the ping reaching the phone (``delivered_at``, else
+    when it was detected; fills carry minutes only), or an Exiting decision logged after it that New York day: a phone
+    tap answers only the alert it was tapped on (``_answers``). Ignored: neither. For the ignored ones that have closed,
     ``ignored_vs_alert_usd`` is what they fetched against selling at the ping (``_outcome``): negative means ignoring
     the ping cost that much. ``rows`` names each pinged position (the daily review lists them): ``position`` (account and source key), ``contract``, ``at`` (the
     ping, epoch), ``state`` (``acted``; ``ignored`` once closed; else ``open`` or ``not_measured``) and ``usd``, what
@@ -276,6 +297,11 @@ def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[di
     exiting = [d for d in db.exec(select(DayJournalEntry).where(DayJournalEntry.kind == "decision", DayJournalEntry.symbol.in_(symbols),
                                                                  DayJournalEntry.created_at >= start_utc)).all()
                if _choice(d) == "exiting"] if symbols else []
+    tapped: dict = {}
+    if ids := [_tap_id(d.operation_id) for d in exiting if d.operation_id.startswith(TAP_PREFIX)]:
+        rows = db.exec(select(PositionAlert.id, PositionAlert.account_id, PositionAlert.source_key)
+                       .where(PositionAlert.id.in_([i for i in ids if i is not None]))).all()
+        tapped = {f"{TAP_PREFIX}{r.id}": (r.account_id, r.source_key) for r in rows}
     found: dict = {}
     tally: dict[str, dict] = {}
     for (kind, _, _), alert in first.items():
@@ -286,10 +312,12 @@ def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[di
         trade = _trade(db, alert, found)
         symbol = (alert.contract or "").split(" ")[0]
         day = _ny(alert.detected_at).date()
-        decided = any(d.symbol == symbol and d.created_at >= alert.detected_at and _ny(d.created_at).date() == day for d in exiting)
+        told = alert.delivered_at or alert.detected_at  # the clock starts when the phone got it, not at detection
+        decided = any(_answers(d, alert, symbol, tapped) and d.created_at >= min(told, alert.detected_at) and _ny(d.created_at).date() == day
+                      for d in exiting)
         sold = False
         if trade is not None:
-            after = _ny(alert.detected_at).replace(second=0, microsecond=0)
+            after = _ny(told).replace(second=0, microsecond=0)
             sold = any(after <= f.executed_at <= after + timedelta(minutes=ACT_MINUTES) for f in _fills(db, trade.id, "exit"))
         if decided or sold:
             row["acted"] += 1

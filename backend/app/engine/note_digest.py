@@ -137,8 +137,9 @@ def window(now: float) -> tuple:
     cut = datetime.combine(sunday, datetime.min.time(), ET) + timedelta(minutes=AT)
     if cut.timestamp() > now:
         sunday, cut = sunday - timedelta(days=7), cut - timedelta(days=7)
-    end = cut.astimezone(UTC).replace(tzinfo=None)
-    return sunday, end - timedelta(days=7), end
+    # Both ends at Sunday ``AT`` New York wall clock: a week holding a daylight-saving change is 167 or 169 hours.
+    start = datetime.combine(sunday - timedelta(days=7), datetime.min.time(), ET) + timedelta(minutes=AT)
+    return sunday, start.astimezone(UTC).replace(tzinfo=None), cut.astimezone(UTC).replace(tzinfo=None)
 
 
 def build(db: Session, now: float) -> tuple[str, str, str]:

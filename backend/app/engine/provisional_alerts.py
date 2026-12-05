@@ -302,7 +302,8 @@ class ProvisionalAlerts:
                 self._ping(buy, "cut_line", f"Cut line {fill_interrupts.quoted(cut)}: {label}",
                            "\n".join([*fill_interrupts.cut_lines(buy.fill, cut), NOTE]), now, sound=True)
             mark = marks.get(buy.occ)
-            if cross and cut is not None and mark is not None and mark["mark"] <= cut:
+            if (cross and cut is not None and mark is not None and mark.get("mark") is not None and mark["mark"] <= cut
+                    and position_alerts.after_entry(mark, buy.opened_at)):
                 self._alert_ping(buy, "cut_cross", mark, now, {"cut": cut})
             due = position_alerts.no_exit_due(buy.opened_at, today, regular) if no_exit else None
             if due is not None and due <= minute < due + position_alerts.NO_EXIT_GRACE:
