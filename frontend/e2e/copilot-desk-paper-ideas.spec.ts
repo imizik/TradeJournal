@@ -111,7 +111,11 @@ async function open(page: Page, width: number, paper = false) {
       await page.getByTestId("desk-view-book").click();
       await page.getByTestId("desk-top-more").click();
       await page.getByTestId("desk-top-menu").getByTestId("mode-paper").click();
-    } else await page.getByTestId("mode-paper").click();
+    } else { // the real desk's top bar has no switch: ⌘K's Paper mode
+      await page.keyboard.press("ControlOrMeta+k");
+      await page.keyboard.type("Paper mode");
+      await page.getByRole("dialog", { name: "Jump to" }).getByRole("option", { name: /^Paper mode/ }).click();
+    }
     if (width < 768) { await page.getByTestId("desk-top-more").click(); await page.getByTestId("desk-top-feed").click(); }
     else await page.getByRole("tab", { name: "Feed" }).click();
   }
