@@ -1,0 +1,71 @@
+{
+  "protocol_id": "quick-entry-20261205-v1",
+  "registered": "2026-12-05",
+  "registered_before": "any outcome of this measure was computed and before the extract it runs on was taken. Already known when it was written: the October 21 audit (trades closed inside an hour made about +$35k, trades held from an hour to the close lost about $17.6k, and no entry feature separated winners from losers); exit-counterfactual-20261024-v1 (closing every position still open at the hour mark would have cost about $10k against what was done); entry-skill-20261112-v1 and entry-horizon-20261112-v1 (no direction edge on the stock after entry); the November 24 edge audit; that the Opus trade tags were written with each trade's outcome visible.",
+  "question": "Do the owner's option entries make money when what he did after the entry is taken out, and does anything known at the entry mark the ones that do?",
+  "why_it_might_be_true": "The owner's trades closed inside an hour are strongly positive. One reading is that his entries carry short-lived information which he gives back by holding. The other is selection: winners are sold fast and losers are kept, so 'quick trades win' describes his exits and says nothing about entries. The earlier hour-mark result leans to selection but never measured the entries directly. If an entry edge exists the other side is the option market maker; it would be an inefficiency and would need a forward check.",
+  "population": {
+    "trades": "closed or expired long option trades opened 2025-07-10 to 2026-12-04, one observation per trade at its first buy_to_open fill",
+    "extract": "one read-only extract taken by `python -m scripts.quick_entry_study extract` after this file is committed; its sha256 is recorded in the results",
+    "first_lot": "the buy_to_open fills stamped at the first entry's minute: contracts q0, contract-weighted price p0. Later adds are behaviour after entry and are not scored",
+    "excluded_and_counted": ["incomplete contract", "a fill side other than buy_to_open or sell_to_close", "first entry outside the regular session", "no option bar to mark at 60 minutes", "under 5 minutes from entry to the session close"]
+  },
+  "outcome": {
+    "robot_exit": "Every first lot is sold by a clock, whatever the owner did. Mark time T = first entry + h minutes, or the session close when that comes first. The mark is the CLOSE of the latest Alpaca option minute bar that starts at or after the entry minute, ends by T and starts no more than 15 minutes before T; none means unscored. Sale value per contract = mark x 100 less max(3% of it, $1), floored at 0 (stress: 9%), as in exit-counterfactual-20261024-v1.",
+    "return": "ret_h = sale value / (p0 x 100) - 1, in percent. Tests use it clipped at +200%; the raw mean is reported beside it",
+    "dollars": "q0 x (sale value - p0 x 100)",
+    "horizons": {"primary": 60, "also": [15, 30]},
+    "why": "ret_60 depends on the entry and the clock only. Hold time, the exit and adds cannot enter it, so survivorship in 'quick trades' cannot enter it either"
+  },
+  "periods": {
+    "discovery": "opened 2025-07-10 to 2026-07-31",
+    "holdout": "opened 2026-08-01 to 2026-12-04",
+    "unseen": "opened 2026-10-20 to 2026-12-04, inside the holdout: no earlier study read these trades. Reported separately",
+    "independence": "the holdout through 2026-10-19 was read by earlier studies for other measures; ret_60 by entry feature was never computed on any period"
+  },
+  "part_1_replication": "Descriptive. Actual realized dollars and count by what the owner did: closed under 60 minutes from first entry; closed later in the entry session (or expired in it); held past the entry session.",
+  "part_2_entries_without_exits": {
+    "measure": "mean ret_60 (clipped) and total robot dollars over every scored entry, with 95% intervals from 10,000 resamples by New York trading day of entry (seed 20261205)",
+    "entry_edge": "the entries have an edge only if the 95% interval of mean ret_60 at the 3% cost is above 0 over all trades, the mean is above 0 in the holdout, and the mean at the 9% cost is above 0",
+    "selection_reading": "fixed now: if the entries held past 60 minutes show a mean ret_60 below 0 with a 95% interval below 0, while the entries closed inside 60 minutes show one above 0, then 'quick trades win' is the owner selling winners first. ret_60 by actual hold group is conditioned on behaviour, so it describes selection and is no evidence about entries"
+  },
+  "part_3_entry_features": {
+    "features": {
+      "time_of_day": ["09:30-10:00", "10:00-11:30", "11:30-14:00", "14:00-close"],
+      "dte": ["0", "1-3", "4-14", "15+"],
+      "side": ["call", "put"],
+      "ticker_class": ["index (SPY, QQQ, IWM, SPX, SPXW)", "single stock"],
+      "vwap": "underlying (SPX and SPXW on SPY) at the close of the last regular-session SIP minute bar before the entry minute, against session VWAP through that bar, signed by side: with (above +0.25%), near, against (below -0.25%)",
+      "from_open": "same price against the session's first regular bar open, signed by side: with (above +0.5%), flat, against (below -0.5%)",
+      "moneyness": "side x (strike / that price - 1) x 100: in the money (below 0), 0-1% out, 1-3% out, over 3% out. Not scored for SPX and SPXW",
+      "size": "first-lot premium over the median first-lot premium of the 20 scored trades before it: big (above 1.5), small (below 0.67), normal",
+      "sequence": "first entry of that day; later, with the day's trades already closed summing to a loss; later, otherwise"
+    },
+    "contrasts": "28 levels, each against every other scored trade with that feature known: difference in mean clipped ret_60",
+    "candidate": "in discovery, the day-resampled interval of the difference at level 1 - 0.05/28 excludes 0, with at least 30 trades in the level",
+    "confirmed": "a candidate whose holdout difference has the same sign, with the holdout interval at level 1 - 0.05/(number of candidates) excluding 0 and at least 30 holdout trades in the level",
+    "big_enough_to_act_on": "confirmed, and in the holdout the level's own mean ret_60 at the 9% cost is above 0 for a good level, or its mean at the 3% cost is below 0 for a bad one",
+    "omnibus": "one ridge regression (penalty 10, one-hot of all 28 levels, standardized on discovery, unknown as zeros) of clipped ret_60 fitted on discovery only. In the holdout: mean ret_60 of the top third by prediction minus the bottom third, 95% day-resampled interval. Above 0 says entry features carry something even if no single level confirms",
+    "expected_precision": "Not computed from the data. With a 60-minute option return spread near 40 points, a level holding a quarter of about 1,200 discovery trades has a standard error near 3 to 4 points on its difference, so at the 28-way level only differences of about 10 points or more will show. Smaller real patterns will read as nothing; a pattern too small to see here is also too small to size on"
+  },
+  "descriptive_only": [
+    "ret_15 and ret_30 for every table",
+    "actual realized return by each feature level: it mixes entry and exit and decides nothing",
+    "Opus setup tag, primary mistake and grade against ret_60 and actual dollars. The tags were written with the outcome visible, so a tag that 'predicts' is hindsight; no decision rests on them",
+    "the unseen slice for every table",
+    "ticker-level ret_60 for tickers with 30 or more trades"
+  ],
+  "limits": [
+    "option minute bars are trades, not quotes: a thin contract's mark is stale by up to 15 minutes or missing, and the haircut stands in for the spread",
+    "the first lot only; minute timestamps",
+    "the owner chose every trade: these are associations in his own history, and a confirmed level would still need a forward check before any size rule",
+    "low power for small effects, by design of the 28-way bar",
+    "seven earlier studies read most of these trades for other measures"
+  ],
+  "decisions": {
+    "what_a_pass_allows": "a level that is big enough to act on becomes eligible for a forward check under its own protocol (a pre-trade line or a size rule on paper first). Nothing here changes size by itself",
+    "what_no_pass_means": "on this history nothing known at the entry separates the owner's good entries from his bad ones at the size this sample can see, and the under-an-hour profit is his exits"
+  },
+  "results": "The repository is public. Aggregates and the per-trade file are written outside it and reported to the owner directly; they are not committed.",
+  "one_run": "one historical run under this id. A changed constant is a new protocol id, recorded beside this one"
+}
