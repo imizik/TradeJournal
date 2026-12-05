@@ -15,14 +15,14 @@ import DeskChain, { type ChainPick } from "@/components/copilot/DeskChain";
 import { usePaperBook } from "@/components/copilot/DeskPaper";
 import { PositionNotes } from "@/components/copilot/DeskNotes";
 import ReplayLiveLine from "@/components/copilot/ReplayLiveLine";
-import DeskTicket, { TICKET_EVENT, openClosingTicket, openTicket, useTicketPlans, type TicketPick } from "@/components/copilot/DeskTicket";
+import DeskTicket, { TICKET_EVENT, openTicket, useTicketPlans, type TicketPick } from "@/components/copilot/DeskTicket";
 const DeskRoll = dynamic(() => import("@/components/copilot/DeskRoll"), { ssr: false });
 import type { RollFrom } from "@/lib/rollTicket";
 import { useDeskActionHost } from "@/components/copilot/DeskActionCard";
 import type { AnyClosingTicket } from "@/lib/closingTicket";
 import CopilotPanel, { rememberedThread, type HomeActions, type PanelLink } from "@/components/copilot/CopilotPanel";
 import DecisionBar from "@/components/copilot/DecisionBar";
-import PingCard from "@/components/copilot/PingCard";
+import PingCard, { pingRow, type PingCardBody } from "@/components/copilot/PingCard";
 import FillLinkBar, { FillsToLink, useFillLinks } from "@/components/copilot/FillLinkBar";
 import RadarDecision from "@/components/copilot/RadarDecision";
 import { ThreadAlertAnswers, ThreadHitRating } from "@/components/copilot/ProofAnswers";
@@ -208,6 +208,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // A position ping's card comes first: the conversation waits behind Ask.
   const [sheet, setSheet] = useState(!daily && !feedLink && !cardLink);
   const [card, setCard] = useState<CardLink | null>(cardLink);
+  const [cardBody, setCardBody] = useState<PingCardBody | null>(null);
   const [command, setCommand] = useState<DeskCommand | null>(null);
   const [thread, setThread] = useState<DeskThreadRef | null>(null);
   // Now: today's Main chat (or the desk's bare address while it opens). An earlier day's Main chat is that day's
@@ -693,7 +694,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const [started, setStarted] = useState<string | null>(null);
   useEffect(() => { try { setStarted(window.localStorage.getItem(STARTED_KEY)); } catch { /* amber until opened */ } }, []); // eslint-disable-line react-hooks/set-state-in-effect -- the store is read after hydration
   const dayToDo = dayPhase === "pre" ? started !== nyDay() : dayPhase === "close" ? dayLeft > 0 : false;
-  const copilotShown = !arming && !answering && !feedShown && (sheet || !sheetLayout());
+  const copilotShown = !arming && !answering && !feedShown && (sheet || (!card && !sheetLayout()));
   const toggleDay = useCallback(() => {
     if (dayList && copilotShown) { setDayList(false); return; }
     setDayList(true); setArming(false); setAnswering(false); showCopilot();
@@ -954,7 +955,10 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // Another ticker on the chart drops a Scanner row's lines for good.
   useEffect(() => { if (scanLines && scanLines.symbol !== centreSymbol) setScanLines(null); }, [scanLines, centreSymbol]); // eslint-disable-line react-hooks/set-state-in-effect -- follows the chart's ticker
   // The row tapped when two contracts share the ticker: the Position panel acts on that one.
-  const centreRow = centreSymbol ? followed.find(r => r.key === pickedKey && r.symbol === centreSymbol) ?? followed.find(r => r.symbol === centreSymbol)
+  const cardRow = card && cardBody ? pingRow(cardBody, rows) : null;
+  // The card owns its comparison only while on screen; Positions must retain its warnings.
+  const cardOwnsCut = !!cardRow && !replay && (!phone || phoneView === "ticker" || phoneView === "chain");
+  const centreRow = centreSymbol ? followed.find(r => r.key === pickedKey && r.symbol === centreSymbol) ?? (cardRow?.symbol === centreSymbol ? cardRow : null) ?? followed.find(r => r.symbol === centreSymbol)
     ?? rows.find(r => r.symbol === centreSymbol && r.key.startsWith("trade:")) ?? null : null;
   // His open paper positions in the centre's ticker: each gets its own Position panel under the chart, marked PAPER.
   const centrePaper = useMemo(() => centreSymbol ? (paper.book?.positions ?? []).filter(p => p.symbol === centreSymbol) : [], [centreSymbol, paper.book]);
@@ -1117,9 +1121,10 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
 
   // Opening a ticker (picking its book row, a strip item, its thread or its desk view) counts as having seen it today.
   useEffect(() => {
+    if (card) return;
     const day = nyDay();
     for (const symbol of [picked, talking]) if (symbol) setOpened(saveOpened(day, symbol)); // eslint-disable-line react-hooks/set-state-in-effect -- the owner opened it
-  }, [picked, talking]);
+  }, [picked, talking, card]);
 
   // The strip: what needs a decision now (``deskNeeds``' documented order), each item clearing itself.
   const closingNow = dayPhase === "close";
@@ -1130,7 +1135,8 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     return pastCut(r.book, cutTicks) && price != null ? [[r.key, price]] : [];
   }));
   const needs = on && rowsRead ? deskNeeds({ rows, alerts: session.data?.to_answer?.alerts?.rows ?? [], plans, day: nyDay(), closing: closingNow,
-    fills: fills.waiting.length, opened, pastCut: pastCutNow }) : [];
+    fills: fills.waiting.length, opened, pastCut: pastCutNow }).filter(need => !(cardOwnsCut && need.row?.key === cardRow?.key
+      && (need.kind === "cut" || (card?.kind === "alert" && need.key === `alert:${card.id}`)))) : [];
   // What the strip could not check: said in one quiet line instead of an empty strip that looks like "nothing waits".
   const unchecked = !on ? null : rowsFailed || sections?.positions === "unavailable" ? "positions"
     : sections?.plans === "unavailable" ? "plans" : session.error ? "today's alerts"
@@ -1184,7 +1190,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
 
   return (
     <div ref={desk} className={styles.desk} data-on={on} data-mode={mode} data-sheet={sheet ? "open" : "closed"} data-threads={threadsShown ? "shown" : "hidden"}
-      data-view={phoneView} data-feed={feedShown ? "shown" : "hidden"}>
+      data-card={card ? "open" : undefined} data-view={phoneView} data-feed={feedShown ? "shown" : "hidden"}>
       <DeskUseRoot use={use}>
       {/* The desk's head: the top bar and, at its right, the desk's buttons. On a phone the buttons' row comes first and
           stays at the top of the screen, starting with the Feed chip; the views are the desk's own tab bar at the bottom
@@ -1334,7 +1340,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
           <div className={styles.book}>
             {/* Money and safety first: his real positions and working orders, with what is at risk now under the heading
                 (never folded). Then Watching, the day's block, his rules and goals, and Practice (paper and replay). */}
-            <div data-use="book" className="contents"><Book rows={booked.rows} sparks={sparks} earnings={events} selected={centreSymbol} selectedKey={pickedKey} day={today} read={rowsRead} updating={rowsRead && !rowsFresh} onSelect={select} onFollow={changeFollow}
+            <div data-use="book" className="contents"><Book rows={booked.rows} sparks={sparks} earnings={events} selected={centreSymbol} selectedKey={pickedKey ?? cardRow?.key} pingRowKey={cardOwnsCut ? cardRow?.key : undefined} day={today} read={rowsRead} updating={rowsRead && !rowsFresh} onSelect={select} onFollow={changeFollow}
               risk={<RiskWord session={session.data} />} realized={session.data?.realized_today ?? null}
               // The live account line (a phone has it in its value block): each account's figures, a tap narrows the book.
               accounts={!phone && <div className={cn("min-w-0 px-3 pb-1.5", styles.wideOnly)}><Fold id="accounts" compact><DeskAccounts live={rowsFresh && liveOn(live) ? live : null} rows={rows} active={account} onPick={setAccount} stacked /></Fold></div>}
@@ -1365,7 +1371,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
                 is not here: it sits beside the copilot, so the chart stays while he reads it. A phone's Chain view puts
                 the tickers it can open above the Chain, as chips. */}
             {/* A position ping lands here: what fired and Close / Trim / Set stop, over the ticker's chart. */}
-            {card && <PingCard card={card} rows={rows} ordersLive={liveOn(booked.live) && booked.live?.orders_read === true} onSymbol={cardSymbol} onAsk={fill} onPlan={planWatched} onDismiss={() => setCard(null)} />}
+            {card && <PingCard card={card} rows={rows} ordersLive={liveOn(booked.live) && booked.live?.orders_read === true} onSymbol={cardSymbol} onRead={setCardBody} onAsk={fill} onPlan={planWatched} onDismiss={() => { if (cardRow && !pickedKey) setPickedKey(cardRow.key); setCard(null); }} />}
             {phone && <div className={styles.chainPick}><ChainPicker held={gridHeld} watched={watched.filter(s => !gridHidden.has(s))} selected={centreSymbol} onPick={pickChain} /></div>}
             {grid ? (
               <div data-testid="desk-grid-view" className={styles.gridView}>
@@ -1382,7 +1388,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
                 <div className="p-3"><DeskGrid held={gridHeld} watched={watched} hidden={gridHidden} sparks={sparks} earnings={events} selected={centreSymbol} onOpen={openFromGrid} /></div>
               </div>
             ) : (
-              <CentreChart symbol={centreSymbol} thread={centreThread} row={centreRow} sparks={sparks} actions={chartActions} rows={rows} earnings={events} onReplay={() => setReplay(true)}
+              <CentreChart symbol={centreSymbol} thread={centreThread} row={centreRow} hideCut={cardOwnsCut && centreRow?.key === cardRow?.key} sparks={sparks} actions={chartActions} rows={rows} earnings={events} onReplay={() => setReplay(true)}
                 guides={scanLines && scanLines.symbol === centreSymbol ? scanLines.lines : undefined}
                 paper={centrePaper} paperOrders={paper.book?.orders} onPlan={planWatched} ordersLive={liveOn(booked.live)}
                 className={styles.centreBody} chartClassName={styles.chartPart} chartLater={!chartNow && !chartShown} dock={position => (
@@ -1453,9 +1459,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
                 <X size={14} aria-hidden />Desk
               </button>
             </div>
-            {/* Beside the Feed too, what needs a look stays in view (only while something does). */}
-            {!phone && !replay && <DeskRightNow rows={booked.rows} day={today} onOpen={select} onAsk={actions.ask} onlyNeeds />}
-            <DeskFeed data={feed.data} failed={feed.failed} since={feedNew.since} onAsk={askFeed} onPlan={planFeed} onChart={openFeedChart} unusual={unusual} onUnusual={openUnusual}
+            <DeskFeed paperMode={viewMode === "paper"} data={feed.data} failed={feed.failed} since={feedNew.since} onAsk={askFeed} onPlan={planFeed} onChart={openFeedChart} unusual={unusual} onUnusual={openUnusual}
               scanner={scanner} onScanner={openScanner} onScannerPlan={go} focus={feedFocus} picks={feedPicks} />
           </div>
         )}

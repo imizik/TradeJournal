@@ -616,8 +616,7 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
   needs you · 3 open, none past a cut line or stop." A cut line with no price yet is never called clear: "No price yet
   for 1 position with a cut line: not checked against it." It reads nothing of its own (the thread list's rows and the shared
   live prices) and goes away with the first word of the conversation; the generic hint shows only without a book.
-  Never in Replay. Beside the Feed it stays on
-  top of the Feed while something needs a look, and is absent otherwise. Proof: `frontend/e2e/copilot-desk-right-now.spec.ts`.
+  Never in Replay or above the Feed; it is in the opened conversation. Proof: `frontend/e2e/copilot-desk-right-now.spec.ts`.
 - **Status line** (from 768 px; a phone has its tab bar there): one thin row along the desk's bottom, under the
   cockpit and Replay alike, so it never covers them. The mode's mark and whose book ("Real · Roth IRA ••8267", "Paper ·
   real book unchanged", "Replay · real and paper books unchanged"), then only what is not fine, in words (§ Data
@@ -903,16 +902,17 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
   yields...), this week's earnings for those symbols (the earnings cache only) and FOMC, CPI and jobs reports today
   through Sunday, the morning brief's saved lines as Copilot notes, and his own **TradingView** alerts that reached the
   webhook today (stored rows only, at most 12: what fired as "ORB break long · 5m at 94.12", its time and how long ago;
-  always under Mine and counted as new, with Ask, Plan it, **Show on chart** (the ticker on the desk chart, where its
+  always under Mine and counted as new, with Ask, **Show on chart** (the ticker on the desk chart, where its
   marker sits) and **On Signals** (the stored alert); no sound, no pop-up). A day with none yet ends Mine with one grey
   line, "No TradingView alerts today. Last one Thu 15:42." (the newest stored alert on a ticker he follows; nothing if
   there has never been one), so a quiet webhook reads as quiet. The sandbox (`COPILOT_EVIDENCE=fixture`) shows two
   invented alerts instead of stored ones. Nothing calls a model. Order: items on his book,
   plans and day first, then the rest, each newest first, then **Coming up**, soonest first; at most 40 rows (8 ahead),
   with the total. **A row's actions** (since 2026-11-27): one first step stays in view, Show on chart for a row about a
-  ticker (else its source: Read at the publisher, Radar's Open), with Plan it and Paper it where offered; Ask the
+  ticker (else its source: Read at the publisher, Radar's Open). Plan it and Paper it are only offered in Paper mode; Ask the
   copilot, Open in Charts, the source's links and On Signals are quiet links that show on the row's hover or keyboard
-  focus with a mouse and always on a touch screen (`DeskFeed.tsx` `FeedRow`). A Radar row had six boxed buttons; the
+  focus with a mouse, or inside the ticker's story on touch (tickerless stories keep their source directly available)
+  (`DeskFeed.tsx` `FeedRow`). A Radar row had six boxed buttons; the
   Feed read as a toolbar. A ticker set to not followed is left out of every source, including a headline, Radar event or
   brief line that names it among others (if that setting cannot be read, only the macro calendar shows). Each source fails on its own and is left out quietly. Four groups
   (since 2026-11-13; they replaced Mine / Market / Mine + Market / Unusual options / Scanner / Chatter side by side):
@@ -1699,13 +1699,13 @@ to the thread before it and a reload stays on it. The bare address opens Main ch
 
 *The address* (since 2026-11-12). A page load of a desk link (a phone ping's `?symbol=…&context=…`, `?radar=`,
 `?investigation=`, `?close=1`, `?ticket=`, Plan a trade) mounts the desk on it, as before. A link the desk follows
-itself is handled in place instead: a book row, a strip answer, the close pass, a feed item's Ask or Plan it and Plan
+itself is handled in place instead: a book row, a strip answer, the close pass, a feed item's Ask or Paper-mode Plan it and Plan
 a trade change the address with the History API (`lib/desk.ts` `deskLinkIn`: only a symbol, its `context`, `origin`
 and drawn `plan`; a link with anything else is a navigation) and the copilot starts that conversation exactly as a page
 load of the link would (the `link` desk command), so nothing else on the desk remounts or reads again. Now (the top bar's
 and the breadcrumb's) opens today's Main chat in place the same way. Back and Forward walk the same steps in place, and
 a reload lands where the address says. While a turn runs, a position picked in the book waits for the answer before
-the copilot moves to it. A Radar hit's link (`?symbol=…&radar=…`) and a feed setup card's Plan it still load the page.
+the copilot moves to it. A Radar hit's link (`?symbol=…&radar=…`) and a feed setup card's Open link still load the page.
 
 The desk's last good reads (the book's rows and Robinhood line, saved conversations, sparklines, the session read,
 and each thread's header and "Since you entered" facts by symbol) are kept in memory for as long as the owner stays on
@@ -2686,9 +2686,9 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
 - **Paper it on an idea.** "Paper it" on the desk's ideas opens the same confirm, prefilled from the idea, and goes
   through the same order route and fresh-quote rule: a copilot trade-plan card (its contract, read from the card's
   Contract words such as "Nov 21 100C", its invalidation and target as stop and target, its thesis as the note; a
-  long-stock plan papers 10 shares), a copilot ticket card (its contract or vertical), a Radar setup card in the Feed or
+  long-stock plan papers 10 shares), a copilot ticket card (its contract or vertical), a Radar setup card in the Paper-mode Feed or
   on an opened Radar hit (today's only; its candidate contract, the invalidation as the stop) and a scanner pick in the
-  Feed (its candidate contract, the scanner's stop and target). An idea without enough to place an order (no contract
+  Paper-mode Feed (its candidate contract, the scanner's stop and target). An idea without enough to place an order (no contract
   with a strike and an expiry, a short-stock plan) shows the button disabled with the reason. Each order records whose
   idea it was, `source` `mine` (his own ticket, the default), `copilot`, `radar` or `scanner`, and the idea's id
   (`idea_id`), as fields in the event data (no migration); a position recorded before sources counts as his own. Radar's
@@ -3164,7 +3164,8 @@ the mid) is 20% or more under the remaining contracts' average cost. The paper s
 contracts still held: gross, no fees. It reuses the monitor's own quote read and never sends anything. A plain rule;
 no model is asked whether to cut (the November 27 leak replay found plain always-cut beat Claude's cut/hold calls).
 
-/proof scores it in the ping scorecard card (`GET /copilot/desk/ping-week`, `paper_cut`; `paper_cut.summary`): each
+/proof scores it under Exit habits and other evidence, after the open leak bill and weekly ping scorecard
+(`GET /copilot/desk/ping-week`, `paper_cut`; `paper_cut.summary`): each
 observation against what the same contracts actually fetched from that minute on, as the alert scorecard measures a
 ping (`alert_scorecard._outcome`: sales first in first out, nothing for contracts that expired; open positions and
 rolls are counted apart). `paper_minus_actual_usd` sums the closed ones: positive means selling automatically would
@@ -4874,15 +4875,17 @@ ping (`/?decision=`, not a desk item) keep their own pages. Ratings (ntfy's Usef
 
 **The ping card** (`components/copilot/PingCard.tsx`, read from `GET /copilot/desk/ping-card`). The card acts only on the pinged position: the body names its trade (`position.trade_id`, `open`) and the card matches that desk row, never just the first row in the ticker; a closed or missing position shows no copy buttons, and a mixed structure keeps the desk's no-copy guard. `card=alert:<id>` or
 `card=interrupt:<id>` opens the desk on that ticker with the card above its chart and the copilot's sheet closed (a
-phone lands on the ticker view, not the conversation). Action first: what fired and, for an open-trade alert, what
+phone lands on the card without the ordinary desk toolbar or selected row above it; the matching cut comparison
+waits behind dismissal). Action first: what fired and, for an open-trade alert, what
 holding past that kind of alert did over the scorecard's 30 days (`alert_scorecard.habit`: alerts with no Exiting
-logged after them, closed ones measured against selling at the alert's bid); then P&L, bid (the alert's, while it is
-under 10 minutes old) and mid, contracts, whether an exit order is working ("unknown" unless the Robinhood feed is live and its order read is whole and current) and
-the value at expiry if the stock stays where it is (left out when that is $0). With a Robinhood link (`broker`, since 2026-11-26) **Open <ticker>
-in Robinhood** is the primary button, then **I cut it** (logs `Exiting. …; said Cut it on the card`) and **Still holding…**, with
-Set stop under them. Without one, **Copy Close all @ bid** is the primary button (the mid when the bid
-is stale, and it says so), then **Copy Trim half** and **Set stop** (the plan's stop editor, or Plan it with no plan).
-**Keep holding** (Holding…) is not one tap: it asks for +15m, +30m or a price stop first. Each copy puts Robinhood's order lines on
+logged after them, closed ones measured against selling at the alert's bid); then P&L now, bid (the alert's, while it is
+under 10 minutes old) and mid, the matched position's cut line when known, contracts and whether an exit order is
+working (omitted unless the Robinhood feed is live and its order read is whole and current). The value at expiry if the
+stock stays where it is follows the actions (left out when that is $0). With a Robinhood link (`broker`, since 2026-11-26) **Open <ticker>
+in Robinhood** is the primary button, then **I cut it** (logs `Exiting. …; said Cut it on the card`) and **Still holding +15m**, which saves the timed hold in one tap. Without one, **Copy Close all @ bid** is the
+primary button (the mid when the bid
+is stale, and it says so), then **Copy Trim half** when eligible. **Other hold choices** contains +30m, Price stop
+and standalone Set stop (the plan's stop editor, or Plan it with no plan; standalone Set stop does not record a hold). Each copy puts Robinhood's order lines on
 the clipboard and logs an `Exiting. …` decision; a hold logs `Holding. …` with the check-in time, and +15m / +30m save
 that check-in on the entry (`check_in` on `POST /day-journal/{day}/entries`, kept in its `context_json`). With
 `HOLD_CHECK_IN_PINGS=true` (off by default; the card's body says which, `check_in_pings`) the card says "I'll ping you at

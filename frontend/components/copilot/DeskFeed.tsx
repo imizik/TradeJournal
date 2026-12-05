@@ -170,7 +170,8 @@ export function useFeedNew(data: DeskFeedBody | null, open: boolean): { count: n
 /** The Feed's picks as they stand, and a way to put them back: a desk move's Undo (the Radar place) restores them. */
 export type FeedPicks = { take(): () => void };
 
-export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, unusual = null, onUnusual, scanner = null, onScanner, onScannerPlan, focus = null, picks }: {
+export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, unusual = null, onUnusual, scanner = null, onScanner, onScannerPlan, focus = null, picks, paperMode = false }: {
+  paperMode?: boolean;
   data: DeskFeedBody | null; failed: boolean; since: number | null; onAsk(item: FeedItem): void; onPlan(item: FeedItem): void;
   /** A row's Show on chart: its ticker on the desk chart, in place (a TradingView alert's marker sits there). */
   onChart?(symbol: string): void;
@@ -271,7 +272,7 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
       )}
       {filter === "chatter" && !symbol && chatter && <div data-use="feed.chatter" className="contents"><ChatterHead chatter={chatter} day={day} /></div>}
       {filter === "unusual" && !symbol ? <UnusualList reply={unusual} onPick={pick => onUnusual?.(pick)} />
-        : filter === "scanner" && !symbol ? <ScannerList reply={scanner} onOpen={row => onScanner?.(row)} onPlan={href => onScannerPlan?.(href)}
+        : filter === "scanner" && !symbol ? <ScannerList paperMode={paperMode} reply={scanner} onOpen={row => onScanner?.(row)} onPlan={href => onScannerPlan?.(href)}
           focused={focus?.kind === "scanner" ? focus.id : null} /> : <>
       {!data && (failed ? <p className="text-xs text-muted-foreground">The feed could not be read right now.</p>
         : <p className="text-xs text-muted-foreground">Reading the feed…</p>)}
@@ -285,7 +286,7 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
           {items.map((item, i) => (
             <FeedRow key={item.id} item={item} day={day} fresh={!item.chatter && since !== null && !item.upcoming && item.at > since}
               focused={focus?.kind === "radar" && !!focus.id && item.radar_event_id === focus.id}
-              ahead={!item.chatter && item.upcoming && !items[i - 1]?.upcoming} now={data?.now ?? 0} onSymbol={setSymbol} onAsk={onAsk} onPlan={onPlan} onChart={onChart} />
+              ahead={!item.chatter && item.upcoming && !items[i - 1]?.upcoming} now={data?.now ?? 0} story={!!symbol} paperMode={paperMode} onSymbol={setSymbol} onAsk={onAsk} onPlan={onPlan} onChart={onChart} />
           ))}
         </ol>
       )}
@@ -371,7 +372,8 @@ function ChatterHead({ chatter, day }: { chatter: DeskChatter; day: string }) {
 /** An epoch second's New York date, YYYY-MM-DD. */
 const nyDate = (at: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date(at * 1000));
 
-function FeedRow({ item, day, fresh, ahead, now, onSymbol, onAsk, onPlan, onChart, focused = false }: {
+function FeedRow({ item, day, fresh, ahead, now, onSymbol, onAsk, onPlan, onChart, focused = false, story, paperMode }: {
+  story: boolean; paperMode: boolean;
   item: FeedItem; day: string; fresh: boolean; ahead: boolean; now: number; onSymbol(symbol: string): void; onAsk(item: FeedItem): void; onPlan(item: FeedItem): void;
   onChart?(symbol: string): void;
   /** The card a ping opened the desk on: marked and scrolled into view. */
@@ -380,7 +382,7 @@ function FeedRow({ item, day, fresh, ahead, now, onSymbol, onAsk, onPlan, onChar
   const at = useInView(focused);
   const chatter = !!item.chatter;
   const tradingView = item.source === "TradingView";
-  const open = chatter ? null : item.source === "Radar" || (item.source === "Copilot note" && item.href && !item.href.includes("symbol=")) ? item.href : null;
+  const open = chatter ? null : item.source === "Radar" || (item.source === "Radar setup" && (!paperMode || !item.plan)) || (item.source === "Copilot note" && item.href && !item.href.includes("symbol=")) ? item.href : null;
   // A row about a ticker leads with its chart; a row without one leads with the story itself (its source, Radar's card).
   const charted = !!(item.symbol && !chatter && onChart);
   const links = (style: string) => <>
@@ -418,19 +420,21 @@ function FeedRow({ item, day, fresh, ahead, now, onSymbol, onAsk, onPlan, onChar
           {item.setup.plan_state === "refused" && <p className="text-xs text-muted-foreground">Not planned.</p>}
         </div>
       )}
-      {/* One first step in view: the ticker's chart in place (else the story itself), and Plan it or Paper it where the row
-          offers one. The rest (Ask the copilot, Open in Charts, the source's links) are quiet links that show on the row's
-          hover or keyboard focus with a mouse; a touch screen always shows them. */}
+      {/* One first step in view: the ticker's chart in place (else the story itself), and Plan it or Paper it only in Paper mode.
+          The rest (Ask the copilot, Open in Charts, the source's links) are quiet links that show on the row's
+          hover or keyboard focus with a mouse; on touch the ticker story shows them. */}
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         {charted && <button type="button" onClick={() => onChart!(item.symbol!)} className={ACTION}>Show on chart</button>}
         {!charted && links(ACTION)}
-        {item.plan && !chatter && <button type="button" onClick={() => onPlan(item)} className={ACTION}>Plan it</button>}
+        {paperMode && item.plan && !chatter && <button type="button" onClick={() => onPlan(item)} className={ACTION}>Plan it</button>}
         {/* Today's setup only: an earlier day's level no longer applies. */}
-        {item.setup && item.symbol && item.setup.invalidation != null && nyDate(item.at) === todayNewYork() && (
+        {paperMode && item.setup && item.symbol && item.setup.invalidation != null && nyDate(item.at) === todayNewYork() && (
           <RadarPaperIt setup={{ id: item.setup.id, symbol: item.symbol, words: item.setup.words, levels_line: item.setup.levels_line,
             invalidation: item.setup.invalidation, contract: item.setup.contract ?? null }} />
         )}
-        <span data-testid="feed-more" className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-muted-foreground [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/feed:opacity-100 [@media(hover:hover)]:group-focus-within/feed:opacity-100">
+        <span data-testid="feed-more" className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-muted-foreground",
+          !story && item.symbol && !chatter && "max-md:hidden [@media(hover:none)]:hidden",
+          "md:[@media(hover:hover)]:opacity-0 md:[@media(hover:hover)]:group-hover/feed:opacity-100 md:[@media(hover:hover)]:group-focus-within/feed:opacity-100")}>
           <button type="button" onClick={() => onAsk(item)} className={QUIET}>Ask the copilot</button>
           {item.symbol && !chatter && !tradingView && <Link href={`/charts?symbol=${encodeURIComponent(item.symbol)}`} className={QUIET}>Open in Charts</Link>}
           {charted && links(QUIET)}

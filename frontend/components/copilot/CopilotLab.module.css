@@ -700,3 +700,46 @@
     scrollbar-width: thin;
   }
 }
+
+/* A ping owns its landing; the ordinary phone preview and toolbar return when it is put away. */
+@media (max-width: 767px) {
+  .desk[data-card="open"][data-view="ticker"] .head,
+  .desk[data-card="open"][data-on="true"][data-view="ticker"] .book {
+    display: none;
+  }
+}
+
+/* A card starts at the top of the centre, even when another contract has a warning. */
+@media (min-width: 768px) and (max-width: 1179px) {
+  .desk[data-card="open"] .cockpit {
+    grid-template-areas: "strip centre" "book centre";
+  }
+}
+
+/* On a card link the wide side waits for an explicit Ask or Feed. */
+@media (min-width: 1180px) {
+  .desk[data-card="open"] .cockpit {
+    grid-template-areas: "strip centre thread" "book centre thread";
+  }
+
+  .desk[data-card="open"][data-sheet="closed"][data-feed="hidden"] .cockpit {
+    grid-template-columns: 330px minmax(0, 1fr);
+    grid-template-areas: "strip centre" "book centre";
+  }
+
+  .desk[data-card="open"][data-sheet="closed"][data-feed="hidden"] .side {
+    display: none;
+  }
+
+  .desk[data-card="open"][data-sheet="closed"][data-feed="hidden"] .feedButton {
+    display: inline-flex;
+  }
+
+  .desk[data-card="open"][data-sheet="closed"][data-feed="hidden"] .ask {
+    display: inline-flex;
+    position: absolute;
+    right: 16px;
+    bottom: 36px;
+    z-index: 30;
+  }
+}
