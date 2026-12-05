@@ -581,12 +581,14 @@ class FillInterrupts:
             .order_by(FillInterrupt.detected_at)).first() or anchor(entries)
         prior = [f for f in fills if _order(f) < _order(fill)]
         cut = cut_line(fill, prior) if cut_line_enabled() else None
-        if cut is None and not fill["patterns"]:
-            return None
         label = short_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike)
         base = dict(account_id=fill["account_id"], fill_key=fill["key"], position_key=position, trade_id=trade.id, ticker=trade.ticker,
                     contract=contract_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike, trade.expiration),
                     executed_at=fill["executed_at"], detected_at=_utc(now))
+        if cut is None and not fill["patterns"]:
+            # Nothing to say: a judged row all the same, so a first buy the cut-line query selects (any age) is not
+            # selected and judged again on every pass.
+            return FillInterrupt(**base, kinds="", title=label, body="", delivery="none")
         # The put, green-day and late-buy rules describe the position: once each, so scaling in does not repeat them.
         earlier = db.exec(select(FillInterrupt.id, FillInterrupt.kinds, FillInterrupt.delivery).where(
             FillInterrupt.account_id == fill["account_id"], FillInterrupt.position_key == position)).all()

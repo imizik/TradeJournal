@@ -1648,7 +1648,13 @@ def desk_ping_week(db: Session = Depends(get_session)):
     sunday, start, end = note_digest.window(now)
     current = datetime.fromtimestamp(now, UTC).replace(tzinfo=None)
     def week(begin, stop):
-        return {"kinds": alert_scorecard.week_by_kind(db, begin, stop), "cut_coverage": cut_coverage.week(db, begin, stop)}
+        try:
+            coverage = cut_coverage.week(db, begin, stop)
+        except Exception:  # noqa: BLE001 - the coverage counts never take the ping scorecard down
+            db.rollback()
+            log.warning("Cut-ping coverage unreadable", exc_info=True)
+            coverage = None
+        return {"kinds": alert_scorecard.week_by_kind(db, begin, stop), "cut_coverage": coverage}
 
     out = {"act_minutes": alert_scorecard.ACT_MINUTES,
            "last_week": {"ended": sunday.isoformat(), **week(start, end)},

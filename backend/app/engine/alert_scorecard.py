@@ -90,6 +90,15 @@ def position_trade(db: Session, account_id, symbol: str, source_key: str, trade_
     return None
 
 
+DELIVERY_PRICE_MINUTES = 2  # a cross's detection quote still prices it when the phone got it this soon after
+
+
+def priced_at_delivery(detected_at: datetime, delivered_at: datetime | None) -> bool:
+    """The quote recorded at detection stands for the price when the ping arrived (the alert pass and delivery can
+    straddle a minute boundary)."""
+    return delivered_at is not None and abs(delivered_at - detected_at) <= timedelta(minutes=DELIVERY_PRICE_MINUTES)
+
+
 TAP_PREFIX = "telegram-cut-"  # ``telegram_replies._cut``'s operation id, then the alert's id
 
 
@@ -105,8 +114,7 @@ def _outcome(db: Session, alert: PositionAlert, trade: Trade | None, sold_before
     price, basis = (alert.bid, "bid") if alert.bid is not None else (alert.mark, "mark")
     if trade is None or price is None or not alert.contracts:
         return {"state": "not_measured", "why": "trade not found" if trade is None else "no price at the alert"}
-    if getattr(alert, "cross_source", None) and (alert.delivered_at is None or
-            alert.delivered_at.replace(second=0, microsecond=0) != alert.detected_at.replace(second=0, microsecond=0)):
+    if getattr(alert, "cross_source", None) and not priced_at_delivery(alert.detected_at, alert.delivered_at):
         return {"state": "not_measured", "why": "no price at delivery"}
     entries = _fills(db, trade.id, "entry")
     if any(f.side == "sell_to_open" for f in entries):

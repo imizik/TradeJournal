@@ -63,7 +63,8 @@ def find_cross(trade, opened_at, cut, quote, mark, now, watch):
     # email fill could have come at any second of its minute, so its trades count from the next minute.
     after = opened_at if opened_at.second or opened_at.microsecond else opened_at + timedelta(minutes=1)
     last, stamp = getattr(quote, "last", None), getattr(quote, "trade_date", None)
-    if stamp and after.replace(tzinfo=ET).timestamp() <= stamp / 1000 <= now and last and 0 < last * 100 <= cut + 1e-9:
+    today = datetime.fromtimestamp(now, ET).replace(hour=0, minute=0, second=0, microsecond=0)
+    if stamp and max(after.replace(tzinfo=ET), today).timestamp() <= stamp / 1000 <= now and last and 0 < last * 100 <= cut + 1e-9:
         return Cross("last_trade", _utc(stamp / 1000), round(last * 100, 6))
     if watch.cut_bars_checked_at and _utc(now) - watch.cut_bars_checked_at < timedelta(seconds=BAR_SECONDS):
         return None

@@ -63,7 +63,7 @@ from app.engine import note_digest
 from app.engine.analytics import wall_time
 from app.engine.chart_math import ET
 from app.engine.chart_journal import OPEN_SIDES, contract_label
-from app.engine.alert_scorecard import ACT_MINUTES
+from app.engine.alert_scorecard import ACT_MINUTES, priced_at_delivery
 from app.engine.fill_interrupts import BUILT_DAYS, cut_price
 from app.engine.position_alerts import AFTERNOON_MINUTE, DEEP_RED_PCT, HOLD_MINUTES, MORNING_END, SHORT_DATED_DAYS
 
@@ -233,7 +233,7 @@ def follow(expired: bool, fills: list[dict], bars: list[dict] | None, sent: date
         if cross is not None:
             # The historical low is evidence only. Compare proceeds with the bid/mark available at delivery.
             price = cross.bid if cross.bid is not None else cross.mark
-            if cross.detected_at.replace(second=0, microsecond=0) != cross.delivered_at.replace(second=0, microsecond=0):
+            if not priced_at_delivery(cross.detected_at, cross.delivered_at):
                 price = None
         cost = price * held - proceeds if price is not None and not rolled and (taken >= held - EPS or expired) else None
         return {"state": "acted" if acted else "ignored", "at": at, "held": held,
