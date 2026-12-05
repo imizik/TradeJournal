@@ -324,7 +324,7 @@ def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[di
     tap answers only the alert it was tapped on (``_answers``). Ignored: neither. For the ignored ones that have closed,
     ``ignored_vs_alert_usd`` is what they fetched against selling at the ping (``_outcome``): negative means ignoring
     the ping cost that much. ``rows`` names each pinged position (the daily review lists them): ``position`` (account and source key), ``contract``, ``at`` (the
-    ping, epoch), ``state`` (``acted``; ``ignored`` once closed; else ``open`` or ``not_measured``) and ``usd``, what
+    ping, epoch), ``state`` (``acted``; ``ignored`` once closed; else ``open``, ``same_minute``, ``already_closed`` or ``unreconciled``: the fills disagree with the holding the ping saw) and ``usd``, what
     ignoring it cost against selling at the ping (positive: it cost that much; None unless ignored and closed). The no-exit-order ping asks for an exit order, not a sale, so it is left out (``NOT_SCORED``).
     Types with no ping in the window are left out; the rest come in ``KIND`` order."""
     when = _ping_time()
@@ -372,8 +372,10 @@ def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[di
             row["rows"].append({**event, "state": window.state, "usd": None})
             continue
         if window.state == "not_measured" and trade is not None and not decided:
+            # The fills on file disagree with the holding the ping saw: unscored, and named apart from an ignored ping
+            # whose cost could not be priced.
             row["unscored"] = row.get("unscored", 0) + 1
-            row["rows"].append({**event, "state": "not_measured", "usd": None})
+            row["rows"].append({**event, "state": "unreconciled", "usd": None})
             continue
         sold = window.acted(_ny(told), ACT_MINUTES)
         if rolled := window.rolled:

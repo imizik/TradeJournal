@@ -796,7 +796,7 @@ export type DayReport = {
 /** The day's cut pings, each followed or not, and what ignoring it cost (``app/engine/day_card.py`` ``review``: the
  * Sunday leak bill's own numbers over one day). ``usd`` is positive when ignoring it cost that much, null when not priced. */
 export type DayReview = {
-  rows: { kind: string; label: string; position: string; contract: string; at: number | null; time: string | null; state: "acted" | "ignored" | "open" | "same_minute" | "not_measured"; unmeasured_contracts?: number; usd: number | null }[];
+  rows: { kind: string; label: string; position: string; contract: string; at: number | null; time: string | null; state: "acted" | "ignored" | "open" | "same_minute" | "already_closed" | "not_measured" | "unreconciled"; unmeasured_contracts?: number; usd: number | null }[];
   ignored_cost: number; ignored_priced: number; unpriced_cut_lines?: number;
   leak: { trades: number; broke: number; saved: number | null; unpriced: number; unmeasured_contracts?: number };
 };
