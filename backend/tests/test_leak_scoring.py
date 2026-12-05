@@ -236,3 +236,16 @@ def test_the_review_names_an_ignored_ping_with_no_price_and_a_mismatch_apart():
     from app.engine import day_card
     assert day_card._what({"state": "ignored", "usd": None}) == "ignored, cost unmeasured"
     assert day_card._what({"state": "unreconciled", "usd": None}) == "fills don't match the ping, unscored"
+
+
+def test_the_review_never_shows_a_bare_not_measured(monkeypatch):
+    from datetime import date
+    from app.engine import day_card, leak_bill
+    bill = {"cut_line": {"rows": [{"position": "a", "contract": "X", "at": None, "state": "not_measured", "usd": None}], "unpriced": 0},
+            "pings": [{"kind": "hold_hour", "kind_label": "Held an hour", "rows": [
+                {"position": "b", "contract": "Y", "at": None, "state": "not_measured", "usd": None}]}],
+            "trades": 0, "broke": 0, "saved": {}, "unpriced": 0}
+    monkeypatch.setattr(leak_bill, "week_bill", lambda *a, **k: bill)
+    rows = day_card.review(None, date(2026, 12, 2), bars_for=lambda t: [])["rows"]
+    assert sorted((r["kind"], r["state"]) for r in rows) == [("cut_line", "unreconciled"), ("hold_hour", "ignored")]
+    assert {day_card._what(r) for r in rows} == {"fills don't match the ping, unscored", "ignored, cost unmeasured"}
