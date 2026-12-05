@@ -15,7 +15,7 @@ import DeskChain, { type ChainPick } from "@/components/copilot/DeskChain";
 import { usePaperBook } from "@/components/copilot/DeskPaper";
 import { PositionNotes } from "@/components/copilot/DeskNotes";
 import ReplayLiveLine from "@/components/copilot/ReplayLiveLine";
-import DeskTicket, { TICKET_EVENT, openClosingTicket, openTicket, useTicketPlans, type TicketPick } from "@/components/copilot/DeskTicket";
+import DeskTicket, { TICKET_EVENT, openTicket, useTicketPlans, type TicketPick } from "@/components/copilot/DeskTicket";
 const DeskRoll = dynamic(() => import("@/components/copilot/DeskRoll"), { ssr: false });
 import type { RollFrom } from "@/lib/rollTicket";
 import { useDeskActionHost } from "@/components/copilot/DeskActionCard";
