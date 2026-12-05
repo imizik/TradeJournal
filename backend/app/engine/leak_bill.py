@@ -65,7 +65,7 @@ from app.engine.analytics import wall_time
 from app.engine.chart_math import ET
 from app.engine.chart_journal import OPEN_SIDES, contract_label
 from app.engine.alert_scorecard import ACT_MINUTES
-from app.engine.fill_interrupts import BUILT_DAYS, CUT_PCT
+from app.engine.fill_interrupts import BUILT_DAYS, cut_price
 from app.engine.position_alerts import AFTERNOON_MINUTE, DEEP_RED_PCT, HOLD_MINUTES, MORNING_END, SHORT_DATED_DAYS
 
 log = logging.getLogger(__name__)
@@ -194,7 +194,7 @@ def follow(expired: bool, fills: list[dict], bars: list[dict] | None, sent: date
         return {"state": "unpriced"}
     # The pinged buy: the first entry as the ping chose it (time, then source identity, never the fill UUID).
     first = min(entries, key=lambda f: (f["executed_at"], f.get("key") or str(f["id"])))
-    line = first["price"] * (1 - CUT_PCT)
+    line = cut_price(first["price"])
     judged = False
     for at, price in found:
         # Fills carry minutes only: one in the cross's own minute is counted after it, so a sale then is acting on it.

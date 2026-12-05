@@ -322,6 +322,13 @@ def judged_quote(quote, now: float) -> dict | None:
     return out
 
 
+def after_entry(mark: dict, opened_at: datetime) -> bool:
+    """Both sides of the quote are from the first buy's minute or later (fill times are New York wall clock, to the
+    minute): a quote from before the buy must not use up the once-only cut-line cross."""
+    start = opened_at.replace(second=0, microsecond=0, tzinfo=ET).timestamp()
+    return min(mark.get("quoted_at") or 0, mark.get("ask_at") or 0) >= start
+
+
 def anchor(entries) -> str:
     """A position's identity: its first entry fill's source ID. Ties at the same minute break on the
     source ID, never the fill UUID, which a re-import replaces."""
@@ -635,7 +642,10 @@ def open_positions(db: Session) -> list[dict]:
         by_trade.setdefault(row.trade_id, []).append(row)
     out = []
     for trade in trades:
-        fills = sorted(by_trade.get(trade.id, []), key=lambda f: (f.executed_at, 0 if f.side in OPEN_SIDES else 1, str(f.id)))
+        # The reconstructor's order (``fill_interrupts._order``): ties in a minute break on the source ID, never the fill
+        # UUID, so the first buy here is the one the cut-line ping named.
+        fills = sorted(by_trade.get(trade.id, []), key=lambda f: (f.executed_at, 0 if f.side in OPEN_SIDES else 1,
+                                                                  f.raw_email_id or str(f.id)))
         entries = [f for f in fills if f.role == "entry"]
         lots = open_lots([{"id": f.id, "side": f.side, "contracts": f.contracts, "price": f.price, "executed_at": f.executed_at}
                           for f in fills])
@@ -1063,7 +1073,8 @@ class PositionAlerts:
             due = hold_due(position["opened_at"], today, regular, position["expiration"] == today)
             if due is not None and due <= minute < due + FIRST_GRACE_MINUTES:
                 found.append(self._alert(position, "hold_hour", watch.generation, mark, gain, gain_pct, watch, now))
-        if cut_cross_enabled() and price is not None and (cut := position_cut(position)) is not None and price <= cut:
+        if (cut_cross_enabled() and price is not None and (cut := position_cut(position)) is not None and price <= cut
+                and after_entry(mark, position["opened_at"])):
             found.append(self._alert(position, "cut_cross", 0, mark, gain, gain_pct, watch, now))  # once: _record dedups
         if wrong_way_enabled():
             due = wrong_way_due(position["opened_at"], today, regular)

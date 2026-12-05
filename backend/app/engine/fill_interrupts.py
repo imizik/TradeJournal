@@ -232,7 +232,13 @@ def cut_line(fill: dict, prior: list[dict]) -> float | None:
         return None
     if not 0 <= (expiration - fill["executed_at"].date()).days <= BUILT_DAYS:
         return None
-    return fill["price"] * (1 - CUT_PCT)
+    return cut_price(fill["price"])
+
+
+def cut_price(entry: float) -> float:
+    """``CUT_PCT`` under ``entry`` (dollars per contract), rounded to the cent per share the phone shows (``quoted``),
+    so the price on the ping, the live cross check and the leak bill all compare against the same number."""
+    return float(round(entry * (1 - CUT_PCT)))
 
 
 def last_close(closes: list[tuple[datetime, float]], at: datetime) -> tuple[datetime, float] | None:
