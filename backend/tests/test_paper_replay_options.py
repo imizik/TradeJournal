@@ -58,6 +58,7 @@ def market(monkeypatch):
     state = SimpleNamespace(stock={"NBIS": list(STOCK)}, trades=dict(TRADES), reads=[])
     monkeypatch.setattr(paper_replay, "regular", lambda d: (OPEN, CLOSE) if d == DAY else None)
     monkeypatch.setattr(paper_replay, "bars", lambda symbol, d: state.stock[symbol])
+    monkeypatch.setattr(paper_replay.time, "time", lambda: NOW)
     monkeypatch.setattr(ro, "_trading", lambda d: d.weekday() < 5)
     monkeypatch.setattr(tradier, "tradier_configured", lambda: True)
 
