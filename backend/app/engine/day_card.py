@@ -206,8 +206,12 @@ def _what(row: dict) -> str:
         return "ignored, still open"
     if row["state"] == "same_minute":
         return "same-minute sale, order unknown"
-    if row["state"] != "ignored" or row["usd"] is None:
+    if row["state"] == "unreconciled":
+        return "fills don't match the ping, unscored"
+    if row["state"] != "ignored":
         return "unmeasured"
+    if row["usd"] is None:
+        return "ignored, cost unmeasured"
     usd = row["usd"]
     return f"ignored, cost ${usd:,.0f}" if usd > 0.5 else f"ignored, paid ${-usd:,.0f}" if usd < -0.5 else "ignored, came out even"
 

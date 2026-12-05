@@ -195,13 +195,11 @@ def test_sale_in_delivery_minute_can_fall_between_detection_and_receipt(db):
     assert (day["state"], day["usd"]) == ("same_minute", None)
 
 
-def test_a_tail_bar_alone_cannot_fill_an_interior_gap_and_an_expiry_needs_the_last_session():
-    at = datetime(2026, 11, 27, 12, 55)
+def test_a_skipped_minute_is_tolerated_but_an_expiry_needs_the_last_session():
+    at = datetime(2026, 11, 27, 12, 55)  # a 13:00 half day
     fills = [buy(1, 100, at)]
-    bars = [minute(at + timedelta(minutes=i), .80, .90) for i in [1, 2, 4]]
-    assert leak_bill.follow(False, [*fills, sell(1, 100, at + timedelta(minutes=4))], bars)["state"] == "unpriced"
-    assert leak_bill.follow(True, fills, bars, closed=at.replace(hour=16))["state"] == "unpriced"
-    bars.append(minute(at + timedelta(minutes=3), .80, .90))
+    bars = [minute(at + timedelta(minutes=i), .80, .90) for i in [1, 2, 4]]  # 12:58 skipped (thin contracts do)
+    assert leak_bill.follow(False, [*fills, sell(1, 100, at + timedelta(minutes=4))], bars)["state"] == "not_hit"
     assert leak_bill.follow(True, fills, bars, closed=at.replace(hour=16))["state"] == "not_hit"
     assert leak_bill.follow(True, fills, bars, closed=datetime(2026, 11, 30, 16))["state"] == "unpriced"
 
@@ -212,3 +210,29 @@ def test_rule_bill_source_order_for_same_minute_buys():
     add = {**buy(1, 80, at), "key": "b", "id": UUID(int=1)}
     out = sell(2, 50, at + timedelta(minutes=20))
     assert leak_bill.bill_trade(at.date(), False, [add, out, first], [])["saved"] == {"add": 30}
+
+
+def test_a_few_skipped_minutes_still_read_not_hit_but_a_long_silence_is_unpriced():
+    from datetime import datetime, timedelta
+    from app.engine import leak_bill
+    start, end = datetime(2026, 12, 2, 10, 0), datetime(2026, 12, 2, 11, 0)
+    full = {start + timedelta(minutes=m): 50.0 for m in range(61)}
+    thin = {k: v for k, v in full.items() if k.minute not in (10, 11, 30)}
+    silent = {k: v for k, v in full.items() if not 10 <= k.minute <= 40}
+    assert leak_bill._covered(start, end, full) and leak_bill._covered(start, end, thin)
+    assert not leak_bill._covered(start, end, silent)
+    assert not leak_bill._covered(start, end, {})
+
+
+def test_a_month_the_calendar_has_not_loaded_still_uses_regular_hours(monkeypatch):
+    from datetime import date
+    from app.engine import leak_bill
+    monkeypatch.setattr(leak_bill.chart_calendar, "stored", lambda day: None)
+    assert leak_bill._session(date(2027, 1, 6)) == (leak_bill.OPEN_MINUTE, leak_bill.CLOSE_MINUTE)
+    assert leak_bill._session(date(2027, 1, 9)) == (0, 0)  # Saturday
+
+
+def test_the_review_names_an_ignored_ping_with_no_price_and_a_mismatch_apart():
+    from app.engine import day_card
+    assert day_card._what({"state": "ignored", "usd": None}) == "ignored, cost unmeasured"
+    assert day_card._what({"state": "unreconciled", "usd": None}) == "fills don't match the ping, unscored"

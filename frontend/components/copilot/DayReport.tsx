@@ -175,7 +175,9 @@ function reviewed(r: DayReview["rows"][number]) {
   if (r.state === "acted") return "acted";
   if (r.state === "open") return "ignored, still open";
   if (r.state === "same_minute") return "same-minute sale, order unknown";
-  return r.state === "ignored" && r.usd != null ? `ignored, ${owed(r.usd)}` : "unmeasured";
+  if (r.state === "unreconciled") return "fills don't match the ping, unscored";
+  if (r.state !== "ignored") return "unmeasured";
+  return r.usd != null ? `ignored, ${owed(r.usd)}` : "ignored, cost unmeasured";
 }
 /** "tomorrow" only when the next session is the next calendar day; a Friday card names Monday (as the 4:30 ping does). */
 function nextLabel(day: string, next: string | null) {

@@ -112,9 +112,9 @@ def _session(day: date) -> tuple[int, int] | None:
         return (hours["open"], hours["close"]) if hours["status"] == "open" else (0, 0)
     if day.weekday() >= 5:
         return (0, 0)
-    if min(NYSE_EARLY_CLOSES).year <= day.year <= max(NYSE_EARLY_CLOSES).year:
-        return (OPEN_MINUTE, NYSE_EARLY_CLOSES.get(day, CLOSE_MINUTE))
-    return None
+    # Past the published list (or a month the calendar has not loaded in this process): the clock's regular hours,
+    # so the bill never goes blind on a restart; a holiday then simply has no bars.
+    return (OPEN_MINUTE, NYSE_EARLY_CLOSES.get(day, CLOSE_MINUTE))
 
 
 def _regular(prices):
@@ -206,22 +206,27 @@ def unpriced(expiration: date, fills: list[dict], closed: datetime, bars: list[d
                               and not any(_minute(at) >= AFTERNOON_MINUTE for at in usable))
 
 
+MAX_BAR_GAP = 15  # minutes: thin contracts skip minutes; a longer silence (or none near the end) leaves it unpriced
+
+
 def _covered(start: datetime, end: datetime | None, lows: dict) -> bool:
-    """A negative verdict needs lows through every held session, including the exit minute or last session bar."""
+    """A negative verdict needs lows through every held session up to the exit minute or the session's last bar, with
+    no gap longer than ``MAX_BAR_GAP`` minutes (the start, the stop and each bar count as points)."""
     if end is None:
         return False
+    gap = timedelta(minutes=MAX_BAR_GAP)
     day = start.date()
     while day <= end.date():
         hours = _session(day)
         if hours is None:
             return False
         midnight = datetime.combine(day, datetime.min.time())
-        minute = max(start, midnight + timedelta(minutes=hours[0]))
+        first = max(start, midnight + timedelta(minutes=hours[0]))
         stop = min(end, midnight + timedelta(minutes=hours[1] - 1))
-        while minute <= stop:
-            if minute not in lows:
+        if first <= stop:
+            points = [first, *sorted(at for at in lows if first <= at <= stop), stop]
+            if len(points) == 2 or any(b - a > gap for a, b in zip(points, points[1:])):
                 return False
-            minute += timedelta(minutes=1)
         day += timedelta(days=1)
     return True
 
