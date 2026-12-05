@@ -349,12 +349,13 @@ function OutcomesCard() {
 }
 
 type PingKind = { kind: string; kind_label: string; pings: number; acted: number; ignored: number; ignored_closed: number;
-  ignored_open: number; ignored_better: number; ignored_worse: number; ignored_vs_alert_usd: number };
+  unscored?: number; ignored_open: number; ignored_better: number; ignored_worse: number; ignored_vs_alert_usd: number };
 type PaperCutRow = { contract: string; at: number; pnl_pct: number; contracts: number; paper_usd: number; state: string;
   actual_usd: number | null; how: string | null; why: string | null; paper_minus_actual_usd: number | null };
 type PaperCut = { enabled: boolean; rule: { days: number; down_pct: number; minutes: number }; observed: number; closed: number;
   open: number; not_measured: number; paper_better: number; paper_worse: number; paper_minus_actual_usd: number | null; rows: PaperCutRow[] };
-type PingWeek = { act_minutes: number; last_week: { ended: string; kinds: PingKind[] }; this_week: { since: string; kinds: PingKind[] };
+type CutCoverage = { late: number; late_reasons: Record<string, number>; last_trade: number; minute_bar: number; unpriced_minutes: number };
+type PingWeek = { act_minutes: number; last_week: { ended: string; kinds: PingKind[]; cut_coverage?: CutCoverage }; this_week: { since: string; kinds: PingKind[]; cut_coverage?: CutCoverage };
   paper_cut?: PaperCut | null };
 
 const dollars = (v: number) => `$${Math.round(Math.abs(v)).toLocaleString("en-US")}`;
@@ -397,7 +398,7 @@ function PaperCutSection({ p }: { p: PaperCut }) {
 
 /** "Ignoring 2 cost $450 (1 still open)": what the ignored pings of one type did against selling at the ping. */
 export function ignoredLine(k: PingKind): string {
-  if (!k.ignored) return "Acted on every one.";
+  if (!k.ignored) return k.unscored ? `${k.unscored} unscored.` : "Acted on every one.";
   const open = k.ignored_open ? `${k.ignored_open} still open` : "";
   if (!k.ignored_closed) return `${k.ignored} ignored${open ? `, ${open}` : ""}.`;
   const v = k.ignored_vs_alert_usd;
@@ -405,14 +406,20 @@ export function ignoredLine(k: PingKind): string {
   return `Ignoring ${k.ignored_closed} ${what}${open ? ` (${open})` : ""}.`;
 }
 
-function PingWeekList({ title, kinds, testId }: { title: string; kinds: PingKind[]; testId: string }) {
+function PingWeekList({ title, kinds, coverage, testId }: { title: string; kinds: PingKind[]; coverage?: CutCoverage; testId: string }) {
   return <div className="space-y-1" data-testid={testId}>
     <h3 className="text-[13.5px] font-semibold tracking-tight">{title}</h3>
     {kinds.length ? <ul className="space-y-0.5 text-sm">{kinds.map(k => <li key={k.kind} data-testid="ping-week-kind" className="flex flex-wrap gap-x-2">
       <span className="font-medium">{k.kind_label}</span>
       <span>acted on <span className="tabular-nums">{k.acted}</span> of <span className="tabular-nums">{k.pings}</span></span>
-      <span className={k.ignored_vs_alert_usd < 0 ? "text-red-400" : "text-muted-foreground"}>{ignoredLine(k)}</span>
-    </li>)}</ul> : <p className="text-sm text-muted-foreground">No position pings.</p>}
+      <span className={k.ignored_vs_alert_usd < 0 ? "text-red-400" : "text-muted-foreground"}>{ignoredLine(k)}{k.ignored && k.unscored ? ` ${k.unscored} unscored.` : ""}</span>
+    </li>)}</ul> : <p className="text-sm text-muted-foreground">{coverage && (coverage.late || coverage.last_trade || coverage.minute_bar) ? "No scored position pings." : "No position pings."}</p>}
+    {coverage && <div className="text-sm text-muted-foreground">
+      <p>Late cut-line pings: {coverage.late}</p>
+      {Object.entries(coverage.late_reasons).map(([reason, count]) => <p key={reason}>{reason} ({count})</p>)}
+      <p>Crosses caught by last trade: {coverage.last_trade} · By minute bar: {coverage.minute_bar}</p>
+      <p>Minutes without a usable midpoint across positions: {coverage.unpriced_minutes}</p>
+    </div>}
   </div>;
 }
 
@@ -421,8 +428,8 @@ function PingWeekCard() {
   const { body, error } = useJson<PingWeek>("/copilot/desk/ping-week");
   return <DashboardCard title="Which pings you acted on">
     {body ? <div className="space-y-3">
-      <PingWeekList title={`Week ending ${weekDay(body.last_week.ended)}`} kinds={body.last_week.kinds} testId="ping-week-last" />
-      <PingWeekList title="This week so far" kinds={body.this_week.kinds} testId="ping-week-this" />
+      <PingWeekList title={`Week ending ${weekDay(body.last_week.ended)}`} kinds={body.last_week.kinds} coverage={body.last_week.cut_coverage} testId="ping-week-last" />
+      <PingWeekList title="This week so far" kinds={body.this_week.kinds} coverage={body.this_week.cut_coverage} testId="ping-week-this" />
       <p className="text-xs text-muted-foreground">{`Acted: sold within ${body.act_minutes} minutes of the ping`} or logged Exiting. Each position
         counts once per ping type. Cost is what the ignored ones fetched against selling at the ping&apos;s bid, closed positions only.
         No-exit-order pings ask for an order, not a sale, so they are left out. Weeks run Sunday 6 PM to Sunday 6 PM New York.</p>

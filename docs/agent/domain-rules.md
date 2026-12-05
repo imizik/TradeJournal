@@ -237,7 +237,10 @@ on ([operator note](../robinhood-order-fills.md)).
   own existing switch. Still no fill, trade or P&L is written. When the email
   arrives, the regular sender records its own row as already sent (no second
   ping) when that early ping was delivered for the same account and contract
-  within five minutes of the first entry fill.
+  within five minutes of the first entry fill. A restart resumes unjudged same-day cut lines, including late
+  buys still open in regular hours. Journal fills skipped because of age, closure or session have a reason.
+  A dated last trade or a one-minute bar low can establish the cross alongside the midpoint. The cross time
+  and delivery time are separate. The response window starts with delivery.
 - Pairing is per order (one email is one order): same account last four,
   instrument, ticker, buy/sell and option contract; quantity equal to the sum of
   the executions; price within half a cent a share of the volume-weighted
