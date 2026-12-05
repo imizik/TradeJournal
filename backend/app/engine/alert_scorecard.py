@@ -24,6 +24,7 @@ Units follow the journal: an option fill's ``price`` and the alert's ``bid``/``m
 contract. Alert and journal times are naive UTC; fill and trade times are naive New York wall clock (domain rules).
 """
 from datetime import UTC, datetime, timedelta
+import uuid
 
 from sqlmodel import Session, select
 
@@ -258,11 +259,19 @@ def cost_line(cost: dict) -> str | None:
 ACT_MINUTES = 15  # a sell of the pinged contract this soon after the ping counts as acting on it
 
 
-def _answers(decision: DayJournalEntry, alert: PositionAlert, symbol: str) -> bool:
-    """A decision answers this alert: a phone tap on it (``telegram_replies._cut`` names the alert), or an untied
-    decision on the same ticker. A tap on another alert never counts here, even on the same ticker in another account."""
+def _tap_id(operation_id: str) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(operation_id[len(TAP_PREFIX):])
+    except ValueError:
+        return None
+
+
+def _answers(decision: DayJournalEntry, alert: PositionAlert, symbol: str, tapped: dict) -> bool:
+    """A decision answers this alert: a phone tap on an alert of the same position (``telegram_replies._cut`` names the
+    alert; ``tapped`` maps its operation id to that alert's account and source key), or an untied decision on the same
+    ticker. A tap on another position never counts here, even on the same ticker in another account."""
     if decision.operation_id.startswith(TAP_PREFIX):
-        return decision.operation_id == f"{TAP_PREFIX}{alert.id}"
+        return tapped.get(decision.operation_id) == (alert.account_id, alert.source_key)
     return decision.symbol == symbol
 
 
@@ -288,6 +297,11 @@ def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[di
     exiting = [d for d in db.exec(select(DayJournalEntry).where(DayJournalEntry.kind == "decision", DayJournalEntry.symbol.in_(symbols),
                                                                  DayJournalEntry.created_at >= start_utc)).all()
                if _choice(d) == "exiting"] if symbols else []
+    tapped: dict = {}
+    if ids := [_tap_id(d.operation_id) for d in exiting if d.operation_id.startswith(TAP_PREFIX)]:
+        rows = db.exec(select(PositionAlert.id, PositionAlert.account_id, PositionAlert.source_key)
+                       .where(PositionAlert.id.in_([i for i in ids if i is not None]))).all()
+        tapped = {f"{TAP_PREFIX}{r.id}": (r.account_id, r.source_key) for r in rows}
     found: dict = {}
     tally: dict[str, dict] = {}
     for (kind, _, _), alert in first.items():
@@ -299,7 +313,7 @@ def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[di
         symbol = (alert.contract or "").split(" ")[0]
         day = _ny(alert.detected_at).date()
         told = alert.delivered_at or alert.detected_at  # the clock starts when the phone got it, not at detection
-        decided = any(_answers(d, alert, symbol) and d.created_at >= min(told, alert.detected_at) and _ny(d.created_at).date() == day
+        decided = any(_answers(d, alert, symbol, tapped) and d.created_at >= min(told, alert.detected_at) and _ny(d.created_at).date() == day
                       for d in exiting)
         sold = False
         if trade is not None:

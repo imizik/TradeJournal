@@ -33,7 +33,7 @@ def db(monkeypatch):
 
 def test_the_cut_line_is_the_cent_the_phone_shows():
     # $0.90 entry: 30% under is $0.63, which floats make 62.99999999999999 per contract unless rounded.
-    for entry, shown in ((90.0, "$0.63"), (101.0, "$0.71"), (565.0, "$3.96")):
+    for entry, shown in ((90.0, "$0.63"), (101.0, "$0.71"), (565.0, "$3.96"), (75.0, "$0.53"), (15.0, "$0.11")):  # half a cent rounds up
         cut = fill_interrupts.cut_line({"side": "buy_to_open", "instrument_type": "option", "expiration": FRI, "price": entry,
                                         "executed_at": datetime(2026, 10, 21, 10, 0)}, [])
         assert fill_interrupts.quoted(cut) == shown and cut == round(cut)
@@ -122,3 +122,18 @@ def test_the_act_window_starts_when_the_phone_got_the_ping(db):
     _alert(db, trade, ROTH, "roth-1", datetime(2026, 10, 21, 14, 0), delivered=datetime(2026, 10, 21, 14, 12))
     [row] = alert_scorecard.week_by_kind(db, datetime(2026, 10, 19), datetime(2026, 10, 26))
     assert (row["acted"], row["ignored"]) == (1, 0)
+
+
+def test_a_phone_tap_on_a_later_ping_answers_the_same_position_s_first_one(db):
+    # Pinged twice (two arming generations), tapped on the second, sold after the window: the first is answered too.
+    trade = _position(db, ROTH, "roth-1", datetime(2026, 10, 21, 9, 45), sells=((240, datetime(2026, 10, 21, 11, 30)),))
+    _alert(db, trade, ROTH, "roth-1", datetime(2026, 10, 21, 14, 0))
+    second = PositionAlert(id=uuid.uuid4(), account_id=ROTH, source_key="roth-1", kind="cut_cross", generation=1, trade_id=trade.id,
+                           contract="MU 11/21/26 100C", contracts=1, avg_cost=400, mark=280, bid=280, gain_pct=-0.3,
+                           detected_at=datetime(2026, 10, 21, 14, 40), delivery="sent")
+    db.add(second)
+    db.add(DayJournalEntry(operation_id=f"telegram-cut-{second.id}", day=WED, kind="decision", symbol="MU",
+                           text="Exiting. tapped Cut it on the phone.", created_at=datetime(2026, 10, 21, 14, 41)))
+    db.commit()
+    [row] = alert_scorecard.week_by_kind(db, datetime(2026, 10, 19), datetime(2026, 10, 26))
+    assert (row["pings"], row["acted"]) == (1, 1)
