@@ -1376,9 +1376,10 @@ phone in the last 30 days: what was decided after it (the first `decision`
 journal entry for the symbol that New York day, before the position's next
 alert; the journal keeps the symbol, not the position) and what its
 contracts then fetched, against selling them at the alert's bid (its mark
-when no bid was quoted). The closing sells from the alert's minute on are
-taken in FIFO order up to the contracts the alert saw open; contracts that expired fetched
-nothing; a position still open is "still open"; a short position, an alert
+when no bid was quoted). Entries at detection minus the recorded holding gives the quantity already sold,
+including sales booked in the alert minute. The remaining FIFO exits use fill time and source key for ties.
+A derived roll close consumes its own quantity and is excluded from both sides of the comparison.
+A conflicting holding is unmeasured. Contracts that expired fetched nothing; a position still open is "still open"; a short position, an alert
 with no price, or a trade that cannot be found is "not measured". One line
 sums it ("You held 5: 3 better than selling at the alert, 1 worse, 1 still
 open (net +$412)"): the counts are per alert, the net counts each position
@@ -2395,7 +2396,7 @@ notes still sends it. Its own ping kind, `note_digest`, with a budget of one a d
 claimed through the policy (`new_only`), so a restart never sends it twice. Its tap opens the day journal (`/daily`).
 
 **Weekly ping scorecard** (`alert_scorecard.week_by_kind`): per position-ping type, how many pinged positions he acted
-on and what ignoring the rest cost. Acted means a closing fill within 15 minutes of the ping (`ACT_MINUTES`) or an
+on and what ignoring the rest cost. Acted means a closing fill of the contracts still held within 15 minutes of the ping (`ACT_MINUTES`) or an
 Exiting decision logged after it that day; each position counts once per type, from that type's first ping in the
 week; the cost is what the ignored, closed ones fetched against selling at the ping's bid, as the alert scorecard
 measures it. No-exit-order pings are left out (they ask for an order, not a sale). It is one line per type in the Sunday
@@ -2405,7 +2406,7 @@ digest ("Expires today: acted on 1 of 2. Ignoring 1 cost $450.") and the "Which 
 Each week on `/proof` also shows late cut-line deliveries and their reasons, crosses caught by last trade or
 minute bar, and observed minutes without a usable midpoint summed across armed positions. The response window for
 a recorded cross starts at delivery. Historical trade prices and bar lows identify the cross minute. The dollar
-comparison uses the available bid or mark at the ping, and stays unpriced when delivery came in a later minute.
+comparison uses the available bid or mark at the ping, and stays unpriced when delivery was more than two minutes from detection.
 
 **Sunday leak bill** (`backend/app/engine/leak_bill.py`, off unless `LEAK_BILL_ENABLED=true`; the owner's switch): on
 Sunday at or after 18:00 New York, one ping whose title is one dollar number, "LEAK BILL · $1,240" (its second line is
@@ -2415,15 +2416,17 @@ November 24, 2026 edge audit's leak rules cost over the long option trades that 
 Sunday, Webull left out). Each trade's fills are replayed first in, first out against the contract's minute bars: a buy
 below cost with 3 days or less to expiry is billed what those contracts lost (the rule: do not buy it); the open
 contracts are otherwise cut once, at the first regular-session minute an hour or more after the first entry where an
-option with 3 days or less to expiry is down 30% or more, or at 13:00 for a same-day option bought before noon, and
+option with 3 days or less to expiry is down 30% or more, or from 13:00 for a same-day option bought before noon in a session still open then, and
 billed that minute's last trade against what they later sold for (nothing if they expired). Contracts from an add are
-billed as the add only, so no dollar is counted twice. The body says how many trades broke a rule, what they ended at
-against following the rules, and one line per rule. The price is a last trade, not a quote; a short-dated trade held
+billed as the add only, so no dollar is counted twice. Each break is priced on the actual position. A rolled quantity is named as unmeasured and excluded from the dollars. The price is a last trade, not a quote; a short-dated trade held
 past the hour with no minute bar where a rule could have fired is counted apart and named, never billed as zero. A week where the breaks paid says
 so under a $0 title; a week with no closed long option trade sends nothing. Its own ping kind, `leak_bill`, one a day,
 claimed once a week through the policy (`new_only`). Its tap opens `/proof`. It ends with "Did you follow the cut pings?" (`leak_bill.follow`):
 for each of the week's trades whose first buy sent a cut-line ping, the recorded cross minute and whether he sold within 15 minutes of its delivery. For trades without a recorded cross,
-the bill retains its minute-close replay after the entry line went out (contracts that expired fetched zero); then the deep-red held-an-hour and 1 PM same-day pings acted on against ignored, from the
+the first regular-session low through the line after the buy minute and from the entry ping onward establishes a cross.
+The close of that bar supplies the price. A sale in the crossing bar with unknown order is counted as “same minute”,
+outside acted and ignored. A no-hit verdict requires minute lows through the earlier of exit or session close,
+including early closes. A gap is unpriced. The deep-red held-an-hour and 1 PM same-day pings come from the
 weekly ping scorecard. This is the evidence for or against an automatic exit: following pings needs no auto exit. No
 page, route or stored value.
 
@@ -3171,7 +3174,8 @@ no model is asked whether to cut (the November 27 leak replay found plain always
 /proof scores it in the ping scorecard card (`GET /copilot/desk/ping-week`, `paper_cut`; `paper_cut.summary`): each
 observation against what the same contracts actually fetched from that minute on, as the alert scorecard measures a
 ping (`alert_scorecard._outcome`: sales first in first out, nothing for contracts that expired; open positions and
-rolls are counted apart). `paper_minus_actual_usd` sums the closed ones: positive means selling automatically would
+derived roll quantities are counted apart). At scoring time the recorded holding and cumulative sales must
+agree with fills on file at observation. A disagreement is unmeasured and contributes no dollars. `paper_minus_actual_usd` sums the closed ones: positive means selling automatically would
 have made that much more. If it stays clearly positive over a few weeks, the 30% ping and cut line should move to
 20% or become an automatic exit; if not, they stay.
 
@@ -4794,7 +4798,7 @@ all hit one position within minutes. Jo's senders (Codex) are not gated.
   $2.17." (realized P&L over today's closed trades; since 2026-11-29 the **daily
   review** of the cut pings, `day_card.review`: the Sunday leak bill's own
   `week_bill` over one day, so each number is the bill's. Each cut-line ping traded
-  through on a trade closed today, sold within 15 minutes or ignored and what holding
+  through on a trade closed today, sold within 15 minutes, ignored or a sale of unknown order in the same minute, and what holding
   past the line did (the trade's minute bars, `leak_bill.follow`), and each held-an-hour
   or 1 PM ping sent today, acted or ignored as the alert scorecard counts it and, once
   closed, what ignoring it did against selling at the ping; the "Ignoring them cost"

@@ -11,8 +11,8 @@ so its value can only show in the owner's decisions after it. Read-only; nothing
   positions in one symbol alerting the same day would share a decision.
 - Outcome, for the contracts the alert saw open (``PositionAlert.contracts``): selling them at the alert would have
   fetched the alert's bid times those contracts (its mark when no bid was quoted; ``basis`` says which). What they
-  actually fetched is the closing fills from the alert's minute on (fill times carry minutes only), taken in order as
-  FIFO closes the oldest lots first, up to the contracts the alert saw, plus
+  actually fetched uses FIFO after subtracting contracts already sold at detection, derived from entries and the
+  observed holding. Simultaneous exits use source-key order. Rolled quantities are unmeasured. Include
   nothing for contracts that expired. ``vs_alert_usd`` is actual minus selling at the alert: positive means holding
   past the alert paid. A position with contracts still open is ``open``; a short position, an alert with no price, or
   a trade that cannot be found is ``not_measured``.
@@ -30,6 +30,7 @@ from sqlalchemy import case, func
 from sqlmodel import Session, select
 
 from app.engine.chart_math import ET
+from app.engine.exit_scoring import ExitWindow, observed_exits
 from app.engine.position_alerts import anchor
 from app.models import DayJournalEntry, Fill, PositionAlert, Trade, TradeFill
 
@@ -107,53 +108,53 @@ def _choice(entry: DayJournalEntry) -> str | None:
     return word if word in ("holding", "exiting") else None
 
 
-def _outcome(db: Session, alert: PositionAlert, trade: Trade | None, sold_before: float | None = None) -> dict:
-    """``sold_before``, when given, is how many contracts the position had already sold when the row was written: the
-    sales counted are then the ones after those, first in first out, instead of every sale from the row's minute on
-    (fill times carry minutes only, so a sale earlier in the same minute would otherwise count again)."""
+def _window(db: Session, alert, trade, sold_before=None) -> ExitWindow:
+    if trade is None:
+        return ExitWindow(0, [], "not_measured")
+    rows = db.exec(select(TradeFill.role, Fill.side, Fill.executed_at, Fill.raw_email_id, Fill.id, Fill.contracts, Fill.price)
+                   .join(Fill, Fill.id == TradeFill.fill_id).where(TradeFill.trade_id == trade.id)).all()
+    if any(r.side == "sell_to_open" for r in rows):
+        return ExitWindow(0, [], "short")
+    fills = [{"role": r.role, "side": r.side, "executed_at": r.executed_at, "key": r.raw_email_id,
+              "id": r.id, "contracts": float(r.contracts), "price": float(r.price)} for r in rows]
+    delivered = getattr(alert, "delivered_at", None)
+    return observed_exits(fills, _ny(alert.detected_at), alert.contracts, sold_before=sold_before,
+                          delivered=_ny(delivered) if delivered else None)
+
+
+def _outcome(db: Session, alert: PositionAlert, trade: Trade | None, sold_before: float | None = None, *,
+             window: ExitWindow | None = None) -> dict:
+    """Compare the same FIFO contracts on both sides. The observed holding excludes prior sales, including in the
+    alert minute. Paper observations also reconcile their stored sold count. Derived roll closes consume their FIFO
+    quantity but contribute to neither dollar amount. Only the measurable remainder is compared."""
     price, basis = (alert.bid, "bid") if alert.bid is not None else (alert.mark, "mark")
     if trade is None or price is None or not alert.contracts:
         return {"state": "not_measured", "why": "trade not found" if trade is None else "no price at the alert"}
+    window = window or _window(db, alert, trade, sold_before)
+    if window.state:
+        why = {"already_closed": "position closed before delivery", "same_minute": "sale in the delivery minute",
+               "short": "a short position", "not_measured": "fills disagree with the observed holding"}
+        return {"state": "not_measured", "why": why[window.state]}
+    rolled = window.rolled
+    excluded = {"unmeasured_contracts": rolled} if rolled else {}
     if getattr(alert, "cross_source", None) and not priced_at_delivery(alert.detected_at, alert.delivered_at):
-        return {"state": "not_measured", "why": "no price at delivery"}
-    entries = _fills(db, trade.id, "entry")
-    if any(f.side == "sell_to_open" for f in entries):
-        return {"state": "not_measured", "why": "a short position"}
-    held = float(alert.contracts)
-    at_alert = round(float(price) * held, 2)
-    after = _ny(alert.detected_at).replace(second=0, microsecond=0)  # fills are recorded to the minute
-    exits = sorted((f for f in _fills(db, trade.id, "exit") if sold_before is not None or f.executed_at >= after),
-                   key=lambda f: (f.executed_at, f.raw_email_id or "", str(f.id)))
-    skip = sold_before or 0.0
-    if any((f.raw_email_id or "").startswith("roll:") for f in exits):
-        return {"state": "not_measured", "why": "rolled: the derived close is not a sale price"}
-    taken = proceeds = 0.0
-    ended = None
-    for fill in exits:
-        size = float(fill.contracts)
-        if skip > EPSILON:  # already sold when the row was written
-            used = min(size, skip)
-            skip, size = skip - used, size - used
-            if size <= EPSILON:
-                continue
-        quantity = min(size, held - taken)
-        if quantity <= EPSILON:
-            break
-        proceeds += float(fill.price) * quantity
-        taken += quantity
-        ended = fill.executed_at
-    left = held - taken
+        return {"state": "not_measured", "why": "no price at delivery", **excluded}
+    if window.held - rolled <= EPSILON:
+        return {"state": "not_measured", "why": "rolled: the derived close is not a sale price", **excluded}
+    at_alert = round(float(price) * (window.held - rolled), 2)
+    left = window.left
+    actual = round(window.proceeds, 2)
+    ended = window.exits[-1][0]["executed_at"] if window.exits else None
     how = "sold"
     if left > EPSILON:
-        if trade.status == "closed":  # closed with fewer sells after the alert than it saw open: the books disagree
-            return {"state": "not_measured", "why": "the closing sells do not match the alert"}
+        if trade.status == "closed":
+            return {"state": "not_measured", "why": "the closing sells do not match the alert", **excluded}
         if trade.status != "expired":
-            return {"state": "open", "sell_at_alert_usd": at_alert, "basis": basis, "sold_so_far_usd": round(proceeds, 2),
-                    "contracts_left": round(left, 6)}
-        how, ended = "expired" if taken <= EPSILON else "sold_then_expired", trade.closed_at  # worthless: nothing more
-    actual = round(proceeds, 2)
+            return {"state": "open", "sell_at_alert_usd": at_alert, "basis": basis, "sold_so_far_usd": actual,
+                    "contracts_left": round(left, 6), **excluded}
+        how, ended = "sold_then_expired" if window.held - rolled - left > EPSILON else "expired", trade.closed_at
     return {"state": "closed", "how": how, "sell_at_alert_usd": at_alert, "basis": basis, "actual_usd": actual,
-            "vs_alert_usd": round(actual - at_alert, 2), "ended_at": _epoch_ny(ended) if ended else None}
+            "vs_alert_usd": round(actual - at_alert, 2), "ended_at": _epoch_ny(ended) if ended else None, **excluded}
 
 
 def _ping_time():
@@ -247,7 +248,8 @@ def week_cost(db: Session, start_utc: datetime, end_utc: datetime) -> dict:
     """What holding past the pings did, for the Sunday digest: the positions that got a sent position alert in the window
     (naive UTC), each measured once from its first alert there (several alerts on one position would count the same
     contracts again), as ``_outcome`` measures it. ``vs_alert_usd`` sums the closed ones: negative means selling at the
-    first ping would have fetched that much more than what he did. Positions still open are counted apart."""
+    first ping would have fetched that much more than what he did. Open and unmeasured positions are counted apart.
+    Rolled contracts are reported separately, and a week without a measured close has no dollar result."""
     alerts = db.exec(select(PositionAlert).where(PositionAlert.detected_at >= start_utc, PositionAlert.detected_at < end_utc,
                                                  PositionAlert.delivery.in_(SENT), PositionAlert.kind.not_in(NOT_SCORED))
                      .order_by(PositionAlert.detected_at)).all()
@@ -256,16 +258,21 @@ def week_cost(db: Session, start_utc: datetime, end_utc: datetime) -> dict:
         first.setdefault((alert.account_id, alert.source_key), alert)
     found: dict = {}
     closed = []
-    still_open = 0
+    still_open = unmeasured_contracts = not_measured = 0
     for alert in first.values():
         outcome = _outcome(db, alert, _trade(db, alert, found))
+        unmeasured_contracts += outcome.get("unmeasured_contracts", 0)
         if outcome["state"] == "closed":
             closed.append(outcome["vs_alert_usd"])
         elif outcome["state"] == "open":
             still_open += 1
+        else:
+            not_measured += 1
     return {"positions": len(first), "closed": len(closed), "open": still_open,
+            **({"unmeasured_contracts": unmeasured_contracts} if unmeasured_contracts else {}),
+            **({"not_measured": not_measured} if not_measured else {}),
             "better": sum(1 for v in closed if v > 0), "worse": sum(1 for v in closed if v < 0),
-            "vs_alert_usd": round(sum(closed), 2)}
+            "vs_alert_usd": round(sum(closed), 2) if closed else None}
 
 
 def cost_line(cost: dict) -> str | None:
@@ -309,13 +316,15 @@ def _answers(decision: DayJournalEntry, alert: PositionAlert, symbol: str, tappe
 def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[dict]:
     """The weekly ping scorecard: per ping type, the positions it pinged in the window (naive UTC), how many he acted on
     and what ignoring the rest did. Each position is counted once per type, from that type's first ping in the window.
+    Both action and cost use the FIFO contracts still held at the ping. A sale of unknown order in its delivery
+    minute is unscored. Derived rolls contribute no dollars on either side, and their quantity is reported.
 
     Acted: a closing fill of the position within ``ACT_MINUTES`` of the ping reaching the phone (``delivered_at``, else
     when it was detected; fills carry minutes only), or an Exiting decision logged after it that New York day: a phone
     tap answers only the alert it was tapped on (``_answers``). Ignored: neither. For the ignored ones that have closed,
     ``ignored_vs_alert_usd`` is what they fetched against selling at the ping (``_outcome``): negative means ignoring
     the ping cost that much. ``rows`` names each pinged position (the daily review lists them): ``position`` (account and source key), ``contract``, ``at`` (the
-    ping, epoch), ``state`` (``acted``; ``ignored`` once closed; else ``open`` or ``not_measured``) and ``usd``, what
+    ping, epoch), ``state`` (``acted``; ``ignored`` once closed; else ``open``, ``same_minute``, ``already_closed`` or ``unreconciled``: the fills disagree with the holding the ping saw) and ``usd``, what
     ignoring it cost against selling at the ping (positive: it cost that much; None unless ignored and closed). The no-exit-order ping asks for an exit order, not a sale, so it is left out (``NOT_SCORED``).
     Types with no ping in the window are left out; the rest come in ``KIND`` order."""
     when = _ping_time()
@@ -356,10 +365,22 @@ def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[di
                 continue
         decided = any(_answers(d, alert, symbol, tapped) and d.created_at >= (told if kind == "cut_cross" else min(told, alert.detected_at))
                       and _ny(d.created_at).date() == day for d in exiting)
-        sold = False
-        if trade is not None:
-            after = _ny(told).replace(second=0, microsecond=0)
-            sold = any(after <= f.executed_at <= after + timedelta(minutes=ACT_MINUTES) for f in _fills(db, trade.id, "exit"))
+        window = _window(db, alert, trade)
+        if window.state in ("same_minute", "already_closed"):
+            row["unscored"] = row.get("unscored", 0) + 1
+            row[window.state] = row.get(window.state, 0) + 1
+            row["rows"].append({**event, "state": window.state, "usd": None})
+            continue
+        if window.state == "not_measured" and trade is not None and not decided:
+            # The fills on file disagree with the holding the ping saw: unscored, and named apart from an ignored ping
+            # whose cost could not be priced.
+            row["unscored"] = row.get("unscored", 0) + 1
+            row["rows"].append({**event, "state": "unreconciled", "usd": None})
+            continue
+        sold = window.acted(_ny(told), ACT_MINUTES)
+        if rolled := window.rolled:
+            row["unmeasured_contracts"] = row.get("unmeasured_contracts", 0) + rolled
+            event["unmeasured_contracts"] = rolled
         if decided or sold:
             row["acted"] += 1
             row["rows"].append({**event, "state": "acted", "usd": None})
@@ -369,7 +390,7 @@ def week_by_kind(db: Session, start_utc: datetime, end_utc: datetime) -> list[di
             row["rows"].append({**event, "state": "awaiting", "usd": None})
             continue
         row["ignored"] += 1
-        outcome = _outcome(db, alert, trade)
+        outcome = _outcome(db, alert, trade, window=window)
         row["rows"].append({**event, "state": "ignored" if outcome["state"] == "closed" else outcome["state"],
                             "usd": round(-outcome["vs_alert_usd"], 2) if outcome["state"] == "closed" else None})
         if outcome["state"] == "closed":
