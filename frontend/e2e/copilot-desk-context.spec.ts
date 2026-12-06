@@ -96,7 +96,7 @@ test("the centre opens on the open thread's chart beside the conversation, and i
   const { reads, pane } = await lab(page);
   await expect(page.getByRole("region", { name: "Conversation" }).getByText("It held the open; the group leads.")).toBeVisible();
   await expect(pane.getByTestId("desk-dock")).toBeVisible(); // the chart on top, the ticker's tools docked under it
-  await expect(pane.getByRole("tab")).toHaveText(["Position", "Chain", "Ticket", "Notes", "Check a call"]); // the Feed sits beside the copilot
+  await expect(pane.getByRole("tab")).toHaveText(["Position", "Chain", "Ticket", "Notes"]); // the Feed sits beside the copilot
   await expect(pane.getByRole("button", { name: "Grid", exact: true })).toBeVisible();
   await expect(pane.getByTestId("desk-chart")).toContainText("NBIS");
   await pane.getByTestId("desk-chart-more").click(); // Open in Charts is in the chart header's More

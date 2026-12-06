@@ -38,6 +38,9 @@ async function lab(page: Page) {
   await page.route("**/copilot/desk/threads", (route) => route.fulfill({ json: { groups: [], sections: {} } }));
   await page.goto("/copilot-lab?view=new");
   const pane = page.getByRole("region", { name: "Chart and tools" });
+  // Off the tab strip since Dec 5, 2026: its key opens it, and its tab shows while it is open.
+  await expect(pane.getByTestId("desk-dock")).toBeVisible();
+  await page.keyboard.press("l");
   await pane.getByRole("tab", { name: "Check a call" }).click();
   return { posts, pane, passed: () => passed };
 }

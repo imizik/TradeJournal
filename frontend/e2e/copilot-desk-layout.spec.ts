@@ -99,7 +99,7 @@ test("the centre is the ticker's tools; the Feed sits beside the copilot, keeps 
   await open(page);
   // The chart on top; the ticker's tools dock under it, and the Grid is a button beside them.
   await expect(centre(page).getByTestId("desk-dock")).toBeVisible();
-  await expect(centre(page).getByRole("tab")).toHaveText(["Position", "Chain", "Ticket", "Notes", "Check a call"]);
+  await expect(centre(page).getByRole("tab")).toHaveText(["Position", "Chain", "Ticket", "Notes"]);
   await expect(centre(page).getByRole("button", { name: "Grid", exact: true })).toBeVisible();
   const side = page.getByRole("tablist", { name: "Side" }).getByRole("tab");
   await expect(side).toHaveText(["Copilot", "Feed1 new"]);
@@ -234,7 +234,7 @@ test("a phone: one view at a time from the desk's tab bar, the strip on Position
   await expect(centre(page).getByTestId("desk-chart").getByText("NVDA", { exact: true }).first()).toBeVisible();
   // The chart on top; the ticker's tools dock under it, and the Grid is a button beside them.
   await expect(centre(page).getByTestId("desk-dock")).toBeVisible();
-  await expect(centre(page).getByRole("tab")).toHaveText(["Position", "Chain", "Ticket", "Notes", "Check a call"]);
+  await expect(centre(page).getByRole("tab")).toHaveText(["Position", "Chain", "Ticket", "Notes"]);
   await expect(centre(page).getByRole("button", { name: "Grid", exact: true })).toBeVisible();
   await expect(centre(page).getByTestId("desk-chart-canvas")).toHaveAttribute("data-bars", "60");
   await expect.poll(async () => Number((await centre(page).getByTestId("desk-chart-canvas").getAttribute("data-edges"))?.split(",")[0])).toBeLessThan(40);

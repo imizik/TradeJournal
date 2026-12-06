@@ -211,7 +211,7 @@ test("a real option: the panel shows the position and its plan, and the book row
   await expect(p.getByTestId("position-actions").getByRole("button"))
     .toHaveText(["Stop / target", "Trim", "Close", "Roll", "Note", "Close at target", "Close at stop", "Cut or add?"]);
   // The book row: its standing line, and none of the buttons (they are the panel's).
-  await expect(book(page).getByTestId("book-standing")).toBeVisible();
+  await expect(book(page).getByTestId("book-standing")).toHaveCount(0); // the panel has it; the row stays two lines
   for (const name of ["Close at target", "Close at stop", "Roll", "Trim", "Close"])
     await expect(book(page).getByRole("button", { name, exact: true })).toHaveCount(0);
 });
@@ -231,7 +231,7 @@ test("a position with no plan: his cut line, how far the price is from it and hi
   await expect(p.getByTestId("position-record")).toHaveText("Your ORCL record 12 closed · 5 won · −$1,240");
   await expect(p.getByTestId("position-plan")).not.toContainText("No saved plan");
   // Plan it is still there, last and quiet.
-  await expect(p.getByTestId("position-actions").getByRole("button").last()).toHaveText("Plan it");
+  await expect(p.getByTestId("position-plan-it")).toHaveCount(0); // no prompt to plan by hand
 });
 
 test("an armed winner shows its breakeven and copies a breakeven stop, sending nothing", async ({ page }) => {

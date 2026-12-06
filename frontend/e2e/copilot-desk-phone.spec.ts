@@ -127,7 +127,7 @@ for (const width of [375, 393, 440]) {
     await page.getByTestId("desk-view-ticker").click();
     const strip = page.getByRole("tablist", { name: "Centre" });
     expect(await strip.evaluate(el => el.scrollWidth - el.clientWidth), `the tab strip at ${width} px`).toBeLessThanOrEqual(0);
-    for (const tab of ["Position", "Chain", "Check a call", "Notes", "Ticket"]) {
+    for (const tab of ["Position", "Chain", "Notes", "Ticket"]) {
       await page.getByRole("tab", { name: new RegExp(`^${tab}`) }).click();
       expect(await sideways(page), `${tab} at ${width} px`).toBeLessThanOrEqual(0);
     }

@@ -120,7 +120,7 @@ test("a planned call: the target line on the chart, then Close at target fills a
     .toHaveText(["Stop / target", "Trim", "Close", "Roll", "Note", "Close at target", "Close at stop", "Cut or add?"]);
   const buttons = panel(page).getByTestId("close-from-plan");
   await expect(buttons.getByRole("button")).toHaveText(["Close at target", "Close at stop"]);
-  await expect(book(page).getByTestId("book-standing")).toBeVisible();
+  await expect(book(page).getByTestId("book-standing")).toHaveCount(0); // the panel has it; the row stays two lines
   await expect(book(page).getByTestId("close-from-plan")).toHaveCount(0);
   await expect(book(page).getByTestId("roll-open")).toHaveCount(0);
   await page.clock.runFor(6_000); // the live option tick has arrived: the ticket's mark is live, not the last read
