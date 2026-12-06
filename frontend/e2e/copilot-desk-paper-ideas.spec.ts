@@ -76,7 +76,7 @@ const PREVIEW = {
   CRWV: { label: "CRWV $115 Put 11/20/26", per_share: -1.85, stock: 117.9, legs: { CRWV261120P00115000: { action: "buy", bid: 1.75, ask: 1.85, price: 1.85 } } },
 };
 
-async function open(page: Page, width: number) {
+async function open(page: Page, width: number, paper = false) {
   const orders: Record<string, unknown>[] = [];
   await page.setViewportSize({ width, height: 900 });
   await page.clock.install({ time: NOW });
@@ -104,12 +104,27 @@ async function open(page: Page, width: number) {
   else await page.getByRole("tab", { name: "Feed" }).click();
   const feed = page.getByTestId("desk-feed");
   await feed.getByRole("button", { name: "Ideas", exact: true }).click();
+  await expect(feed.getByTestId("feed-setup")).toHaveCount(2);
+  await expect(feed.getByTestId("paper-button")).toHaveCount(0);
+  if (paper) {
+    if (width < 768) {
+      await page.getByTestId("desk-view-book").click();
+      await page.getByTestId("desk-top-more").click();
+      await page.getByTestId("desk-top-menu").getByTestId("mode-paper").click();
+    } else { // the real desk's top bar has no switch: ⌘K's Paper mode
+      await page.keyboard.press("ControlOrMeta+k");
+      await page.keyboard.type("Paper mode");
+      await page.getByRole("dialog", { name: "Jump to" }).getByRole("option", { name: /^Paper mode/ }).click();
+    }
+    if (width < 768) { await page.getByTestId("desk-top-more").click(); await page.getByTestId("desk-top-feed").click(); }
+    else await page.getByRole("tab", { name: "Feed" }).click();
+  }
   return { page, feed, orders };
 }
 
 for (const width of [1440, 375]) {
   test(`Paper it on a Radar setup opens the paper confirm prefilled and sends one tagged order at ${width}px`, async ({ page }) => {
-    const { feed, orders } = await open(page, width);
+    const { feed, orders } = await open(page, width, true);
     const mu = feed.getByTestId("feed-item").filter({ hasText: "MU dip turning up" });
     await mu.getByTestId("paper-button").click();
     const confirm = mu.getByTestId("paper-confirm");
@@ -133,7 +148,7 @@ for (const width of [1440, 375]) {
 }
 
 test("Paper it on a scanner pick carries the scanner's stop and target", async ({ page }) => {
-  const { feed, orders } = await open(page, 1440);
+  const { feed, orders } = await open(page, 1440, true);
   await feed.getByRole("button", { name: "Scanner", exact: true }).click();
   const row = feed.getByTestId("scanner-row").filter({ hasText: "CRWV" });
   await row.getByTestId("paper-button").click();

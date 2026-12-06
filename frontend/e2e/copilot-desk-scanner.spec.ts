@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 // The Feed's Scanner filter (docs/copilot-lab.md § Scanner on the desk): today's setup-scanner candidates with their
 // setup, trigger, stop, target and paper result; a name he does not follow yet is marked new to him; a candidate that is
-// also a Radar setup card is one row with the card's Plan it; a stale scanner greys the rows with its last bar's time.
+// also a Radar setup card is one row with the card's levels; a stale scanner greys the rows with its last bar's time.
 // Tapping a row opens the ticker on the desk chart in place with the scanner's levels as thin lines. Every lab route is
 // stubbed in the browser (invented numbers), so no model runs and nothing reaches the e2e backend.
 const ON = {
@@ -75,12 +75,12 @@ test("the Scanner filter lists today's candidates; a row opens its ticker on the
   await expect(crwv.getByTestId("scanner-new")).toHaveText("new to you");
   await expect(crwv).toContainText("Trigger 118.40 · Stop 120.15 · Target 115.90");
   await expect(crwv).toContainText("11-21 115P · Δ0.41 · Paper: closed · Target +$42.00");
-  // NBIS is also a Radar setup card: one row, the card's levels and its own Plan it; not new (he holds or watches it).
+  // NBIS is also a Radar setup card: one row, the card's levels and no Plan it prompt; not new (he holds or watches it).
   const nbis = rows.nth(1);
   await expect(nbis.getByTestId("scanner-new")).toHaveCount(0);
   await expect(nbis.getByTestId("scanner-radar")).toHaveText("Radar setup too");
   await expect(nbis).toContainText("Radar: In near 94.00 · out below 92.50");
-  await expect(nbis.getByRole("button", { name: "Plan it" })).toBeVisible();
+  await expect(nbis.getByRole("button", { name: "Plan it" })).toHaveCount(0);
   await expect(list).toHaveCount(1);
   // Never mixed into the other filters.
   await feed.getByRole("button", { name: "All", exact: true }).click();

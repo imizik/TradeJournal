@@ -10,7 +10,7 @@ export default async function ProofPage() {
     <div className="mx-auto max-w-3xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold text-foreground">Proof</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Are position alerts and Radar earning their place? Read weekly; counts and stated rules, no grades.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Did I act on my cut pings, and what did holding cost?</p>
       </div>
       <ProofView />
     </div>

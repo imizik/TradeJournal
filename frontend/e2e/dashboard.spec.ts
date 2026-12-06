@@ -119,6 +119,7 @@ test("exit habits card states the verdict and its reason, and opens Proof", asyn
   await card.screenshot({ path: test.info().outputPath("dashboard-exit-habits-phone.png") });
   await card.getByRole("link", { name: "Proof →" }).click();
   await expect(page).toHaveURL(/\/proof$/);
+  await page.getByText("Exit habits and other evidence", { exact: true }).click();
   await expect(page.getByTestId("proof-alerts-verdict")).toContainText("Not enough data");
   expect(errors).toEqual([]);
 });
