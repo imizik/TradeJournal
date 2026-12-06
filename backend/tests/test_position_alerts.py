@@ -88,6 +88,7 @@ class _Wednesday(date):
 def on_wednesday(monkeypatch):
     """Trade rebuilds expire contracts past the machine's own date; these trades are held on WED, whatever today is."""
     monkeypatch.setattr(reconstructor, "expiry_cutoff", lambda now=None: _Wednesday.today())
+    monkeypatch.setattr("app.engine.leak_bill._bars", lambda *args, **kwargs: [])
     monkeypatch.setenv("RADAR_ENABLED", "false")
 
 
@@ -1803,3 +1804,106 @@ def test_a_holding_already_under_its_cut_line_gets_no_stop_advice(engine, exits,
     orders.sell(limit=6.00)
     run_at(clock, watcher, WED, "10:01", "10:02")
     assert kinds(engine) == []
+
+
+def test_between_pass_trade_or_minute_low_sends_the_cross_once(engine, world, cut_on, monkeypatch):
+    clock, quotes, watcher = world
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T09:50")
+    quotes.set(3.80)
+    rows = []
+    monkeypatch.setattr(ntfy, "publish", lambda title, body, **kw: rows.append((title, body)))
+    monkeypatch.setenv("NTFY_URL", "https://ntfy.example/topic")
+    run_at(clock, watcher, WED, "10:00")
+    def quote_with_trade(symbols):
+        result = quotes(symbols)
+        for q in result.values():
+            q.last, q.trade_date = 2.80, int((at(WED, "10:00") + 20) * 1000)
+        return result
+    watcher.quotes = quote_with_trade
+    run_at(clock, watcher, WED, "10:01")
+    watcher.deliver()
+    monkeypatch.setattr("app.engine.leak_bill._bars", lambda *a, **kw: pytest.fail("already crossed"))
+    run_at(clock, watcher, WED, "10:04")
+    watcher.deliver()
+    [alert] = alerts(engine)
+    assert (alert.cross_source, alert.cross_price, alert.mark) == ("last_trade", 280, 382)
+    assert len(rows) == 1 and "Last trade" in rows[0][1] and "10:00" in rows[0][0]
+
+
+def test_bar_catchup_during_five_wide_passes_keeps_one_gap(engine, world, cut_on, monkeypatch):
+    from app.models import CutUnpricedInterval
+    clock, quotes, watcher = world
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T09:50")
+    calls, sent = [], []
+    def bars(trade, fast, through):
+        calls.append(through)
+        return [{"t": "2026-10-21T13:49:00Z", "l": 1.10}, {"t": "2026-10-21T16:00:00Z", "l": 1.50},
+                {"t": "2026-10-21T14:01:00Z", "l": 2.80, "c": 3.10}] if len(calls) > 1 else []
+    monkeypatch.setattr("app.engine.leak_bill._bars", bars)
+    monkeypatch.setattr(ntfy, "publish", lambda title, body, **kw: sent.append((title, body)))
+    monkeypatch.setenv("NTFY_URL", "https://ntfy.example/topic")
+    quotes.set(1.00, 5.00)
+    for seconds in (0, 45, 90, 135, 180):
+        clock.now = at(WED, "10:00") + seconds
+        watcher.run()
+        watcher.deliver()
+    quotes.set(2.50)
+    run_at(clock, watcher, WED, "10:05")
+    watcher.deliver()
+    assert len(calls) == 2 and len(sent) == 1
+    assert "10:01 ET" in sent[0][0] and "Minute bar low: $2.80" in sent[0][1]
+    with Session(engine) as db:
+        gap = db.exec(select(CutUnpricedInterval)).one()
+        assert (gap.reason, (gap.ended_at - gap.started_at).total_seconds()) == ("wide spread", 180)
+        cross = db.exec(select(PositionAlert)).one()
+        assert (cross.cross_source, cross.mark, cross.cross_price) == ("minute_bar", None, 280)
+
+
+@pytest.mark.parametrize("kind", ["no quote", "zero bid", "stale quote", "wide spread"])
+def test_unusable_quotes_and_switch_off(engine, world, cut_on, monkeypatch, kind):
+    from app.models import CutUnpricedInterval
+    clock, quotes, watcher = world
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T09:50")
+    if kind != "no quote":
+        quotes.set(0 if kind == "zero bid" else 2, 4 if kind == "wide spread" else 2.10)
+        quotes.ask_age = 130 if kind == "stale quote" else 0
+    reads = []
+    monkeypatch.setattr("app.engine.leak_bill._bars", lambda *a, **kw: reads.append(1))
+    monkeypatch.setenv("POSITION_CUT_LINE_ALERTS", "false")
+    run_at(clock, watcher, WED, "10:00")
+    with Session(engine) as db:
+        assert db.exec(select(CutUnpricedInterval)).all() == [] and reads == []
+    monkeypatch.setenv("POSITION_CUT_LINE_ALERTS", "true")
+    run_at(clock, watcher, WED, "10:01")
+    quotes.set(3.90)
+    quotes.ask_age = 0
+    run_at(clock, watcher, WED, "10:02")
+    with Session(engine) as db:
+        gap = db.exec(select(CutUnpricedInterval)).one()
+        assert gap.reason == kind and gap.resolved and (gap.ended_at - gap.started_at).total_seconds() == 60
+        assert db.exec(select(PositionAlert)).all() == []
+
+
+def test_restart_retains_failed_bar_check_and_quote_cross_wins_once(engine, world, cut_on, monkeypatch):
+    clock, quotes, watcher = world
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T09:50")
+    quotes.set(3.50)
+    reads = []
+    monkeypatch.setattr("app.engine.leak_bill._bars", lambda *a, **kw: reads.append(1))
+    run_at(clock, watcher, WED, "10:00")
+    with Session(engine) as db:
+        assert "No usable" in db.exec(select(PositionWatch)).one().cut_bars_issue
+    again = PositionAlerts(engine, Calendar(), clock=clock, quotes=quotes)
+    run_at(clock, again, WED, "10:01")
+    quotes.set(2.70)
+    run_at(clock, again, WED, "10:02")
+    quotes.set(3.50)
+    monkeypatch.setattr("app.engine.leak_bill._bars", lambda *a, **kw: pytest.fail("a recorded quote cross is final"))
+    run_at(clock, again, WED, "10:05")
+    [cross] = alerts(engine)
+    assert cross.cross_source == "quote" and reads == [1]
+    assert "Quote midpoint" in position_alerts.message(cross)[1]

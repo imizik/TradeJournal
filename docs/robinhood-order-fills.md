@@ -129,11 +129,12 @@ pass sees and the journal does not hold yet gets three of the owner's own pings 
 under its own switch: the at-entry cut line (`FILL_INTERRUPTS_ENABLED` and `CUT_LINE_PINGS`), the cut-line cross
 (`POSITION_ALERTS_ENABLED` and `POSITION_CUT_LINE_ALERTS`) and the five-minute no-exit check (`POSITION_ALERTS_ENABLED`
 and `POSITION_NO_EXIT_ALERTS`). Each says "Seen on Robinhood; the fill email is not in yet." It writes no fill, trade or
-P&L, only the ping's notification-policy row (sender `provisional_fills`), sent at most once. When the email arrives,
+P&L. The notification-policy row (sender `provisional_fills`) records the send. Missing midpoints and bar reads use the same coverage records as journal positions. When the email arrives,
 the regular sender pairs the position with that ping (same account and contract, first entry within five minutes of
 the order's executions) and records its own row as already sent, so one trade gets one ping and the scorecards, leak
-bill and quiet window count it once. An add to a position the journal holds, a two-leg order, a buy already sold, and a
-buy older than 30 minutes are left alone. It needs this switch in `shadow` or `true` and the feed signed in. Code:
+bill and quiet window count it once. An add to a position the journal holds, a two-leg order and a buy already sold are left alone.
+For same-day positions still open, late cut-line pings name the buy minute and recovered crosses name the trade or bar minute.
+A restart resumes these cut checks from the database. It needs this switch in `shadow` or `true` and the feed signed in. Code:
 `app/engine/provisional_alerts.py`, tests `tests/test_provisional_alerts.py`.
 
 ## Switch it off

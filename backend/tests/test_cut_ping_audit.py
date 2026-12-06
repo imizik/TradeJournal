@@ -137,3 +137,147 @@ def test_a_phone_tap_on_a_later_ping_answers_the_same_position_s_first_one(db):
     db.commit()
     [row] = alert_scorecard.week_by_kind(db, datetime(2026, 10, 19), datetime(2026, 10, 26))
     assert (row["pings"], row["acted"]) == (1, 1)
+
+
+@pytest.mark.parametrize("sale,expected", [(12, "already_closed"), (34, "acted"), (42, "ignored")])
+def test_scoring_uses_receipt_and_keeps_the_earlier_bar_minute(db, sale, expected):
+    from app.models import FillInterrupt
+    trade = _position(db, ROTH, "buy", datetime(2026, 10, 21, 10), sells=((240, datetime(2026, 10, 21, 10, sale)),))
+    alert = _alert(db, trade, ROTH, "buy", datetime(2026, 10, 21, 14, 20), datetime(2026, 10, 21, 14, 25))  # too late for its quote
+    alert.cross_source, alert.crossed_at, alert.cross_price = "minute_bar", datetime(2026, 10, 21, 14, 2), 270
+    db.add(FillInterrupt(account_id=ROTH, fill_key="buy", position_key="buy", trade_id=trade.id, ticker="MU", contract=alert.contract,
+                         kinds="cut_line", title="Cut line", body="late", executed_at=trade.opened_at, delivery="sent",
+                         delivered_at=datetime(2026, 10, 21, 14, 20)))
+    db.commit()
+    [scored] = alert_scorecard.week_by_kind(db, datetime(2026, 10, 21, 14, 21), datetime(2026, 10, 22))
+    [event] = scored["rows"]
+    assert event["state"] == ("not_measured" if expected == "ignored" else expected)
+    assert scored["ignored"] == int(expected == "ignored")
+    assert (event["at"], event["delivered_at"]) == (int(alert.crossed_at.replace(tzinfo=UTC).timestamp()),
+                                                    int(alert.delivered_at.replace(tzinfo=UTC).timestamp()))
+    bill = leak_bill.week_bill(db, WED, WED, bars_for=lambda trade: [])
+    [row] = bill["cut_line"]["rows"]
+    assert (row["state"], row["at"], row["usd"]) == (expected, datetime(2026, 10, 21, 10, 2), None)
+
+
+def test_proof_week_counts_receipts_by_source_and_clips_unpriced_time(db, monkeypatch):
+    from app.models import CutUnpricedInterval, FillInterrupt
+    from app.routers import copilot_desk, today
+    trade = _position(db, ROTH, "buy", datetime(2026, 10, 21, 10))
+    cross = _alert(db, trade, ROTH, "buy", datetime(2026, 10, 21, 14, 20), datetime(2026, 10, 21, 14, 20))
+    cross.cross_source, cross.crossed_at, cross.cross_price = "last_trade", datetime(2026, 10, 21, 14, 18), 280
+    db.add(FillInterrupt(account_id=ROTH, fill_key="buy", position_key="buy", trade_id=trade.id, ticker="MU", contract=cross.contract,
+                         kinds="cut_line", title="Cut line", body="late", executed_at=trade.opened_at, delivery="sent",
+                         late_reason=fill_interrupts.LATE_REASON, delivered_at=datetime(2026, 10, 21, 14, 20)))
+    db.add(CutUnpricedInterval(account_id=ROTH, source_key="buy", started_at=datetime(2026, 10, 18, 21, 59),
+                               ended_at=datetime(2026, 10, 18, 22, 1), reason="no quote", resolved=True))
+    db.commit()
+    monkeypatch.setattr(today, "_now", lambda: datetime(2026, 10, 21, 15, tzinfo=UTC).timestamp())
+    body = copilot_desk.desk_ping_week(db)
+    assert body["last_week"]["cut_coverage"] == {"late": 0, "late_reasons": {}, "last_trade": 0, "minute_bar": 0, "unpriced_minutes": 1}
+    assert body["this_week"]["cut_coverage"] == {"late": 1, "late_reasons": {fill_interrupts.LATE_REASON: 1}, "last_trade": 1,
+                                                 "minute_bar": 0, "unpriced_minutes": 1}
+
+
+def test_leak_bill_bar_reader_accepts_an_open_position_and_requests_its_entry_window(monkeypatch):
+    from types import SimpleNamespace
+    from app.engine import alpaca
+    trade = SimpleNamespace(ticker="MU", expiration=FRI, option_type="call", strike=100,
+                            opened_at=datetime(2026, 10, 21, 10, 0, 42), closed_at=None)
+    reads = []
+    def fetch(symbols, timeframe, start, end, fast):
+        reads.append((timeframe, start, end, fast))
+        return {symbols[0]: [{"t": "2026-10-21T14:01:00Z", "l": 2.79}]}
+    monkeypatch.setattr(alpaca, "fetch_option_bars", fetch)
+    bars = leak_bill._bars(trade, fast=True, through=datetime(2026, 10, 21, 10, 4))
+    assert reads == [("1Min", datetime(2026, 10, 21, 10, tzinfo=ET), datetime(2026, 10, 21, 10, 4, tzinfo=ET), True)]
+    assert leak_bill.marks(bars, field="l") == [(datetime(2026, 10, 21, 10, 1), 279)]
+
+
+def test_cut_decision_between_detection_and_receipt_is_not_an_answer(db):
+    trade = _position(db, ROTH, "buy", datetime(2026, 10, 21, 10), sells=((240, datetime(2026, 10, 21, 11)),))
+    alert = _alert(db, trade, ROTH, "buy", datetime(2026, 10, 21, 14, 20), datetime(2026, 10, 21, 14, 25))  # too late for its quote
+    db.add(DayJournalEntry(operation_id=f"telegram-cut-{alert.id}", day=WED, kind="decision", symbol="MU",
+                           text="Exiting. Logged before delivery.", created_at=datetime(2026, 10, 21, 14, 20, 30)))
+    db.commit()
+    [row] = alert_scorecard.scorecard(db, datetime(2026, 10, 22, tzinfo=UTC).timestamp())["rows"]
+    assert row["decision"] is None
+    [weekly] = alert_scorecard.week_by_kind(db, datetime(2026, 10, 21), datetime(2026, 10, 22))
+    assert weekly["acted"] == 0 and weekly["ignored"] == 1
+
+
+def test_a_recorded_cross_without_delivery_is_never_an_ignored_ping(db):
+    from app.models import FillInterrupt
+    trade = _position(db, ROTH, "buy", datetime(2026, 10, 21, 10), sells=((240, datetime(2026, 10, 21, 11)),))
+    alert = _alert(db, trade, ROTH, "buy", datetime(2026, 10, 21, 14, 22))
+    alert.cross_source, alert.crossed_at, alert.cross_price, alert.delivery = "minute_bar", datetime(2026, 10, 21, 14, 2), 270, "held"
+    db.add(FillInterrupt(account_id=ROTH, fill_key="buy", position_key="buy", trade_id=trade.id, ticker="MU", contract=alert.contract,
+                         kinds="cut_line", title="Cut line", body="", executed_at=trade.opened_at, delivery="sent",
+                         delivered_at=datetime(2026, 10, 21, 14, 1)))
+    db.commit()
+    bill = leak_bill.week_bill(db, WED, WED, bars_for=lambda trade: [{"t": "2026-10-21T14:02:00Z", "c": 2.70}])
+    [row] = bill["cut_line"]["rows"]
+    assert (row["state"], row["usd"], bill["cut_line"]["ignored"]) == ("not_delivered", None, 0)
+    assert "without a delivered cross ping" in " ".join(leak_bill.follow_lines(bill))
+
+
+def _watch():
+    from types import SimpleNamespace
+    return SimpleNamespace(cut_bars_checked_at=None, cut_bars_issue=None)
+
+
+def test_a_price_from_before_the_buy_is_not_a_cross(monkeypatch):
+    # Bought at $0.30 at 10:00:45 after the contract traded at $0.20 earlier that minute: no cross on the $0.21 line.
+    from types import SimpleNamespace
+    from app.engine import cut_coverage
+    opened, cut = datetime(2026, 12, 4, 10, 0, 45), 21.0
+    now = datetime(2026, 12, 4, 10, 2, tzinfo=ET).timestamp()
+    trade = SimpleNamespace(ticker="SPY", strike=600.0, option_type="call", expiration=date(2026, 12, 4), opened_at=opened)
+    early = SimpleNamespace(last=0.20, trade_date=int(datetime(2026, 12, 4, 10, 0, 10, tzinfo=ET).timestamp() * 1000), bid=None)
+    monkeypatch.setattr(leak_bill, "_bars", lambda *a, **k: [{"t": "2026-12-04T15:00:00Z", "l": 0.20, "c": 0.30},
+                                                             {"t": "2026-12-04T15:01:00Z", "l": 0.29, "c": 0.30}])
+    assert cut_coverage.find_cross(trade, opened, cut, early, None, now, _watch()) is None
+    # A trade after the buy at the line, and a later minute's low under it, both count.
+    after = SimpleNamespace(last=0.21, trade_date=int(datetime(2026, 12, 4, 10, 0, 50, tzinfo=ET).timestamp() * 1000), bid=None)
+    assert cut_coverage.find_cross(trade, opened, cut, after, None, now, _watch()).source == "last_trade"
+    monkeypatch.setattr(leak_bill, "_bars", lambda *a, **k: [{"t": "2026-12-04T15:01:00Z", "l": 0.20, "c": 0.30}])
+    assert cut_coverage.find_cross(trade, opened, cut, None, None, now, _watch()).source == "minute_bar"
+
+
+def test_a_whole_minute_email_fill_counts_trades_from_the_next_minute(monkeypatch):
+    from types import SimpleNamespace
+    from app.engine import cut_coverage
+    opened, cut = datetime(2026, 12, 4, 10, 0), 21.0
+    now = datetime(2026, 12, 4, 10, 2, tzinfo=ET).timestamp()
+    trade = SimpleNamespace(ticker="SPY", strike=600.0, option_type="call", expiration=date(2026, 12, 4), opened_at=opened)
+    monkeypatch.setattr(leak_bill, "_bars", lambda *a, **k: [])
+    same = SimpleNamespace(last=0.20, trade_date=int(datetime(2026, 12, 4, 10, 0, 30, tzinfo=ET).timestamp() * 1000), bid=None)
+    assert cut_coverage.find_cross(trade, opened, cut, same, None, now, _watch()) is None
+
+
+def test_a_dip_in_an_earlier_session_is_not_pinged_today(monkeypatch):
+    from types import SimpleNamespace
+    from app.engine import cut_coverage
+    opened, cut = datetime(2026, 12, 3, 10, 0), 21.0
+    now = datetime(2026, 12, 4, 10, 30, tzinfo=ET).timestamp()
+    trade = SimpleNamespace(ticker="SPY", strike=600.0, option_type="call", expiration=date(2026, 12, 5), opened_at=opened)
+    monkeypatch.setattr(leak_bill, "_bars", lambda *a, **k: [{"t": "2026-12-03T16:00:00Z", "l": 0.15, "c": 0.20},
+                                                             {"t": "2026-12-04T15:10:00Z", "l": 0.28, "c": 0.30}])
+    assert cut_coverage.find_cross(trade, opened, cut, None, None, now, _watch()) is None
+
+
+def test_a_last_trade_from_an_earlier_session_is_not_a_cross(monkeypatch):
+    from types import SimpleNamespace
+    from app.engine import cut_coverage
+    opened, cut = datetime(2026, 12, 3, 10, 0), 21.0
+    now = datetime(2026, 12, 4, 9, 31, tzinfo=ET).timestamp()
+    trade = SimpleNamespace(ticker="SPY", strike=600.0, option_type="call", expiration=date(2026, 12, 5), opened_at=opened)
+    monkeypatch.setattr(leak_bill, "_bars", lambda *a, **k: [])
+    yesterday = SimpleNamespace(last=0.15, trade_date=int(datetime(2026, 12, 3, 15, 59, tzinfo=ET).timestamp() * 1000), bid=None)
+    assert cut_coverage.find_cross(trade, opened, cut, yesterday, None, now, _watch()) is None
+
+
+def test_a_cross_delivered_in_the_next_minute_is_still_priced():
+    assert alert_scorecard.priced_at_delivery(datetime(2026, 12, 4, 15, 0, 58), datetime(2026, 12, 4, 15, 1, 1))
+    assert not alert_scorecard.priced_at_delivery(datetime(2026, 12, 4, 15, 0, 58), datetime(2026, 12, 4, 15, 4))
+    assert not alert_scorecard.priced_at_delivery(datetime(2026, 12, 4, 15, 0, 58), None)
