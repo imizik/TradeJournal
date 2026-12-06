@@ -21,7 +21,7 @@ def ny(hour: int, minute: int = 0, day: int = 17) -> datetime:
 
 def bar(hour: int, minute: int, close: float, day: int = 17) -> dict:
     """A minute bar at a New York (EST) time; ``close`` is per share, as the provider sends it."""
-    return {"t": f"2026-11-{day}T{hour + 5:02d}:{minute:02d}:00Z", "c": close}
+    return {"t": f"2026-11-{day}T{hour + 5:02d}:{minute:02d}:00Z", "l": close, "c": close}
 
 
 def buy(qty, price, at) -> dict:
@@ -138,7 +138,7 @@ def test_the_week_adds_up_once_and_names_what_it_could_not_price(engine):
     assert body.splitlines() == [
         "Week of Nov 16: breaking your leak rules cost $320.",
         "Your week: -$620 on 4 option trades.",
-        "2 of 4 option trades broke one and ended -$580; by the rules, -$260.",
+        "2 of 4 option trades broke a rule and ended -$580. Pricing each measured break on the actual position gives -$260.",
         "Held short-dated down 30%+ past an hour: 2 trades, cost $220.",
         "Added below cost: 1 trade, cost $100.",
         "Priced at that minute's last trade, not a quote.",
@@ -154,7 +154,7 @@ def test_a_clean_week_and_a_week_the_breaks_paid_say_so():
     title, body = leak_bill.render(paid, "Nov 16")
     assert title == "LEAK BILL · $0" and body.splitlines()[:3] == [
         "Week of Nov 16: the trades that broke a leak rule came out $55 ahead of following it.",
-        "1 of 3 option trades broke one and ended +$50; by the rules, -$5.",
+        "1 of 3 option trades broke a rule and ended +$50. Pricing each measured break on the actual position gives -$5.",
         "Same-day option held past 1 PM: 1 trade, paid $55."]
 
 
@@ -186,11 +186,11 @@ def test_a_cut_line_cross_is_acted_on_ignored_or_never_reached():
     # Expired: the contracts open at the cross fetched nothing; an add after the cross is not counted with them.
     gone = [buy(1, 200, ny(10)), buy(1, 100, ny(10, 40))]
     assert leak_bill.follow(True, gone, bars) == {"state": "ignored", "at": ny(10, 10), "held": 1, "cost": 138.0}
-    assert leak_bill.follow(False, held, [bar(10, 5, 1.60), bar(11, 0, 1.45)]) == {"state": "not_hit"}
+    assert leak_bill.follow(False, sold, [bar(10, m, 1.60) for m in range(1, 21)]) == {"state": "not_hit"}
     assert leak_bill.follow(False, held, None) == {"state": "unpriced"}
-    # A sale in the cross's own minute is acting on it.
+    # A minute bar cannot establish whether its low preceded a sale in that minute.
     same = [buy(1, 200, ny(10)), sell(1, 139, ny(10, 10))]
-    assert leak_bill.follow(False, same, bars)["state"] == "acted"
+    assert leak_bill.follow(False, same, bars)["state"] == "same_minute"
 
 
 def test_the_bill_says_whether_the_cut_pings_were_followed(engine):
@@ -218,7 +218,7 @@ def test_the_bill_says_whether_the_cut_pings_were_followed(engine):
         _, body = leak_bill.render(bill, "Nov 16")
     assert body.splitlines()[-3:] == [
         "Did you follow the cut pings?",
-        "Cut line: 2 pinged, 1 traded through it, you sold within 15 min on 0. Holding past it cost $70. 1 had no minute prices.",
+        "Cut line: 2 pinged, 1 traded through it, you sold within 15 min on 0. Holding past it cost $70. 1 had incomplete minute prices.",
         "Held an hour ping: acted on 0 of 1. Ignoring 1 cost $140.",
     ]
 

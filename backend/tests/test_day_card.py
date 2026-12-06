@@ -83,7 +83,7 @@ def test_the_card_says_the_close_the_cut_pings_and_what_expires_next_session(eng
 def bar(hhmm: str, close: float) -> dict:
     """A minute bar at a New York (EDT) time on Wednesday; ``close`` per share, as the provider sends it."""
     h, m = map(int, hhmm.split(":"))
-    return {"t": f"2026-10-21T{h + 4:02d}:{m:02d}:00Z", "c": close}
+    return {"t": f"2026-10-21T{h + 4:02d}:{m:02d}:00Z", "l": close, "c": close}
 
 
 def test_the_review_names_each_cut_ping_followed_or_not_and_what_ignoring_it_cost(engine):  # noqa: F811

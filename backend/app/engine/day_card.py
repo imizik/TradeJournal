@@ -144,9 +144,14 @@ def review(db: Session, day: date, bars_for: Callable | None = None) -> dict:
     from app.engine import leak_bill
     bill = leak_bill.week_bill(db, day, day, bars_for or _bars)
     rows = [{"kind": "cut_line", "label": "Cut line", "position": r["position"], "contract": r["contract"], "at": _epoch(r["at"]),
-             "state": r["state"], "usd": r["usd"]} for r in bill["cut_line"]["rows"] if r["state"] in ("acted", "ignored")]
+             "state": r["state"], "usd": r["usd"], "unmeasured_contracts": r.get("unmeasured_contracts", 0)} for r in bill["cut_line"]["rows"] if r["state"] in ("acted", "ignored", "same_minute", "not_measured")]
     rows += [{"kind": k["kind"], "label": k["kind_label"], "position": r["position"], "contract": r["contract"], "at": _epoch(r["at"]),
-              "state": r["state"], "usd": r["usd"]} for k in bill["pings"] for r in k["rows"]]
+              "state": r["state"], "usd": r["usd"], "unmeasured_contracts": r.get("unmeasured_contracts", 0)} for k in bill["pings"] for r in k["rows"]]
+    for r in rows:
+        # In words he reads on the phone: a cut-line row that could not be measured is a holding that did not
+        # reconcile; a ping row is an ignored ping whose cost could not be priced.
+        if r["state"] == "not_measured":
+            r["state"] = "unreconciled" if r["kind"] == "cut_line" else "ignored"
     rows.sort(key=lambda r: r["at"] if r["at"] is not None else float("inf"))  # the full moment: a cross can be days back
     for r in rows:
         r["time"] = _clock(r["at"], day)
@@ -154,8 +159,9 @@ def review(db: Session, day: date, bars_for: Callable | None = None) -> dict:
     for r in rows:  # oldest first
         if r["state"] == "ignored" and r["usd"] is not None:
             once.setdefault(r["position"], r["usd"])
-    return {"rows": rows, "ignored_cost": round(sum(once.values()), 2), "ignored_priced": len(once),
-            "leak": {k: bill[k] for k in ("trades", "broke", "saved", "unpriced")}}
+    return {"rows": rows, "unpriced_cut_lines": bill["cut_line"].get("unpriced", 0), "ignored_cost": round(sum(once.values()), 2), "ignored_priced": len(once),
+            "leak": {**{k: bill[k] for k in ("trades", "broke", "saved", "unpriced")},
+                     "unmeasured_contracts": bill.get("unmeasured_contracts", 0)}}
 
 
 def card(db: Session, now: float, calendar=None, bars_for: Callable | None = None) -> dict:
@@ -203,8 +209,14 @@ def _what(row: dict) -> str:
         return "acted"
     if row["state"] == "open":
         return "ignored, still open"
-    if row["state"] != "ignored" or row["usd"] is None:
-        return "ignored"
+    if row["state"] == "same_minute":
+        return "same-minute sale, order unknown"
+    if row["state"] == "unreconciled":
+        return "fills don't match the ping, unscored"
+    if row["state"] != "ignored":
+        return "unmeasured"
+    if row["usd"] is None:
+        return "ignored, cost unmeasured"
     usd = row["usd"]
     return f"ignored, cost ${usd:,.0f}" if usd > 0.5 else f"ignored, paid ${-usd:,.0f}" if usd < -0.5 else "ignored, came out even"
 
@@ -228,7 +240,7 @@ def review_lines(c: dict) -> list[str]:
     leak = looked["leak"]
     if leak["broke"]:
         saved = leak["saved"]
-        what = f"cost ${saved:,.0f}" if saved > 0.5 else f"paid ${-saved:,.0f}" if saved < -0.5 else "came out even"
+        what = "unmeasured" if saved is None else f"cost ${saved:,.0f}" if saved > 0.5 else f"paid ${-saved:,.0f}" if saved < -0.5 else "came out even"
         lines.append(f"Leak rules: {leak['broke']} of {leak['trades']} option trades broke one, {what} (in Sunday's bill).")
     if leak.get("unpriced"):
         n = leak["unpriced"]

@@ -700,11 +700,11 @@ export async function getDeskSession(signal?: AbortSignal): Promise<DeskSession>
 // --------------------------------------------------------------------------- the alert scorecard
 
 /** What one alert's contracts did after it (``GET /copilot/desk/scorecard``); dollars, against selling at the alert. */
-export type ScorecardOutcome =
+export type ScorecardOutcome = { unmeasured_contracts?: number } & (
   | { state: "closed"; how: "sold" | "expired" | "sold_then_expired"; sell_at_alert_usd: number; basis: "bid" | "mark";
       actual_usd: number; vs_alert_usd: number; ended_at: number | null }
   | { state: "open"; sell_at_alert_usd: number; basis: "bid" | "mark"; sold_so_far_usd: number; contracts_left: number }
-  | { state: "not_measured"; why: string };
+  | { state: "not_measured"; why: string });
 export type ScorecardRow = {
   at: number; kind: string; kind_label: string; contract: string; symbol: string; pnl_pct_at_alert: number | null;
   decision: "holding" | "exiting" | null; decided_at: number | null; outcome: ScorecardOutcome;
@@ -796,9 +796,9 @@ export type DayReport = {
 /** The day's cut pings, each followed or not, and what ignoring it cost (``app/engine/day_card.py`` ``review``: the
  * Sunday leak bill's own numbers over one day). ``usd`` is positive when ignoring it cost that much, null when not priced. */
 export type DayReview = {
-  rows: { kind: string; label: string; position: string; contract: string; at: number | null; time: string | null; state: "acted" | "ignored" | "open" | "not_measured"; usd: number | null }[];
-  ignored_cost: number; ignored_priced: number;
-  leak: { trades: number; broke: number; saved: number; unpriced: number };
+  rows: { kind: string; label: string; position: string; contract: string; at: number | null; time: string | null; state: "acted" | "ignored" | "open" | "same_minute" | "already_closed" | "not_measured" | "unreconciled"; unmeasured_contracts?: number; usd: number | null }[];
+  ignored_cost: number; ignored_priced: number; unpriced_cut_lines?: number;
+  leak: { trades: number; broke: number; saved: number | null; unpriced: number; unmeasured_contracts?: number };
 };
 
 export async function getDayReport(signal?: AbortSignal): Promise<DayReport> {

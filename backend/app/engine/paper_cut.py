@@ -17,7 +17,8 @@ option is recorded once (``PaperCutObservation``) the first time all of these ho
 The paper sale is that quote's bid times the contracts still held: gross, no fees, no slippage past the bid. It is
 scored with the alert scorecard's measure (``alert_scorecard._outcome``) against what those same contracts actually
 fetched: the position's sales after the ones already made when it was recorded (``sold_before``), first in first out,
-plus nothing for contracts that expired. Nothing here places,
+plus nothing for contracts that expired. At scoring time both the holding and sales already booked must reconcile
+with the fills now on file. Rolled contracts are excluded from both dollar amounts. Nothing here places,
 changes or suggests an order, and nothing is sent to the phone; it is a rule, not a model's call.
 
 Off unless ``PAPER_HOUR_CUT_ENABLED=true`` (the owner's switch), and it rides the position monitor, so
@@ -114,7 +115,8 @@ def summary(db: Session) -> dict:
         outcome = alert_scorecard._outcome(db, obs, found[key], sold_before=obs.sold_before)
         rows.append({"contract": obs.contract, "at": int(obs.detected_at.replace(tzinfo=UTC).timestamp()),
                      "pnl_pct": round(obs.gain_pct * 100, 1), "contracts": obs.contracts,
-                     "paper_usd": round(obs.bid * obs.contracts, 2), "state": outcome["state"],
+                     "paper_usd": outcome.get("sell_at_alert_usd"), "state": outcome["state"],
+                     "unmeasured_contracts": outcome.get("unmeasured_contracts", 0),
                      "actual_usd": outcome.get("actual_usd"), "how": outcome.get("how"), "why": outcome.get("why"),
                      "paper_minus_actual_usd": None if outcome["state"] != "closed" else round(-outcome["vs_alert_usd"], 2)})
     closed = [r["paper_minus_actual_usd"] for r in rows if r["state"] == "closed"]
@@ -122,5 +124,6 @@ def summary(db: Session) -> dict:
     return {"enabled": enabled(), "rule": {"days": SHORT_DATED_DAYS, "down_pct": round(DEEP_PCT * 100), "minutes": HOLD_MINUTES},
             "observed": len(rows), "closed": len(closed), "open": sum(1 for r in rows if r["state"] == "open"),
             "not_measured": sum(1 for r in rows if r["state"] == "not_measured"),
+            "unmeasured_contracts": sum(r["unmeasured_contracts"] for r in rows),
             "paper_better": sum(1 for v in closed if v > 0), "paper_worse": sum(1 for v in closed if v < 0),
             "paper_minus_actual_usd": round(sum(closed), 2) if closed else None, "rows": rows[:RECENT]}

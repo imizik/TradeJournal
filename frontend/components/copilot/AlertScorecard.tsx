@@ -21,14 +21,15 @@ function held(t: ScorecardTally, verb: string) {
 /** What one alert's contracts fetched against selling at the alert (``outcome``), in plain counts. */
 export function Outcome({ row }: { row: ScorecardRow }) {
   const o = row.outcome;
-  if (o.state === "not_measured") return <span className="text-muted-foreground">Not measured: {o.why}</span>;
+  const rolled = o.unmeasured_contracts ? ` · ${o.unmeasured_contracts} rolled, unmeasured` : "";
+  if (o.state === "not_measured") return <span className="text-muted-foreground">Not measured: {o.why}{rolled}</span>;
   const basis = o.basis === "bid" ? "the alert's bid" : "the alert's mark";
-  if (o.state === "open") return <span className="text-muted-foreground">Still open · {plain(o.sell_at_alert_usd)} at {basis}</span>;
+  if (o.state === "open") return <span className="text-muted-foreground">Still open · {plain(o.sell_at_alert_usd)} at {basis}{rolled}</span>;
   const got = o.how === "expired" ? "Expired worthless" : o.how === "sold_then_expired" ? `Sold ${plain(o.actual_usd)}, rest expired` : `Sold for ${plain(o.actual_usd)}`;
   return (
     <span>
       <span className="text-muted-foreground">{got} vs {plain(o.sell_at_alert_usd)} at {basis}: </span>
-      <span className={cn("tabular-nums font-medium", tone(o.vs_alert_usd))}>{usd(o.vs_alert_usd)}</span>
+      <span className={cn("tabular-nums font-medium", tone(o.vs_alert_usd))}>{usd(o.vs_alert_usd)}</span>{rolled}
     </span>
   );
 }

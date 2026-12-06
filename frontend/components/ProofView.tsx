@@ -349,11 +349,11 @@ function OutcomesCard() {
 }
 
 type PingKind = { kind: string; kind_label: string; pings: number; acted: number; ignored: number; ignored_closed: number;
-  unscored?: number; ignored_open: number; ignored_better: number; ignored_worse: number; ignored_vs_alert_usd: number };
-type PaperCutRow = { contract: string; at: number; pnl_pct: number; contracts: number; paper_usd: number; state: string;
+  unscored?: number; same_minute?: number; unmeasured_contracts?: number; ignored_open: number; ignored_better: number; ignored_worse: number; ignored_vs_alert_usd: number };
+type PaperCutRow = { contract: string; at: number; pnl_pct: number; contracts: number; paper_usd: number | null; unmeasured_contracts?: number; state: string;
   actual_usd: number | null; how: string | null; why: string | null; paper_minus_actual_usd: number | null };
 type PaperCut = { enabled: boolean; rule: { days: number; down_pct: number; minutes: number }; observed: number; closed: number;
-  open: number; not_measured: number; paper_better: number; paper_worse: number; paper_minus_actual_usd: number | null; rows: PaperCutRow[] };
+  open: number; not_measured: number; unmeasured_contracts?: number; paper_better: number; paper_worse: number; paper_minus_actual_usd: number | null; rows: PaperCutRow[] };
 type CutCoverage = { late: number; late_reasons: Record<string, number>; last_trade: number; minute_bar: number; unpriced_minutes: number };
 type PingWeek = { act_minutes: number; last_week: { ended: string; kinds: PingKind[]; cut_coverage?: CutCoverage }; this_week: { since: string; kinds: PingKind[]; cut_coverage?: CutCoverage };
   paper_cut?: PaperCut | null };
@@ -365,6 +365,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 export function paperCutLine(p: PaperCut): string {
   if (!p.observed) return p.enabled ? "On. No position has hit the rule yet." : "Off.";
   const v = p.paper_minus_actual_usd;
+  if (v == null && p.not_measured) return `${plural(p.observed, "position")} hit the rule. ${p.not_measured} unmeasured${p.open ? `, ${p.open} still open` : ""}.`;
   if (v == null) return `${plural(p.observed, "position")} hit the rule; none closed yet.`;
   const across = `across ${plural(p.closed, "closed position")}`;
   const head = v > 0 ? `Selling automatically would have made ${dollars(v)} more ${across}`
@@ -376,7 +377,8 @@ export function paperCutLine(p: PaperCut): string {
 
 function paperCutRow(r: PaperCutRow): string {
   const day = new Date(r.at * 1000).toLocaleDateString("en-US", { month: "numeric", day: "numeric", timeZone: "America/New_York" });
-  const head = `${day} ${r.contract} at ${r.pnl_pct}%: paper ${dollars(r.paper_usd)}`;
+  const quote = r.paper_usd == null ? "unmeasured" : `paper ${dollars(r.paper_usd)}`;
+  const head = `${day} ${r.contract} at ${r.pnl_pct}%: ${quote}`;
   if (r.state === "closed" && r.actual_usd != null)
     return `${head}, you got ${dollars(r.actual_usd)}${r.how === "expired" ? " (expired)" : ""}`;
   return `${head}, ${r.state === "open" ? "still open" : r.why ?? "not measured"}`;
@@ -388,8 +390,9 @@ function PaperCutSection({ p }: { p: PaperCut }) {
   return <div className="space-y-1 border-t pt-3" data-testid="paper-cut">
     <h3 className="text-[13.5px] font-semibold tracking-tight">{`Paper auto-exit: ${p.rule.days} days or less to expiry, down ${p.rule.down_pct}% after ${p.rule.minutes} min`}</h3>
     <p className={`text-sm ${v != null && v > 0 ? "text-red-400" : ""}`} data-testid="paper-cut-line">{paperCutLine(p)}</p>
+    {!!p.unmeasured_contracts && <p className="text-xs text-muted-foreground">{plural(p.unmeasured_contracts, "rolled contract")} excluded from dollars.</p>}
     {p.rows.length > 0 && <ul className="space-y-0.5 text-xs tabular-nums text-muted-foreground">{p.rows.map(r =>
-      <li key={`${r.contract}-${r.at}`}>{paperCutRow(r)}</li>)}</ul>}
+      <li key={`${r.contract}-${r.at}`}>{paperCutRow(r)}{r.unmeasured_contracts ? ` · ${r.unmeasured_contracts} rolled` : ""}</li>)}</ul>}
     <p className="text-xs text-muted-foreground">Paper only, never sent. The first time a position hits the rule it is &quot;sold&quot; at that
       quote&apos;s bid for the contracts still held, no fees, and compared with what those contracts actually fetched. The live
       one-hour ping and the cut line still use 30%.</p>
@@ -399,11 +402,13 @@ function PaperCutSection({ p }: { p: PaperCut }) {
 /** "Ignoring 2 cost $450 (1 still open)": what the ignored pings of one type did against selling at the ping. */
 export function ignoredLine(k: PingKind): string {
   if (!k.ignored) return k.unscored ? `${k.unscored} unscored.` : "Acted on every one.";
-  const open = k.ignored_open ? `${k.ignored_open} still open` : "";
-  if (!k.ignored_closed) return `${k.ignored} ignored${open ? `, ${open}` : ""}.`;
+  const unmeasured = k.ignored - k.ignored_closed - k.ignored_open;
+  const detail = [k.ignored_open ? `${k.ignored_open} still open` : "",
+    unmeasured ? `${unmeasured} cost unmeasured` : ""].filter(Boolean).join(", ");
+  if (!k.ignored_closed) return `${k.ignored} ignored${detail ? `, ${detail}` : ""}.`;
   const v = k.ignored_vs_alert_usd;
   const what = v < 0 ? `cost $${Math.round(-v).toLocaleString("en-US")}` : v > 0 ? `paid $${Math.round(v).toLocaleString("en-US")}` : "came out even";
-  return `Ignoring ${k.ignored_closed} ${what}${open ? ` (${open})` : ""}.`;
+  return `Ignoring ${k.ignored_closed} ${what}${detail ? ` (${detail})` : ""}.`;
 }
 
 function PingWeekList({ title, kinds, coverage, testId }: { title: string; kinds: PingKind[]; coverage?: CutCoverage; testId: string }) {
@@ -412,7 +417,9 @@ function PingWeekList({ title, kinds, coverage, testId }: { title: string; kinds
     {kinds.length ? <ul className="space-y-0.5 text-sm">{kinds.map(k => <li key={k.kind} data-testid="ping-week-kind" className="flex flex-wrap gap-x-2">
       <span className="font-medium">{k.kind_label}</span>
       <span>acted on <span className="tabular-nums">{k.acted}</span> of <span className="tabular-nums">{k.pings}</span></span>
-      <span className={k.ignored_vs_alert_usd < 0 ? "text-red-400" : "text-muted-foreground"}>{ignoredLine(k)}{k.ignored && k.unscored ? ` ${k.unscored} unscored.` : ""}</span>
+      <span className={k.ignored_vs_alert_usd < 0 ? "text-red-400" : "text-muted-foreground"}>{ignoredLine(k)}{k.ignored && k.unscored ? ` ${k.unscored} unscored.` : ""}
+        {k.same_minute ? ` ${k.same_minute} same-minute sale, order unknown.` : ""}
+        {k.unmeasured_contracts ? ` ${plural(k.unmeasured_contracts, "rolled contract")} excluded from dollars.` : ""}</span>
     </li>)}</ul> : <p className="text-sm text-muted-foreground">{coverage && (coverage.late || coverage.last_trade || coverage.minute_bar) ? "No scored position pings." : "No position pings."}</p>}
     {coverage && <div className="text-sm text-muted-foreground">
       <p>Late cut-line pings: {coverage.late}</p>

@@ -29,7 +29,7 @@ export type TradeReplay = {
   /** The leak rules' cut: the minute they said sell (deep red past the hour, or a same-day option past 1 PM). */
   cut?: { rule: "deep_red" | "past_1pm"; time: number; price: number } | null;
   /** 30% under a short-dated long option's first buy (per contract), and the first minute it traded at or under it. */
-  cut_line?: { price: number; crossed: { time: number; state: "acted" | "ignored"; held: number; cost: number | null } | null } | null;
+  cut_line?: { price: number; crossed: { time: number; state: "acted" | "ignored" | "same_minute"; held: number | null; unmeasured_contracts?: number; cost: number | null } | null } | null;
   tag?: TradeReplayTag | null;
 };
 
@@ -95,8 +95,11 @@ export function replayEvents(replay: TradeReplay): ReplayEvent[] {
   const crossed = replay.cut_line?.crossed;
   if (replay.cut_line && crossed) {
     const cost = crossed.state === "ignored" && crossed.cost != null && crossed.cost > 0 ? `; holding on cost ${money(-crossed.cost)}` : "";
+    const result = crossed.state === "same_minute" ? ", same-minute sale, order unknown"
+      : ` with ${crossed.held} open${crossed.state === "acted" ? ", sold in time" : cost}`;
+    const rolled = crossed.unmeasured_contracts ? `, ${crossed.unmeasured_contracts} rolled, unmeasured` : "";
     out.push({ index: place(crossed.time), time: crossed.time, kind: "cut_line", tone: "rule",
-      label: `Cut line ${quoted(replay.cut_line.price, multiplier)} hit with ${crossed.held} open${crossed.state === "acted" ? ", sold in time" : cost}` });
+      label: `Cut line ${quoted(replay.cut_line.price, multiplier)} hit${result}${rolled}` });
   }
   return out.sort((a, b) => a.time - b.time);
 }
