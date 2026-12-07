@@ -137,6 +137,20 @@ def test_an_overnight_cross_is_the_earliest_ping_and_unpriced_trades_are_named(e
     assert lines[-1] == "1 short-dated trade held past an hour had no minute prices: not in the leak number."
 
 
+def test_the_review_names_each_size_guard_ping_with_what_holding_over_the_cap_did(engine, monkeypatch):  # noqa: F811
+    from app.engine import leak_bill
+    ten = datetime(2026, 10, 21, 10, 1)
+    bill = {"trades": 1, "broke": 0, "saved": 0.0, "unpriced": 0, "cut_line": {"rows": []}, "pings": [],
+            "size_guard": {"rows": [{"position": "p", "fill": "f", "contract": "NBIS 10/22/26 100C", "at": ten, "state": "ignored", "sell": 7, "usd": 910.0},
+                                    {"position": "q", "fill": "g", "contract": "MU", "at": ten, "state": "already_closed", "sell": 2, "usd": None}]}}
+    monkeypatch.setattr(leak_bill, "week_bill", lambda db, a, b, bars: bill)
+    with Session(engine) as db:
+        looked = day_card.review(db, WED, lambda t: None)
+    assert [(r["kind"], r["label"], r["time"], r["state"], r["usd"]) for r in looked["rows"]] == [
+        ("size_guard", "Size guard", "10:01", "ignored", 910.0)]  # closed before the ping: not a row
+    assert looked["ignored_cost"] == 910.0
+
+
 def test_the_day_report_reads_bars_once_with_no_waits_inside_a_budget(monkeypatch):
     from types import SimpleNamespace
     from app.engine import leak_bill

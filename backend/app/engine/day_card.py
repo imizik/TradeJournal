@@ -134,7 +134,7 @@ def _clock(at: float | None, day: date) -> str | None:
 
 def review(db: Session, day: date, bars_for: Callable | None = None) -> dict:
     """The day's review of the cut pings: ``leak_bill.week_bill`` over one day, so every number is the Sunday bill's own.
-    ``rows``, oldest first: each cut-line ping traded through on a trade closed today (``follow``: sold within
+    ``rows``, oldest first: each size-guard ping on a trade closed today (``leak_bill.size_follow``), each cut-line ping traded through on a trade closed today (``follow``: sold within
     ``ACT_MINUTES`` or ignored, and what holding past it did) and each held-an-hour or 1 PM ping sent today
     (``alert_scorecard.week_by_kind``: acted, ignored once closed, or still ``open``); ``usd`` is what ignoring it cost
     against selling at the ping or cross (negative: holding paid), None when not priced. ``ignored_cost`` counts each
@@ -147,6 +147,10 @@ def review(db: Session, day: date, bars_for: Callable | None = None) -> dict:
              "state": r["state"], "usd": r["usd"], "unmeasured_contracts": r.get("unmeasured_contracts", 0)} for r in bill["cut_line"]["rows"] if r["state"] in ("acted", "ignored", "same_minute", "not_measured")]
     rows += [{"kind": k["kind"], "label": k["kind_label"], "position": r["position"], "contract": r["contract"], "at": _epoch(r["at"]),
               "state": r["state"], "usd": r["usd"], "unmeasured_contracts": r.get("unmeasured_contracts", 0)} for k in bill["pings"] for r in k["rows"]]
+    # The size guard (thesis v2): did he sell down to the cap within the window, and what holding the rest did.
+    rows += [{"kind": "size_guard", "label": "Size guard", "position": r["position"], "contract": r["contract"], "at": _epoch(r["at"]),
+              "state": r["state"], "usd": r["usd"], "unmeasured_contracts": 0} for r in bill.get("size_guard", {}).get("rows", [])
+             if r["state"] in ("acted", "ignored")]
     for r in rows:
         # In words he reads on the phone: a cut-line row that could not be measured is a holding that did not
         # reconcile; a ping row is an ignored ping whose cost could not be priced.
