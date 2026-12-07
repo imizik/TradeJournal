@@ -411,6 +411,10 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // strip on top, the copilot a dock that folds away); Desk is the full desk (book, smaller chart, copilot column).
   const [seat, setSeat] = useKeptState<"chart" | "desk">("desk.seat.v1", "chart");
   const [sideFolded, setSideFolded] = useKeptState<boolean>("desk.side.folded.v1", false);
+  // Practice and the lab (thesis v2 rule 7, "a lab piece reaches the front only once Proof shows it beats the plain
+  // rule"): the paper scorecard, Practice (paper books, replay, proving ground), the 9:40 study nudge and the day call
+  // stay off the desk until opened from ⌘K, Practice and lab. Kept for this browser.
+  const [lab, setLab] = useKeptState<boolean>("desk.lab.v1", false);
   const phoneLean = phone && !phoneExtras; // a phone's home without Practice, the scorecard and rules (under More)
   const hydrated = useSyncExternalStore(noSubscribe, () => true, () => false); // the first render cannot know it is a phone
   // A phone draws the chart (and loads its library and first read) only once its ticker or Chain view is shown; after
@@ -740,6 +744,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const reveal = useCallback((pieces: string[], where: string | string[], click = false, place?: DeskPlace) => {
     // A phone keeps Practice, paper, the scorecard and rules under More: asking for one (⌘K, a key) opens them.
     if (typeof where === "string" && /^(desk-paper|rules-toggle|goals-set|whats-working-toggle|practice-line-)/.test(where)) setPhoneExtras(true);
+    if (typeof where === "string" && /^(desk-paper|whats-working-toggle|practice-line-)/.test(where)) setLab(true);
     for (const piece of pieces) showNow(piece);
     if (place) openDeskPlace(place);
     showBook();
@@ -750,7 +755,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
       if (click && target.getAttribute("aria-expanded") !== "true") target.click();
       else target.focus({ preventScroll: true });
     }));
-  }, [showNow, showBook]);
+  }, [showNow, showBook, setLab]);
   // Replay a past day; Redo opens the same screen on its "Redo my worst" list.
   const openReplay = useCallback((redoList = false) => {
     setReplay(true);
@@ -821,6 +826,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     // Every other place on the desk, each with its key where it has one.
     ...DESK_PLACES.filter(p => p.id !== "day").map(p => ({ id: `go-${p.id}`, name: p.label, hint: p.hint, key: p.key, run: placeRun[p.id] })),
     // The mode switch's Real and Paper (its Replay is the Replay place above). Nothing is sent.
+    { id: "lab", name: lab ? "Hide Practice and lab" : "Practice and lab", hint: "Paper books, replay, the scorecard, the day call and the 9:40 study. Off the desk until Proof shows they help.", run: () => setLab(!lab) },
     { id: "mode-paper", name: "Paper mode", hint: "Paper first: tickets lead with Fill on paper, the paper value beside the real. Nothing is sent.", run: () => pickMode("paper") },
     { id: "mode-real", name: "Real mode", hint: "The desk as your real accounts show it", run: () => pickMode("real") },
     { id: "whats-working", name: "What's working", hint: "Where your money comes from and where it leaks, real beside paper", run: () => reveal(["scorecard"], "whats-working-toggle", true) },
@@ -845,7 +851,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
       if (area === "Left") showBook(); else if (area === "Centre") { setGrid(false); showCentre(); } else if (area === "Right") showFeed();
       requestAnimationFrame(() => document.querySelector(`[data-use="${id}"]`)?.scrollIntoView({ block: "nearest" }));
     } })),
-  ], [actions, dayPhase, dayKind, placeRun, fill, planTrade, closeDay, showFeed, showCopilot, openUse, foldedPieces, showNow, showBook, showCentre, pickMode, todayWords, go, reveal]);
+  ], [actions, dayPhase, dayKind, placeRun, fill, planTrade, closeDay, showFeed, showCopilot, openUse, foldedPieces, showNow, showBook, showCentre, pickMode, todayWords, go, reveal, lab, setLab]);
 
   // J / K walk the conversations the thread list shows, subthreads included, in its order.
   const [walk, setWalk] = useState<string[]>([]);
@@ -1305,7 +1311,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
             market's line is ⌘K's "Today" and the status line's hover. */}
         {/* Paper mode: the paper book's value beside the real accounts, each with its mark. */}
         {on && viewMode === "paper" && <div className={cn("contents", styles.wideOnly)}><PaperValue book={paper.book} failed={paper.failed} onOpen={openPaper} className="sm:order-last" /></div>}
-        {on && <ScalpShortlistNudge onOpen={() => reveal([], "practice-line-scalp", false, "scalp")} />}
+        {on && lab && <ScalpShortlistNudge onOpen={() => reveal([], "practice-line-scalp", false, "scalp")} />}
       </header>
       </div>
       {/* Replay never hides real money: one REAL line in its header from the rows, feed and session the hidden desk
@@ -1375,12 +1381,12 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
             {/* The day's block (the brief, Since you looked, the day report) and the practice goal under it. */}
             <div data-use="dayblock" className="contents">{lower}<DayFacts /></div>
             {/* How I'm doing this week: real beside paper, outside the paper frame (replay keeps its own score in Practice). */}
-            {!phoneLean && <Fold id="scorecard"><HowImDoing book={paper.book} /></Fold>}
+            {!phoneLean && lab && <Fold id="scorecard"><HowImDoing book={paper.book} /></Fold>}
             {/* His rules and goals: one neutral line, outside the paper frame, since they cover real trades too. */}
             {!phoneLean && <RulesAndGoals book={paper.book} />}
             {/* Practice: his paper book, the QQQ overnight and momentum paper books and Replay, one line each. Never real money.
                 On the laptop it is one folded line until opened, so the real book leads the column. */}
-            {!phoneLean && <Practice startOpen={phone} on={on} paper={paper} symbol={centreSymbol} review={<PaperReviewCard review={paper.book?.review} onAsk={actions.ask} />} onReplay={() => setReplay(true)}
+            {!phoneLean && lab && <Practice startOpen={phone} on={on} paper={paper} symbol={centreSymbol} review={<PaperReviewCard review={paper.book?.review} onAsk={actions.ask} />} onReplay={() => setReplay(true)}
               onPick={selectWatched} />}
           </div>
         )}
@@ -1551,8 +1557,8 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
                 <ThreadAlertAnswers symbol={thread.symbol ?? null} rows={alertRows} /></>} />
           ) : null)}
           <CopilotPanel variant="page" link={link} desk={hooks} daily={daily}
-            rightNow={on && !replay && (dayCall?.enabled && dayCall.calls.length > 0 || positionRows(booked.rows).some(r => !r.hidden && r.book)) && <>
-              {dayCall?.enabled && dayCall.calls.length > 0 && <DeskDayCall found={dayCall} />}
+            rightNow={on && !replay && (lab && dayCall?.enabled && dayCall.calls.length > 0 || positionRows(booked.rows).some(r => !r.hidden && r.book)) && <>
+              {lab && dayCall?.enabled && dayCall.calls.length > 0 && <DeskDayCall found={dayCall} />}
               {positionRows(booked.rows).some(r => !r.hidden && r.book) && <DeskRightNow rows={booked.rows} day={today} onOpen={select} onAsk={actions.ask} />}
             </>} />
         </section>
