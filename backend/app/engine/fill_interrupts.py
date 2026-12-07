@@ -280,7 +280,11 @@ def next_day_size(fill: dict, prior: list[dict], cap: float, same_day: bool = Fa
         return None
     day = fill["executed_at"].date()
     same = expiration == day
-    adding = adds_to_loser(fill, prior) and 0 <= (expiration - day).days <= BUILT_DAYS
+    # Below cost against what was held when he bought: sales after the buy (which callers pass for the cost) do not
+    # turn an add into a first buy.
+    before = [f for f in prior if f["executed_at"] < fill["executed_at"]
+              or (f["executed_at"] == fill["executed_at"] and f["side"] in OPEN_SIDES)]
+    adding = adds_to_loser(fill, before) and 0 <= (expiration - day).days <= BUILT_DAYS
     if not ((same and same_day) or expiration in trading_days_after(calendar, day, 1) or adding):
         return None
     lots = open_lots([*prior, fill])
@@ -314,8 +318,9 @@ def size_lines(size: dict) -> tuple[str, list[str]]:
 
 
 WHEN = r"(?:tomorrow's|today's|[A-Z][a-z]+day's)"
-SIZE_HEAD = re.compile(rf"Size \$[\d,]+ on {WHEN} expiry")
-SIZE_LINE = re.compile(rf"\$[\d,]+ on {WHEN} expiry\. Your cap is \$[\d,]+\. Selling (?:[\d.]+ of [\d.]+|it all) gets you under\.")
+# The optional "cut, don't add" words are part of the match, so a refresh replaces them rather than adding a second copy.
+SIZE_HEAD = re.compile(rf"(?:Cut, don't add\. )?Size \$[\d,]+ on {WHEN} expiry")
+SIZE_LINE = re.compile(rf"(?:That add was below your cost\. )?\$[\d,]+ on {WHEN} expiry\. Your cap is \$[\d,]+\. Selling (?:[\d.]+ of [\d.]+|it all) gets you under\.")
 
 
 def size_now(db: Session, row: FillInterrupt, calendar=None) -> dict | None | bool:

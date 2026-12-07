@@ -615,13 +615,22 @@ def wrong_way_facts(db: Session, alert: PositionAlert) -> dict:
     return facts
 
 
-def cut_answered(db: Session, alert_ids: list) -> bool:
-    """Whether he tapped I cut it on any of these alerts (``telegram_replies._cut``'s Exiting decision entry)."""
+def cut_answered(db: Session, alert_ids: list, symbol: str | None = None, since: datetime | None = None) -> bool:
+    """Whether he said he is cutting: I cut it on one of these alerts (``telegram_replies._cut``'s Exiting decision
+    entry), or an Exiting decision on the desk for ``symbol`` logged since ``since`` (naive UTC), as the alert scorecard
+    counts one (``alert_scorecard._answers``)."""
     from app.models import DayJournalEntry
     if not alert_ids:
         return False
     rows = db.exec(select(DayJournalEntry.text).where(DayJournalEntry.operation_id.in_([f"telegram-cut-{a}" for a in alert_ids]))).all()
-    return any((text or "").startswith("Exiting") for text in rows)
+    if any((text or "").startswith("Exiting") for text in rows):
+        return True
+    if symbol and since is not None:
+        desk = db.exec(select(DayJournalEntry.text).where(
+            DayJournalEntry.kind == "decision", DayJournalEntry.symbol == symbol, DayJournalEntry.created_at >= since,
+            DayJournalEntry.operation_id.not_like("telegram-cut-%"))).all()
+        return any((text or "").startswith("Exiting") for text in desk)
+    return False
 
 
 def deep_red_facts(db: Session, alert: PositionAlert) -> dict:
@@ -1210,13 +1219,16 @@ class PositionAlerts:
             PositionAlert.account_id == position["account_id"], PositionAlert.source_key.in_(position["entry_keys"]),
             PositionAlert.kind == "deep_red", PositionAlert.generation >= low, PositionAlert.generation < high)
             .order_by(PositionAlert.generation.desc())).all()
+        # Only pings that reached the phone (or may have) use up the day's count; any row spaces the next one.
+        reached = [a for a in sent if a.delivery in ("sent", "unknown")]
         if sent:
             last = sent[0]
-            if len(sent) >= DEEP_RED_MAX_PER_DAY or now - _epoch(last.detected_at) < DEEP_RED_REPEAT_MINUTES * 60 - 1:
+            if len(reached) >= DEEP_RED_MAX_PER_DAY or now - _epoch(last.detected_at) < DEEP_RED_REPEAT_MINUTES * 60 - 1:
                 return []
             if position["contracts"] < last.contracts - 1e-9:
                 return []  # he sold some since the last one: the repeats stop for today
-            if cut_answered(db, [a.id for a in sent]):
+            symbol = (position["contract"] or "").split(" ")[0]
+            if cut_answered(db, [a.id for a in sent], symbol, min(a.detected_at for a in sent)):
                 return []
         gain, gain_pct = self._gain(position, mark)
         alert = self._alert(position, "deep_red", deep_red_generation(today, len(sent)), mark, gain, gain_pct, watch, now)

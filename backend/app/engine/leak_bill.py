@@ -86,7 +86,7 @@ EPS = 1e-9
 RULES = (("deep_red", f"Held short-dated down {-DEEP_RED_PCT:.0%}+ past an hour"), ("add", "Added below cost"),
          ("past_1pm", "Same-day option held past 1 PM"))
 
-PING_KINDS = ("hold_hour", "same_day_1pm")  # the position alerts that ask for the cut (the hour one is sent only deep red)
+PING_KINDS = ("hold_hour", "same_day_1pm", "deep_red")  # the position alerts that ask for the cut (the hour one is sent only deep red)
 
 
 def enabled() -> bool:

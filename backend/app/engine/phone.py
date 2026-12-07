@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 # rule, and a day-before-expiry alert is silent on a green position (the sender says, with ``sound``).
 # The November 25, 2026 ping review retired some of these kinds at their senders (``expiry_first``, ``wrong_way``, the
 # one-hour alert outside its deep-red short-dated case, ``day_loss``): they are recorded and never sent.
-LOUD = frozenset({"giveback", "hold_hour", "expiry_first", "expiry_final", "expiry_eve", "wrong_way", "no_exit", "ratchet", "no_stop", "same_day_1pm", "cut_cross",
+LOUD = frozenset({"giveback", "hold_hour", "expiry_first", "expiry_final", "expiry_eve", "wrong_way", "no_exit", "ratchet", "no_stop", "same_day_1pm", "cut_cross", "deep_red",
                   "day_loss", "day_green", "plan_size", "plan_exit", "plan_late", "hold_check_in", "invalidation", "target", "time_stop", "level_alert"})
 SILENT = 2  # Telegram sends priority 2 or lower without a sound; ntfy's 2 is "low": no sound or vibration
 
@@ -47,7 +47,7 @@ NO_WHY = frozenset({"prep", "week_review", "day_replay", "evening_review", "comp
                     "macro_digest",  # its buttons are the story ratings
                     "job_health",  # server health, not a trading read (engine/job_health.py)
                     # The owner's plain cut rule: no Claude Why? (the Nov 27, 2026 leak replay; position_alerts.CUT_KINDS)
-                    "cut_cross", "hold_hour", "same_day_1pm"})
+                    "cut_cross", "hold_hour", "same_day_1pm", "deep_red"})
 
 
 def with_why(kind: str, buttons: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:

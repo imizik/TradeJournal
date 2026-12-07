@@ -932,7 +932,19 @@ def test_an_add_below_cost_over_the_cap_on_a_short_dated_option_says_cut_dont_ad
     head, lines = fill_interrupts.size_lines(size)
     assert head == "Cut, don't add. Size $1,800 on today's expiry"
     assert lines == ["That add was below your cost. $1,800 on today's expiry. Your cap is $1,000. Selling 3 of 8 gets you under."]
-    assert fill_interrupts.SIZE_LINE.search(lines[0]) and fill_interrupts.SIZE_HEAD.search(head)
+    # A refresh at send time rewrites the words in place: once, never a second "Cut, don't add".
+    title, body = f"{head}: SNDK 230C", lines[0]
+    for _ in range(2):
+        title = fill_interrupts.SIZE_HEAD.sub(head, title, count=1)
+        body = fill_interrupts.SIZE_LINE.sub(lines[0], body, count=1)
+    assert (title, body) == (f"{head}: SNDK 230C", lines[0])
+    plain_head, plain = fill_interrupts.size_lines({**size, "add": False})
+    assert fill_interrupts.SIZE_HEAD.sub(plain_head, title, count=1) == f"{plain_head}: SNDK 230C"
+    assert fill_interrupts.SIZE_LINE.sub(plain[0], body, count=1) == plain[0]
+    # A sale after the add (passed for the cost) does not turn it into a first buy: still over the cap, still an add.
+    sold = {**lot("sell_to_close", 100, "10:40", qty=1), "instrument_type": "option", "expiration": WED}
+    after = fill_interrupts.next_day_size(lower, [first, sold], 1000)
+    assert (after["add"], after["cost"]) == (True, 1500.0)
     # Three days out (Saturday counts as a calendar day): Friday's expiry is named; five days out is not judged.
     fri = fill_interrupts.next_day_size({**lower, "expiration": FRI}, [{**first, "expiration": FRI}], 1000)
     assert fri["expiry"] == "Friday's" and fri["add"] is True

@@ -2004,3 +2004,20 @@ def test_deep_red_is_off_by_default_and_skips_longer_dated_options(engine, world
         fill(db, "buy_to_open", 1, 400, "2026-10-21T09:45", expiration=date(2026, 10, 30))  # 9 days out: no cut line
     run_at(clock, watcher, WED, "11:00")
     assert [a.contract for a in alerts(engine) if a.kind == "deep_red"] == ["SNDK 10/23/26 230C"]
+
+
+def test_deep_red_stops_on_a_desk_exiting_decision_and_is_loud_without_why(engine, world, deep_red_on):
+    from app.engine import phone
+    from app.models import DayJournalEntry
+    assert phone.loud("deep_red") and "deep_red" in phone.NO_WHY
+    clock, quotes, watcher = world
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 2, 400, "2026-10-21T09:45")
+    quotes.set(2.00)
+    run_at(clock, watcher, WED, "10:45")
+    with Session(engine) as db:
+        db.add(DayJournalEntry(operation_id="decision-abc", day=WED, kind="decision", symbol="SNDK",
+                               text="Exiting. Cutting it from the desk."))
+        db.commit()
+    run_at(clock, watcher, WED, "11:00", "11:15")
+    assert len(deep_reds(engine)) == 1
