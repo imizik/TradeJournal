@@ -14,10 +14,11 @@
  *   fresh quote (the copilot's ``plan_stop`` route) and its target saved on the plan (``savePlanLevels``); with no saved
  *   plan a quiet "Plan it" ends the row (the plan flow). Paper: the position's stop and target after entry
  *   (``setPaperLevels``); a change never fills or closes anything, the close-automatically switch still decides.
- * - **Trim** (a count) and **Close** (all): real, the Ticket's close-now view at the mark (``panelCloseTicket``), copy
- *   only; paper, the paper book's own close row (``CloseRow``).
- * - **Roll** (real only): the Ticket's roll mode. **Note**: real, the book row's note line (saved with the trade);
- *   paper, the position's one note.
+ * - **Open in Robinhood** first, where the book has the position's Robinhood address: he sells there.
+ * - **Trim** (a count) and **Close** (all): real, only without a Robinhood address, the Ticket's close-now view at the
+ *   mark (``panelCloseTicket``), copy only; paper, the paper book's own close row (``CloseRow``).
+ * - **Roll** (real only): the Ticket's roll mode. **Note**: paper only, the position's one note (a real position's note
+ *   is the book row's pen and the Notes tab).
  * - **Close at target / Close at stop** (real, with those plan levels): the closing tickets priced at the level.
  * - **Breakeven stop** (a real long option once it has armed the give-back watch, ``book.breakeven_floor``): copies a
  *   stop-limit sell of all of it at his cost (``breakevenStopText``), to paste into Robinhood; the chart draws the floor.
@@ -43,12 +44,10 @@ import {
   accountWords, heldContracts, levelsProblem, markNow, onlyTakeProfit, panelCloseTicket, paperBreakEven, planSide, savePlanLevels,
   cutStopText, stopWorking, type PanelPlan, type PlanSide,
 } from "@/lib/deskPosition";
-import { NOTE_SAVED_EVENT, addDeskNote, rowTrade } from "@/lib/deskNotes";
 import { paperPnl, setPaperLevels, type PaperPosition, type PaperWorkingOrder } from "@/lib/paperBook";
 import { openClosingTicket, openRollTicket } from "@/components/copilot/DeskTicket";
 import { OptionStanding, useStanding, type PlanLevels } from "@/components/copilot/OptionStanding";
 import { OrderLines } from "@/components/copilot/DeskOrders";
-import { NoteLines, type DeskNotesState } from "@/components/copilot/DeskNotes";
 import { CloseRow } from "@/components/copilot/DeskPaper";
 import ModeMark, { MODE_FRAME } from "@/components/copilot/ModeMark";
 import { cn } from "@/lib/utils";
@@ -143,7 +142,7 @@ function YourRecord({ symbol, record }: { symbol: string; record: SymbolJournal 
   );
 }
 
-type Open = "levels" | "trim" | "note" | null;
+type Open = "levels" | "trim" | null;
 
 /**
  * A real position: a book row (``row``) with ``rows`` (the desk's book, so an option leg of a structure is told apart),
@@ -187,11 +186,12 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
   const standing = read && read !== "unknown" && read !== "incomplete" ? read : null;
   // Close and Trim: a single long call or put the book reads as one leg, priced at the mark now.
   const closeAll = standing && book.option?.direction === "long" && held ? panelCloseTicket(row, ticks, held) : null;
+  // With a Robinhood link he sells there: the copied Close/Trim tickets stay on the Ticket tab's own path, not here.
+  const ticketButtons = !!closeAll && !book.robinhood_url;
   const half = held ? trimCount(held, { half: true }) : null;
   const roll = standing?.roll ?? null;
   const closing = standing?.closing ?? [];
   const side = planSide({ entry: current?.entry, stop: current?.stop }, { option: book.option, sign: book.tick?.sign });
-  const trade = rowTrade(row);
   const working = ordersLive ? (book.orders ?? []).filter(o => o.working) : [];
   // His cut line (dollars a contract; shown a share, as the quote reads) and how far the price now is above it.
   const cut = book.cut_line != null ? book.cut_line / 100 : null;
@@ -216,11 +216,6 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
   const openTrim = () => { setTrimText(half ? String(half) : ""); toggle("trim"); };
   const trimN = /^\d+$/.test(trimText.trim()) ? Number(trimText) : null;
   const trimTicket = held && trimN !== null && trimN >= 1 && trimN < held ? panelCloseTicket(row, ticks, trimN) : null;
-  // The note line: only the text line (his saved notes stay under the book row, where they always were); a save shows there at once.
-  const notes: DeskNotesState = {
-    data: { trades: {}, fills: {} }, open: open === "note" ? row.key : null, setOpen: id => setOpen(id ? "note" : null),
-    save: async (target, text) => { const note = await addDeskNote(target, text); window.dispatchEvent(new CustomEvent(NOTE_SAVED_EVENT, { detail: note })); setSaid("Note saved with the trade."); },
-  };
 
   return (
     <section aria-label={`Position: ${symbol} ${contract}`} data-testid="desk-position" data-mode="real" data-use="position"
@@ -274,11 +269,11 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
           <button type="button" data-testid="position-levels" aria-expanded={open === "levels"} onClick={() => toggle("levels")}
             title="Move the plan's stop or target (stock prices). The stop's alert is armed again at the new price. Nothing is sent." className={BUTTON}>Stop / target</button>
         ) : null}
-        {closeAll && held! >= 2 && (
+        {ticketButtons && held! >= 2 && (
           <button type="button" data-testid="position-trim" aria-expanded={open === "trim"} onClick={openTrim}
             title="Sell part of it: a closing ticket at the mark now, to copy into Robinhood. Nothing is sent." className={cn(BUTTON, pastLine && !book.robinhood_url && "px-5 text-sm sm:min-h-9")}>Trim</button>
         )}
-        {closeAll && (
+        {ticketButtons && (
           <button type="button" data-testid="position-close" onClick={() => { setOpen(null); openClosingTicket(closeAll); }}
             title={`Close all ${held}: a closing ticket at the mark now, to copy into Robinhood. Nothing is sent.`}
             className={cn(BUTTON, pastLine && !book.robinhood_url && "border-rose-400 bg-rose-500 px-6 text-sm font-semibold text-white hover:bg-rose-500/90 sm:min-h-9")}>Close</button>
@@ -298,10 +293,6 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
           <button type="button" data-testid="roll-open" onClick={() => { setOpen(null); openRollTicket(roll); }}
             title={`Close your ${roll.held} contract${roll.held === 1 ? "" : "s"} and open another (a later expiry or another strike), as one order on the Ticket. Nothing is sent.`}
             className={BUTTON}>Roll</button>
-        )}
-        {trade && (
-          <button type="button" data-testid="position-note" aria-expanded={open === "note"} onClick={() => toggle("note")}
-            title="Note: why you're in, or why you leave (saved with the trade)" className={BUTTON}>Note</button>
         )}
         {closing.length > 0 && (
           <span data-testid="close-from-plan" className="inline-flex flex-wrap gap-1.5">
@@ -340,7 +331,6 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
           {!trimTicket && <span className="text-amber-300">{`A trim sells 1 to ${held - 1}; Close sells all ${held}.`}</span>}
         </div>
       )}
-      {open === "note" && trade && <NoteLines notes={notes} id={row.key} trade={null} target={{ trade_id: trade }} label="this position" />}
       {said && <p role="status" data-testid="position-said" className="text-emerald-300">{said}</p>}
       {!shown && <p className="tabular-nums"><YourRecord symbol={symbol} record={record} /></p>}
       {/* The details (break-even, what it is worth at expiry, Greeks, What if) come after what he acts on. */}

@@ -1008,6 +1008,8 @@ in its menu; Plan a trade is in the desk's top row). Each tab counts as its view
   only when there is one). A tap on the value opens each account as a row (its value and change today, options, cash,
   buying power, open P&L; numbers masked), under a hint ("Tap an account to show only its positions in the book"); a
   tap on an account narrows the book to it, as the account line does wider, with the book's "Showing … only · Show all".
+  With the Robinhood feed off and nothing flagged the block would only repeat the book's heading, so it is left out
+  (2026-12-07) and the book's heading shows the open P&L beside the count.
   Not live, the block says so in grey with its time ("Robinhood stale · from the journal · as of 10:40 AM") and shows
   no money, never a zero. Then the Needs-you strip, the book, Watching, the day's block and What's moving. Each book row
   adds the contract's price now and its move today under the contract ("$3.00 · today +$40"): the live tick of the
@@ -1870,9 +1872,12 @@ the standing (break-even, days left, …) and any working Robinhood order on it.
   record and the option's details (break-even, at expiry, Greeks, What if). Past his cut line or the plan's stop,
   **Close** is a solid red button, larger than the rest; it still only opens the closing ticket. The contract's own
   chart draws the cut line as a thick red dashed line labelled "Cut $3.78" and always keeps it in view.
-- **Trim** (a count, half by default) and **Close** (all): the Ticket's close-now view at the mark (`closeNowTicket`,
-  as the copilot's close and trim cards). A single long call or put the book reads as one leg only.
-- **Roll**: the roll ticket. **Note**: the book row's note line (saved with the trade; it shows under the row at once).
+- **Open in Robinhood** first when the book has the position's Robinhood address (solid red past the line): he sells
+  there, so since 2026-12-07 Trim and Close are not shown beside it.
+- **Trim** (a count, half by default) and **Close** (all), only without a Robinhood address: the Ticket's close-now view
+  at the mark (`closeNowTicket`, as the copilot's close and trim cards). A single long call or put the book reads as one
+  leg only.
+- **Roll**: the roll ticket. A real position's note is the book row's pen (and the Notes tab), not a panel button.
 - **Close at target / Close at stop**, when the plan has those levels: the closing tickets below.
 
 The book row keeps only its short standing line; the buttons are the panel's. A paper position in the same ticker has

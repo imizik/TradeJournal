@@ -520,6 +520,10 @@
     order: 0;
   }
 
+  .value:empty {
+    display: none;
+  }
+
   .needs {
     order: 1;
   }

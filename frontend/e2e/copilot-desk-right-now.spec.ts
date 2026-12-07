@@ -233,3 +233,12 @@ test("one leg of a spread past its cut line: Review position only, never a ticke
   await expect(strip.getByTestId("needs-you-primary")).toHaveText("Review position");
   await expect(rightNow(page).getByTestId("right-now-close")).toHaveCount(0);
 });
+
+test("a phone with the Robinhood feed off has no value block repeating the book: its open P&L sits in the book's heading", async ({ page }) => {
+  await open(page, 390, 844);
+  await expect(page.getByTestId("desk-book")).toBeVisible();
+  await expect(page.getByTestId("desk-value")).toHaveCount(0);
+  await expect(page.getByTestId("book-head").getByTestId("book-open-pnl")).toHaveText(/^[+−]\$[\d,]+(\.\d\d)?$/);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByTestId("book-open-pnl")).toBeHidden(); // the laptop's heading keeps it on hover
+});
