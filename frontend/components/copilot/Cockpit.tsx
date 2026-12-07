@@ -28,6 +28,7 @@ import {
   DESK_MARKET, DESK_TIMEFRAMES, daysTo, deskSymbolThread, getDeskSparks, liveOn, money, nyDay, readLook, saveLook, signedPct, sinceLines,
   type DeskBookState, type DeskChartData, type DeskEvents, type DeskLive, type DeskLook, type DeskTimeframe, type DeskNeed, type DeskSession, type DeskSparks, type DeskThread, type DeskThreadRef,
 } from "@/lib/desk";
+import { guardsFor, sizeWords } from "@/lib/guards";
 import { staleSince, tickFor, tickedBook, useDeskTicks } from "@/lib/deskTicks";
 import { Flash, PricesAsOf } from "@/components/copilot/Ticks";
 import { DeskPaperPosition, DeskPosition } from "@/components/copilot/DeskPosition";
@@ -528,11 +529,19 @@ export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read
  * chart, most urgent first (past the cut line, expiring today, then the rest), so the book is one glance without a column.
  * A chip picks its position for the chart. Stocks wait behind one "N stocks" chip and options down 90% behind "N nearly
  * worthless", as in the book. */
+/** Epoch milliseconds now, re-read every ``every`` ms (the guards' clocks). */
+function useNowMs(every: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const id = window.setInterval(() => setNow(Date.now()), every); return () => window.clearInterval(id); }, [every]);
+  return now;
+}
+
 export function PositionStrip({ rows, selected, selectedKey = null, day, read, live = null, onSelect }: {
   rows: DeskThread[]; selected: string | null; selectedKey?: string | null; day: string; read: boolean; live?: DeskLive | null;
   onSelect(row: DeskThread): void;
 }) {
   const [extraOpen, setExtraOpen] = useState(false);
+  const nowMs = useNowMs(30_000);
   const shown = positionRows(rows).filter(r => !r.hidden);
   const stocks = shown.filter(r => r.instrument === "stock");
   const dead = shown.filter(r => r.instrument !== "stock" && r.book?.option?.direction === "long" && r.book.pct != null && r.book.pct <= NO_EXIT_FLOOR_PCT && r.key !== selectedKey);
@@ -561,10 +570,13 @@ export function PositionStrip({ rows, selected, selectedKey = null, day, read, l
         const contract = full.replace(/\b(\d{1,2}\/\d{1,2})\/(\d{2})\b/, (date, monthDay: string, year: string) => year === day.slice(2, 4) ? monthDay : date)
           .replace(row.symbol ?? "", "").trim();
         const on = row.key === marked;
+        const guard = guardsFor(book, row.instrument, nowMs, past);
+        const fired = !!guard.size || guard.hour?.state === "under";
         return (
           <button key={row.key} type="button" onClick={() => onSelect(row)} aria-pressed={on} data-testid="strip-chip" data-past-cut={past || undefined}
+            data-guard={fired || undefined} title={guard.size ? sizeWords(guard.size) : undefined}
             className={cn("flex shrink-0 flex-col justify-center rounded-md border px-2.5 py-1 text-left hover:bg-secondary",
-              on && "bg-secondary border-foreground/60", past && "border-amber-400/70 bg-amber-400/10")}>
+              on && "bg-secondary border-foreground/60", (past || fired) && "border-amber-400/70 bg-amber-400/10")}>
             <span className="flex items-baseline gap-1.5 whitespace-nowrap">
               <span className="text-sm font-semibold">{row.symbol}</span>
               {row.instrument !== "stock" && <span className="text-xs tabular-nums text-muted-foreground">{contract}</span>}
@@ -575,8 +587,13 @@ export function PositionStrip({ rows, selected, selectedKey = null, day, read, l
               {past ? <span className="font-semibold text-amber-300">Past cut {premium(book!.cut_line! / 100)}</span>
                 : book?.cut_line != null ? <span className="tabular-nums">cut {premium(book.cut_line / 100)}</span> : null}
               {today ? <span className="font-semibold text-amber-300">Expires today</span> : book && left(book.expiry, day) && <span className="tabular-nums">{left(book.expiry, day)}</span>}
-              {book?.days_held != null && row.instrument !== "stock" && <span className="tabular-nums">held {book.days_held === 0 ? "today" : `${book.days_held}d`}</span>}
+              {guard.held ? <span className="tabular-nums" data-testid="strip-held">held {guard.held}</span>
+                : book?.days_held != null && row.instrument !== "stock" && <span className="tabular-nums">held {book.days_held === 0 ? "today" : `${book.days_held}d`}</span>}
+              {guard.hour && <span data-testid="strip-hour" className={cn("tabular-nums", guard.hour.state === "under" && "font-semibold text-amber-300")}>
+                {guard.hour.state === "waiting" ? `hour mark ${guard.hour.at}` : guard.hour.state === "under" ? "Hour up, under cut" : "hour up"}</span>}
             </span>
+            {guard.size && <span data-testid="strip-size" className="whitespace-nowrap text-[11px] font-semibold text-amber-300">
+              Over ${guard.size.cap.toLocaleString("en-US")} cap · sell {guard.size.sell < guard.size.open ? `${guard.size.sell} of ${guard.size.open}` : "all"}</span>}
           </button>
         );
       })}

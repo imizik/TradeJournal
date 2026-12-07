@@ -95,6 +95,9 @@ export type DeskThread = {
 export type DeskBookState = "past_stop" | "near_stop" | "giving_back" | "no_plan" | "on_plan";
 export type DeskBook = {
   usd: number | null; pct: number | null; expiry: string | null; days_held: number | null;
+  /** The first buy, New York time with its offset (``opened_at`` of the journal row): the hour guard's clock. Absent from
+   * an older backend and on a Robinhood-only row. */
+  opened_at?: string | null;
   track: { last: number; entry: number; tone: DeskTone } | null; state: DeskBookState; stop_pct: number | null;
   /** A confirmed invalidation or time stop (an adopted draft is not yet a plan); absent from an older backend. */
   planned?: boolean;

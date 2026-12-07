@@ -460,7 +460,7 @@ def _book(row: dict, plan: dict | None, flagged: dict | None) -> dict:
     planned = bool(row["plan"]) and bool(level or (row["plan"] or {}).get("time_stop"))
     gave_back = bool(row.get("giveback_since_peak", row.get("giveback") == "fired"))
     return {"usd": row.get("unrealized_usd"), "pct": row.get("unrealized_pct"), "expiry": (row.get("option") or {}).get("expiry"),
-            "days_held": row.get("days_held"), "track": track,
+            "days_held": row.get("days_held"), "opened_at": row.get("opened_at"), "track": track,
             "state": _book_state(kinds, planned, gave_back, row.get("unrealized_usd")), "planned": planned,
             "stop_pct": level.get("distance_pct") if level and level.get("state") == "armed" else None,
             # The plan's two exits on the underlying, for the closing ticket (``frontend/lib/closingTicket.ts``): the
