@@ -338,7 +338,8 @@ def size_follow(expiration: date, expired: bool, fills: list[dict], bars: list[d
     if bought - sold_before <= EPS:
         return {"state": "already_closed", "at": at, "sell": size["sell"]}
     sold_since_buy = sum(f["contracts"] for f in ordered if f["role"] == "exit" and _order(f) > _order(buy) and f["executed_at"] < at)
-    need = max(0.0, size["sell"] - sold_since_buy)
+    # The ping's own count already took the sales imported before it was judged; only the replay's needs them off.
+    need = float(asked) if asked is not None else max(0.0, size["sell"] - sold_since_buy)
     window = fifo_exits(fills, sold_before, need) if need > EPS else None
     in_time = sum(f["contracts"] for f in ordered if f["role"] == "exit" and at <= f["executed_at"] <= at + timedelta(minutes=ACT_MINUTES))
     acted = need <= EPS or in_time >= need - EPS
