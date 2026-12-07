@@ -46,7 +46,7 @@ DENY = re.compile(
     r"DATABASE_URL|MIGRATION|TELEGRAM|NTFY|ROBINHOOD|GMAIL|GOOGLE|PUBSUB|WEBULL|MOOMOO|FUTU|HEALTHCHECK|HC_PING"
     r"|ALERT.*(URL|TOPIC|CHAT|TOKEN)|PUSH|TWILIO|DISCORD|SLACK|SMTP|EMAIL|TJ_SERVICE_KEY|TJ_ACCESS|OWNER_LOCK"
     r"|GATEWAY|AUTH0|SESSION_SECRET|TRADINGVIEW|INGRESS|AUTODEPLOY|OFFSITE|RESTIC|AWS_|B2_|PYTHONPATH|TJ_SANDBOX"
-    r"|^JOB_|CAPTURE_MODEL_DIR|TJ_PLAN_REVIEW_DIR|HOOK"
+    r"|^JOB_|CAPTURE_MODEL_DIR|TJ_PLAN_REVIEW_DIR|HOOK|_TOKEN$|NOTIFY|PUBLIC_URL"
 )
 # research-studio (~600 MB) is left out to spare the disk; pass --with-research to copy it.
 DATA_EXCLUDES = ["*token*", "*credential*", "*.key", "*.pem", "oauth/", "job-locks/", "*.lock", "*.sock"]
@@ -140,7 +140,9 @@ def write_env() -> list[str]:
         line = re.sub(r"/var/lib/tradejournal(?![-\w])", str(STATE), line)
         kept.append(name)
         lines.append(line)
-    lines += [f"DATABASE_URL={sandbox_url()}", "TJ_SANDBOX=true"]
+    origin = f"https://vps-c6302cfc.tail978c2e.ts.net:{SERVE_PORT}"
+    lines += [f"DATABASE_URL={sandbox_url()}", "TJ_SANDBOX=true", f"FRONTEND_PUBLIC_URL={origin}",
+              f"BACKEND_PUBLIC_URL={origin}"]
     target = CONFIG / "backend.env"
     target.write_text("\n".join(lines) + "\n")
     target.chmod(0o600)
