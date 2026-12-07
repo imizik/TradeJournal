@@ -447,6 +447,23 @@ def _book_state(kinds: set[str], planned: bool, gave_back: bool, usd: float | No
     return "on_plan" if planned else "no_plan"
 
 
+def _guard_terms(now: datetime | None = None) -> dict:
+    """What the desk's guards (``frontend/lib/guards.ts``) take from the server: the next trading day after today in
+    New York from the market calendar's known sessions (so a holiday counts; weekdays when the calendar has none) and the
+    size guard's cap (``SIZE_GUARD_CAP``), so the desk's "sell N" line agrees with the phone's."""
+    from app.engine.chart_calendar import chart_calendar
+    from app.engine.fill_interrupts import size_cap
+    from app.engine.position_alerts import trading_days_after
+
+    class Stored:
+        @staticmethod
+        def hours(day: date) -> dict | None:
+            return chart_calendar.stored(day)
+    day = (now or datetime.now(UTC)).astimezone(ET).date()
+    after = trading_days_after(Stored(), day, 1)
+    return {"next_session": after[0].isoformat() if after else None, "size_cap": size_cap()}
+
+
 def _book(row: dict, plan: dict | None, flagged: dict | None) -> dict:
     """What the desk's book row shows beside the status line (docs/copilot-lab.md § The desk): the position's unrealized
     P&L in dollars and percent, its expiry and days held, where the underlying sits between the plan's invalidation and
@@ -466,7 +483,8 @@ def _book(row: dict, plan: dict | None, flagged: dict | None) -> dict:
             # The plan's two exits on the underlying, for the closing ticket (``frontend/lib/closingTicket.ts``): the
             # invalidation (armed or hit) and the saved target; None without them.
             "plan_levels": {"stop": level.get("price") if level else None, "target": (plan or {}).get("target")},
-            "tick": _tick(row), "option": _option_terms(row), "lots": row.get("open_lots")}
+            "tick": _tick(row), "option": _option_terms(row), "lots": row.get("open_lots"),
+            **(_guard_terms() if row.get("instrument") == "option" else {})}
 
 
 def _option_terms(row: dict) -> dict | None:

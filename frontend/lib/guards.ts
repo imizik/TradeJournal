@@ -3,11 +3,11 @@
  * backend (``fill_interrupts.next_day_size`` and the one-hour ``position_alerts`` alert); this is the same rule read from
  * the book row, so the strip and the book say what the ping says, before and after it fires. Facts only: no advice.
  *
- * - Size: more than ``SIZE_CAP`` dollars of open cost in a long option that expires the next trading day.
+ * - Size: more than the server's cap (``SIZE_GUARD_CAP``, else ``SIZE_CAP``) dollars of open cost in a long option that expires the next trading day.
  * - Hour: a long option with 3 calendar days or less to expiry, bought today, one regular-session hour after the first
  *   buy (counted from 9:30 for a buy before the open), until the close; amber once the hour is up and it trades under its
- *   cut line. Market holidays are not known here (the backend's ping uses the calendar), so the size guard can miss a
- *   next trading day across a holiday on the desk while the phone still gets it.
+ *   cut line. The next trading day comes from the server's market calendar (``book.next_session``), so a holiday
+ *   counts as the phone's ping counts it; the weekday count here is only a fallback.
  */
 import { daysTo, type DeskBook } from "@/lib/desk";
 
@@ -25,7 +25,7 @@ function nyParts(ms: number): { day: string; minute: number } {
   return { day: `${parts.year}-${parts.month}-${parts.day}`, minute: Number(parts.hour) * 60 + Number(parts.minute) };
 }
 
-/** Weekdays after ``day`` through ``expiry`` (holidays not known here): 1 is the next trading day. */
+/** Weekdays after ``day`` through ``expiry`` (holidays not known; the fallback without ``next_session``): 1 is the next trading day. */
 export function tradingDaysTo(expiry: string, day: string): number {
   const total = daysTo(expiry, day);
   if (total <= 0) return total;
@@ -87,7 +87,10 @@ export function guardsFor(book: DeskBook | undefined, instrument: string | null,
   const now = nyParts(nowMs);
   let size: Guards["size"] = null;
   const terms = book.tick;
-  if (terms && terms.scale === 100 && tradingDaysTo(book.expiry, now.day) === 1) {
+  // The server's next trading day knows holidays; the weekday count is the fallback for an older payload.
+  const nextDay = book.next_session ? book.expiry === book.next_session : tradingDaysTo(book.expiry, now.day) === 1;
+  if (book.size_cap != null && cap === SIZE_CAP) cap = book.size_cap;
+  if (terms && terms.scale === 100 && nextDay) {
     // First in, first out, as a sale closes them and the phone ping counts: the journal's lots when they still add up
     // to what is held (Robinhood may hold a size the journal has not seen yet), else one lot at the average cost.
     const lots = book.lots && Math.abs(book.lots.reduce((n, [q]) => n + q, 0) - terms.quantity) < 1e-6

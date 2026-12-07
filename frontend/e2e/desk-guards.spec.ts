@@ -33,6 +33,15 @@ test("size guard: over the cap on tomorrow's expiry says how many to sell", () =
   expect(guardsFor(BOOK({}), "stock", ny("2026-12-07T10:20:00"), false).size).toBeNull();
 });
 
+test("the server's next trading day and cap stand over the weekday count: a holiday between, and a $2,000 cap", () => {
+  const at = ny("2026-12-07T10:20:00");
+  // Wednesday's expiry from Monday, with Tuesday a holiday: the next session, so it is guarded.
+  expect(guardsFor(BOOK({ expiry: "2026-12-09", next_session: "2026-12-09" }), "x", at, false).size).toEqual({ cost: 2400, cap: 1000, open: 12, sell: 7 });
+  // Tomorrow's expiry when tomorrow is a holiday: not the next session, so quiet.
+  expect(guardsFor(BOOK({ next_session: "2026-12-09" }), "x", at, false).size).toBeNull();
+  expect(guardsFor(BOOK({ size_cap: 2000 }), "x", at, false).size).toEqual({ cost: 2400, cap: 2000, open: 12, sell: 2 });
+});
+
 test("size guard sells the oldest lots first, as a sale closes them, not by the average cost", () => {
   // $200 then $1,400: the average says sell 1, but FIFO sells the $200 lot first and leaves $1,400 open.
   const tick = { quote: "x", scale: 100, cost: 800, quantity: 2, sign: 1 as const };
