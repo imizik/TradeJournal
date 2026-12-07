@@ -64,9 +64,11 @@ export function bookRead(rows: DeskThread[], live: DeskLive | null, ticks: Retur
  * total value large with today's change under it, and one line of how the book is doing. A tap on the value opens each
  * account as a row (options, cash, buying power, open P&L); a tap on an account narrows the book to it, as the top
  * bar's account line does wider. Not live, it says so in grey with its time and shows no money, never a zero. ``aside``
- * (the desk's mode switch) sits at the right of the total, where it takes no height of its own.
+ * (the desk's mode switch) sits at the right of the total, where it takes no height of its own. With the Robinhood feed
+ * off (``feedOff``) and nothing flagged it would only repeat the book's heading ("REAL · 12 open"), so it shows nothing:
+ * the book's heading carries the count and the open P&L then (December 7, 2026).
  */
-export function PhoneValue({ live, rows, booked, active, onPick, day, aside = null }: {
+export function PhoneValue({ live, rows, booked, active, onPick, day, aside = null, feedOff = false }: {
   /** The feed (null until this mount's read) and every row: the accounts' figures move with all their positions. */
   live: DeskLive | null; rows: DeskThread[];
   /** The book as shown (narrowed to the picked account): the one-line read counts these. */
@@ -75,6 +77,8 @@ export function PhoneValue({ live, rows, booked, active, onPick, day, aside = nu
   /** Realized today: no longer shown here (the after-close day card has it); kept for the caller. */
   realized?: number | null;
   aside?: ReactNode;
+  /** The Robinhood feed is off (the desk's kept read, so the block does not flash in and out while it reads again). */
+  feedOff?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ticks = useDeskTicks(positionRows(rows).map(r => r.book?.tick?.quote));
@@ -97,6 +101,7 @@ export function PhoneValue({ live, rows, booked, active, onPick, day, aside = nu
   // One line (November 26, 2026): the accounts' total and today's move, then the book's count and P&L; a tap opens each
   // account. The flags under it are the only words in red: what makes a position need him. Positions come right after.
   const risks = read.flags.filter(([, , , risk]) => risk);
+  if (feedOff && !isLive && !risks.length && !aside) return null;
   return (
     <section aria-label="Account value" data-testid="desk-value" className="rounded-lg border bg-card px-3 py-1.5">
       <button type="button" aria-expanded={open} onClick={() => isLive && setOpen(o => !o)} data-testid="value-open" disabled={!isLive}

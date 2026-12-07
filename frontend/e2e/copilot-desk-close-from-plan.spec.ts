@@ -120,7 +120,7 @@ test("a planned call: the target line on the chart, then Close at target fills a
     .toHaveText(["Close ticket", "Trim ticket", "More"]);
   await panel(page).getByTestId("position-more").click();
   await expect(panel(page).getByTestId("position-actions").getByRole("button"))
-    .toHaveText(["Close ticket", "Trim ticket", "More", "Alert lines", "Roll ticket", "Note", "Close at target", "Close at stop"]);
+    .toHaveText(["Close ticket", "Trim ticket", "More", "Alert lines", "Roll ticket", "Close at target", "Close at stop"]);
   const buttons = panel(page).getByTestId("close-from-plan");
   await expect(buttons.getByRole("button")).toHaveText(["Close at target", "Close at stop"]);
   await expect(book(page).getByTestId("book-standing")).toHaveCount(0); // the panel has it; the row stays two lines

@@ -6,7 +6,7 @@ import type { DeskThread } from "../lib/desk";
 // The Position panel (docs/copilot-lab.md § Where a held option stands): one panel under the chart for the selected
 // position with a button for every way he manages it. Real: Stop / target moves the plan's stop through its own alert's
 // rearm (at a fresh quote) and its target through the plan; Trim and Close open the Ticket's close-now view (copy only);
-// Roll the roll ticket; Note the note line. Paper: the same on paper (no Roll), the stop and target saved after entry.
+// Roll the roll ticket (a real position's note is the book row's pen). Paper: the same on paper (no Roll), the stop and target saved after entry.
 // The book row keeps only its standing line. Every lab route is stubbed; every number is invented.
 
 // ------------------------------------------------------------------------------------------------ the arithmetic
@@ -213,7 +213,7 @@ test("a real option: the panel shows the position and its plan, and the book row
     .toHaveText(["Close ticket", "Trim ticket", "More"]);
   await p.getByTestId("position-more").click();
   await expect(p.getByTestId("position-actions").getByRole("button"))
-    .toHaveText(["Close ticket", "Trim ticket", "More", "Alert lines", "Roll ticket", "Note", "Close at target", "Close at stop"]);
+    .toHaveText(["Close ticket", "Trim ticket", "More", "Alert lines", "Roll ticket", "Close at target", "Close at stop"]);
   // The book row: its standing line, and none of the buttons (they are the panel's).
   await expect(book(page).getByTestId("book-standing")).toHaveCount(0); // the panel has it; the row stays two lines
   for (const name of ["Close at target", "Close at stop", "Roll ticket", "Trim ticket", "Close ticket"])
@@ -236,6 +236,20 @@ test("a position with no plan: his cut line, how far the price is from it and hi
   await expect(p.getByTestId("position-plan")).not.toContainText("No saved plan");
   // Plan it is still there, last and quiet.
   await expect(p.getByTestId("position-plan-it")).toHaveCount(0); // no prompt to plan by hand
+});
+
+test("with a Robinhood link the panel leads with it: no copied Close or Trim ticket beside it, no Note button", async ({ page }) => {
+  const linked = { ...ORCL, investigation_id: null, status: { text: "", tone: "muted" },
+    book: { ...ORCL.book, state: null, planned: false, plan_levels: null, cut_line: 434, robinhood_url: "https://robinhood.com/options/orcl" } };
+  await open(page, { threads: { ...THREADS, threads: [linked] } });
+  const p = panel(page);
+  const actions = p.getByTestId("position-actions");
+  await expect(actions.getByTestId("position-robinhood")).toHaveAttribute("href", "https://robinhood.com/options/orcl");
+  await expect(actions.getByTestId("position-robinhood")).toHaveClass(/rose/); // past the cut line it is the one that stands out
+  await expect(actions.locator("a, button").first()).toHaveAttribute("data-testid", "position-robinhood");
+  for (const id of ["position-close", "position-trim", "position-note"]) await expect(p.getByTestId(id)).toHaveCount(0);
+  await p.getByTestId("position-more").click();
+  await expect(p.getByTestId("roll-open")).toBeVisible(); // a roll is still there, under More
 });
 
 test("an armed winner shows its breakeven and copies a breakeven stop, sending nothing", async ({ page }) => {

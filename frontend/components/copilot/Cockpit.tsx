@@ -404,6 +404,9 @@ export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read
   const nowMs = useNowMs(30_000);
   useEffect(() => everyDeskMinute(() => setNowS(Date.now() / 1000)), []);
   const moneyWords = dayMoneyWords(held, allTicks, realized, read);
+  // A phone with the Robinhood feed off has no value block (DeskPhone.tsx PhoneValue): the open P&L sits here instead.
+  const openShown = shown.flatMap(r => { const usd = tickedBook(r.book, allTicks).usd; return usd != null ? [usd] : []; });
+  const phonePnl = live?.state === "off" && openShown.length ? Math.round(openShown.reduce((a, b) => a + b, 0) * 100) / 100 : null;
   return (
     <section aria-label="Your book" data-testid="desk-book" data-desk-book className="rounded-lg border bg-card">
       {/* One line: "Your book · 8 · at risk $1,969" and its REAL mark; the open P&L and today's realized on hover; where
@@ -412,6 +415,7 @@ export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read
         <h2 data-use="pnl" className={cn(LABEL, "shrink-0")} title={moneyWords ? `${moneyWords} · ${shown.length} followed` : undefined}>
           Your book{shown.length > 0 && <> · <span className="tabular-nums" data-testid="book-count">{shown.length}</span></>}
         </h2>
+        {phonePnl != null && <span data-testid="book-open-pnl" className={cn("tabular-nums text-xs md:hidden", tone(phonePnl))}>{money(phonePnl)}</span>}
         {risk}
         <ModeMark mode="real" />
         <LiveLine live={live} onRefresh={onRefreshLive} />
