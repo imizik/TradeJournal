@@ -341,7 +341,9 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     if (narrow()) { setPhoneView("ticker"); toView("ticker"); }
     else if (sheetLayout()) { setFeedShown(false); document.getElementById("desk-centre")?.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" }); }
   }, []);
-  const showBook = useCallback(() => { if (narrow()) { setPhoneView("book"); toView("book"); } }, []);
+  // The book's places (Book, Paper, Watching, rules, goals): a phone's Book view; the Chart seat has no book, so a
+  // laptop moves to the Desk seat.
+  const showBook = useCallback(() => { if (narrow()) { setPhoneView("book"); toView("book"); } else toolsSeat(); }, [toolsSeat]);
   const showFeed = useCallback(() => {
     if (narrow()) { setPhoneView("feed"); toView("feed"); }
     else { setFeedShown(true); setSideFolded(false); if (sheetLayout()) setSheet(false); }

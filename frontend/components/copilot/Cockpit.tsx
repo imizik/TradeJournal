@@ -566,13 +566,17 @@ export function PositionStrip({ rows, selected, selectedKey = null, day, read, l
   // Options first by need, then his stocks; only the nearly-worthless options wait behind the toggle.
   const chips = [...[...options].sort(byNeed), ...[...stocks].sort(byNeed), ...(extraOpen ? dead : [])];
   const marked = chips.find(r => r.key === selectedKey && r.symbol === selected)?.key ?? chips.find(r => r.symbol === selected)?.key;
-  const total = shown.reduce((sum, r) => sum + (tickedBook(r.book, ticks).usd ?? 0), 0);
+  // Nothing priced (no marks, no ticks) is unknown, not $0: the total shows a dash then.
+  const priced = shown.map(r => tickedBook(r.book, ticks).usd).filter((v): v is number => v != null);
+  const total = priced.length ? priced.reduce((sum, v) => sum + v, 0) : null;
   const extra = dead.length;
   return (
     <section aria-label="Open positions" data-testid="position-strip" className="flex min-w-0 items-stretch gap-1.5 rounded-lg border bg-card p-1.5">
       <div className="flex shrink-0 flex-col justify-center px-1.5" title={liveOn(live) ? "Live from Robinhood" : "From the journal"}>
         <span className={LABEL}>Open · {shown.length}{!liveOn(live) && read && <span className="normal-case tracking-normal"> · journal</span>}</span>
-        {read && shown.length > 0 && <span className={cn("text-sm tabular-nums", tone(total))} data-testid="strip-total">{money(total)}</span>}
+        {read && shown.length > 0 && (total == null
+          ? <span className="text-sm tabular-nums text-muted-foreground" data-testid="strip-total" title="No price for these positions yet">—</span>
+          : <span className={cn("text-sm tabular-nums", tone(total))} data-testid="strip-total">{money(total)}</span>)}
       </div>
       <div className="flex min-w-0 flex-1 items-stretch gap-1.5 overflow-x-auto [scrollbar-width:thin]">
       {!read && <span className="self-center px-2 text-xs text-muted-foreground">Reading positions…</span>}

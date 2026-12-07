@@ -437,4 +437,11 @@ test.describe("the Chart seat by default", () => {
     await expect(page.getByTestId("seat-desk")).toHaveAttribute("aria-selected", "true");
     await expect(page.getByTestId("desk-dock")).toBeVisible();
   });
+
+  test("B asks for the book: the Chart seat gives way to the Desk seat, where the book is", async ({ page }) => {
+    await open(page, { ready: "position-strip" });
+    await page.locator("body").press("b");
+    await expect(page.getByTestId("seat-desk")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("desk-book")).toBeVisible();
+  });
 });
