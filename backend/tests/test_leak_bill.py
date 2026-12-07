@@ -282,5 +282,8 @@ def test_the_size_guard_receipt_reads_the_holiday_and_the_count_the_ping_named()
     # Bought 12, trimmed 2 before the ping was judged: it said "Selling 5 of 10". Selling three after is not following it.
     trimmed = [big, sell(2, 190, ny(10, 0, day=16)), sell(3, 190, ny(10, 5, day=16)), sell(7, 50, ny(14, day=16))]
     assert leak_bill.size_follow(TUE, False, trimmed, bars, "big", ny(10, 1, day=16), 1000, asked=5)["state"] == "ignored"
+    # Two sold early in the delivery minute (the ping already took them), three after: still not followed.
+    early = [big, sell(2, 190, ny(10, 1, day=16).replace(second=10)), sell(3, 190, ny(10, 5, day=16)), sell(7, 50, ny(14, day=16))]
+    assert leak_bill.size_follow(TUE, False, early, bars, "big", ny(10, 1, day=16).replace(second=30), 1000, asked=5)["state"] == "ignored"
     assert leak_bill.asked_to_sell("$2,600 on tomorrow's expiry. Your cap is $1,000. Selling 8 of 13 gets you under.") == 8
     assert leak_bill.asked_to_sell("$1,500 on tomorrow's expiry. Your cap is $1,000. Selling it all gets you under.") is None

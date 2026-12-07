@@ -327,8 +327,15 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     query.addEventListener("change", flip);
     return () => query.removeEventListener("change", flip);
   }, []);
-  // The copilot comes forward (its sheet below 1180 px, its column beside the Feed's tab above).
-  const showCopilot = useCallback(() => { setSheet(true); setFeedShown(false); }, []);
+  // The laptop's two seats (rework, thesis v2): Chart is the TradingView seat (the chart full size, a slim position
+  // strip on top, the copilot a dock that folds away); Desk is the full desk (book, smaller chart, copilot column).
+  const [seat, setSeat] = useStoredState<"chart" | "desk">("desk.seat.v1", "chart", ["chart", "desk"]);
+  const [sideFolded, setSideFolded] = useStoredState<boolean>("desk.side.folded.v1", false);
+  // A tool asked for by name (a ticket link, a key, ⌘K, the Chain's Check) shows: the Chart seat has no dock, so the
+  // laptop moves to the Desk seat, where it is.
+  const toolsSeat = useCallback(() => { if (!narrow()) setSeat("desk"); }, [setSeat]);
+  // The copilot comes forward (its sheet below 1180 px, its column beside the Feed's tab above), unfolded.
+  const showCopilot = useCallback(() => { setSheet(true); setFeedShown(false); setSideFolded(false); }, [setSideFolded]);
   // The selected ticker's tools come forward: a phone's ticker view; below 1180 px the Feed's drawer gives way.
   const showCentre = useCallback((smooth = true) => {
     if (narrow()) { setPhoneView("ticker"); toView("ticker"); }
@@ -337,8 +344,8 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const showBook = useCallback(() => { if (narrow()) { setPhoneView("book"); toView("book"); } }, []);
   const showFeed = useCallback(() => {
     if (narrow()) { setPhoneView("feed"); toView("feed"); }
-    else { setFeedShown(true); if (sheetLayout()) setSheet(false); }
-  }, []);
+    else { setFeedShown(true); setSideFolded(false); if (sheetLayout()) setSheet(false); }
+  }, [setSideFolded]);
   // The Radar place (I, ⌘K › Radar): the Feed on Ideas › Radar, wherever the Feed was left.
   const showRadar = useCallback(() => { setFeedFocus({ kind: "radar", id: null }); showFeed(); }, [showFeed]);
   // The phone's tab bar: Chart (the ticker's view; a Chain the Chain tab opened goes back to the dock's default), Chain
@@ -373,7 +380,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const ticketLinked = useRef(false); // a ?ticket= link on a phone: the Ticket comes into view once the book above it has read
   useEffect(() => {
     // The Ticket comes up in the dock; the chart above it stays as it is (a phone, one column, scrolls to the Ticket).
-    const show = (id: string | null, pick: TicketPick | null = null, close: AnyClosingTicket | null = null, roll: RollFrom | null = null) => { setTicketFor(id); setTicketPick(pick); setTicketClose(close); setTicketRoll(roll); setGrid(false); setDockPick("ticket"); showCentre(); showDock(); };
+    const show = (id: string | null, pick: TicketPick | null = null, close: AnyClosingTicket | null = null, roll: RollFrom | null = null) => { setTicketFor(id); setTicketPick(pick); setTicketClose(close); setTicketRoll(roll); setGrid(false); setDockPick("ticket"); toolsSeat(); showCentre(); showDock(); };
     const onTicket = (event: Event) => {
       event.preventDefault();
       const detail = (event as CustomEvent<{ investigationId?: string; pick?: TicketPick; close?: AnyClosingTicket; roll?: RollFrom }>).detail;
@@ -385,7 +392,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     if (linked) { show(linked); ticketLinked.current = true; }
     window.addEventListener(TICKET_EVENT, onTicket);
     return () => window.removeEventListener(TICKET_EVENT, onTicket);
-  }, [showCentre]);
+  }, [showCentre, toolsSeat]);
   const feed = useDeskFeed(on);
   const feedOpen = feedShown || phoneView === "feed";
   const feedNew = useFeedNew(feed.data, on && feedOpen);
@@ -408,10 +415,6 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const jumpKey = useJumpKey();
   const tabSlot = useDeskTabSlot(); // the phone tab bar's slot while it is the desk's (Nav.tsx)
   const phone = usePhone();
-  // The laptop's two seats (rework, thesis v2): Chart is the TradingView seat (the chart full size, a slim position
-  // strip on top, the copilot a dock that folds away); Desk is the full desk (book, smaller chart, copilot column).
-  const [seat, setSeat] = useStoredState<"chart" | "desk">("desk.seat.v1", "chart", ["chart", "desk"]);
-  const [sideFolded, setSideFolded] = useStoredState<boolean>("desk.side.folded.v1", false);
   // Practice and the lab (thesis v2 rule 7, "a lab piece reaches the front only once Proof shows it beats the plain
   // rule"): the paper scorecard, Practice (paper books, replay, proving ground), the 9:40 study nudge and the day call
   // stay off the desk until opened from ⌘K, Practice and lab. Kept for this browser.
@@ -724,9 +727,9 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const openCentre = useCallback((tab: CentreTab) => {
     showNow(`tab.${tab}`);
     if (tab === "grid") setGrid(true);
-    else { setGrid(false); if (tab !== "chart") setDockPick(tab); }
+    else { setGrid(false); if (tab !== "chart") { setDockPick(tab); toolsSeat(); } }
     showCentre();
-  }, [showCentre, showNow]);
+  }, [showCentre, showNow, toolsSeat]);
   // The copilot's message box: the copilot comes forward, then the box takes the keys.
   const focusCopilot = useCallback(() => {
     showCopilot();
@@ -1100,12 +1103,12 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const askFeed = useCallback((item: FeedItem) => askAbout(item.symbol, feedQuestion(item, today), item.investigation_id), [askAbout, today]);
   // The chart's level menu: Plan from here follows its desk link in place; Ask scopes the copilot like a feed item's Ask.
   // The Chain tab's actions: Check a call with the contract in the box, the plan flow, a saved plan's ticket.
-  const chainCheck = useCallback((text: string) => { setCheckSeed(seed => ({ text, n: (seed?.n ?? 0) + 1 })); setGrid(false); setDockPick("check"); showCentre(); }, [showCentre]);
+  const chainCheck = useCallback((text: string) => { setCheckSeed(seed => ({ text, n: (seed?.n ?? 0) + 1 })); setGrid(false); setDockPick("check"); toolsSeat(); showCentre(); }, [showCentre, toolsSeat]);
   const chainPlan = useCallback((pick: ChainPick, line: string) => go(copilotLabHref(pick.symbol, planContext(line), { kind: "copilot", ref: null })), [go]);
   const chainTicket = useCallback((id: string, pick: ChainPick) => openTicket(id, { expiry: pick.expiry, strike: pick.strike,
     ...(pick.short != null ? { short: pick.short, kind: pick.side } : {}) }), []);
   // An Unusual options row: its contract selected in the Chain tab, in place.
-  const openUnusual = useCallback((pick: ChainPick) => { setPicked(pick.symbol); setPickedKey(null); setChainFocus(f => ({ pick, n: (f?.n ?? 0) + 1 })); setGrid(false); setDockPick("chain"); showCentre(); }, [showCentre]);
+  const openUnusual = useCallback((pick: ChainPick) => { setPicked(pick.symbol); setPickedKey(null); setChainFocus(f => ({ pick, n: (f?.n ?? 0) + 1 })); setGrid(false); setDockPick("chain"); toolsSeat(); showCentre(); }, [showCentre, toolsSeat]);
   // A TradingView alert row: its ticker on the desk chart, in place, where the alert's marker sits; the dock under it
   // opens on its default (the position, else the Chain).
   const openFeedChart = useCallback((symbol: string) => { setPicked(symbol); setPickedKey(null); setGrid(false); setDockPick(null); showCentre(); }, [showCentre]);

@@ -332,16 +332,16 @@ def size_follow(expiration: date, expired: bool, fills: list[dict], bars: list[d
     if size is None and asked is None:
         return {"state": "not_measured"}
     size = {**(size or {}), "sell": asked if asked is not None else size["sell"]}
-    at = delivered.replace(second=0, microsecond=0)
+    at = delivered.replace(second=0, microsecond=0)  # the minute bar it is priced at; fills compare to the exact moment
     bought = sum(f["contracts"] for f in ordered if f["role"] == "entry" and _order(f) <= _order(buy))
-    sold_before = sum(f["contracts"] for f in ordered if f["role"] == "exit" and f["executed_at"] < at)
+    sold_before = sum(f["contracts"] for f in ordered if f["role"] == "exit" and f["executed_at"] < delivered)
     if bought - sold_before <= EPS:
         return {"state": "already_closed", "at": at, "sell": size["sell"]}
-    sold_since_buy = sum(f["contracts"] for f in ordered if f["role"] == "exit" and _order(f) > _order(buy) and f["executed_at"] < at)
+    sold_since_buy = sum(f["contracts"] for f in ordered if f["role"] == "exit" and _order(f) > _order(buy) and f["executed_at"] < delivered)
     # The ping's own count already took the sales imported before it was judged; only the replay's needs them off.
     need = float(asked) if asked is not None else max(0.0, size["sell"] - sold_since_buy)
     window = fifo_exits(fills, sold_before, need) if need > EPS else None
-    in_time = sum(f["contracts"] for f in ordered if f["role"] == "exit" and at <= f["executed_at"] <= at + timedelta(minutes=ACT_MINUTES))
+    in_time = sum(f["contracts"] for f in ordered if f["role"] == "exit" and delivered <= f["executed_at"] <= delivered + timedelta(minutes=ACT_MINUTES))
     acted = need <= EPS or in_time >= need - EPS
     cost = None
     if not acted and window is not None:

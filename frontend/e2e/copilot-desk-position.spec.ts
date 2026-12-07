@@ -425,4 +425,16 @@ test.describe("the Chart seat by default", () => {
     await page.reload();
     await expect(page.getByTestId("seat-desk")).toHaveAttribute("aria-selected", "true");
   });
+
+  test("a tool asked for by name shows: the copilot unfolds, and a dock tool moves to the Desk seat", async ({ page }) => {
+    await open(page, { ready: "position-strip" });
+    await page.getByTestId("side-fold").click();
+    await expect(page.getByTestId("side-fold")).toHaveAttribute("aria-label", "Open the copilot");
+    await page.locator("body").press("f"); // F: the Feed, or the copilot when the Feed is up; either way it unfolds
+    await expect(page.getByTestId("side-fold")).toHaveAttribute("aria-label", "Fold the copilot away");
+    await expect(page.getByTestId("seat-chart")).toHaveAttribute("aria-selected", "true");
+    await page.locator("body").press("o"); // O: the Chain, which lives in the dock
+    await expect(page.getByTestId("seat-desk")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("desk-dock")).toBeVisible();
+  });
 });
