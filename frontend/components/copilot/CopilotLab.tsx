@@ -1305,7 +1305,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
             {/* The mode switch sits at the top of Positions on a phone (its top row has no room), beside the total; Paper
                 adds the paper value under it. */}
             <PhoneValue live={rowsFresh ? live : null} rows={rows} booked={booked} active={account} onPick={setAccount} day={today}
-              realized={session.data?.realized_today ?? null} aside={
+              realized={session.data?.realized_today ?? null} feedOff={live?.state === "off"} aside={
                 viewMode === "paper" ? <div className="flex justify-end pb-1"><PaperValue book={paper.book} failed={paper.failed} onOpen={openPaper} /></div> : null} />
           </div>
         )}
