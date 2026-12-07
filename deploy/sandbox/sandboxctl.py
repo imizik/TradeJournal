@@ -38,7 +38,7 @@ DB, ROLE = "tradejournal_sandbox", "tj_sandbox"
 PROD_DB = "tradejournal"
 UNITS = ["tradejournal-sandbox-api.service", "tradejournal-sandbox-frontend.service"]
 TIMER = "tradejournal-sandbox-deploy.timer"
-SERVE_PORT = "8443"
+SERVE_PORT = "9443"  # 8443 is taken on this server
 LOCK = Path("/run/tradejournal-sandbox.lock")
 
 # Settings that never reach the sandbox: anything that sends, signs in, or points at production.
@@ -48,6 +48,7 @@ DENY = re.compile(
     r"|GATEWAY|AUTH0|SESSION_SECRET|TRADINGVIEW|INGRESS|AUTODEPLOY|OFFSITE|RESTIC|AWS_|B2_|PYTHONPATH|TJ_SANDBOX"
     r"|^JOB_|CAPTURE_MODEL_DIR|TJ_PLAN_REVIEW_DIR|HOOK"
 )
+# research-studio (~600 MB) is left out to spare the disk; pass --with-research to copy it.
 DATA_EXCLUDES = ["*token*", "*credential*", "*.key", "*.pem", "oauth/", "job-locks/", "*.lock", "*.sock"]
 
 
@@ -168,7 +169,8 @@ def _refresh(args) -> None:
     finally:
         dump.unlink(missing_ok=True)
     if not args.skip_data:
-        excludes = [f"--exclude={pattern}" for pattern in DATA_EXCLUDES + list(args.exclude or [])]
+        patterns = DATA_EXCLUDES + list(args.exclude or []) + ([] if args.with_research else ["research-studio/"])
+        excludes = [f"--exclude={pattern}" for pattern in patterns]
         run("rsync", "-a", "--delete", *excludes, f"{PROD_DATA}/", f"{STATE / 'data'}/")
         chown_tree(STATE / "data")
     kept = write_env()
@@ -220,6 +222,9 @@ def extract(archive: Path) -> Path:
         run("nice", "-n", "19", "/usr/bin/python3.12", "-m", "venv", backend / ".venv")
         run("nice", "-n", "19", backend / ".venv/bin/python", "-m", "pip", "install", "-q", "--no-index",
             "--find-links", destination / "wheels", "trade-journal-backend==0.1.0")
+        # Disk is tight on this server: the sandbox needs neither the wheels nor Claude Code.
+        shutil.rmtree(destination / "wheels")
+        (destination / "bin/claude").unlink(missing_ok=True)
     except BaseException:
         shutil.rmtree(destination, ignore_errors=True)
         raise
@@ -300,7 +305,7 @@ def deploy(args) -> None:
         keep = {release.name}
         old = sorted((p for p in (ROOT / "releases").iterdir() if p.is_dir() and p.name not in keep and not p.name.startswith(".")),
                      key=lambda p: p.stat().st_mtime)
-        for path in old[:-1]:
+        for path in old:
             shutil.rmtree(path, ignore_errors=True)
             shutil.rmtree(STATE / "frontend-cache" / path.name, ignore_errors=True)
         print(f"Sandbox now runs {tag} ({release.name})")
@@ -323,6 +328,7 @@ def main() -> None:
     sub.add_parser("setup").set_defaults(func=setup)
     r = sub.add_parser("refresh")
     r.add_argument("--skip-data", action="store_true", help="database only")
+    r.add_argument("--with-research", action="store_true", help="also copy data/research-studio")
     r.add_argument("--exclude", action="append", help="extra rsync exclude for the data folder")
     r.set_defaults(func=refresh)
     d = sub.add_parser("deploy")

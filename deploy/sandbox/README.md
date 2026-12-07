@@ -3,12 +3,12 @@
 A copy of production for reworking the UI fast: real data, real market feeds, nothing that can
 reach the phone, a broker, Robinhood or production.
 
-- **URL:** `https://vps-c6302cfc.tail978c2e.ts.net:8443` (tailnet only, like production; no sign-in).
+- **URL:** `https://vps-c6302cfc.tail978c2e.ts.net:9443` (tailnet only, like production; no sign-in).
 - **Deploys:** every push to the `rework` branch. `.github/workflows/sandbox.yml` builds a
   `sandbox-r<run>` prerelease; the VPS timer `tradejournal-sandbox-deploy.timer` installs the newest
-  one (push to live is about the build time, ~6 min). No review or test gate.
+  one (push to live is about 4 min). No review or test gate.
 - **Refresh the data:** `ssh tradejournal-isolated sudo tradejournal-sandbox refresh`
-  (database + `/var/lib/tradejournal/data`; `--skip-data` for the database only). Production is
+  (database + `/var/lib/tradejournal/data` minus research-studio; `--skip-data` for the database only, `--with-research` to include it). Production is
   only read: `pg_dump`, `rsync` from its data folder, a filtered copy of `backend.env`.
 - **Status:** `ssh tradejournal-isolated sudo tradejournal-sandbox status`.
 
