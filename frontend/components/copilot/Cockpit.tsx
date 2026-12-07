@@ -28,7 +28,7 @@ import {
   DESK_MARKET, DESK_TIMEFRAMES, daysTo, deskSymbolThread, getDeskSparks, liveOn, money, nyDay, readLook, saveLook, signedPct, sinceLines,
   type DeskBookState, type DeskChartData, type DeskEvents, type DeskLive, type DeskLook, type DeskTimeframe, type DeskNeed, type DeskSession, type DeskSparks, type DeskThread, type DeskThreadRef,
 } from "@/lib/desk";
-import { guardsFor, sizeWords } from "@/lib/guards";
+import { guardsFor, heldClock, sizeWords } from "@/lib/guards";
 import { staleSince, tickFor, tickedBook, useDeskTicks } from "@/lib/deskTicks";
 import { Flash, PricesAsOf } from "@/components/copilot/Ticks";
 import { DeskPaperPosition, DeskPosition } from "@/components/copilot/DeskPosition";
@@ -554,11 +554,12 @@ export function PositionStrip({ rows, selected, selectedKey = null, day, read, l
   const total = shown.reduce((sum, r) => sum + (tickedBook(r.book, ticks).usd ?? 0), 0);
   const extra = dead.length;
   return (
-    <section aria-label="Open positions" data-testid="position-strip" className="flex min-w-0 items-stretch gap-1.5 overflow-x-auto rounded-lg border bg-card p-1.5 [scrollbar-width:thin]">
+    <section aria-label="Open positions" data-testid="position-strip" className="flex min-w-0 items-stretch gap-1.5 rounded-lg border bg-card p-1.5">
       <div className="flex shrink-0 flex-col justify-center px-1.5" title={liveOn(live) ? "Live from Robinhood" : "From the journal"}>
         <span className={LABEL}>Open · {shown.length}{!liveOn(live) && read && <span className="normal-case tracking-normal"> · journal</span>}</span>
         {read && shown.length > 0 && <span className={cn("text-sm tabular-nums", tone(total))} data-testid="strip-total">{money(total)}</span>}
       </div>
+      <div className="flex min-w-0 flex-1 items-stretch gap-1.5 overflow-x-auto [scrollbar-width:thin]">
       {!read && <span className="self-center px-2 text-xs text-muted-foreground">Reading positions…</span>}
       {read && !shown.length && <span className="self-center px-2 text-xs text-muted-foreground">No open positions. The chart follows what you pick.</span>}
       {chips.map(row => {
@@ -603,6 +604,15 @@ export function PositionStrip({ rows, selected, selectedKey = null, day, read, l
           {extraOpen ? "Hide nearly worthless" : `${dead.length} nearly worthless`}
         </button>
       )}
+      </div>
+      {(() => {
+        const pick = chips.find(r => r.key === marked);
+        const url = pick?.book?.robinhood_url;
+        return url ? (
+          <a href={url} target="_blank" rel="noreferrer" data-testid="strip-robinhood" title="Sell it in Robinhood, where your contracts are. Nothing is sent from here."
+            className="shrink-0 self-center whitespace-nowrap rounded-md border px-2.5 py-1.5 text-xs font-medium hover:bg-secondary">Open {pick!.symbol} in Robinhood</a>
+        ) : null;
+      })()}
     </section>
   );
 }
@@ -837,7 +847,7 @@ export function CentreChart({ symbol, thread, row, hideCut = false, sparks, acti
       {book && (versus !== null || book.days_held != null) && (
         <div data-testid="desk-tiles" className="grid grid-cols-[repeat(auto-fit,minmax(104px,1fr))] gap-1.5">
           {versus !== null && <Tile label="vs SPY today" className={tone(versus)}>{`${versus > 0 ? "+" : versus < 0 ? "−" : ""}${Math.abs(versus).toFixed(1)} pts`}</Tile>}
-          {book.days_held != null && <Tile label="Held">{book.days_held === 0 ? "today" : `${book.days_held}d`}</Tile>}
+          {book.days_held != null && <Tile label="Held">{heldClock(book.opened_at, Date.now()) ?? (book.days_held === 0 ? "today" : `${book.days_held}d`)}</Tile>}
         </div>
       )}
       {row && !book && <p className="text-xs text-muted-foreground">{row.status.text}</p>}
