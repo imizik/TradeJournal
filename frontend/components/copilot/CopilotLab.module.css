@@ -743,3 +743,109 @@
     z-index: 30;
   }
 }
+
+/* The laptop's two seats (rework, thesis v2). Desk is the full desk above. Chart (from 1024 px) is the TradingView
+   seat: a slim position strip over the chart at full size, the copilot beside it (from 1180 px) folding to a thin
+   edge. The book, the needs strip and the dock step aside; the strip's chips select a position as the book's rows do. */
+.seatSwitch,
+.seatStrip,
+.sideFold {
+  display: none;
+}
+
+@media (min-width: 1024px) {
+  .seatSwitch {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 8px;
+  }
+
+  .desk[data-seat] .seatTitle {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .desk[data-seat="chart"] .cockpit {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "seatstrip" "centre";
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .desk[data-seat="chart"] .seatStrip {
+    display: block;
+    grid-area: seatstrip;
+    min-width: 0;
+  }
+
+  .desk[data-seat="chart"] .book,
+  .desk[data-seat="chart"] .strip,
+  .desk[data-seat="chart"] .dock {
+    display: none;
+  }
+
+  .desk[data-seat="chart"] .centreBody {
+    --desk-candles: max(260px, calc(100cqh - 72px));
+  }
+}
+
+@media (min-width: 1180px) {
+  .desk[data-seat="chart"] .cockpit,
+  .desk[data-seat="chart"][data-card="open"] .cockpit {
+    grid-template-columns: minmax(0, 1fr) clamp(340px, 28vw, 420px);
+    grid-template-areas: "seatstrip thread" "centre thread";
+  }
+
+  .desk[data-seat="chart"][data-side="folded"] .cockpit {
+    grid-template-columns: minmax(0, 1fr) 36px;
+  }
+
+  .desk[data-seat="chart"] .side {
+    display: flex;
+  }
+
+  .desk[data-seat="chart"] .sideFold {
+    display: inline-flex;
+    align-self: flex-end;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 0 8px;
+    margin-bottom: -40px; /* sits on the tab row's right end */
+    position: relative;
+    z-index: 2;
+    border-radius: 6px;
+    color: hsl(var(--muted-foreground));
+  }
+
+  .desk[data-seat="chart"] .sideFold:hover {
+    background: hsl(var(--secondary));
+    color: hsl(var(--foreground));
+  }
+
+  .desk[data-seat="chart"][data-side="folded"] .side {
+    padding-left: 0;
+  }
+
+  .desk[data-seat="chart"][data-side="folded"] .sideFold {
+    align-self: stretch;
+    flex-direction: column;
+    margin: 0;
+    padding: 10px 0;
+  }
+
+  .sideFoldWord {
+    writing-mode: vertical-rl;
+    font-size: 12px;
+  }
+
+  .desk[data-seat="chart"][data-side="folded"] .sideTabs,
+  .desk[data-seat="chart"][data-side="folded"] .thread,
+  .desk[data-seat="chart"][data-side="folded"] .feed {
+    display: none !important;
+  }
+}

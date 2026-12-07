@@ -524,6 +524,72 @@ export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read
   );
 }
 
+/** The chart seat's position strip (Tab 1, docs/ui-thesis-v2): every followed open option as one slim chip above the full
+ * chart, most urgent first (past the cut line, expiring today, then the rest), so the book is one glance without a column.
+ * A chip picks its position for the chart. Stocks wait behind one "N stocks" chip and options down 90% behind "N nearly
+ * worthless", as in the book. */
+export function PositionStrip({ rows, selected, selectedKey = null, day, read, live = null, onSelect }: {
+  rows: DeskThread[]; selected: string | null; selectedKey?: string | null; day: string; read: boolean; live?: DeskLive | null;
+  onSelect(row: DeskThread): void;
+}) {
+  const [extraOpen, setExtraOpen] = useState(false);
+  const shown = positionRows(rows).filter(r => !r.hidden);
+  const stocks = shown.filter(r => r.instrument === "stock");
+  const dead = shown.filter(r => r.instrument !== "stock" && r.book?.option?.direction === "long" && r.book.pct != null && r.book.pct <= NO_EXIT_FLOOR_PCT && r.key !== selectedKey);
+  const options = shown.filter(r => r.instrument !== "stock" && !dead.includes(r));
+  const ticks = useDeskTicks(shown.flatMap(r => [r.book?.tick?.quote, r.symbol]));
+  const byNeed = (a: DeskThread, b: DeskThread) => needRank(a, day, ticks) - needRank(b, day, ticks);
+  // Options first by need, then his stocks; only the nearly-worthless options wait behind the toggle.
+  const chips = [...[...options].sort(byNeed), ...[...stocks].sort(byNeed), ...(extraOpen ? dead : [])];
+  const marked = chips.find(r => r.key === selectedKey && r.symbol === selected)?.key ?? chips.find(r => r.symbol === selected)?.key;
+  const total = shown.reduce((sum, r) => sum + (tickedBook(r.book, ticks).usd ?? 0), 0);
+  const extra = dead.length;
+  return (
+    <section aria-label="Open positions" data-testid="position-strip" className="flex min-w-0 items-stretch gap-1.5 overflow-x-auto rounded-lg border bg-card p-1.5 [scrollbar-width:thin]">
+      <div className="flex shrink-0 flex-col justify-center px-1.5" title={liveOn(live) ? "Live from Robinhood" : "From the journal"}>
+        <span className={LABEL}>Open · {shown.length}{!liveOn(live) && read && <span className="normal-case tracking-normal"> · journal</span>}</span>
+        {read && shown.length > 0 && <span className={cn("text-sm tabular-nums", tone(total))} data-testid="strip-total">{money(total)}</span>}
+      </div>
+      {!read && <span className="self-center px-2 text-xs text-muted-foreground">Reading positions…</span>}
+      {read && !shown.length && <span className="self-center px-2 text-xs text-muted-foreground">No open positions. The chart follows what you pick.</span>}
+      {chips.map(row => {
+        const book = row.book;
+        const pnl = tickedBook(book, ticks);
+        const past = book ? pastCut(book, ticks) : false;
+        const today = bookTag(row, day) === EXPIRES_TODAY;
+        const full = row.instrument && row.instrument !== row.symbol ? row.instrument : row.title;
+        const contract = full.replace(/\b(\d{1,2}\/\d{1,2})\/(\d{2})\b/, (date, monthDay: string, year: string) => year === day.slice(2, 4) ? monthDay : date)
+          .replace(row.symbol ?? "", "").trim();
+        const on = row.key === marked;
+        return (
+          <button key={row.key} type="button" onClick={() => onSelect(row)} aria-pressed={on} data-testid="strip-chip" data-past-cut={past || undefined}
+            className={cn("flex shrink-0 flex-col justify-center rounded-md border px-2.5 py-1 text-left hover:bg-secondary",
+              on && "bg-secondary border-foreground/60", past && "border-amber-400/70 bg-amber-400/10")}>
+            <span className="flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-sm font-semibold">{row.symbol}</span>
+              {row.instrument !== "stock" && <span className="text-xs tabular-nums text-muted-foreground">{contract}</span>}
+              <span className={cn("text-sm tabular-nums", tone(pnl.usd), pnl.stale && "opacity-50")}>{pnl.usd != null ? money(pnl.usd) : "—"}</span>
+              {pnl.pct != null && <span className={cn("text-[11px] tabular-nums", tone(pnl.usd))}>{signedPct(pnl.pct)}</span>}
+            </span>
+            <span className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-muted-foreground">
+              {past ? <span className="font-semibold text-amber-300">Past cut {premium(book!.cut_line! / 100)}</span>
+                : book?.cut_line != null ? <span className="tabular-nums">cut {premium(book.cut_line / 100)}</span> : null}
+              {today ? <span className="font-semibold text-amber-300">Expires today</span> : book && left(book.expiry, day) && <span className="tabular-nums">{left(book.expiry, day)}</span>}
+              {book?.days_held != null && row.instrument !== "stock" && <span className="tabular-nums">held {book.days_held === 0 ? "today" : `${book.days_held}d`}</span>}
+            </span>
+          </button>
+        );
+      })}
+      {extra > 0 && (
+        <button type="button" onClick={() => setExtraOpen(open => !open)} aria-expanded={extraOpen} data-testid="strip-more"
+          className="shrink-0 self-center rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground">
+          {extraOpen ? "Hide nearly worthless" : `${dead.length} nearly worthless`}
+        </button>
+      )}
+    </section>
+  );
+}
+
 /**
  * "Since you looked · 10:20": what changed since the owner last left the desk in this browser (``sinceLines``), four
  * lines at most. The look is saved when the page is hidden or left, and read again when it shows.

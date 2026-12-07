@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { ArrowLeft, Briefcase, CalendarCheck, ChartCandlestick, Ellipsis, LayoutGrid, ListChecks, Menu, MessageCircle, MessagesSquare, Moon, PanelLeft, Search, Sunrise, TableProperties, X } from "lucide-react";
+import { ArrowLeft, Briefcase, CalendarCheck, ChartCandlestick, Ellipsis, LayoutGrid, ListChecks, Menu, MessageCircle, PanelRightClose, PanelRightOpen, MessagesSquare, Moon, PanelLeft, Search, Sunrise, TableProperties, X } from "lucide-react";
 import { openNavMenu, useDeskTabSlot, useFoldedNav } from "@/components/Nav";
 import ClosePass, { closeSteps } from "@/components/copilot/ClosePass";
 import CommandPalette, { KBD, useJumpKey, type PaletteCommand } from "@/components/copilot/CommandPalette";
@@ -35,7 +35,7 @@ import DeskFeed, { feedQuestion, useDeskFeed, useFeedNew, type FeedItem, type Fe
 import { useDeskUnusual } from "@/components/copilot/DeskUnusual";
 import { scannerGuides, useDeskScanner, type DeskScannerRow } from "@/components/copilot/DeskScanner";
 import { FuturesLine, marketWords, useDeskSession } from "@/components/copilot/SessionTape";
-import { Book, CentreChart, DayFacts, warmCharts, NeedsStrip, RiskWord, SinceYouLooked, dayMoneyWords, pastCut, positionRows, rowNow, useSparks } from "@/components/copilot/Cockpit";
+import { Book, CentreChart, DayFacts, warmCharts, NeedsStrip, PositionStrip, RiskWord, SinceYouLooked, dayMoneyWords, pastCut, positionRows, rowNow, useSparks } from "@/components/copilot/Cockpit";
 import { useDeskTicks } from "@/lib/deskTicks";
 import type { DeskChartActions, DeskGuide } from "@/components/copilot/DeskChart";
 import MorningBrief from "@/components/copilot/MorningBrief";
@@ -47,7 +47,7 @@ import { ScalpShortlistNudge } from "@/components/ScalpShortlistPanel";
 import DeskThreadTop, { HorizonPick } from "@/components/copilot/ThreadHead";
 import { useCopilotOn } from "@/components/copilot/useCopilotOn";
 import { WHAT_MATTERS_PROMPT, copilotLabHref, mainChatLabel, type CardLink, type FeedLink, type InvestigationSummary } from "@/lib/copilot";
-import { useKept } from "@/components/copilot/DeskMemory";
+import { useKept, useKeptState } from "@/components/copilot/DeskMemory";
 import { afterClose, answerSymbol, deskLinkIn, deskNeeds, liveOn, refreshRobinhood, type DeskLive, deskSymbolThread, nyDay, readOpened, saveFollow, saveHorizon, saveOpened, threadInUrl, toReview, type DeskCommand, type DeskPlan, type DeskThreads, type DeskHorizon, type DeskHooks, type DeskNeed, type DeskThread, type DeskThreadRef } from "@/lib/desk";
 import { cn } from "@/lib/utils";
 import type { DeskTicks } from "@/lib/deskTicks";
@@ -407,6 +407,10 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const jumpKey = useJumpKey();
   const tabSlot = useDeskTabSlot(); // the phone tab bar's slot while it is the desk's (Nav.tsx)
   const phone = usePhone();
+  // The laptop's two seats (rework, thesis v2): Chart is the TradingView seat (the chart full size, a slim position
+  // strip on top, the copilot a dock that folds away); Desk is the full desk (book, smaller chart, copilot column).
+  const [seat, setSeat] = useKeptState<"chart" | "desk">("desk.seat.v1", "chart");
+  const [sideFolded, setSideFolded] = useKeptState<boolean>("desk.side.folded.v1", false);
   const phoneLean = phone && !phoneExtras; // a phone's home without Practice, the scorecard and rules (under More)
   const hydrated = useSyncExternalStore(noSubscribe, () => true, () => false); // the first render cannot know it is a phone
   // A phone draws the chart (and loads its library and first read) only once its ticker or Chain view is shown; after
@@ -1190,7 +1194,8 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
 
   return (
     <div ref={desk} className={styles.desk} data-on={on} data-mode={mode} data-sheet={sheet ? "open" : "closed"} data-threads={threadsShown ? "shown" : "hidden"}
-      data-card={card ? "open" : undefined} data-view={phoneView} data-feed={feedShown ? "shown" : "hidden"}>
+      data-card={card ? "open" : undefined} data-view={phoneView} data-feed={feedShown ? "shown" : "hidden"}
+      data-seat={on && !phone ? seat : undefined} data-side={sideFolded ? "folded" : "open"}>
       <DeskUseRoot use={use}>
       {/* The desk's head: the top bar and, at its right, the desk's buttons. On a phone the buttons' row comes first and
           stays at the top of the screen, starting with the Feed chip; the views are the desk's own tab bar at the bottom
@@ -1281,7 +1286,17 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
             <Menu size={15} aria-hidden />Menu
           </button>
         )}
-        <h1 className={styles.title}><MessagesSquare size={17} aria-hidden />Desk</h1>
+        <h1 className={styles.title}><MessagesSquare size={17} aria-hidden /><span className={styles.seatTitle}>Desk</span></h1>
+        {on && !phone && (
+          <div role="tablist" aria-label="Seat" data-testid="seat-switch" className={styles.seatSwitch}>
+            {(["chart", "desk"] as const).map(s => (
+              <button key={s} type="button" role="tab" aria-selected={seat === s} data-testid={`seat-${s}`} onClick={() => setSeat(s)}
+                className={cn("min-h-8 rounded-md px-2.5 text-sm", seat === s ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground")}>
+                {s === "chart" ? "Chart" : "Desk"}
+              </button>
+            ))}
+          </div>
+        )}
         {/* Real, Paper or Replay: a view only (a phone has it in its top menu). On the real desk it waits in ⌘K (Paper mode,
             Replay, R) and shows only once he is in Paper or Replay, as the way back (Dec 5, 2026: he trades real). */}
         {on && mode !== "real" && <div className={cn("contents", styles.wideOnly)}><ModeSwitch mode={mode} onPick={pickMode} /></div>}
@@ -1311,6 +1326,12 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
         )}
         {/* A phone's Orders: Robinhood's working orders, then today's fills. Read only. */}
         {on && phone && <div data-use="view.orders" className={styles.orders}><PhoneOrders rows={booked.rows} live={booked.live} /></div>}
+        {/* The Chart seat's slim strip: every open option on one line, the one that needs him first. */}
+        {on && !phone && (
+          <div className={styles.seatStrip}>
+            <PositionStrip rows={booked.rows} selected={centreSymbol} selectedKey={pickedKey ?? cardRow?.key ?? null} day={today} read={rowsRead} live={booked.live} onSelect={select} />
+          </div>
+        )}
         {on && (
           <div className={styles.strip}>
             {/* A phone shows the strip on its Book view; on the other two the Book's button carries the amber count. */}
@@ -1438,6 +1459,13 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
         {on && viewMode === "paper" && <span data-testid="desk-centre-paper" className={styles.paperChip}><ModeMark mode="paper" detail="fills shown" /></span>}
         {/* The right side: the copilot, and the Feed behind its tab (CopilotLab.module.css lays the two out by width). */}
         <div className={styles.side}>
+        {/* The Chart seat folds the copilot to a thin edge, so the chart takes the width. */}
+        {on && (
+          <button type="button" data-testid="side-fold" onClick={() => setSideFolded(!sideFolded)} className={styles.sideFold}
+            aria-label={sideFolded ? "Open the copilot" : "Fold the copilot away"} title={sideFolded ? "Open the copilot" : "Fold the copilot away"}>
+            {sideFolded ? <><PanelRightOpen size={15} aria-hidden /><span className={styles.sideFoldWord}>Copilot</span></> : <PanelRightClose size={15} aria-hidden />}
+          </button>
+        )}
         {on && (
           <div role="tablist" aria-label="Side" className={styles.sideTabs}>
             <button type="button" role="tab" aria-selected={!feedShown} onClick={showCopilot} data-use="side.copilot" title="The copilot ( / )"
