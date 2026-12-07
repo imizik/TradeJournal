@@ -10,6 +10,7 @@ reach the phone, a broker, Robinhood or production.
 - **Refresh the data:** `ssh tradejournal-isolated sudo tradejournal-sandbox refresh`
   (database + `/var/lib/tradejournal/data` minus research-studio; `--skip-data` for the database only, `--with-research` to include it). Production is
   only read: `pg_dump`, `rsync` from its data folder, a filtered copy of `backend.env`.
+- **Fast UI loop (local):** `bash deploy/sandbox/local.sh` runs this checkout's frontend with hot reload on http://localhost:3190, talking to the sandbox API through an ssh tunnel. Push to `rework` only to update the shared sandbox.
 - **Status:** `ssh tradejournal-isolated sudo tradejournal-sandbox status`.
 
 ## What is off, and how
