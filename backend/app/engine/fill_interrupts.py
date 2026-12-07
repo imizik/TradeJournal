@@ -75,6 +75,13 @@ is the one rule that was positive in both halves of the owner's history. Its own
 runs it even while the pattern lines are off; then it is the only line sent. ``SIZE_GUARD_SAME_DAY=true`` also covers
 same-day expiries (no tested rule there; off by default).
 
+**Cut, don't add (Dec 7, 2026 review).** The same guard also fires on an add below cost (``adds_to_loser``) to a long
+option with ``BUILT_DAYS`` or fewer calendar days to expiry, whatever the expiry, when it leaves more than the cap of open
+cost: four of the five worst short-dated losses since June were a $1,000+ first buy and then an add below cost, and two of
+the three worst were 0DTE or three days out, which the next-day rule never saw. A first buy over the cap on a same-day or
+3-day option is not judged (those made money as a group). It says to cut instead of adding (``size["add"]``) and how
+many to sell, in the same words the rest of the guard uses, and it is replayed the same way by the leak bill.
+
 Off unless ``FILL_INTERRUPTS_ENABLED=true`` (the owner's switch) or ``SIZE_GUARD_ENABLED=true``. It runs on the level alert monitor's loop, at
 most every ``RUN_SECONDS``. Pattern lines use the original startup and freshness window. The cut line uses the
 first buy's identity across restarts and sends late same-day buys still open in regular hours. Unsent cut lines carry a reason. Webull
@@ -273,7 +280,8 @@ def next_day_size(fill: dict, prior: list[dict], cap: float, same_day: bool = Fa
         return None
     day = fill["executed_at"].date()
     same = expiration == day
-    if not ((same and same_day) or expiration in trading_days_after(calendar, day, 1)):
+    adding = adds_to_loser(fill, prior) and 0 <= (expiration - day).days <= BUILT_DAYS
+    if not ((same and same_day) or expiration in trading_days_after(calendar, day, 1) or adding):
         return None
     lots = open_lots([*prior, fill])
     if lots["direction"] != "long" or lots["open"] <= EPS or lots["avg_cost"] is None:
@@ -289,19 +297,25 @@ def next_day_size(fill: dict, prior: list[dict], cap: float, same_day: bool = Fa
             break
         sell += math.ceil(qty - EPS)
         left -= qty * price
-    return {"cost": cost, "open": lots["open"], "sell": sell, "cap": cap, "same_day": same}
+    tomorrow = expiration in trading_days_after(calendar, day, 1)
+    return {"cost": cost, "open": lots["open"], "sell": sell, "cap": cap, "same_day": same, "add": adding,
+            "expiry": "today's" if same else "tomorrow's" if tomorrow else f"{expiration:%A}'s"}
 
 
 def size_lines(size: dict) -> tuple[str, list[str]]:
     """The size guard's title head and its lines."""
-    when = "today's" if size["same_day"] else "tomorrow's"
+    when = size.get("expiry") or ("today's" if size["same_day"] else "tomorrow's")
     head = f"Size ${size['cost']:,.0f} on {when} expiry"
     sell = f"Selling {size['sell']:g} of {size['open']:g} gets you under." if size["sell"] < size["open"] else "Selling it all gets you under."
-    return head, [f"${size['cost']:,.0f} on {when} expiry. Your cap is ${size['cap']:,.0f}. {sell}"]
+    line = f"${size['cost']:,.0f} on {when} expiry. Your cap is ${size['cap']:,.0f}. {sell}"
+    if size.get("add"):
+        return f"Cut, don't add. {head}", [f"That add was below your cost. {line}"]
+    return head, [line]
 
 
-SIZE_HEAD = re.compile(r"Size \$[\d,]+ on (?:tomorrow's|today's) expiry")
-SIZE_LINE = re.compile(r"\$[\d,]+ on (?:tomorrow's|today's) expiry\. Your cap is \$[\d,]+\. Selling (?:[\d.]+ of [\d.]+|it all) gets you under\.")
+WHEN = r"(?:tomorrow's|today's|[A-Z][a-z]+day's)"
+SIZE_HEAD = re.compile(rf"Size \$[\d,]+ on {WHEN} expiry")
+SIZE_LINE = re.compile(rf"\$[\d,]+ on {WHEN} expiry\. Your cap is \$[\d,]+\. Selling (?:[\d.]+ of [\d.]+|it all) gets you under\.")
 
 
 def size_now(db: Session, row: FillInterrupt, calendar=None) -> dict | None | bool:
@@ -881,7 +895,7 @@ class FillInterrupts:
                 _, image_state = phone.send(row.title, row.body + ticket.append, kind="interrupt", image=image, priority=4, tags=("mirror",),
                                             sound=bool(LOUD_KINDS & set(row.kinds.split(","))),
                                             path=phone.desk_link(path(row), symbol=row.ticker, card=f"interrupt:{row.id}"), direct_click=True,
-                                            more=(("Noted", path(row, noted=True)),))
+                                            more=(("Noted", path(row, noted=True)),), broker_link=_robinhood(db, row))
             except phone.SendError as exc:
                 if not _surely_unsent(exc):
                     row.delivery, row.last_error = "unknown", f"{exc} It may have reached the phone, so it was not resent."
@@ -982,3 +996,15 @@ def note(db: Session, trade: Trade, interrupt_id: uuid.UUID, now: float) -> dict
         db.commit()
         db.refresh(row)
     return shape(row)
+
+
+def _robinhood(db: Session, row: FillInterrupt) -> tuple[str, str] | None:
+    """The same one-tap Robinhood link the position alerts carry (``position_alerts.robinhood_url``), so the size guard
+    and pattern pings open the position, not just the desk."""
+    from app.engine.position_alerts import robinhood_url
+    try:
+        url = robinhood_url(db.get(Account, row.account_id), db.get(Trade, row.trade_id), row.ticker)
+    except Exception:  # a link is a convenience; never let it stop the guard
+        log.warning("Robinhood link for fill interrupt %s failed", row.id, exc_info=True)
+        return None
+    return ("Robinhood", url) if url else None

@@ -65,7 +65,7 @@ function orclChart() {
 const ALERT = { id: "i1", symbol: "ORCL", price: 240, created_on: "2026-11-12", condition: "crosses", interval: null, session: "regular", direction: "down",
   source_kind: "copilot", source_id: PLAN, label: "ORCL invalidation", state: "active", armed_at: epoch("2026-11-12T15:00:00Z"), event: null, plan_role: "invalidation" };
 
-async function open(page: Page, { width = 375, height = 812, threads = THREADS, now = NOW }: { width?: number; height?: number; threads?: object; now?: Date } = {}) {
+async function open(page: Page, { width = 375, height = 812, threads = THREADS, now = NOW, ready = "desk-book" }: { width?: number; height?: number; threads?: object; now?: Date; ready?: string } = {}) {
   const writes: Request[] = [];
   await page.setViewportSize({ width, height });
   await page.clock.install({ time: now });
@@ -91,7 +91,7 @@ async function open(page: Page, { width = 375, height = 812, threads = THREADS, 
   });
   page.on("request", request => { if (request.method() !== "GET") writes.push(request); });
   await page.goto("/copilot-lab");
-  await expect(page.getByTestId("desk-book")).toBeVisible();
+  await expect(page.getByTestId(ready)).toBeVisible();
   return writes;
 }
 
@@ -124,6 +124,13 @@ test("a phone row shows 0DTE with time left, No exit order and the size, and no 
   await expect(r.getByTestId("book-size")).toHaveText("2.6× usual size");
   await expect(r.getByRole("button", { name: /^Hide ORCL/ })).toBeHidden();
   await expect(r.getByTestId("book-0dte")).not.toHaveAttribute("data-urgent");
+});
+
+test("the laptop's position strip says No exit order too", async ({ page }) => {
+  await open(page, { threads: LIVE_THREADS, width: 1440, height: 900, ready: "seat-chart" });
+  await page.getByTestId("seat-chart").click();
+  const chip = page.getByTestId("strip-chip").filter({ hasText: "ORCL" }).first();
+  await expect(chip.getByTestId("strip-no-exit")).toHaveText("No exit order");
 });
 
 test("in the last hour the 0DTE badge is red", async ({ page }) => {

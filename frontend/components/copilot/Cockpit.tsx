@@ -636,9 +636,10 @@ export function PositionStrip({ rows, selected, selectedKey = null, day, read, l
                 : book?.days_held != null && row.instrument !== "stock" && <span className="tabular-nums">held {book.days_held === 0 ? "today" : `${book.days_held}d`}</span>}
               {guard.hour && <span data-testid="strip-hour" className={cn("tabular-nums", guard.hour.state === "under" && "font-semibold text-amber-300")}>
                 {guard.hour.state === "waiting" ? `hour mark ${guard.hour.at}` : guard.hour.state === "under" ? "Hour up, under cut" : "hour up"}</span>}
+              {noExit(row, liveOn(live) && live?.orders_read === true) && <span data-testid="strip-no-exit" className="font-medium text-amber-300">No exit order</span>}
             </span>
             {guard.size && <span data-testid="strip-size" className="whitespace-nowrap text-[11px] font-semibold text-amber-300">
-              Over ${guard.size.cap.toLocaleString("en-US")} cap · sell {guard.size.sell < guard.size.open ? `${guard.size.sell} of ${guard.size.open}` : "all"}</span>}
+              {guard.size.add ? "Cut, don't add · " : ""}Over ${guard.size.cap.toLocaleString("en-US")} cap · sell {guard.size.sell < guard.size.open ? `${guard.size.sell} of ${guard.size.open}` : "all"}</span>}
           </button>
         );
       })}

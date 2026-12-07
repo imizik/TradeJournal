@@ -401,7 +401,8 @@ def test_the_seeded_day_one_message_per_fill(engine, world, sent, monkeypatch, c
     kw = sent[2][2]
     # The tap opens the desk on the ticker while the copilot is on (the trade page otherwise); Noted stays the trade page's.
     assert kw["path"] == (f"/copilot-lab?symbol=NBIS&card=interrupt%3A{add.id}" if copilot else f"/trades/{add.trade_id}?interrupt={add.id}")
-    assert kw["more"] == (("Noted", f"/trades/{add.trade_id}?interrupt={add.id}&noted=1"),)
+    assert kw["more"] == (("Noted", f"/trades/{add.trade_id}?interrupt={add.id}&noted=1"),
+                          ("Robinhood", "https://robinhood.com/stocks/NBIS"))  # one tap to the position, as the position alerts have
     with Session(engine) as db:
         pings = db.exec(select(PhonePing).order_by(PhonePing.decided_at)).all()
         assert [(p.sender, p.kind, p.decision) for p in pings] == [("fill_interrupts", "interrupt", "sent")] * 3
@@ -904,7 +905,7 @@ def test_next_day_size_fires_over_the_cap_on_tomorrows_expiry_and_says_how_many_
     assert fill_interrupts.next_day_size(first, [], 1000) is None  # $800: under the cap
     add = {**lot("buy_to_open", 200, "10:30", qty=8), "instrument_type": "option", "expiration": THU}
     size = fill_interrupts.next_day_size(add, [first], 1000)
-    assert size == {"cost": 2400.0, "open": 12.0, "sell": 7, "cap": 1000, "same_day": False}
+    assert size == {"cost": 2400.0, "open": 12.0, "sell": 7, "cap": 1000, "same_day": False, "add": False, "expiry": "tomorrow's"}
     head, lines = fill_interrupts.size_lines(size)
     assert head == "Size $2,400 on tomorrow's expiry"
     assert lines == ["$2,400 on tomorrow's expiry. Your cap is $1,000. Selling 7 of 12 gets you under."]
@@ -920,6 +921,27 @@ def test_next_day_size_fires_over_the_cap_on_tomorrows_expiry_and_says_how_many_
     # One contract over the cap on its own: sell it all.
     big = {**lot("buy_to_open", 1500), "instrument_type": "option", "expiration": THU}
     assert fill_interrupts.size_lines(fill_interrupts.next_day_size(big, [], 1000))[1][0].endswith("Selling it all gets you under.")
+
+
+def test_an_add_below_cost_over_the_cap_on_a_short_dated_option_says_cut_dont_add():
+    first = {**lot("buy_to_open", 300, qty=4), "instrument_type": "option", "expiration": WED}  # 0DTE, $1,200
+    assert fill_interrupts.next_day_size(first, [], 1000) is None  # a big first buy on a same-day option is not judged
+    lower = {**lot("buy_to_open", 150, "10:30", qty=4), "instrument_type": "option", "expiration": WED}
+    size = fill_interrupts.next_day_size(lower, [first], 1000)
+    assert (size["add"], size["expiry"], size["cost"], size["sell"]) == (True, "today's", 1800.0, 3)
+    head, lines = fill_interrupts.size_lines(size)
+    assert head == "Cut, don't add. Size $1,800 on today's expiry"
+    assert lines == ["That add was below your cost. $1,800 on today's expiry. Your cap is $1,000. Selling 3 of 8 gets you under."]
+    assert fill_interrupts.SIZE_LINE.search(lines[0]) and fill_interrupts.SIZE_HEAD.search(head)
+    # Three days out (Saturday counts as a calendar day): Friday's expiry is named; five days out is not judged.
+    fri = fill_interrupts.next_day_size({**lower, "expiration": FRI}, [{**first, "expiration": FRI}], 1000)
+    assert fri["expiry"] == "Friday's" and fri["add"] is True
+    far = date(2026, 10, 26)
+    assert fill_interrupts.next_day_size({**lower, "expiration": far}, [{**first, "expiration": far}], 1000) is None
+    # An add above cost, or one that stays under the cap, is not this rule.
+    assert fill_interrupts.next_day_size({**lower, "price": 350}, [first], 2000) is None
+    small = {**lot("buy_to_open", 100, qty=2), "instrument_type": "option", "expiration": WED}
+    assert fill_interrupts.next_day_size({**lower, "contracts": 1}, [small], 1000) is None
 
 
 def test_the_size_guard_runs_alone_and_leads_a_loud_message(engine, world, sent, monkeypatch):

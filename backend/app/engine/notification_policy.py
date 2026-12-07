@@ -117,7 +117,7 @@ log = logging.getLogger(__name__)
 
 PRIORITY = ("expiry_final", "invalidation", "giveback", "time_stop", "entry", "hold_hour", "interrupt", "cut_line", "companion_update", "nudge", "prep", "week_review", "morning_glance", "evening_review",
             "radar_setup", "radar_event", "radar_digest", "thesis_watch", "research", "paper", "paper_review", "self_check", "note_digest", "leak_bill", "close_note")
-ALIASES = {"expiry_first": "time_stop", "expiry_eve": "time_stop", "same_day_1pm": "time_stop", "cut_cross": "time_stop", "wrong_way": "hold_hour", "no_exit": "hold_hour", "ratchet": "hold_hour", "no_stop": "hold_hour", "hold_check_in": "hold_hour", "interrupt_size": "hold_hour", "size_guard": "hold_hour", "link": "nudge", "no_plan": "nudge",
+ALIASES = {"expiry_first": "time_stop", "expiry_eve": "time_stop", "same_day_1pm": "time_stop", "cut_cross": "time_stop", "deep_red": "time_stop", "wrong_way": "hold_hour", "no_exit": "hold_hour", "ratchet": "hold_hour", "no_stop": "hold_hour", "hold_check_in": "hold_hour", "interrupt_size": "hold_hour", "size_guard": "hold_hour", "link": "nudge", "no_plan": "nudge",
            "companion_adopt": "nudge",
            "day_replay": "prep"}
 NEVER_QUIET = 2  # ranks 0-1 (last-day final, invalidation) are never held by the quiet window
@@ -145,7 +145,7 @@ ACTED = ("entered", "closed", "trimmed", "linked")
 EPS = 1e-9
 # What answers each kind: an entry fill in the symbol, an exit of the position, or a plan link.
 TRACKED = {"entry": "entry", "invalidation": "exit", "time_stop": "exit", "giveback": "exit", "hold_hour": "exit", "wrong_way": "exit",
-           "expiry_first": "exit", "expiry_final": "exit", "expiry_eve": "exit", "same_day_1pm": "exit", "cut_cross": "exit", "hold_check_in": "exit", "nudge": "link", "link": "link", "no_plan": "link",
+           "expiry_first": "exit", "expiry_final": "exit", "expiry_eve": "exit", "same_day_1pm": "exit", "cut_cross": "exit", "deep_red": "exit", "hold_check_in": "exit", "nudge": "link", "link": "link", "no_plan": "link",
            "radar_setup": "entry", "radar_event": "entry"}
 WINDOW = {"entry": ENTRY_MINUTES, "exit": EXIT_MINUTES, "link": LINK_MINUTES}
 
@@ -383,7 +383,7 @@ def _appended(db: Session, into: PhonePing) -> str:
 
 def _label(kind: str) -> str:
     return {"expiry_final": "last-day final", "expiry_first": "expires-today", "giveback": "give-back", "hold_hour": "one-hour", "wrong_way": "wrong-way", "no_exit": "no-exit-order", "ratchet": "breakeven-stop", "no_stop": "take-profit-only", "same_day_1pm": "same-day 1 PM",
-            "time_stop": "time stop", "entry": "entry trigger", "interrupt": "pattern", "interrupt_size": "size-by-adding pattern", "size_guard": "size guard", "cut_line": "cut-line", "invalidation": "invalidation", "nudge": "plan nudge",
+            "time_stop": "time stop", "entry": "entry trigger", "interrupt": "pattern", "interrupt_size": "size-by-adding pattern", "size_guard": "size guard", "deep_red": "deep-red", "cut_line": "cut-line", "invalidation": "invalidation", "nudge": "plan nudge",
             "no_plan": "plan nudge", "link": "plan link", "prep": "pre-market prep", "week_review": "week review", "day_replay": "Watch your day",
             "morning_glance": "morning glance", "evening_review": "evening review", "expiry_eve": "day-before-expiry", "radar_digest": "Radar digest",
             "radar_setup": "Radar setup", "radar_event": "Radar", "thesis_watch": "thesis watch", "research": "research", "companion_adopt": "adopted position",
