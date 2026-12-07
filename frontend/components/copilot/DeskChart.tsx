@@ -29,6 +29,7 @@ import { bandAt, bandMarks, bandSteps, useMomentumToday, type BandStep } from "@
 import type { ChartTools } from "@/components/copilot/DeskChartHead";
 import { useDeskMode } from "@/components/copilot/DeskMode";
 import { DESK_TIMEFRAMES, getDeskChart, signedPct, type DeskChartAlert, type DeskChartData, type DeskChartNews, type DeskChartMark, type DeskStudySeries, type DeskTimeframe } from "@/lib/desk";
+import { readChartSettings } from "@/lib/chartSync";
 
 /*
  * The cockpit centre's chart (docs/copilot-lab.md § The desk): the selected symbol's candles from the desk's chart read
@@ -70,20 +71,22 @@ const COLOR = { fill: "#e9a23b", paper: "#c4b5fd", momentum: "#a78bfa", ping: "#
 
 /** The studies each timeframe offers, in the legend's order; ``levels`` is the previous close and the pre-market high
  * and low; ``news`` the symbol's headlines at their candles (``ChartNews``). All on by default. */
-export type StudyKey = "vwap" | "ema9" | "ema21" | "sma50" | "sma200" | "volume" | "levels" | "news" | "walls" | "momentum" | "drawings";
+export type StudyKey = "vwap" | "ema9" | "ema21" | "sma50" | "sma200" | "volume" | "rsi" | "levels" | "news" | "walls" | "momentum" | "drawings";
 const LINES = ["vwap", "ema9", "ema21", "sma50", "sma200"] as const;
 type LineKey = typeof LINES[number];
 export const STUDIES: Record<DeskTimeframe, StudyKey[]> = {
-  "2m": ["vwap", "ema9", "ema21", "volume", "levels", "news", "walls", "momentum", "drawings"], "15m": ["vwap", "ema9", "ema21", "volume", "levels", "news", "walls", "momentum", "drawings"],
-  "1D": ["ema21", "sma50", "sma200", "volume", "walls", "drawings"],
+  "2m": ["vwap", "ema9", "ema21", "volume", "rsi", "levels", "news", "walls", "momentum", "drawings"], "15m": ["vwap", "ema9", "ema21", "volume", "rsi", "levels", "news", "walls", "momentum", "drawings"],
+  "1D": ["ema21", "sma50", "sma200", "volume", "rsi", "walls", "drawings"],
 };
-/** Studies that start hidden until he turns them on. */
-const OFF_BY_DEFAULT = new Set<StudyKey>(["walls"]);
+/** Studies that start hidden until he turns them on. The paper momentum band is a lab piece: it starts on only while
+ * Practice and lab is on (thesis v2, Dec 2026: off the front until Proof shows it helps). */
+const OFF_BY_DEFAULT = new Set<StudyKey>(["walls", "rsi"]);  // RSI: on when his Charts workspace shows it
+const labOn = () => { try { return window.localStorage.getItem("desk.lab.v1") === "true"; } catch { return false; } };
 /** The Charts workspace's study colours (EMA 21 takes its EMA 20's, the SMAs its EMA 50's and 200's), thin and faded so
  * the plan's lines stay the boldest thing after price. */
 const STUDY: Record<StudyKey, { name: string; color: string }> = {
   vwap: { name: "VWAP", color: "#f5e6a1" }, ema9: { name: "EMA 9", color: "#67d5eb" }, ema21: { name: "EMA 21", color: "#f4c66b" },
-  sma50: { name: "SMA 50", color: "#b494f5" }, sma200: { name: "SMA 200", color: "#ee86bd" }, volume: { name: "Vol", color: "#8d8d96" },
+  sma50: { name: "SMA 50", color: "#b494f5" }, sma200: { name: "SMA 200", color: "#ee86bd" }, volume: { name: "Vol", color: "#8d8d96" }, rsi: { name: "RSI 14", color: "#b494f5" },
   levels: { name: "Prev close · PM high/low", color: "#9a9aa3" }, news: { name: "News", color: "#7dd3fc" },
   walls: { name: "Walls", color: "#cbd5e1" }, momentum: { name: "Momentum band · paper", color: "#a78bfa" },
   drawings: { name: "Your drawings", color: "#659ef0" },
@@ -447,7 +450,7 @@ function wallNear(series: ISeriesApi<"Candlestick">, walls: DeskWalls | null, y:
 }
 
 type Parts = {
-  chart: IChartApi; candles: ISeriesApi<"Candlestick">; volume: ISeriesApi<"Histogram"> | null; markers: ISeriesMarkersPluginApi<Time>;
+  chart: IChartApi; candles: ISeriesApi<"Candlestick">; volume: ISeriesApi<"Histogram"> | null; rsi: ISeriesApi<"Line"> | null; lower: string; markers: ISeriesMarkersPluginApi<Time>;
   shade: SessionShade; stop: TimeStopLine; lines: IPriceLine[]; studies: Record<LineKey, ISeriesApi<"Line">>;
   layer: DrawingLayer; timeline: Timeline; gestures: DrawingGestures; band: ExpectedBand; wallLines: IPriceLine[]; momentum: MomentumBand;
   /** The side chart: its lines keep their price tags but not their names (the main chart beside it names them). */
@@ -509,21 +512,53 @@ function studyPoints(bars: Bar[], values: (number | null)[] | undefined, key: Li
   });
 }
 
-/** Volume in its own pane under the price, made when shown and removed when not. */
-function setVolume(current: Parts, data: DeskChartData | null, on: boolean) {
-  if (!on || !data) {
-    if (current.volume) { current.chart.removeSeries(current.volume); current.volume = null; }
-    if (current.chart.panes().length > 1) current.chart.removePane(1);
-    return;
+/** Wilder's RSI over ``period`` closes, null until there are enough (the Charts workspace's RSI 14). */
+export function rsi(closes: number[], period = 14): (number | null)[] {
+  const out: (number | null)[] = closes.map(() => null);
+  if (closes.length <= period) return out;
+  let gain = 0, loss = 0;
+  for (let i = 1; i <= period; i++) { const d = closes[i] - closes[i - 1]; if (d > 0) gain += d; else loss -= d; }
+  gain /= period; loss /= period;
+  const value = () => loss === 0 ? (gain === 0 ? 50 : 100) : 100 - 100 / (1 + gain / loss);
+  out[period] = value();
+  for (let i = period + 1; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    gain = (gain * (period - 1) + Math.max(d, 0)) / period;
+    loss = (loss * (period - 1) + Math.max(-d, 0)) / period;
+    out[i] = value();
   }
-  if (!current.volume) {
-    current.volume = current.chart.addSeries(HistogramSeries, { priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false }, 1);
-    current.volume.priceScale().applyOptions({ scaleMargins: { top: 0.15, bottom: 0 } });
+  return out;
+}
+
+/** Volume and RSI each in their own pane under the price (volume first), made when shown and removed when not; a change
+ * of which are shown rebuilds both, so a pane never holds the wrong series. */
+function setLower(current: Parts, data: DeskChartData | null, volumeOn: boolean, rsiOn: boolean) {
+  const want = `${volumeOn && !!data ? "v" : ""}${rsiOn && !!data ? "r" : ""}`;
+  if (want !== current.lower) {
+    if (current.volume) { current.chart.removeSeries(current.volume); current.volume = null; }
+    if (current.rsi) { current.chart.removeSeries(current.rsi); current.rsi = null; }
+    while (current.chart.panes().length > 1) current.chart.removePane(current.chart.panes().length - 1);
+    let pane = 1;
+    if (want.includes("v")) {
+      current.volume = current.chart.addSeries(HistogramSeries, { priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false }, pane++);
+      current.volume.priceScale().applyOptions({ scaleMargins: { top: 0.15, bottom: 0 } });
+    }
+    if (want.includes("r")) {
+      current.rsi = current.chart.addSeries(LineSeries, { color: STUDY.rsi.color, lineWidth: 1, priceLineVisible: false, lastValueVisible: true,
+        crosshairMarkerVisible: false, autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) }, pane++);
+      for (const price of [70, 30]) current.rsi.createPriceLine({ price, color: "#8d8d9680", lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: "" });
+    }
     const panes = current.chart.panes();
     panes[0].setStretchFactor(4);
-    panes[1]?.setStretchFactor(1);
+    for (const extra of panes.slice(1)) extra.setStretchFactor(1);
+    current.lower = want;
   }
-  current.volume.setData(data.bars.map(b => ({ time: b.time as UTCTimestamp, value: b.volume, color: b.close >= b.open ? "#2bc9a466" : "#ee617a66" })));
+  if (!data) return;
+  current.volume?.setData(data.bars.map(b => ({ time: b.time as UTCTimestamp, value: b.volume, color: b.close >= b.open ? "#2bc9a466" : "#ee617a66" })));
+  if (current.rsi) {
+    const values = rsi(data.bars.map(b => b.close));
+    current.rsi.setData(data.bars.map((b, i) => values[i] == null ? { time: b.time as UTCTimestamp } : { time: b.time as UTCTimestamp, value: values[i]! }));
+  }
 }
 
 /** The read's candles, lines and marks onto the chart, with the studies ``shown``; the view resets only for a new symbol
@@ -545,7 +580,7 @@ function paint(current: Parts, read: Read, state: Painted, host: HTMLElement | n
   for (const key of LINES) {
     current.studies[key].setData(next && offers(key) ? studyPoints(next.bars, next.studies?.[key as DeskStudySeries], key) : []);
   }
-  setVolume(current, next, offers("volume"));
+  setLower(current, next, offers("volume"), offers("rsi"));
   if (!next) {
     current.candles.setData([]);
     current.markers.setMarkers([]);
@@ -752,7 +787,26 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     roomy.addEventListener("change", apply);
     return () => { query.removeEventListener("change", apply); roomy.removeEventListener("change", apply); };
   }, []);
-  useEffect(() => { setChoices(readChoices()); }, []); // eslint-disable-line react-hooks/set-state-in-effect -- the store is read after hydration
+  useEffect(() => {
+    const stored = readChoices();
+    const saved: Choices = stored.all?.momentum === undefined && !labOn() ? { ...stored, all: { ...stored.all, momentum: false } } : stored;
+    setChoices(saved); // eslint-disable-line react-hooks/set-state-in-effect -- the store is read after hydration
+    // Never chosen here: start from the lines his Charts workspace shows (VWAP, volume and the moving averages he keeps
+    // on there), so the desk chart reads like the one he trades from. Held in state, not saved: until he picks here,
+    // a change on Charts still carries over.
+    if (Object.keys(stored).length) return;
+    let live = true;
+    void readChartSettings().then(settings => {
+      const ind = settings?.indicators as Partial<Record<string, boolean>> | undefined;
+      if (!live || !ind) return;
+      const intraday: Shown = { vwap: ind.vwap ?? true, ema9: ind.ema9 ?? true, ema21: ind.ema20 ?? true, volume: ind.volume ?? true, rsi: ind.rsi ?? false };
+      setChoices(now => now["2m"] || now["15m"] || now["1D"] ? now : { ...now,
+        "2m": intraday, "15m": intraday,
+        "1D": { ema21: ind.ema20 ?? true, sma50: ind.ema50 ?? true, sma200: ind.ema200 ?? true, volume: ind.volume ?? true, rsi: ind.rsi ?? false },
+      });
+    });
+    return () => { live = false; };
+  }, []);
 
   // One chart for the component's life; a new symbol or timeframe swaps the data in place, so switching never blanks.
   useEffect(() => {
@@ -841,7 +895,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
       const hit = event.point && (event.paneIndex ?? 0) === 0 ? layer.hit(event.point.x, event.point.y, touched.current ? TOUCH_SLOP : MOUSE_SLOP) : null;
       now.onSelect?.(hit?.id ?? null);
     });
-    parts.current = { chart, candles, volume: null, markers, shade, stop, lines: [], studies, layer, timeline, gestures, band, wallLines: [], momentum, drag, quiet: side };
+    parts.current = { chart, candles, volume: null, rsi: null, lower: "", markers, shade, stop, lines: [], studies, layer, timeline, gestures, band, wallLines: [], momentum, drag, quiet: side };
     setChartApi(chart);
     painted.current.applied = null;  // a new chart starts from the default view
     if (latest.current) paint(parts.current, latest.current, painted.current, host.current, () => true, [], null, painted.current.guides);
@@ -1370,6 +1424,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
         <div ref={host} role="img" aria-label={label} data-testid={side ? "desk-side-canvas" : "desk-chart-canvas"} data-timeframe={data?.timeframe ?? ""}
           data-bars={data?.bars.length ?? 0} data-marks={allMarks.length} data-mark-shapes={allMarks.map(m => `${m.kind}:${markShape(m)}`).join(",")} data-studies={drawn.join(",")}
           data-volume={data && STUDIES[data.timeframe].includes("volume") && isOn(choices, data.timeframe, "volume") ? "on" : "off"}
+          data-rsi={data && STUDIES[data.timeframe].includes("rsi") && isOn(choices, data.timeframe, "rsi") ? "on" : "off"}
           data-reference={data && isOn(choices, data.timeframe, "levels") && STUDIES[data.timeframe].includes("levels") ? (data.reference ?? []).length : 0}
           data-alerts={alerts.length} data-drawings={draw.shapes.length} data-drawings-shown={editing ? draw.shapes.length : calm.length} data-selected={editing && selected ? selected : undefined} data-tool={editing && tool ? tool : undefined}
           data-news={!isOn(choices, timeframe, "news") ? "off" : news?.state === "ok" ? news.groups.length : news?.state ?? "loading"}

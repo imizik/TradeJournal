@@ -50,9 +50,12 @@ const listed = (id: string, price: number, label = "From the desk") => ({
   source_kind: "level", source_id: "desk", label, plan_role: null, state: "active", armed_at: now, event: null,
 });
 
-async function desk(page: Page, { alerts = [ALERT] as object[] } = {}) {
+async function desk(page: Page, { alerts = [ALERT] as object[], charts = null as object | null } = {}) {
   const posted: Request[] = [];
   const timeframes: string[] = [];
+  // His Charts workspace's settings: none here unless a test gives some (the desk then keeps its own defaults).
+  await page.route("**/charts/settings", route => route.request().method() === "GET"
+    ? charts ? route.fulfill({ json: { revision: 1, data: charts } }) : route.fulfill({ status: 503, json: { detail: "off" } }) : route.continue());
   await page.route("**/copilot/status", (route) => route.fulfill({ json: ON }));
   await page.route("**/copilot/investigations?*", (route) => route.fulfill({ json: { investigations: [] } }));
   await page.route("**/copilot/chat", (route) => route.abort());
@@ -100,9 +103,9 @@ test("each study has a toggle that shows its value at the crosshair, and the cho
   await expect(values).toHaveText(/^VWAP \d+\.\d{2} · EMA 9 \d+\.\d{2} · EMA 21 \d+\.\d{2} · Vol 1\.6K · 1\.4×$/);
   await expect(pane.getByTestId("desk-studies-open")).toHaveText("Studies · 6");
   await studies(pane);
-  await expect(legend.getByRole("button")).toHaveText([/^VWAP \d+\.\d{2}$/, /^EMA 9 \d+\.\d{2}$/, /^EMA 21 \d+\.\d{2}$/, /^Vol 1\.6K · 1\.4×$/, "Prev close · PM high/low", "News", "Walls"]);
+  await expect(legend.getByRole("button")).toHaveText([/^VWAP \d+\.\d{2}$/, /^EMA 9 \d+\.\d{2}$/, /^EMA 21 \d+\.\d{2}$/, /^Vol 1\.6K · 1\.4×$/, "RSI 14", "Prev close · PM high/low", "News", "Walls"]);
   for (const button of await legend.getByRole("button").all()) {
-    await expect(button).toHaveAttribute("aria-pressed", (await button.getAttribute("data-testid")) === "desk-study-walls" ? "false" : "true");
+    await expect(button).toHaveAttribute("aria-pressed", ["desk-study-walls", "desk-study-rsi"].includes((await button.getAttribute("data-testid")) ?? "") ? "false" : "true");
   }
   await expect(canvas).toHaveAttribute("data-studies", "vwap,ema9,ema21");
   await expect(canvas).toHaveAttribute("data-volume", "on");
@@ -136,7 +139,7 @@ test("each study has a toggle that shows its value at the crosshair, and the cho
   await pane.getByRole("group", { name: "Timeframe" }).getByRole("button", { name: "1D" }).click();
   await expect(canvas).toHaveAttribute("data-timeframe", "1D");
   await studies(pane);
-  await expect(legend.getByRole("button")).toHaveText([/^EMA 21 /, /^SMA 50 /, "SMA 200 —", /^Vol .* · 1\.2× 30d$/, "Walls"]);
+  await expect(legend.getByRole("button")).toHaveText([/^EMA 21 /, /^SMA 50 /, "SMA 200 —", /^Vol .* · 1\.2× 30d$/, "RSI 14", "Walls"]);
   await expect(canvas).toHaveAttribute("data-studies", "ema21,sma50"); // SMA 200 has no value yet: nothing drawn, no flat line
   await expect(canvas).toHaveAttribute("data-volume", "on");
   await expect(canvas).toHaveAttribute("data-reference", "0");
@@ -279,7 +282,17 @@ test.describe("at 393 px with a finger", () => {
     await page.keyboard.press("Escape");
     await pane.getByTestId("desk-chart-more").tap();
     const toggles = await pane.getByTestId("desk-chart-studies").getByRole("button").all();
-    expect(toggles.length).toBe(7);
+    expect(toggles.length).toBe(8);
     for (const button of toggles) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   });
+});
+
+
+test("never chosen on the desk, the chart starts from the lines his Charts workspace shows", async ({ page }) => {
+  const { pane } = await desk(page, { charts: { indicators: { ema9: false, ema20: false, ema50: false, ema200: false, vwap: true, volume: true, rsi: true, fills: false } } });
+  const canvas = pane.getByTestId("desk-chart-canvas");
+  await expect(canvas).toHaveAttribute("data-studies", "vwap");  // EMAs off there, so off here
+  await expect(canvas).toHaveAttribute("data-volume", "on");
+  await expect(canvas).toHaveAttribute("data-rsi", "on");  // RSI 14 on there: its own pane here
+  await pane.screenshot({ path: test.info().outputPath("desk-chart-rsi.png") });
 });
