@@ -933,4 +933,30 @@ def test_the_size_guard_runs_alone_and_leads_a_loud_message(engine, world, sent,
     title, body, kw = sent[0]
     assert title == "Size $2,400 on tomorrow's expiry: NBIS 160P"
     assert body.startswith("$2,400 on tomorrow's expiry. Your cap is $1,000. Selling 7 of 12 gets you under.")
-    assert fill_interrupts.policy_kind({"next_day_size"}) == "interrupt_size"
+    assert fill_interrupts.policy_kind({"next_day_size"}) == "size_guard"
+    # Each add over the cap is its own decision: the quiet window does not hold the second.
+    fill(engine, ny("14:08"), qty=5, price=200, expiration=THU)
+    tick(clock, interrupts, "14:09")
+    assert [r.kinds for r in rows(engine)] == ["next_day_size", "next_day_size"] and len(sent) == 2
+    assert sent[1][0] == "Size $3,400 on tomorrow's expiry: NBIS 160P"
+
+
+def test_the_size_guard_judges_a_buy_whose_email_came_late(engine, world, sent, monkeypatch):
+    monkeypatch.setenv("SIZE_GUARD_ENABLED", "true")
+    clock, interrupts = world
+    fill(engine, ny("14:05"), qty=12, price=200, expiration=THU)
+    tick(clock, interrupts, "14:26")  # past the pattern window, inside the guard's
+    assert [(r.kinds, r.delivery) for r in rows(engine)] == [("next_day_size", "sent")]
+
+
+def test_next_day_size_sells_the_oldest_lots_first_and_knows_holidays():
+    cheap = {**lot("buy_to_open", 200), "instrument_type": "option", "expiration": THU}
+    dear = {**lot("buy_to_open", 1400, "10:30"), "instrument_type": "option", "expiration": THU}
+    size = fill_interrupts.next_day_size(dear, [cheap], 1000)
+    assert size["cost"] == 1600 and size["sell"] == 2  # selling the $200 lot first leaves $1,400: both go
+    class Calendar:
+        def hours(self, day):
+            return {"status": "closed"} if day == THU else {"status": "open", "open": 570, "close": 960}
+    friday = {**lot("buy_to_open", 300, qty=4), "instrument_type": "option", "expiration": FRI}
+    assert fill_interrupts.next_day_size(friday, [], 1000) is None  # two trading days on weekdays
+    assert fill_interrupts.next_day_size(friday, [], 1000, calendar=Calendar())["sell"] == 1  # Thursday is a holiday
