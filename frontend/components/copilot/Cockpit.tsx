@@ -530,7 +530,7 @@ export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read
  * A chip picks its position for the chart. Stocks wait behind one "N stocks" chip and options down 90% behind "N nearly
  * worthless", as in the book. */
 /** Epoch milliseconds now, re-read every ``every`` ms (the guards' clocks). */
-function useNowMs(every: number): number {
+export function useNowMs(every: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const id = window.setInterval(() => setNow(Date.now()), every); return () => window.clearInterval(id); }, [every]);
   return now;

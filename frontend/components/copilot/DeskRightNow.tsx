@@ -9,9 +9,13 @@
  * Past a cut line or stop there is no question for Claude (the Nov 27, 2026 leak replay: Claude's cut-or-hold calls lost
  * to always cutting, so the cut stays a plain rule): Robinhood, and Cut it / Holding
  * +15m, each saved as a ``decision`` day-journal entry. Nothing here places an order.
+ * The two guards of thesis v2 (lib/guards.ts) speak here as they do on the phone: over the size cap on tomorrow's
+ * expiry leads the list with how many to sell and Robinhood beside it, no question for the copilot; the hour guard adds
+ * "hour up" to a position past its cut line.
  */
 
-import { needRank, overCut, pastCut, positionRows, rowNow } from "@/components/copilot/Cockpit";
+import { needRank, overCut, pastCut, positionRows, rowNow, useNowMs } from "@/components/copilot/Cockpit";
+import { guardsFor, sizeWords } from "@/lib/guards";
 import { useState } from "react";
 import { daysTo, saveCutDecision, type DeskThread } from "@/lib/desk";
 import { useDeskTicks } from "@/lib/deskTicks";
@@ -21,12 +25,14 @@ const SMALL = "inline-flex min-h-11 shrink-0 items-center rounded-md border px-2
 const premium = (value: number) => `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /** ``cut``: past its cut line or plan stop, answered by the plain rule (no question for the copilot). */
-type Item = { row: DeskThread; rank: number; risk: boolean; cut: boolean; what: string; ask: string; button: string };
+type Item = { row: DeskThread; rank: number; risk: boolean; cut: boolean; what: string; ask: string; button: string;
+  /** Over the size guard's cap: Robinhood beside it, no question for the copilot. */
+  guard?: boolean };
 
 const clock = (at: number) => new Date(at).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
 
 /** What is true now about one position, in words, and the question it raises; null when nothing about it needs a look. */
-export function rightNowItem(row: DeskThread, day: string, ticks: ReturnType<typeof useDeskTicks>): Item | null {
+export function rightNowItem(row: DeskThread, day: string, ticks: ReturnType<typeof useDeskTicks>, nowMs: number = Date.now()): Item | null {
   const book = row.book;
   if (!book) return null;
   const contract = row.title;
@@ -39,9 +45,18 @@ export function rightNowItem(row: DeskThread, day: string, ticks: ReturnType<typ
   let cut = false;
   let ask: string;
   const button = "Ask";
-  if (pastCut(book, ticks)) {
+  const past = pastCut(book, ticks);
+  const guard = guardsFor(book, row.instrument, nowMs, past);
+  if (guard.size) {
+    parts.push(sizeWords(guard.size));
+    if (past) parts.push(`past cut ${premium(book.cut_line! / 100)}`);
+    if (guard.hour?.state === "under") parts.push("hour up");
+    return { row, rank: -1, risk: true, cut: false, guard: true, what: parts.join(" · "), ask: "", button };
+  }
+  if (past) {
     risk = cut = true;
     parts.push(`past cut ${premium(book.cut_line! / 100)}${now != null ? ` · now ${premium(now)}` : ""}`);
+    if (guard.hour?.state === "under") parts.push(`hour up at ${guard.hour.at}`);
     ask = `Past cut line ${premium(book.cut_line! / 100)}${now != null ? ` at ${premium(now)}` : ""} on the desk`;
   } else if (book.state === "past_stop") {
     risk = cut = true;
@@ -82,8 +97,9 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onlyNeeds = false }: {
     }
   };
   const ticks = useDeskTicks(open.flatMap(r => [r.book?.tick?.quote, r.symbol]));
+  const nowMs = useNowMs(30_000);
   if (!open.length) return null;
-  const items = open.flatMap(r => rightNowItem(r, day, ticks) ?? [])
+  const items = open.flatMap(r => rightNowItem(r, day, ticks, nowMs) ?? [])
     .sort((a, b) => a.rank - b.rank || Number(b.risk) - Number(a.risk));
   // A cut line with no price to hold it against cannot be checked: never an all-clear for it.
   const listed = new Set(items.map(i => i.row.key));
@@ -105,13 +121,13 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onlyNeeds = false }: {
               <button type="button" onClick={() => onOpen(item.row)} aria-label={`Open ${item.row.title}`}
                 className={cn("min-w-0 flex-1 text-left hover:underline", item.cut && "basis-full")}>
                 <span className="block truncate text-sm font-semibold text-foreground">{item.row.title}</span>
-                <span data-testid="right-now-what" className={cn("block text-xs tabular-nums", item.risk ? "text-rose-300" : "text-muted-foreground")}>{item.what}</span>
+                <span data-testid="right-now-what" className={cn("block text-xs tabular-nums", item.guard ? "font-semibold text-amber-300" : item.risk ? "text-rose-300" : "text-muted-foreground")}>{item.what}</span>
               </button>
-              {item.cut && item.row.book?.robinhood_url && (
+              {(item.cut || item.guard) && item.row.book?.robinhood_url && (
                 <a href={item.row.book.robinhood_url} target="_blank" rel="noreferrer" data-testid="right-now-robinhood"
                   className={SMALL}>Robinhood</a>
               )}
-              {item.cut ? (said[item.row.key] ? (
+              {item.guard ? null : item.cut ? (said[item.row.key] ? (
                 <span role="status" data-testid="right-now-said" className="shrink-0 text-xs text-emerald-300">{said[item.row.key]}</span>
               ) : item.row.symbol ? <>
                 <button type="button" data-testid="right-now-cut" onClick={() => void decide(item, "Exiting")} className={SMALL}>I cut it</button>

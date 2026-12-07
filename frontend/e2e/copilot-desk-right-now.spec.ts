@@ -116,6 +116,20 @@ test("past the cut line there is no question for Claude: Robinhood, Cut it or Ho
   await expect(orcl.getByTestId("right-now-cut")).toHaveCount(0);
 });
 
+test("over the size cap on the next expiry leads the column: how many to sell, Robinhood beside it, no question", async ({ page }) => {
+  const AMD = "55555555-5555-4555-8555-555555555555";
+  const big = T(AMD, "AMD", "11/16/26 200C", ["−$80.00", "loss"], ["", "muted"],
+    { usd: -80, pct: -5, expiry: "2026-11-16", days_held: 0, track: null, state: "no_plan", planned: false, stop_pct: null, quantity: 4, mark: 380,
+      cut_line: null, robinhood_url: "https://robinhood.com/options/amd", ...opt("AMD261116C00200000", "call", 200, "2026-11-16", 4, 400) });
+  await open(page, 1440, 900, { ...THREADS, threads: [...THREADS.threads, big] });
+  const first = rightNow(page).getByTestId("right-now-item").nth(0);
+  await expect(first).toContainText("AMD 11/16/26 200C");
+  await expect(first.getByTestId("right-now-what")).toHaveText("$1,600 on tomorrow's expiry, cap $1,000: sell 2 of 4 to get under");
+  await expect(first.getByTestId("right-now-ask")).toHaveCount(0);
+  await expect(first.getByTestId("right-now-cut")).toHaveCount(0);
+  await expect(first.getByTestId("right-now-robinhood")).toHaveAttribute("href", "https://robinhood.com/options/amd");
+});
+
 test("a line opens its position on the desk", async ({ page }) => {
   await open(page, 1440, 900);
   await rightNow(page).getByRole("button", { name: "Open MU 11/21/26 240P" }).click();
