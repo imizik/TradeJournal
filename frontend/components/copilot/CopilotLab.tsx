@@ -47,7 +47,8 @@ import { ScalpShortlistNudge } from "@/components/ScalpShortlistPanel";
 import DeskThreadTop, { HorizonPick } from "@/components/copilot/ThreadHead";
 import { useCopilotOn } from "@/components/copilot/useCopilotOn";
 import { WHAT_MATTERS_PROMPT, copilotLabHref, mainChatLabel, type CardLink, type FeedLink, type InvestigationSummary } from "@/lib/copilot";
-import { useKept, useKeptState } from "@/components/copilot/DeskMemory";
+import { useKept } from "@/components/copilot/DeskMemory";
+import { useStoredState } from "@/lib/storedState";
 import { afterClose, answerSymbol, deskLinkIn, deskNeeds, liveOn, refreshRobinhood, type DeskLive, deskSymbolThread, nyDay, readOpened, saveFollow, saveHorizon, saveOpened, threadInUrl, toReview, type DeskCommand, type DeskPlan, type DeskThreads, type DeskHorizon, type DeskHooks, type DeskNeed, type DeskThread, type DeskThreadRef } from "@/lib/desk";
 import { cn } from "@/lib/utils";
 import type { DeskTicks } from "@/lib/deskTicks";
@@ -409,12 +410,12 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const phone = usePhone();
   // The laptop's two seats (rework, thesis v2): Chart is the TradingView seat (the chart full size, a slim position
   // strip on top, the copilot a dock that folds away); Desk is the full desk (book, smaller chart, copilot column).
-  const [seat, setSeat] = useKeptState<"chart" | "desk">("desk.seat.v1", "chart");
-  const [sideFolded, setSideFolded] = useKeptState<boolean>("desk.side.folded.v1", false);
+  const [seat, setSeat] = useStoredState<"chart" | "desk">("desk.seat.v1", "chart");
+  const [sideFolded, setSideFolded] = useStoredState<boolean>("desk.side.folded.v1", false);
   // Practice and the lab (thesis v2 rule 7, "a lab piece reaches the front only once Proof shows it beats the plain
   // rule"): the paper scorecard, Practice (paper books, replay, proving ground), the 9:40 study nudge and the day call
   // stay off the desk until opened from ⌘K, Practice and lab. Kept for this browser.
-  const [lab, setLab] = useKeptState<boolean>("desk.lab.v1", false);
+  const [lab, setLab] = useStoredState<boolean>("desk.lab.v1", false);
   const phoneLean = phone && !phoneExtras; // a phone's home without Practice, the scorecard and rules (under More)
   const hydrated = useSyncExternalStore(noSubscribe, () => true, () => false); // the first render cannot know it is a phone
   // A phone draws the chart (and loads its library and first read) only once its ticker or Chain view is shown; after

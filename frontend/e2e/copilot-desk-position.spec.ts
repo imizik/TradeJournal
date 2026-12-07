@@ -158,7 +158,7 @@ function orclChart() {
 const ALERT = { id: "i1", symbol: "ORCL", price: 240, created_on: "2026-11-12", condition: "crosses", interval: null, session: "regular", direction: "down",
   source_kind: "copilot", source_id: PLAN, label: "ORCL invalidation", state: "active", armed_at: epoch("2026-11-12T15:00:00Z"), event: null, plan_role: "invalidation" };
 
-async function open(page: Page, { width = 1440, height = 900, threads = THREADS as object } = {}) {
+async function open(page: Page, { width = 1440, height = 900, threads = THREADS as object, ready = "desk-book" } = {}) {
   const writes: Request[] = [];
   await page.setViewportSize({ width, height });
   await page.clock.install({ time: NOW });
@@ -176,7 +176,8 @@ async function open(page: Page, { width = 1440, height = 900, threads = THREADS 
   await page.route("**/copilot/desk/*/{picture,chart}*", route => route.request().url().includes(PLAN) && route.request().url().includes("/chart")
     ? route.fulfill({ json: orclChart() }) : route.fulfill({ status: 503, json: { detail: "No chart in this test." } }));
   await page.route("**/copilot/desk/ticks?*", async route => {
-    const at = Math.floor(await page.evaluate(() => Date.now() / 1000));
+    // A reload can land mid-poll: the page's clock is gone then, so fall back to this one.
+    const at = Math.floor(await page.evaluate(() => Date.now() / 1000).catch(() => Date.now() / 1000));
     return route.fulfill({ json: { state: "ok", as_of: "", poll_seconds: 5, closes_at: epoch("2026-11-13T21:00:00Z"), rows: {
       [ORCL_CALL]: { last: 4.1, change_pct: null, prev_close: null, at }, ORCL: { last: 247, change_pct: -1.0, prev_close: 249.5, at },
       [NBIS_CALL]: { last: 3.8, change_pct: null, prev_close: null, at }, NBIS: { last: 98.2, change_pct: 1.1, prev_close: 97.1, at },
@@ -184,7 +185,7 @@ async function open(page: Page, { width = 1440, height = 900, threads = THREADS 
   });
   page.on("request", request => { if (request.method() !== "GET") writes.push(request); });
   await page.goto("/copilot-lab");
-  await expect(page.getByTestId("desk-book")).toBeVisible();
+  await expect(page.getByTestId(ready)).toBeVisible();
   return writes;
 }
 
@@ -337,6 +338,7 @@ test("a paper position: its own panel marked PAPER, the stop and target saved af
   });
   await page.route("**/copilot/paper/orders", route => route.fulfill({ json: { preview: { label: PAPER_POSITION.label, quantity: 2, per_share: 3.7, cash: 740,
     quoted_at: epoch("2026-11-13T15:59:58Z"), legs: { [NBIS_CALL]: { action: "sell", bid: 3.7, ask: 3.8, price: 3.7 } }, stock: 98.2, pnl: 60, all: true, held: 0 } } }));
+  await page.addInitScript(() => localStorage.setItem("desk.lab.v1", "true")); // Practice waits behind ⌘K Practice and lab
   await open(page);
   // The paper line opens with a position open; its card's sheet shows NBIS on the desk with the paper panel under the chart.
   await page.getByTestId("paper-position-card").click();
@@ -379,4 +381,34 @@ test("on a phone the panel sits under the chart on the ticker view, with full-si
   if (chart) expect(box!.y).toBeGreaterThan(chart.y);
   const width = await page.evaluate(() => document.documentElement.scrollWidth);
   expect(width).toBeLessThanOrEqual(375);
+});
+
+test("past the cut line Close ticket stands out", async ({ page }) => {
+  const past = { ...ORCL, investigation_id: null, book: { ...ORCL.book, state: null, planned: false, plan_levels: null, cut_line: 500 } };
+  await open(page, { threads: { ...THREADS, threads: [past] } });
+  await expect(panel(page).getByTestId("position-close")).toBeVisible();
+});
+
+// Thesis v2: the laptop opens on the Chart seat (the chart full size, a slim position strip, the copilot folding away),
+// Desk is the full desk, and Practice and lab wait behind ⌘K. The other specs start in the Desk seat with the lab on
+// (playwright.config.ts); these start clean.
+test.describe("the Chart seat by default", () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test("opens on the Chart seat with the lab off; the strip selects, Open in Robinhood is beside it, and the seat is kept", async ({ page }) => {
+    const linked = { ...ORCL, book: { ...ORCL.book, robinhood_url: "https://robinhood.com/options/demo" } };
+    await open(page, { ready: "position-strip", threads: { ...THREADS, threads: [linked] } });
+    await expect(page.getByTestId("seat-chart")).toHaveAttribute("aria-selected", "true");
+    const strip = page.getByTestId("position-strip");
+    await expect(strip.getByTestId("strip-chip").first()).toHaveAttribute("aria-pressed", "true");
+    await expect(strip.getByTestId("strip-robinhood")).toHaveAttribute("href", /robinhood\.com/);
+    await expect(page.getByTestId("desk-dock")).toBeHidden();
+    await expect(page.getByTestId("paper-position-card")).toHaveCount(0);
+    await page.getByTestId("side-fold").click();
+    await expect(page.getByTestId("side-fold")).toHaveAttribute("aria-label", "Open the copilot");
+    await page.getByTestId("seat-desk").click();
+    await expect(page.getByTestId("desk-dock")).toBeVisible();
+    await page.reload();
+    await expect(page.getByTestId("seat-desk")).toHaveAttribute("aria-selected", "true");
+  });
 });
