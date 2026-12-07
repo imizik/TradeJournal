@@ -101,7 +101,7 @@ export function PhoneValue({ live, rows, booked, active, onPick, day, aside = nu
     <section aria-label="Account value" data-testid="desk-value" className="rounded-lg border bg-card px-3 py-1.5">
       <button type="button" aria-expanded={open} onClick={() => isLive && setOpen(o => !o)} data-testid="value-open" disabled={!isLive}
         title={isLive ? (open ? "Hide each account's figures" : "Each account: options, cash, buying power") : undefined}
-        className="flex min-h-11 w-full min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-md text-left text-xs hover:bg-secondary/60 disabled:hover:bg-transparent">
+        className="flex min-h-11 w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 rounded-md text-left text-xs hover:bg-secondary/60 disabled:hover:bg-transparent">
         <ModeMark mode="real" />
         {isLive ? <>
           <span data-testid="value-total" className={cn("text-base font-semibold tabular-nums text-foreground", stale && "opacity-50")}>{or(total, whole)}</span>
