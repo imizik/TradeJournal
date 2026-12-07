@@ -70,7 +70,7 @@ function chart(symbol: string) {
     events: { earnings: null, macro: [], note: null } };
 }
 
-async function open(page: Page, { width = 1440, height = 900, time = NOW }: { width?: number; height?: number; time?: Date } = {}) {
+async function open(page: Page, { width = 1440, height = 900, time = NOW, ready = "desk-book" }: { width?: number; height?: number; time?: Date; ready?: string } = {}) {
   await page.setViewportSize({ width, height });
   await page.clock.install({ time });
   await page.route("**/api/backend/**", route => route.fulfill({ status: 404, json: { detail: "Not in this test." } }));
@@ -88,7 +88,7 @@ async function open(page: Page, { width = 1440, height = 900, time = NOW }: { wi
     return route.fulfill({ json: { reads } });
   });
   await page.goto("/copilot-lab");
-  await expect(page.getByTestId("desk-book")).toBeVisible();
+  await expect(page.getByTestId(ready)).toBeVisible();
 }
 
 const centre = (page: Page) => page.getByRole("region", { name: "Chart and tools" });
@@ -299,4 +299,25 @@ test("after the close the day report takes the day's block, still under the book
   await expect(page.getByTestId("day-report")).toBeVisible();
   expect(await top(page.getByTestId("desk-book"))).toBeLessThan(await top(page.getByRole("region", { name: "Watching" })));
   expect(await top(page.getByRole("region", { name: "Watching" }))).toBeLessThan(await top(page.getByTestId("day-report")));
+});
+
+test.describe("the Chart seat before the open and after the close", () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test("after the close the day report shows in the copilot column, since the Chart seat has no book", async ({ page }) => {
+    await open(page, { time: new Date("2026-11-13T21:30:00Z"), ready: "seat-chart" }); // 16:30 New York
+    await expect(page.getByTestId("seat-chart")).toHaveAttribute("aria-selected", "true");
+    const seatDay = page.getByTestId("seat-day");
+    await expect(seatDay.getByTestId("day-report")).toBeVisible();
+    await expect(seatDay.getByTestId("close-the-day")).toBeVisible();
+    await page.getByTestId("seat-desk").click(); // the Desk seat: back under the book, one copy
+    await expect(page.getByTestId("seat-day")).toHaveCount(0);
+    await expect(page.getByTestId("day-report")).toBeVisible();
+  });
+
+  test("during the session the column has no day block", async ({ page }) => {
+    await open(page, { ready: "seat-chart" });
+    await expect(page.getByTestId("seat-chart")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("seat-day")).toHaveCount(0);
+  });
 });

@@ -578,7 +578,7 @@ export function PositionStrip({ rows, selected, selectedKey = null, day, read, l
           ? <span className="text-sm tabular-nums text-muted-foreground" data-testid="strip-total" title="No price for these positions yet">—</span>
           : <span className={cn("text-sm tabular-nums", tone(total))} data-testid="strip-total">{money(total)}</span>)}
       </div>
-      <div className="flex min-w-0 flex-1 items-stretch gap-1.5 overflow-x-auto [scrollbar-width:thin]">
+      <div className="flex min-w-0 flex-1 items-stretch gap-1.5 overflow-x-auto pr-6 [scrollbar-width:thin] [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)]">
       {!read && <span className="self-center px-2 text-xs text-muted-foreground">Reading positions…</span>}
       {read && !shown.length && <span className="self-center px-2 text-xs text-muted-foreground">No open positions. The chart follows what you pick.</span>}
       {chips.map(row => {

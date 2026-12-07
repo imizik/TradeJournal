@@ -1565,7 +1565,10 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
                 <ThreadAlertAnswers symbol={thread.symbol ?? null} rows={alertRows} /></>} />
           ) : null)}
           <CopilotPanel variant="page" link={link} desk={hooks} daily={daily}
-            rightNow={on && !replay && (lab && dayCall?.enabled && dayCall.calls.length > 0 || positionRows(booked.rows).some(r => !r.hidden && r.book)) && <>
+            rightNow={on && !replay && (lab && dayCall?.enabled && dayCall.calls.length > 0 || positionRows(booked.rows).some(r => !r.hidden && r.book) || (!phone && seat === "chart" && dayPhase)) && <>
+              {/* Before the open and after the close, the Chart seat (no book column) shows the day's block here: the
+                  morning brief, or the day report with Close the day. The book keeps its own copy for the Desk seat. */}
+              {!phone && seat === "chart" && dayPhase && <div className={styles.seatDay} data-testid="seat-day">{lower}</div>}
               {lab && dayCall?.enabled && dayCall.calls.length > 0 && <DeskDayCall found={dayCall} />}
               {positionRows(booked.rows).some(r => !r.hidden && r.book) && <DeskRightNow rows={booked.rows} day={today} onOpen={select} onAsk={actions.ask} />}
             </>} />
