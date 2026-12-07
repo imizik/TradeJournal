@@ -1,0 +1,46 @@
+import { expect, test } from "@playwright/test";
+import { guardsFor, heldClock, sizeWords, tradingDaysTo } from "../lib/guards";
+import type { DeskBook } from "../lib/desk";
+
+// The two guards of thesis v2 as the desk reads them from a book row (lib/guards.ts): the size guard (over $1,000 of
+// open cost on tomorrow's expiry) and the hour guard (a 0-3 DTE option bought today, one regular-session hour after the
+// first buy). Pure: every number is invented.
+
+const ny = (iso: string) => Date.parse(`${iso}-05:00`); // New York in December
+const BOOK = (over: Partial<DeskBook>): DeskBook => ({
+  usd: -820, pct: -34, expiry: "2026-12-08", days_held: 0, track: null, state: "no_plan", stop_pct: null,
+  opened_at: "2026-12-07T10:12:00-05:00", tick: { quote: "NVDA261208C00190000", scale: 100, cost: 200, quantity: 12, sign: 1 },
+  option: { side: "call", strike: 190, expiry: "2026-12-08", direction: "long", quantity: 12, multiplier: 100, cost: 200, greeks: null },
+  ...over,
+} as DeskBook);
+
+test("trading days skip the weekend; held clock reads hours and minutes under a day", () => {
+  expect(tradingDaysTo("2026-12-08", "2026-12-07")).toBe(1); // Monday to Tuesday
+  expect(tradingDaysTo("2026-12-14", "2026-12-11")).toBe(1); // Friday to Monday
+  expect(tradingDaysTo("2026-12-07", "2026-12-07")).toBe(0);
+  expect(heldClock("2026-12-07T10:12:00-05:00", ny("2026-12-07T11:16:00"))).toBe("1h 04m");
+  expect(heldClock("2026-12-07T10:12:00-05:00", ny("2026-12-07T10:30:00"))).toBe("18m");
+  expect(heldClock("2026-12-05T10:12:00-05:00", ny("2026-12-07T10:30:00"))).toBeNull();
+});
+
+test("size guard: over the cap on tomorrow's expiry says how many to sell", () => {
+  const g = guardsFor(BOOK({}), "NVDA 12/08/26 190C", ny("2026-12-07T10:20:00"), false);
+  expect(g.size).toEqual({ cost: 2400, cap: 1000, open: 12, sell: 7 });
+  expect(sizeWords(g.size!)).toBe("$2,400 on tomorrow's expiry, cap $1,000: sell 7 of 12 to get under");
+  // Under the cap, a later expiry, or a stock: quiet.
+  expect(guardsFor(BOOK({ tick: { quote: "x", scale: 100, cost: 200, quantity: 4, sign: 1 } }), "x", ny("2026-12-07T10:20:00"), false).size).toBeNull();
+  expect(guardsFor(BOOK({ expiry: "2026-12-11" }), "x", ny("2026-12-07T10:20:00"), false).size).toBeNull();
+  expect(guardsFor(BOOK({}), "stock", ny("2026-12-07T10:20:00"), false).size).toBeNull();
+});
+
+test("hour guard: waiting until the hour mark, then up, amber under the cut line", () => {
+  const book = BOOK({});
+  expect(guardsFor(book, "x", ny("2026-12-07T10:40:00"), false).hour).toEqual({ state: "waiting", at: "11:12" });
+  expect(guardsFor(book, "x", ny("2026-12-07T11:13:00"), false).hour).toEqual({ state: "up", at: "11:12" });
+  expect(guardsFor(book, "x", ny("2026-12-07T11:13:00"), true).hour).toEqual({ state: "under", at: "11:12" });
+  // Bought before the open: the hour counts from 9:30.
+  expect(guardsFor(BOOK({ opened_at: "2026-12-07T09:05:00-05:00" }), "x", ny("2026-12-07T10:00:00"), false).hour?.at).toBe("10:30");
+  // Bought another day, or 4+ days to expiry: no hour guard.
+  expect(guardsFor(BOOK({ opened_at: "2026-12-04T10:00:00-05:00" }), "x", ny("2026-12-07T11:13:00"), false).hour).toBeNull();
+  expect(guardsFor(BOOK({ expiry: "2026-12-18" }), "x", ny("2026-12-07T11:13:00"), false).hour).toBeNull();
+});
