@@ -117,11 +117,12 @@ log = logging.getLogger(__name__)
 
 PRIORITY = ("expiry_final", "invalidation", "giveback", "time_stop", "entry", "hold_hour", "interrupt", "cut_line", "companion_update", "nudge", "prep", "week_review", "morning_glance", "evening_review",
             "radar_setup", "radar_event", "radar_digest", "thesis_watch", "research", "paper", "paper_review", "self_check", "note_digest", "leak_bill", "close_note")
-ALIASES = {"expiry_first": "time_stop", "expiry_eve": "time_stop", "same_day_1pm": "time_stop", "cut_cross": "time_stop", "wrong_way": "hold_hour", "no_exit": "hold_hour", "ratchet": "hold_hour", "no_stop": "hold_hour", "hold_check_in": "hold_hour", "interrupt_size": "hold_hour", "link": "nudge", "no_plan": "nudge",
+ALIASES = {"expiry_first": "time_stop", "expiry_eve": "time_stop", "same_day_1pm": "time_stop", "cut_cross": "time_stop", "wrong_way": "hold_hour", "no_exit": "hold_hour", "ratchet": "hold_hour", "no_stop": "hold_hour", "hold_check_in": "hold_hour", "interrupt_size": "hold_hour", "size_guard": "hold_hour", "link": "nudge", "no_plan": "nudge",
            "companion_adopt": "nudge",
            "day_replay": "prep"}
 NEVER_QUIET = 2  # ranks 0-1 (last-day final, invalidation) are never held by the quiet window
-NEVER_HELD = ("evening_review", "morning_glance")  # never held: the evening reports what was held; the 9:25 glance is once a day
+NEVER_HELD = ("evening_review", "morning_glance", "size_guard")  # never held: the evening reports what was held; the 9:25 glance is once a day;
+# the size guard is one message per qualifying buy (each add is its own decision), deduplicated per fill by its sender
 # Each kind's own daily budget (PING_BUDGET_<KIND>); before the open it also shares the
 # pre-open allowance. The noun names the budget in a held ping's reason.
 BUDGETS = {"interrupt": 4, "companion_update": 12, "nudge": 2, "prep": 1, "week_review": 1, "radar_setup": 4, "radar_event": 4, "radar_digest": 2, "thesis_watch": 2, "research": 1, "paper": 6,
@@ -382,7 +383,7 @@ def _appended(db: Session, into: PhonePing) -> str:
 
 def _label(kind: str) -> str:
     return {"expiry_final": "last-day final", "expiry_first": "expires-today", "giveback": "give-back", "hold_hour": "one-hour", "wrong_way": "wrong-way", "no_exit": "no-exit-order", "ratchet": "breakeven-stop", "no_stop": "take-profit-only", "same_day_1pm": "same-day 1 PM",
-            "time_stop": "time stop", "entry": "entry trigger", "interrupt": "pattern", "interrupt_size": "size-by-adding pattern", "cut_line": "cut-line", "invalidation": "invalidation", "nudge": "plan nudge",
+            "time_stop": "time stop", "entry": "entry trigger", "interrupt": "pattern", "interrupt_size": "size-by-adding pattern", "size_guard": "size guard", "cut_line": "cut-line", "invalidation": "invalidation", "nudge": "plan nudge",
             "no_plan": "plan nudge", "link": "plan link", "prep": "pre-market prep", "week_review": "week review", "day_replay": "Watch your day",
             "morning_glance": "morning glance", "evening_review": "evening review", "expiry_eve": "day-before-expiry", "radar_digest": "Radar digest",
             "radar_setup": "Radar setup", "radar_event": "Radar", "thesis_watch": "thesis watch", "research": "research", "companion_adopt": "adopted position",

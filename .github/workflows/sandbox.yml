@@ -1,0 +1,65 @@
+name: Sandbox
+
+# Builds every push to the long-lived `rework` branch and publishes it as a
+# `sandbox-r<run>` prerelease. The VPS sandbox (deploy/sandbox/README.md) polls
+# for the newest one and installs it on its own port, next to production.
+# No tests gate this: the sandbox is for looking at the rework while it moves.
+# Production's autodeploy only ever reads build-* releases.
+
+on:
+  push:
+    branches: [rework]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sandbox
+  cancel-in-progress: true
+
+env:
+  KEEP: 3
+
+jobs:
+  publish:
+    name: Build and publish the sandbox package
+    if: github.repository == 'imizik/TradeJournal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TAG: sandbox-r${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build the package
+        run: python deploy/build.py --release-id "sandbox-$(git rev-parse --short=12 HEAD)-${{ github.run_id }}-${{ github.run_attempt }}"
+      - name: Publish
+        run: |
+          set -euo pipefail
+          mkdir out
+          mv dist/sandbox-*.tar.gz out/sandbox.tar.gz
+          (cd out && sha256sum sandbox.tar.gz > SHA256SUMS)
+          gh release delete "$TAG" -R "$REPO" --yes --cleanup-tag 2>/dev/null || true
+          SUBJECT=$(git log -1 --format=%s)
+          gh release create "$TAG" out/* -R "$REPO" --draft --prerelease --target "$GITHUB_SHA" \
+            --title "Sandbox ${GITHUB_SHA:0:12}" --notes "rework: $SUBJECT"
+          gh release edit "$TAG" -R "$REPO" --draft=false
+      - name: Prune old sandbox builds
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | select(.tag_name | startswith("sandbox-r")) | "\(.published_at) \(.tag_name)"' \
+            | sort -r | tail -n +$((KEEP + 1)) \
+            | while read -r _ OLD; do gh release delete "$OLD" -R "$REPO" --yes --cleanup-tag; done

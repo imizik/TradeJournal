@@ -92,8 +92,8 @@ export async function readPingCard(card: CardLink, symbol: string | null, signal
  * ``onAsk`` opens the copilot with a question in the box (unsent), ``onPlan`` the plan flow for a position with no plan,
  * ``onDismiss`` puts the card away (the chart and its Position panel are under it).
  */
-export default function PingCard({ card, rows, ordersLive, onSymbol, onRead, onAsk, onPlan, onDismiss }: {
-  card: CardLink; rows: readonly DeskThread[]; ordersLive: boolean; onSymbol(symbol: string): void; onRead(body: PingCardBody): void; onAsk(text: string): void;
+export default function PingCard({ card, rows, ordersLive, onSymbol, onRead, onPlan, onDismiss }: {
+  card: CardLink; rows: readonly DeskThread[]; ordersLive: boolean; onSymbol(symbol: string): void; onRead(body: PingCardBody): void; onAsk?(text: string): void;
   onPlan(symbol: string): void; onDismiss(): void;
 }) {
   const [body, setBody] = useState<PingCardBody | null>(null);
@@ -115,7 +115,7 @@ export default function PingCard({ card, rows, ordersLive, onSymbol, onRead, onA
         : !body ? <p role="status" className="pr-10 text-sm text-muted-foreground">Reading the ping…</p>
         : <>
           <Trigger body={body} />
-          {row ? <Act key={row.key} act={card.act} body={body} row={row} rows={rows} ordersLive={ordersLive} onAsk={onAsk} onPlan={onPlan} />
+          {row ? <Act key={row.key} act={card.act} body={body} row={row} rows={rows} ordersLive={ordersLive} onPlan={onPlan} />
             : <p data-testid="ping-card-closed" className="text-sm text-muted-foreground">
                 {body.position?.open === false ? `This ${body.symbol ?? ""} position is closed.`
                   : rows.length ? `This ${body.symbol ?? ""} position is not on the desk now: it may already be closed.` : "Reading your positions…"}
@@ -148,8 +148,8 @@ function Trigger({ body }: { body: PingCardBody }) {
 type Done = { text: string; copied?: boolean };
 
 /** The position as it stands, and what to do about it. */
-function Act({ act, body, row, rows, ordersLive, onAsk, onPlan }: {
-  act?: "close" | "trim"; body: PingCardBody; row: DeskThread; rows: readonly DeskThread[]; ordersLive: boolean; onAsk(text: string): void; onPlan(symbol: string): void;
+function Act({ act, body, row, rows, ordersLive, onPlan }: {
+  act?: "close" | "trim"; body: PingCardBody; row: DeskThread; rows: readonly DeskThread[]; ordersLive: boolean; onPlan(symbol: string): void;
 }) {
   const book = row.book!;
   const symbol = row.symbol!;
@@ -275,16 +275,14 @@ function Act({ act, body, row, rows, ordersLive, onAsk, onPlan }: {
         <div className="flex items-center gap-3 text-sm">
           <button type="button" data-testid="ping-card-hold" aria-expanded={holding} onClick={() => { setHolding(!holding); setStopping(null); }}
             className="min-h-11 px-1 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Other hold choices</button>
-          <button type="button" onClick={() => onAsk(`${fired} on ${symbol}. Should I close, trim or hold here, and why?`)}
-            className="ml-auto min-h-11 px-1 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Ask copilot</button>
         </div>
         {holding && (
           <div data-testid="ping-card-hold-pick" className="flex flex-wrap items-center gap-2 text-sm">
             <button type="button" onClick={() => void keepFor(30)} className="min-h-11 rounded-md border px-3 font-medium hover:bg-secondary">+30m</button>
             <button type="button" onClick={() => { if (plan && side) setStopping("hold"); else onPlan(symbol); }}
-              className="min-h-11 rounded-md border px-3 font-medium hover:bg-secondary">Price stop</button>
+              className="min-h-11 rounded-md border px-3 font-medium hover:bg-secondary">Holding, alert at price</button>
             <button type="button" data-testid="ping-card-stop" onClick={() => plan && side ? setStopping(stopping === "stop" ? null : "stop") : onPlan(symbol)}
-              className="min-h-11 rounded-md border px-3 font-medium hover:bg-secondary">Set stop</button>
+              className="min-h-11 rounded-md border px-3 font-medium hover:bg-secondary">Alert at price</button>
           </div>
         )}
         {stopping && plan && side && (

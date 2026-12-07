@@ -217,7 +217,7 @@ def test_the_bill_says_whether_the_cut_pings_were_followed(engine):
         assert [(r["kind"], r["acted"], r["ignored_vs_alert_usd"]) for r in bill["pings"]] == [("hold_hour", 0, -140.0)]
         _, body = leak_bill.render(bill, "Nov 16")
     assert body.splitlines()[-3:] == [
-        "Did you follow the cut pings?",
+        "Did you follow the guards?",
         "Cut line: 2 pinged, 1 traded through it, you sold within 15 min on 0. Holding past it cost $70. 1 had incomplete minute prices.",
         "Held an hour ping: acted on 0 of 1. Ignoring 1 cost $140.",
     ]
@@ -242,3 +242,86 @@ def test_a_cross_before_the_ping_went_out_is_not_judged():
     assert leak_bill.follow(False, late, bars, ny(10, 14)) == {"state": "acted", "at": ny(10, 15), "held": 1, "cost": 20.0}
     assert leak_bill.follow(False, late, bars)["at"] == ny(10, 1)
     assert leak_bill.follow(False, late, bars[:1], ny(10, 14)) == {"state": "unpriced"}  # no price after the ping
+
+
+def test_the_size_guard_is_followed_when_he_sells_down_to_the_cap_within_15_minutes():
+    # Monday buy of Tuesday's expiry: 12 at $200 is $2,400 against a $1,000 cap, so the guard asks for 7.
+    big = {**buy(12, 200, ny(10, day=16)), "key": "big"}
+    bars = [bar(10, 1, 1.80, day=16)]
+    acted = leak_bill.size_follow(TUE, False, [big, sell(7, 190, ny(10, 10, day=16)), sell(5, 50, ny(14, day=16))],
+                                  bars, "big", ny(10, 1, day=16), 1000)
+    assert acted == {"state": "acted", "at": ny(10, 1, day=16), "sell": 7, "cost": None}
+    # Held them all: the 7 were worth $180 each at delivery and later sold for $50.
+    held = leak_bill.size_follow(TUE, False, [big, sell(12, 50, ny(14, day=16))], bars, "big", ny(10, 1, day=16), 1000)
+    assert held == {"state": "ignored", "at": ny(10, 1, day=16), "sell": 7, "cost": 910.0}
+    # Selling only some is not following it; expiring worthless prices the rest at nothing.
+    some = leak_bill.size_follow(TUE, True, [big, sell(3, 190, ny(10, 5, day=16))], bars, "big", ny(10, 1, day=16), 1000)
+    assert some["state"] == "ignored" and some["cost"] == 690.0  # 7 × $180, less the 3 sold at $190
+    # Closed before the ping went out: unscored. Under the cap at the bill's cap: not measured.
+    gone = leak_bill.size_follow(TUE, False, [big, sell(12, 190, ny(10, 0, day=16))], bars, "big", ny(10, 1, day=16), 1000)
+    assert gone["state"] == "already_closed"
+    assert leak_bill.size_follow(TUE, False, [big], bars, "big", ny(10, 1, day=16), 5000)["state"] == "not_measured"
+
+
+def test_the_size_guard_receipt_reads_the_holiday_and_the_count_the_ping_named():
+    # Monday buy of Wednesday's expiry over a Tuesday holiday: the sender saw the next session, so the bill does too.
+    wed = date(2026, 11, 18)
+    big = {**buy(12, 200, ny(10, day=16)), "key": "big"}
+    bars = [bar(10, 1, 1.80, day=16)]
+    class Calendar:
+        @staticmethod
+        def hours(day):
+            return {"status": "closed"} if day == date(2026, 11, 17) else {"status": "open", "open": 570, "close": 960}
+    fills = [big, sell(12, 50, ny(14, day=16))]
+    assert leak_bill.size_follow(wed, False, fills, bars, "big", ny(10, 1, day=16), 1000)["state"] == "not_measured"
+    held = leak_bill.size_follow(wed, False, fills, bars, "big", ny(10, 1, day=16), 1000, calendar=Calendar())
+    assert held["state"] == "ignored" and held["sell"] == 7
+    # The ping's own count stands over the replay's (it counted a sale imported before it went out).
+    asked = leak_bill.size_follow(TUE, False, fills, bars, "big", ny(10, 1, day=16), 1000, asked=8)
+    assert asked["sell"] == 8 and asked["cost"] == 1040.0  # 8 × $180, less 8 sold at $50
+    # Bought 12, trimmed 2 before the ping was judged: it said "Selling 5 of 10". Selling three after is not following it.
+    trimmed = [big, sell(2, 190, ny(10, 0, day=16)), sell(3, 190, ny(10, 5, day=16)), sell(7, 50, ny(14, day=16))]
+    assert leak_bill.size_follow(TUE, False, trimmed, bars, "big", ny(10, 1, day=16), 1000, asked=5)["state"] == "ignored"
+    # Two sold early in the delivery minute (the ping already took them), three after: still not followed.
+    early = [big, sell(2, 190, ny(10, 1, day=16).replace(second=10)), sell(3, 190, ny(10, 5, day=16)), sell(7, 50, ny(14, day=16))]
+    assert leak_bill.size_follow(TUE, False, early, bars, "big", ny(10, 1, day=16).replace(second=30), 1000, asked=5)["state"] == "ignored"
+    assert leak_bill.asked_to_sell("$2,600 on tomorrow's expiry. Your cap is $1,000. Selling 8 of 13 gets you under.") == 8
+    assert leak_bill.asked_to_sell("$1,500 on tomorrow's expiry. Your cap is $1,000. Selling it all gets you under.") is None
+
+
+def test_overlapping_size_guards_on_one_position_bill_its_contracts_once(engine):
+    # 12 at $200, then 2 more: both pings asked for a sale and both were ignored; all 14 went for $50. The second ping's
+    # contracts include the first's, so the week counts the larger, never the sum (which would pass the $2,100 lost).
+    from app.models import FillInterrupt
+    with Session(engine) as db:
+        fills = [buy(12, 200, ny(10, day=16)), buy(2, 200, ny(10, 5, day=16)), sell(14, 50, ny(14, day=16))]
+        trade(db, "SIZE", fills, expiration=TUE, pnl=-2100)
+        for i, minute in ((0, 1), (1, 6)):
+            db.add(FillInterrupt(account_id=ROTH, fill_key=f"SIZE-{i}", position_key="SIZE-0", trade_id=uuid.uuid4(), ticker="SIZE",
+                                 contract="SIZE", kinds="next_day_size", title="Size", body="", executed_at=ny(10, day=16),
+                                 detected_at=datetime(2026, 11, 16, 15, minute), delivery="sent"))  # 10:01 and 10:06 New York
+        db.commit()
+        bars = {"SIZE": [bar(10, 1, 2.00, day=16), bar(10, 6, 2.00, day=16)]}
+        bill = leak_bill.week_bill(db, date(2026, 11, 16), date(2026, 11, 22), lambda t: bars.get(t.ticker))
+        guard = bill["size_guard"]
+        costs = sorted(r["usd"] for r in guard["rows"])
+        assert guard["ignored"] == 2 and len(costs) == 2 and all(c is not None for c in costs)
+        assert costs == [1050.0, 1350.0] and guard["ignored_cost"] == 1350.0  # 1,050 for the first 7, then 300 for 2 more
+
+
+def test_size_guards_over_different_contracts_on_one_position_both_count(engine):
+    # Trimmed after the first ping's window, added again, ignored again: the two pings were about different contracts.
+    from app.models import FillInterrupt
+    with Session(engine) as db:
+        fills = [buy(12, 200, ny(10, day=16)), sell(7, 50, ny(10, 30, day=16)), buy(7, 200, ny(10, 40, day=16)),
+                 sell(7, 50, ny(11, day=16)), sell(5, 50, ny(14, day=16))]
+        trade(db, "TWO", fills, expiration=TUE, pnl=-2850)
+        for i, minute in ((0, 1), (2, 41)):
+            db.add(FillInterrupt(account_id=ROTH, fill_key=f"TWO-{i}", position_key="TWO-0", trade_id=uuid.uuid4(), ticker="TWO",
+                                 contract="TWO", kinds="next_day_size", title="Size", body="", executed_at=ny(10, day=16),
+                                 detected_at=datetime(2026, 11, 16, 15, minute), delivery="sent"))
+        db.commit()
+        bars = {"TWO": [bar(10, 1, 2.00, day=16), bar(10, 41, 2.00, day=16)]}
+        guard = leak_bill.week_bill(db, date(2026, 11, 16), date(2026, 11, 22), lambda t: bars.get(t.ticker))["size_guard"]
+        assert sorted(r["usd"] for r in guard["rows"]) == [1050.0, 1050.0]
+        assert guard["ignored_cost"] == 2100.0

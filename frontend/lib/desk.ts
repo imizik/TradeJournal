@@ -95,6 +95,9 @@ export type DeskThread = {
 export type DeskBookState = "past_stop" | "near_stop" | "giving_back" | "no_plan" | "on_plan";
 export type DeskBook = {
   usd: number | null; pct: number | null; expiry: string | null; days_held: number | null;
+  /** The first buy, New York time with its offset (``opened_at`` of the journal row): the hour guard's clock. Absent from
+   * an older backend and on a Robinhood-only row. */
+  opened_at?: string | null;
   track: { last: number; entry: number; tone: DeskTone } | null; state: DeskBookState; stop_pct: number | null;
   /** A confirmed invalidation or time stop (an adopted draft is not yet a plan); absent from an older backend. */
   planned?: boolean;
@@ -112,6 +115,8 @@ export type DeskBook = {
    * the symbol to quote (an option's OCC symbol), 100 for a contract or 1 for a share, the cost and quantity in those
    * units, and the side. Absent or null when the P&L is not derived from a price the desk can quote. */
   tick?: { quote: string; scale: number; cost: number; quantity: number; sign: 1 | -1 } | null;
+  /** A long option bought at more than one price: its open lots [contracts, dollars a contract], oldest first. */
+  lots?: [number, number][] | null;
   /** A held option's terms for its standing (``_option_terms`` / ``_live_terms`` in copilot_desk.py; ``optionStanding`` in
    * optionStanding.ts): contract, side, size, cost a contract and the Greeks with their source and time. Null for a stock. */
   option?: OptionTerms | null;

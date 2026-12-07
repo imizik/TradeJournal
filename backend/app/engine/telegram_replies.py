@@ -185,10 +185,10 @@ CHECK_IN = {"h15": 15}
 
 def cut_buttons(alert_id, cut: bool = False) -> tuple[tuple[str, str], ...]:
     """Reply buttons for an open-trade alert while the desk is on: I cut it, Still holding and Why?. A cut ping (``cut``:
-    the owner's plain cut rule, ``position_alerts.CUT_KINDS``) gets Cut it and Holding +15m and no Why?: the Nov 27,
+    the owner's plain cut rule, ``position_alerts.CUT_KINDS``) gets I cut it and Holding +15m and no Why?: the Nov 27,
     2026 leak replay found Claude's cut-or-hold calls lost to always cutting."""
     if cut:
-        return (("Cut it", f"cx:{alert_id}:c"), (CUT_LABELS["h15"], f"cx:{alert_id}:h15"))
+        return ((CUT_LABELS["c"], f"cx:{alert_id}:c"), (CUT_LABELS["h15"], f"cx:{alert_id}:h15"))  # records, never sells (thesis v2 rule 3)
     return tuple((CUT_LABELS[code], f"cx:{alert_id}:{code}") for code in ("c", "h")) + (("Why?", f"why:{alert_id}"),)
 
 

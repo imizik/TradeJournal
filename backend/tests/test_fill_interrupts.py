@@ -892,3 +892,107 @@ def test_monitor_sends_the_late_line_before_the_recovered_cross(engine, sent, mo
     monkeypatch.setattr(monitor, "settle_expired", lambda: None)
     asyncio.run(monitor.run_once())
     assert len(sent) == 2 and "late: bought at 10:00" in sent[0][1] and "Minute bar" in sent[1][1]
+
+
+# ------------------------------------------------------------------ the size guard (thesis v2)
+
+THU = date(2026, 10, 22)
+
+
+def test_next_day_size_fires_over_the_cap_on_tomorrows_expiry_and_says_how_many_to_sell():
+    first = {**lot("buy_to_open", 200, qty=4), "instrument_type": "option", "expiration": THU}
+    assert fill_interrupts.next_day_size(first, [], 1000) is None  # $800: under the cap
+    add = {**lot("buy_to_open", 200, "10:30", qty=8), "instrument_type": "option", "expiration": THU}
+    size = fill_interrupts.next_day_size(add, [first], 1000)
+    assert size == {"cost": 2400.0, "open": 12.0, "sell": 7, "cap": 1000, "same_day": False}
+    head, lines = fill_interrupts.size_lines(size)
+    assert head == "Size $2,400 on tomorrow's expiry"
+    assert lines == ["$2,400 on tomorrow's expiry. Your cap is $1,000. Selling 7 of 12 gets you under."]
+    # Friday's expiry is two trading days out from Wednesday; a same-day expiry needs its own switch.
+    assert fill_interrupts.next_day_size({**add, "expiration": FRI}, [first], 1000) is None
+    today = {**add, "expiration": WED}
+    assert fill_interrupts.next_day_size(today, [], 1000) is None
+    assert fill_interrupts.next_day_size(today, [], 1000, same_day=True)["same_day"] is True
+    # A sale brings the open cost down: no ping when what is left is under the cap.
+    sold = {**lot("sell_to_close", 250, "10:20", qty=4), "instrument_type": "option", "expiration": THU}
+    small = {**lot("buy_to_open", 200, "10:40", qty=4), "instrument_type": "option", "expiration": THU}
+    assert fill_interrupts.next_day_size(small, [first, sold], 1000) is None
+    # One contract over the cap on its own: sell it all.
+    big = {**lot("buy_to_open", 1500), "instrument_type": "option", "expiration": THU}
+    assert fill_interrupts.size_lines(fill_interrupts.next_day_size(big, [], 1000))[1][0].endswith("Selling it all gets you under.")
+
+
+def test_the_size_guard_runs_alone_and_leads_a_loud_message(engine, world, sent, monkeypatch):
+    monkeypatch.setenv("SIZE_GUARD_ENABLED", "true")
+    assert fill_interrupts.active() and not fill_interrupts.enabled()
+    clock, interrupts = world
+    fill(engine, ny("14:05"), qty=12, price=200, expiration=THU)
+    tick(clock, interrupts, "14:06")
+    found = rows(engine)
+    assert [(r.kinds, r.delivery) for r in found] == [("next_day_size", "sent")]  # the pattern lines stay off
+    title, body, kw = sent[0]
+    assert title == "Size $2,400 on tomorrow's expiry: NBIS 160P"
+    assert body.startswith("$2,400 on tomorrow's expiry. Your cap is $1,000. Selling 7 of 12 gets you under.")
+    assert fill_interrupts.policy_kind({"next_day_size"}) == "size_guard"
+    # Each add over the cap is its own decision: the quiet window does not hold the second.
+    fill(engine, ny("14:08"), qty=5, price=200, expiration=THU)
+    tick(clock, interrupts, "14:09")
+    assert [r.kinds for r in rows(engine)] == ["next_day_size", "next_day_size"] and len(sent) == 2
+    assert sent[1][0] == "Size $3,400 on tomorrow's expiry: NBIS 160P"
+
+
+def test_the_size_guard_judges_a_buy_whose_email_came_late(engine, world, sent, monkeypatch):
+    monkeypatch.setenv("SIZE_GUARD_ENABLED", "true")
+    clock, interrupts = world
+    fill(engine, ny("14:05"), qty=12, price=200, expiration=THU)
+    tick(clock, interrupts, "14:26")  # past the pattern window, inside the guard's
+    assert [(r.kinds, r.delivery) for r in rows(engine)] == [("next_day_size", "sent")]
+
+
+def test_the_size_guard_counts_a_sale_imported_before_the_late_buy_is_judged(engine, world, sent, monkeypatch):
+    monkeypatch.setenv("SIZE_GUARD_ENABLED", "true")
+    clock, interrupts = world
+    fill(engine, ny("14:05"), qty=12, price=200, expiration=THU)
+    fill(engine, ny("14:10"), side="sell_to_close", qty=7, price=210, expiration=THU)  # five left: $1,000, at the cap
+    tick(clock, interrupts, "14:12")
+    assert [r.kinds for r in rows(engine) if "next_day_size" in (r.kinds or "")] == [] and sent == []
+    # Trimmed, but still over: the ping counts what is left.
+    fill(engine, ny("14:15"), qty=12, price=200, expiration=THU)
+    fill(engine, ny("14:16"), side="sell_to_close", qty=4, price=210, expiration=THU)  # 13 left: $2,600
+    tick(clock, interrupts, "14:18")
+    assert sent and sent[-1][1].startswith("$2,600 on tomorrow's expiry. Your cap is $1,000. Selling 8 of 13 gets you under.")
+
+
+def test_the_size_guard_rereads_the_position_before_it_goes_out(engine, world, sent, monkeypatch):
+    # Judged and saved, then sales are imported before the send (or a retry): the ask follows what is held now.
+    monkeypatch.setenv("SIZE_GUARD_ENABLED", "true")
+    clock, interrupts = world
+    fill(engine, ny("14:05"), qty=12, price=200, expiration=THU)
+    clock.now = at("14:06")
+    interrupts.run()
+    fill(engine, ny("14:06"), side="sell_to_close", qty=4, price=210, expiration=THU)  # 8 left: $1,600
+    interrupts.deliver()
+    assert sent[-1][0] == "Size $1,600 on tomorrow's expiry: NBIS 160P"
+    assert sent[-1][1].startswith("$1,600 on tomorrow's expiry. Your cap is $1,000. Selling 3 of 8 gets you under.")
+    # Sold under the cap before it went out: nothing is sent.
+    fill(engine, ny("14:10"), qty=12, price=200, expiration=THU)  # 20 open: $4,000
+    clock.now = at("14:11")
+    interrupts.run()
+    fill(engine, ny("14:11"), side="sell_to_close", qty=15, price=210, expiration=THU)  # 5 left: $1,000
+    before = len(sent)
+    interrupts.deliver()
+    assert len(sent) == before
+    assert [r.delivery for r in rows(engine)][-1] == "expired"
+
+
+def test_next_day_size_sells_the_oldest_lots_first_and_knows_holidays():
+    cheap = {**lot("buy_to_open", 200), "instrument_type": "option", "expiration": THU}
+    dear = {**lot("buy_to_open", 1400, "10:30"), "instrument_type": "option", "expiration": THU}
+    size = fill_interrupts.next_day_size(dear, [cheap], 1000)
+    assert size["cost"] == 1600 and size["sell"] == 2  # selling the $200 lot first leaves $1,400: both go
+    class Calendar:
+        def hours(self, day):
+            return {"status": "closed"} if day == THU else {"status": "open", "open": 570, "close": 960}
+    friday = {**lot("buy_to_open", 300, qty=4), "instrument_type": "option", "expiration": FRI}
+    assert fill_interrupts.next_day_size(friday, [], 1000) is None  # two trading days on weekdays
+    assert fill_interrupts.next_day_size(friday, [], 1000, calendar=Calendar())["sell"] == 1  # Thursday is a holiday

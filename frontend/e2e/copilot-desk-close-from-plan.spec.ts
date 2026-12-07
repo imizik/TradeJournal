@@ -117,7 +117,10 @@ test("a planned call: the target line on the chart, then Close at target fills a
   await expect(whatIf).toContainText("258.00 (+4.5% from now)");
   // The Position panel under the chart holds every button that manages it; the book row keeps only its standing line.
   await expect(panel(page).getByTestId("position-actions").getByRole("button"))
-    .toHaveText(["Stop / target", "Trim", "Close", "Roll", "Close at target", "Close at stop", "Cut or add?"]);
+    .toHaveText(["Close ticket", "Trim ticket", "More"]);
+  await panel(page).getByTestId("position-more").click();
+  await expect(panel(page).getByTestId("position-actions").getByRole("button"))
+    .toHaveText(["Close ticket", "Trim ticket", "More", "Alert lines", "Roll ticket", "Close at target", "Close at stop"]);
   const buttons = panel(page).getByTestId("close-from-plan");
   await expect(buttons.getByRole("button")).toHaveText(["Close at target", "Close at stop"]);
   await expect(book(page).getByTestId("book-standing")).toHaveCount(0); // the panel has it; the row stays two lines
@@ -151,6 +154,7 @@ test("a planned call: the target line on the chart, then Close at target fills a
 
   // Close at stop, back on the dock's Position tab: 4.10 + 0.38 x (240 − 247) = 1.44.
   await page.getByRole("tab", { name: "Position" }).click();
+  await panel(page).getByTestId("position-more").click();
   await panel(page).getByRole("button", { name: "Close at stop" }).click();
   await expect(ticket(page)).toHaveAttribute("data-closing", "stop");
   await expect(ticket(page).getByLabel("Limit price per share")).toHaveValue("1.44");
@@ -163,6 +167,7 @@ test("a planned call: the target line on the chart, then Close at target fills a
 test("a put with a stop and no target offers only Close at stop; a journal-only position offers neither", async ({ page }) => {
   await open(page);
   await book(page).getByRole("button", { name: "APLD 11/27/26 30P" }).click();
+  await panel(page).getByTestId("position-more").click();
   await expect(panel(page).getByTestId("close-from-plan").getByRole("button")).toHaveText(["Close at stop"]);
   await expect(panel(page).getByTestId("roll-open")).toBeVisible();
   await panel(page).getByRole("button", { name: "Close at stop" }).click();
@@ -173,6 +178,7 @@ test("a put with a stop and no target offers only Close at stop; a journal-only 
 
   await book(page).getByRole("button", { name: "MU 11/20/26 120C" }).click();
   await expect(header(page)).toBeVisible();
+  await panel(page).getByTestId("position-more").click();
   await expect(page.getByRole("button", { name: /^Close at/ })).toHaveCount(0); // no closing ticket without Robinhood's account
   await expect(panel(page).getByTestId("roll-open")).toBeVisible(); // a roll needs no account: it names none
 });
@@ -182,6 +188,7 @@ test("on a phone the closing buttons are full-size taps and the ticket fits", as
   await book(page).getByRole("button", { name: "ORCL 11/20/26 250C" }).click();
   // The panel sits under the chart on the ticker view; the book row above it keeps no buttons.
   await expect(book(page).getByRole("button", { name: "Close at target" })).toHaveCount(0);
+  await panel(page).getByTestId("position-more").click();
   const button = panel(page).getByRole("button", { name: "Close at target" });
   await expect(button).toBeVisible();
   expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);

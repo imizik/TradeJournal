@@ -142,7 +142,7 @@ function YourRecord({ symbol, record }: { symbol: string; record: SymbolJournal 
   );
 }
 
-type Open = "levels" | "trim" | null;
+type Open = "levels" | "trim" | "more" | null;
 
 /**
  * A real position: a book row (``row``) with ``rows`` (the desk's book, so an option leg of a structure is told apart),
@@ -150,10 +150,9 @@ type Open = "levels" | "trim" | null;
  * ``plan`` its saved plan (null: none), ``levels`` the plan lines the chart drew (for the What if…, when there is no
  * ``plan`` to edit), ``earnings`` the next report's date and ``onPlan`` the plan flow for a symbol.
  */
-export function DeskPosition({ row, rows, fallback = null, change = null, plan, levels = {}, earnings = null, onAsk, ordersLive = false, hideCut = false }: {
+export function DeskPosition({ row, rows, fallback = null, change = null, plan, levels = {}, earnings = null, ordersLive = false, hideCut = false }: {
   row: DeskThread; rows: readonly DeskThread[]; fallback?: { last: number; at: number } | null; change?: number | null;
   plan: PanelPlan | null; levels?: PlanLevels; earnings?: string | null; onPlan?(symbol: string): void;
-  /** Asks the desk's copilot about this position, in the desk's conversation (``Cut or add?``). */
   onAsk?(text: string): void;
   /** The Robinhood feed is live: its working orders on this position show (none from a stale or signed-out read). */
   ordersLive?: boolean; hideCut?: boolean;
@@ -213,6 +212,7 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
   const days = !standing && book.option && book.expiry ? daysLeft(book.expiry, todayNewYork()) : null;
 
   const toggle = (next: Open) => { setSaid(null); setOpen(open === next ? null : next); };
+  const hasMore = Boolean((current && side) || floorStop || roll || closing.length > 0);
   const openTrim = () => { setTrimText(half ? String(half) : ""); toggle("trim"); };
   const trimN = /^\d+$/.test(trimText.trim()) ? Number(trimText) : null;
   const trimTicket = held && trimN !== null && trimN >= 1 && trimN < held ? panelCloseTicket(row, ticks, trimN) : null;
@@ -265,50 +265,52 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
             title="Sell it in Robinhood, where your contracts are. Nothing is sent from here."
             className={cn(BUTTON, pastLine && "border-rose-400 bg-rose-500 px-6 text-sm font-semibold text-white hover:bg-rose-500/90 sm:min-h-9")}>Open in Robinhood</a>
         )}
-        {current && side ? (
-          <button type="button" data-testid="position-levels" aria-expanded={open === "levels"} onClick={() => toggle("levels")}
-            title="Move the plan's stop or target (stock prices). The stop's alert is armed again at the new price. Nothing is sent." className={BUTTON}>Stop / target</button>
-        ) : null}
-        {ticketButtons && held! >= 2 && (
-          <button type="button" data-testid="position-trim" aria-expanded={open === "trim"} onClick={openTrim}
-            title="Sell part of it: a closing ticket at the mark now, to copy into Robinhood. Nothing is sent." className={cn(BUTTON, pastLine && !book.robinhood_url && "px-5 text-sm sm:min-h-9")}>Trim</button>
-        )}
         {ticketButtons && (
           <button type="button" data-testid="position-close" onClick={() => { setOpen(null); openClosingTicket(closeAll); }}
             title={`Close all ${held}: a closing ticket at the mark now, to copy into Robinhood. Nothing is sent.`}
-            className={cn(BUTTON, pastLine && !book.robinhood_url && "border-rose-400 bg-rose-500 px-6 text-sm font-semibold text-white hover:bg-rose-500/90 sm:min-h-9")}>Close</button>
-        )}
-        {floorStop && (
-          <button type="button" data-testid="position-breakeven-stop"
-            onClick={async () => { setOpen(null); setSaid(await copyText(floorStop.text) ? floorStop.said : `The clipboard refused the copy: stop ${floorStop.stop}, limit ${floorStop.limit}.`); }}
-            title={`Copy a stop-limit sell of all ${held} at your cost (stop ${floorStop.stop}), to paste into Robinhood. Nothing is sent.`} className={BUTTON}>Breakeven stop</button>
+            className={cn(BUTTON, pastLine && !book.robinhood_url && "border-rose-400 bg-rose-500 px-6 text-sm font-semibold text-white hover:bg-rose-500/90 sm:min-h-9")}>Close ticket</button>
         )}
         {cutStop && (
           <button type="button" data-testid="position-cut-stop"
             onClick={async () => { setOpen(null); setSaid(await copyText(cutStop.text) ? cutStop.said : `The clipboard refused the copy: stop ${cutStop.stop}, limit ${cutStop.limit}.`); }}
             title={`Copy a stop-limit sell of all ${held} at your cut line (stop ${cutStop.stop}), to paste into Robinhood. Nothing is sent.`}
-            className={cn(BUTTON, takeProfit != null && "border-amber-400/70 text-amber-200")}>Cut stop</button>
+            className={cn(BUTTON, takeProfit != null && "border-amber-400/70 text-amber-200")}>Copy cut stop</button>
         )}
-        {roll && (
-          <button type="button" data-testid="roll-open" onClick={() => { setOpen(null); openRollTicket(roll); }}
-            title={`Close your ${roll.held} contract${roll.held === 1 ? "" : "s"} and open another (a later expiry or another strike), as one order on the Ticket. Nothing is sent.`}
-            className={BUTTON}>Roll</button>
+        {ticketButtons && held! >= 2 && (
+          <button type="button" data-testid="position-trim" aria-expanded={open === "trim"} onClick={openTrim}
+            title="Sell part of it: a closing ticket at the mark now, to copy into Robinhood. Nothing is sent." className={cn(BUTTON, pastLine && !book.robinhood_url && "px-5 text-sm sm:min-h-9")}>Trim ticket</button>
         )}
-        {closing.length > 0 && (
-          <span data-testid="close-from-plan" className="inline-flex flex-wrap gap-1.5">
-            {closing.map(t => (
-              <button key={t.at} type="button" onClick={() => { setOpen(null); openClosingTicket(t); }}
-                title={`A closing sell of your ${t.contracts} contract${t.contracts === 1 ? "" : "s"} on the Ticket, priced for ${t.symbol} at ${priceText(t.level)}. Nothing is sent.`}
-                className={cn(BUTTON, "text-muted-foreground hover:text-foreground")}>
-                {CLOSING_LABEL[t.at]}
-              </button>
-            ))}
-          </span>
+        {hasMore && (
+          <button type="button" data-testid="position-more" aria-expanded={open === "more"} onClick={() => toggle("more")}
+            className={BUTTON}>More</button>
         )}
-        {onAsk && book.option?.direction === "long" && !pastLine && (
-          <button type="button" data-testid="position-cut-or-add" onClick={() => { setOpen(null); onAsk(`Cut or add? My ${symbol} ${contract}${held != null ? ` x${held}` : ""}`); }}
-            title="Ask the copilot: your cut line, your record of adding below cost and your breakeven floor first, then the tape. Nothing is sent to Robinhood." className={BUTTON}>Cut or add?</button>
-        )}
+        {open === "more" && <>
+          {current && side ? (
+            <button type="button" data-testid="position-levels" aria-expanded={false} onClick={() => toggle("levels")}
+              title="Move the plan's stop or target (stock prices). The stop's alert is armed again at the new price. Nothing is sent." className={BUTTON}>Alert lines</button>
+          ) : null}
+          {floorStop && (
+            <button type="button" data-testid="position-breakeven-stop"
+              onClick={async () => { setOpen(null); setSaid(await copyText(floorStop.text) ? floorStop.said : `The clipboard refused the copy: stop ${floorStop.stop}, limit ${floorStop.limit}.`); }}
+              title={`Copy a stop-limit sell of all ${held} at your cost (stop ${floorStop.stop}), to paste into Robinhood. Nothing is sent.`} className={BUTTON}>Copy breakeven stop</button>
+          )}
+          {roll && (
+            <button type="button" data-testid="roll-open" onClick={() => { setOpen(null); openRollTicket(roll); }}
+              title={`Close your ${roll.held} contract${roll.held === 1 ? "" : "s"} and open another (a later expiry or another strike), as one order on the Ticket. Nothing is sent.`}
+              className={BUTTON}>Roll ticket</button>
+          )}
+          {closing.length > 0 && (
+            <span data-testid="close-from-plan" className="inline-flex flex-wrap gap-1.5">
+              {closing.map(t => (
+                <button key={t.at} type="button" onClick={() => { setOpen(null); openClosingTicket(t); }}
+                  title={`A closing sell of your ${t.contracts} contract${t.contracts === 1 ? "" : "s"} on the Ticket, priced for ${t.symbol} at ${priceText(t.level)}. Nothing is sent.`}
+                  className={cn(BUTTON, "text-muted-foreground hover:text-foreground")}>
+                  {CLOSING_LABEL[t.at]}
+                </button>
+              ))}
+            </span>
+          )}
+        </>}
       </div>
       {open === "levels" && current && side && (
         <LevelsEditor symbol={symbol} side={side} last={stock?.last ?? null} stop={current.stop} target={current.target} needStop={current.stop !== null}

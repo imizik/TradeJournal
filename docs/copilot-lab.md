@@ -2426,7 +2426,7 @@ billed that minute's last trade against what they later sold for (nothing if the
 billed as the add only, so no dollar is counted twice. Each break is priced on the actual position. A rolled quantity is named as unmeasured and excluded from the dollars. The price is a last trade, not a quote; a short-dated trade held
 past the hour with no minute bar where a rule could have fired is counted apart and named, never billed as zero. A week where the breaks paid says
 so under a $0 title; a week with no closed long option trade sends nothing. Its own ping kind, `leak_bill`, one a day,
-claimed once a week through the policy (`new_only`). Its tap opens `/proof`. It ends with "Did you follow the cut pings?" (`leak_bill.follow`):
+claimed once a week through the policy (`new_only`). Its tap opens `/proof`. It ends with "Did you follow the guards?" (`leak_bill.follow` for the cut line, `leak_bill.size_follow` for the size guard):
 for each of the week's trades whose first buy sent a cut-line ping, the recorded cross minute and whether he sold within 15 minutes of its delivery. For trades without a recorded cross,
 the first regular-session low through the line after the buy minute and from the entry ping onward establishes a cross.
 The close of that bar supplies the price. A sale in the crossing bar with unknown order is counted as “same minute”,

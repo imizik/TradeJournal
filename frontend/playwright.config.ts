@@ -57,6 +57,10 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${FRONTEND_PORT}`,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
+    // The desk's specs were written for its full Desk seat; the laptop now opens on the Chart seat (thesis v2, tab 1).
+    // Practice and lab (paper, replay, the scorecard, the day call) now wait behind ⌘K; the older specs open with it on.
+    // desk-seats.spec.ts checks the new defaults with this cleared.
+    storageState: { cookies: [], origins: [{ origin: `http://127.0.0.1:${FRONTEND_PORT}`, localStorage: [{ name: "desk.seat.v1", value: '"desk"' }, { name: "desk.lab.v1", value: "true" }] }] },
   },
 
   projects: [

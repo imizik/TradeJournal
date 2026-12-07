@@ -77,9 +77,9 @@ class LevelAlertMonitor:
         self.positions = positions  # Open-trade give-back and expiry alerts, when POSITION_ALERTS_ENABLED
         self.nudges = nudges  # Unplanned-entry plan nudges, when PLAN_NUDGE_ENABLED
         self.time_stops = time_stops  # Copilot plans' time stops, when PLAN_TIME_STOPS_ENABLED
-        if interrupts is None and fill_interrupts.enabled():
+        if interrupts is None and fill_interrupts.active():
             interrupts = fill_interrupts.FillInterrupts(engine, calendar, clock=clock)
-        self.interrupts = interrupts  # Fill-time pattern interrupts, when FILL_INTERRUPTS_ENABLED
+        self.interrupts = interrupts  # Fill-time pattern interrupts and the size guard, when FILL_INTERRUPTS_ENABLED or SIZE_GUARD_ENABLED
         if day_locks is None and day_lock.enabled():
             day_locks = day_lock.DayLock(engine, calendar, clock=clock)
         self.day_locks = day_locks  # The real-money daily loss lock and green walk-away pings, when DAY_LOCK_ALERTS

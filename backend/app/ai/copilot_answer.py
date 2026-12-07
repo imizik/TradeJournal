@@ -77,7 +77,9 @@ DESK_READ_SHAPE = (
     f"[Answer shape: the desk's read: three or four lines in all. The Verdict line (headline at most 12 words, never "
     f"Draft), one or two bullets of one sentence each, at most {BULLET_WORDS} words with figures and as-of (where it is "
     "against the owner's levels, then what is moving it today), then Changes if, at most "
-    f"{CHANGES_WORDS} words. No Read or Against line, no headings, bold or closing note.]"
+    f"{CHANGES_WORDS} words. No Read or Against line, no headings, bold or closing note. On a ticker he holds, the "
+    "Verdict is about the chart against his levels, never cut, hold, sell, add or wait on his position: his cut line and "
+    "guards speak for that (thesis v2, Dec 2026).]"
 )
 DAY_READ_SHAPE = (
     "[Answer shape: the day read: four to six short plain lines, P&L, Plans, Biggest, Tomorrow (and one more only when "

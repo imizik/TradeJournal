@@ -67,7 +67,15 @@ as its own kind (``cut_line``, just below ``interrupt``, no daily budget), so it
 and a later pattern, no-exit or one-hour ping for the position is not held by it. It is not judged on the desk's play
 check.
 
-Off unless ``FILL_INTERRUPTS_ENABLED=true`` (the owner's switch). It runs on the level alert monitor's loop, at
+**Size guard (thesis v2, Dec 2026).** ``next_day_size``: an entry fill that leaves more than ``SIZE_CAP`` dollars
+(default $1,000, ``SIZE_GUARD_CAP``) of open cost in a long option expiring the next trading day, adds included. It fires
+on every such entry (each add is its own decision), leads and titles the message (``Size $2,400 on tomorrow's expiry:
+NBIS 160C``), says how many contracts to sell to get under the cap, makes a sound and goes as ``interrupt_size``. It
+is the one rule that was positive in both halves of the owner's history. Its own switch, ``SIZE_GUARD_ENABLED=true``,
+runs it even while the pattern lines are off; then it is the only line sent. ``SIZE_GUARD_SAME_DAY=true`` also covers
+same-day expiries (no tested rule there; off by default).
+
+Off unless ``FILL_INTERRUPTS_ENABLED=true`` (the owner's switch) or ``SIZE_GUARD_ENABLED=true``. It runs on the level alert monitor's loop, at
 most every ``RUN_SECONDS``. Pattern lines use the original startup and freshness window. The cut line uses the
 first buy's identity across restarts and sends late same-day buys still open in regular hours. Unsent cut lines carry a reason. Webull
 is dormant and left out. Each entry fill is judged once, anchored in its own source identity (``FillInterrupt``,
@@ -92,6 +100,7 @@ from datetime import date, datetime, time as clock_time, timedelta
 import logging
 import math
 import os
+import re
 from statistics import median
 import time
 from typing import Callable
@@ -104,9 +113,9 @@ from sqlmodel import Session, select
 
 from app.engine import notification_policy, phone, ping_images, practice_goal
 from app.engine.analytics import wall_time
-from app.engine.chart_journal import OPEN_SIDES, contract_label, open_lots, stamp
+from app.engine.chart_journal import OPEN_SIDES, contract_label, fifo_lots, open_lots, stamp
 from app.engine.chart_math import ET, session_windows
-from app.engine.position_alerts import BACKOFF, CLAIM_SECONDS, _epoch, _surely_unsent, _utc, anchor
+from app.engine.position_alerts import BACKOFF, CLAIM_SECONDS, _epoch, _surely_unsent, _utc, anchor, trading_days_after
 from app.models import Account, Fill, FillInterrupt, PhonePing, Trade, TradeFill
 
 log = logging.getLogger(__name__)
@@ -114,6 +123,8 @@ log = logging.getLogger(__name__)
 RUN_SECONDS = 30
 EXPIRE_SECONDS = 3 * 60
 STALE_SECONDS = 15 * 60  # pattern cutoff; a later cut line carries the buy minute
+SIZE_DAYS = 5  # calendar days that can hold the next trading day (a Friday buy of Monday's or Tuesday-after-a-holiday's)
+SIZE_SECONDS = 30 * 60  # the size guard still judges a buy imported this late, if the position is still open
 MIN_SAMPLE = 5
 LATE_AT = clock_time(14, 0)
 SHORT_DATED_DAYS = 2
@@ -125,7 +136,8 @@ REENTRY_MINUTES = 5
 EPS = 1e-9
 CUT_PCT = 0.30  # the cut line: this far under a short-dated option's first entry price
 FLAT_BY = clock_time(13, 0)  # a same-day option bought before this is told to be flat by it
-LOUD_KINDS = frozenset({"size_by_adding", "cut_line"})  # position risk: these make a sound (phone.LOUD); the rest arrive silently
+SIZE_CAP = 1000.0  # dollars of open cost on a next-day expiry (``SIZE_GUARD_CAP`` overrides)
+LOUD_KINDS = frozenset({"size_by_adding", "cut_line", "next_day_size"})  # position risk: these make a sound (phone.LOUD); the rest arrive silently
 KINDS = ("add_to_loser", "put_entry", "opened_green", "late_short_dated", "ticker_record", "large_size", "size_by_adding",
          "quick_reentry")
 ONCE_PER_POSITION = ("put_entry", "opened_green", "late_short_dated", "ticker_record", "large_size", "size_by_adding", "quick_reentry")
@@ -135,6 +147,7 @@ ONCE_PER_POSITION = ("put_entry", "opened_green", "late_short_dated", "ticker_re
 NOT_SENT = frozenset({"large_size", "late_short_dated", "ticker_record", "put_entry", "opened_green"})
 SAID = ("pending", "sending", "sent", "unknown")  # a line held by the policy or expired never reached the phone: not said
 LOUD_POLICY_KIND = "interrupt_size"  # the policy's kind for a message with the size-by-adding line
+SIZE_POLICY_KIND = "size_guard"  # ...for one with the size guard: never held, so a second add over the cap is a second ping
 CUT_POLICY_KIND = "cut_line"  # ...and for one with the cut line; the rest go as "interrupt"
 FOOTER = "Your record, not advice."
 
@@ -143,13 +156,38 @@ def enabled() -> bool:
     return os.environ.get("FILL_INTERRUPTS_ENABLED", "").lower() == "true"
 
 
+def size_guard_enabled() -> bool:
+    return os.environ.get("SIZE_GUARD_ENABLED", "").lower() == "true"
+
+
+def active() -> bool:
+    """Whether the monitor runs this module at all: the pattern lines or the size guard."""
+    return enabled() or size_guard_enabled()
+
+
+def size_cap() -> float:
+    try:
+        return float(os.environ.get("SIZE_GUARD_CAP", "") or SIZE_CAP)
+    except ValueError:
+        return SIZE_CAP
+
+
+def size_same_day() -> bool:
+    return os.environ.get("SIZE_GUARD_SAME_DAY", "").lower() == "true"
+
+
+def patterns_on() -> bool:
+    """The pattern lines run: their own switch, or (as before the size guard) whenever the size guard is not on alone."""
+    return enabled() or not size_guard_enabled()
+
+
 def cut_line_enabled() -> bool:
     return enabled() and os.environ.get("CUT_LINE_PINGS", "").lower() == "true"
 
 
 def policy_kind(kinds: set[str]) -> str:
     """The notification policy's kind for a message with these lines."""
-    return LOUD_POLICY_KIND if "size_by_adding" in kinds else CUT_POLICY_KIND if "cut_line" in kinds else "interrupt"
+    return SIZE_POLICY_KIND if "next_day_size" in kinds else LOUD_POLICY_KIND if "size_by_adding" in kinds else CUT_POLICY_KIND if "cut_line" in kinds else "interrupt"
 
 
 # ------------------------------------------------------------------ the rules (pure)
@@ -222,6 +260,68 @@ def size_by_adding(fill: dict, prior: list[dict], usual: float | None) -> bool:
         return False
     return (0 <= (expiration - fill["executed_at"].date()).days <= BUILT_DAYS
             and position_premium(fill, prior) >= LARGE_MULTIPLE * usual - EPS)
+
+
+def next_day_size(fill: dict, prior: list[dict], cap: float, same_day: bool = False, calendar=None) -> dict | None:
+    """The size guard: an entry into a long option expiring the next trading day (or that day, with ``same_day``) that
+    leaves more than ``cap`` dollars of open cost. Returns the cost, the open contracts and how many to sell to get to
+    the cap or under (first in, first out: the oldest lots go first, as a sale would close them), else None. The next
+    trading day comes from the market calendar (weekdays without one), so a Thursday buy of Monday's expiry over a
+    Friday holiday counts."""
+    expiration = fill.get("expiration")
+    if fill["side"] != "buy_to_open" or fill.get("instrument_type") != "option" or expiration is None:
+        return None
+    day = fill["executed_at"].date()
+    same = expiration == day
+    if not ((same and same_day) or expiration in trading_days_after(calendar, day, 1)):
+        return None
+    lots = open_lots([*prior, fill])
+    if lots["direction"] != "long" or lots["open"] <= EPS or lots["avg_cost"] is None:
+        return None
+    held = fifo_lots([*prior, fill])
+    cost = sum(q * p for q, p in held)
+    if cost <= cap + EPS:
+        return None
+    sell, left = 0, cost
+    for qty, price in held:  # oldest first, whole contracts, until what is left is at the cap or under
+        if left - qty * price <= cap + EPS:
+            sell += min(math.ceil((left - cap) / price - EPS), math.ceil(qty - EPS)) if price > 0 else math.ceil(qty - EPS)
+            break
+        sell += math.ceil(qty - EPS)
+        left -= qty * price
+    return {"cost": cost, "open": lots["open"], "sell": sell, "cap": cap, "same_day": same}
+
+
+def size_lines(size: dict) -> tuple[str, list[str]]:
+    """The size guard's title head and its lines."""
+    when = "today's" if size["same_day"] else "tomorrow's"
+    head = f"Size ${size['cost']:,.0f} on {when} expiry"
+    sell = f"Selling {size['sell']:g} of {size['open']:g} gets you under." if size["sell"] < size["open"] else "Selling it all gets you under."
+    return head, [f"${size['cost']:,.0f} on {when} expiry. Your cap is ${size['cap']:,.0f}. {sell}"]
+
+
+SIZE_HEAD = re.compile(r"Size \$[\d,]+ on (?:tomorrow's|today's) expiry")
+SIZE_LINE = re.compile(r"\$[\d,]+ on (?:tomorrow's|today's) expiry\. Your cap is \$[\d,]+\. Selling (?:[\d.]+ of [\d.]+|it all) gets you under\.")
+
+
+def size_now(db: Session, row: FillInterrupt, calendar=None) -> dict | None | bool:
+    """The size guard for ``row``'s buy as the journal holds it now (sales imported since it was judged count), for a
+    send or a retry: the guard (``next_day_size``), None when the position is closed or no longer over the cap, False
+    when the buy cannot be found (the saved words stand)."""
+    from app.engine.alert_scorecard import position_trade
+    trade = position_trade(db, row.account_id, row.ticker, row.position_key, row.trade_id)
+    if trade is None or trade.status != "open":
+        return None
+    links = db.exec(select(Fill.id, Fill.raw_email_id, Fill.side, Fill.contracts, Fill.price, Fill.executed_at)
+                    .join(TradeFill, TradeFill.fill_id == Fill.id).where(TradeFill.trade_id == trade.id)).all()
+    fills = [{"id": f.id, "key": f.raw_email_id or str(f.id), "side": f.side, "contracts": float(f.contracts),
+              "price": float(f.price), "executed_at": wall_time(f.executed_at)} for f in links]
+    buy = next((f for f in fills if f["key"] == row.fill_key and f["side"] == "buy_to_open"), None)
+    if buy is None:
+        return False
+    others = [f for f in fills if _order(f) < _order(buy) or (_order(f) > _order(buy) and f["side"] not in OPEN_SIDES)]
+    return next_day_size({**buy, "instrument_type": "option", "expiration": trade.expiration}, others, size_cap(),
+                         size_same_day(), calendar)
 
 
 def cut_line(fill: dict, prior: list[dict]) -> float | None:
@@ -520,7 +620,7 @@ class FillInterrupts:
             fresh = self._new_fills(db, now, market_open)
             if not fresh:
                 return
-            rows = self.history(db, moment.date()) if any(f["patterns"] for f in fresh) else []
+            rows = self.history(db, moment.date()) if patterns_on() and any(f["patterns"] for f in fresh) else []
         older = 0
         for fill in fresh:
             historical = fill["executed_at"].date() < moment.date()
@@ -533,17 +633,27 @@ class FillInterrupts:
                 older += historical
 
     def _new_fills(self, db: Session, now: float, market_open: bool) -> list[dict]:
-        """Unjudged pattern entries in their original window, plus cut-line first buys of any age."""
+        """Unjudged pattern entries in their original window, size-guard option buys up to ``SIZE_SECONDS`` old (an email
+        that came late or a restart does not lose one), plus cut-line first buys of any age."""
         at = _naive_ny(now)
         since = _naive_ny(max(self.started_at - 60, now - STALE_SECONDS))
-        eligible = and_(market_open, Fill.executed_at > since)
+        size_since = _naive_ny(now - SIZE_SECONDS)
+        sized = size_guard_enabled() and market_open
+        conds = [and_(market_open, Fill.executed_at > since)] if patterns_on() else []
+        if sized:  # an option bought to open expiring within a few days: the guard's own candidates, nothing else
+            conds.append(and_(Fill.instrument_type == "option", Fill.side == "buy_to_open", Fill.expiration.is_not(None),
+                              Fill.expiration >= at.date(), Fill.expiration <= at.date() + timedelta(days=SIZE_DAYS),
+                              Fill.executed_at > size_since, Fill.executed_at <= at))
         if cut_line_enabled():
             # A first buy with at most BUILT_DAYS to expiry has expired within that many days, so older ones can never
             # need a cut line: bound the any-age read to them (no full-history scan each pass, no backlog on a deploy).
             recent = at.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=BUILT_DAYS)
-            eligible = or_(eligible, and_(Fill.instrument_type == "option", Fill.side == "buy_to_open", Fill.expiration.is_not(None),
-                                          Fill.expiration >= recent.date(), Trade.opened_at == Fill.executed_at,
-                                          Fill.executed_at >= recent, Fill.executed_at <= at))
+            conds.append(and_(Fill.instrument_type == "option", Fill.side == "buy_to_open", Fill.expiration.is_not(None),
+                              Fill.expiration >= recent.date(), Trade.opened_at == Fill.executed_at,
+                              Fill.executed_at >= recent, Fill.executed_at <= at))
+        if not conds:
+            return []
+        eligible = or_(*conds)
         seen = select(FillInterrupt.id).where(FillInterrupt.account_id == Fill.account_id,
                                                FillInterrupt.fill_key == Fill.raw_email_id).exists()
         rows = db.exec(select(TradeFill.trade_id, Fill.id, Fill.account_id, Fill.raw_email_id, Fill.side, Fill.contracts, Fill.price,
@@ -554,12 +664,16 @@ class FillInterrupts:
                               or_(Account.broker.is_(None), Account.broker != "webull"))).all()
         out = []
         for r in sorted(rows, key=lambda r: (r.executed_at.date() < at.date(), r.executed_at, r.raw_email_id or "")):
-            patterns = market_open and r.executed_at > since
-            if not patterns and not (r.expiration and 0 <= (r.expiration - r.executed_at.date()).days <= BUILT_DAYS):
+            patterns = patterns_on() and market_open and r.executed_at > since
+            size = (sized and r.instrument_type == "option" and r.side == "buy_to_open" and r.expiration is not None
+                    and 0 <= (r.expiration - r.executed_at.date()).days <= SIZE_DAYS and r.executed_at > size_since)
+            cut = cut_line_enabled() and r.expiration and 0 <= (r.expiration - r.executed_at.date()).days <= BUILT_DAYS
+            if not patterns and not size and not cut:
                 continue
             out.append({"trade_id": r.trade_id, "id": r.id, "key": r.raw_email_id or str(r.id), "account_id": r.account_id,
                         "side": r.side, "contracts": float(r.contracts), "price": float(r.price), "executed_at": wall_time(r.executed_at),
-                        "instrument_type": r.instrument_type, "option_type": r.option_type, "expiration": r.expiration, "patterns": patterns})
+                        "instrument_type": r.instrument_type, "option_type": r.option_type, "expiration": r.expiration, "patterns": patterns,
+                        "size": size})
         return out
 
     def history(self, db: Session, today: date) -> list[dict]:
@@ -585,11 +699,17 @@ class FillInterrupts:
             .order_by(FillInterrupt.detected_at)).first() or anchor(entries)
         prior = [f for f in fills if _order(f) < _order(fill)]
         cut = cut_line(fill, prior) if cut_line_enabled() else None
+        # The size guard, judged before anything that can return early, for a buy the position still holds. Sales after
+        # the buy that are already imported count (a late email may arrive after he trimmed under the cap); later buys
+        # do not, as each add is judged, and pinged, on its own.
+        sold_since = [f for f in fills if _order(f) > _order(fill) and f["side"] not in OPEN_SIDES]
+        size = (next_day_size(fill, prior + sold_since, size_cap(), size_same_day(), self.calendar)
+                if fill.get("size") and size_guard_enabled() and trade.status == "open" else None)
         label = short_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike)
         base = dict(account_id=fill["account_id"], fill_key=fill["key"], position_key=position, trade_id=trade.id, ticker=trade.ticker,
                     contract=contract_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike, trade.expiration),
                     executed_at=fill["executed_at"], detected_at=_utc(now))
-        if cut is None and not fill["patterns"]:
+        if cut is None and not fill["patterns"] and size is None:
             # Nothing to say: a judged row all the same, so a first buy the cut-line query selects (any age) is not
             # selected and judged again on every pass.
             return FillInterrupt(**base, kinds="", title=label, body="", delivery="none")
@@ -604,7 +724,7 @@ class FillInterrupts:
         if cut is not None and "cut_line" in said:
             base["last_error"] = "Cut line already recorded for this position."
             cut = None
-            if not fill["patterns"]:
+            if not fill["patterns"] and size is None:
                 return FillInterrupt(**base, kinds="", title=label, body="", delivery="none")
         early = None
         if cut is not None:
@@ -616,45 +736,58 @@ class FillInterrupts:
             cut_body = "\n".join(cut_lines(fill, cut) + ([late] if late else []))
             if early and provisional_alerts.waiting(early, now):
                 return None
-            if early and provisional_alerts.unconfirmed(early):
+            if early and provisional_alerts.unconfirmed(early) and size is None:
                 return FillInterrupt(**base, kinds="cut_line", title=early.title, body=early.body, delivery="unknown",
                                      last_error=provisional_alerts.early_note(early))
-            if early and (late or reason or not fill["patterns"]):
+            if early and (late or reason or not fill["patterns"]) and size is None:
                 return FillInterrupt(**base, kinds="cut_line", title=early.title, body=early.body, delivery="sent",
                                      delivered_at=early.delivered_at, late_reason=(early.cut_details or {}).get("late_reason"),
                                      last_error=provisional_alerts.early_note(early))
-            if reason:
+            if reason and size is None:
                 return FillInterrupt(**base, kinds="cut_line", title=title, body=cut_body, delivery="expired", last_error=reason)
-            if late or not fill["patterns"]:
+            if reason:
+                cut = None  # the size guard still goes; the cut line is past its time
+            elif (late or not fill["patterns"]) and size is None:
                 return FillInterrupt(**base, kinds="cut_line", title=title, body=cut_body, delivery="pending",
                                      late_reason=LATE_REASON if late else None)
-        start = datetime.combine(fill["executed_at"].date(), clock_time())
-        closes = db.exec(select(Trade.closed_at, Trade.realized_pnl).where(
-            Trade.account_id == fill["account_id"], Trade.id != trade.id, Trade.status.in_(("closed", "expired")),
-            Trade.closed_at >= start, Trade.closed_at < fill["executed_at"])).all()
-        day = day_pnl_before([(wall_time(c), _num(p) or 0.0) for c, p in closes], fill["executed_at"])
-        minute = fill["executed_at"].replace(second=0, microsecond=0)
-        same_minute = db.exec(select(Trade.closed_at, Trade.realized_pnl).where(
-            Trade.account_id == fill["account_id"], Trade.id != trade.id, Trade.status.in_(("closed", "expired")),
-            Trade.closed_at >= fill["executed_at"], Trade.closed_at < minute + timedelta(minutes=1))).all()
-        last = last_close([(wall_time(c), _num(p) or 0.0) for c, p in [*closes, *same_minute]], fill["executed_at"])
-        key = anchor(entries)
-        recs = {"ticker_record": record(rows, "ticker_record", key, ticker=trade.ticker),
-                "large_size": record(rows, "large_size", key, day=fill["executed_at"].date()),
-                "size_by_adding": record(rows, "size_by_adding", key, day=fill["executed_at"].date())}
-        kinds = [k for k in fired(fill, prior, day, recs["ticker_record"], recs["large_size"], recs["size_by_adding"], last)
-                 if k not in NOT_SENT and (k not in said or k not in ONCE_PER_POSITION)]
-        paid = {"size_by_adding": position_premium(fill, prior)}
-        title, body = message(label, [line(k, recs.get(k) or record(rows, k, key), day, paid.get(k, premium(fill)), last, fill["executed_at"])
-                                      for k in kinds],
-                              practice_line(db, kinds, fill["executed_at"].date()))
+        kinds: list[str] = []
+        title, body = label, ""
+        if fill["patterns"] and patterns_on():  # the pattern lines and their history queries, only when they run
+            start = datetime.combine(fill["executed_at"].date(), clock_time())
+            closes = db.exec(select(Trade.closed_at, Trade.realized_pnl).where(
+                Trade.account_id == fill["account_id"], Trade.id != trade.id, Trade.status.in_(("closed", "expired")),
+                Trade.closed_at >= start, Trade.closed_at < fill["executed_at"])).all()
+            day = day_pnl_before([(wall_time(c), _num(p) or 0.0) for c, p in closes], fill["executed_at"])
+            minute = fill["executed_at"].replace(second=0, microsecond=0)
+            same_minute = db.exec(select(Trade.closed_at, Trade.realized_pnl).where(
+                Trade.account_id == fill["account_id"], Trade.id != trade.id, Trade.status.in_(("closed", "expired")),
+                Trade.closed_at >= fill["executed_at"], Trade.closed_at < minute + timedelta(minutes=1))).all()
+            last = last_close([(wall_time(c), _num(p) or 0.0) for c, p in [*closes, *same_minute]], fill["executed_at"])
+            key = anchor(entries)
+            recs = {"ticker_record": record(rows, "ticker_record", key, ticker=trade.ticker),
+                    "large_size": record(rows, "large_size", key, day=fill["executed_at"].date()),
+                    "size_by_adding": record(rows, "size_by_adding", key, day=fill["executed_at"].date())}
+            kinds = [k for k in fired(fill, prior, day, recs["ticker_record"], recs["large_size"], recs["size_by_adding"], last)
+                     if k not in NOT_SENT and (k not in said or k not in ONCE_PER_POSITION)]
+            paid = {"size_by_adding": position_premium(fill, prior)}
+            title, body = message(label, [line(k, recs.get(k) or record(rows, k, key), day, paid.get(k, premium(fill)), last, fill["executed_at"])
+                                          for k in kinds],
+                                  practice_line(db, kinds, fill["executed_at"].date()))
+        pattern_body = body if kinds else None
+        if size is not None:  # the guard leads and titles the message; pattern lines (if any) follow under it
+            head, size_body = size_lines(size)
+            title, body = f"{head}: {label}", "\n".join(size_body + ([pattern_body] if pattern_body else []))
+            kinds = ["next_day_size", *kinds]
         if early is not None and not kinds:  # recorded as sent then, never sent twice
             return FillInterrupt(
                 **base, kinds="cut_line", title=early.title, body=early.body, late_reason=(early.cut_details or {}).get("late_reason"),
                 delivery="sent", delivered_at=early.delivered_at, last_error=provisional_alerts.early_note(early))
         if early is not None:
             cut = None  # the pattern lines still go; the cut line was already said
-        if cut is not None:  # the owner's rule leads and titles the message; the footer follows record lines only
+        if cut is not None and size is not None:  # the size guard keeps the title; the cut line follows its line
+            body = "\n".join(size_body + cut_lines(fill, cut) + ([pattern_body] if pattern_body else []))
+            kinds = ["next_day_size", "cut_line", *kinds[1:]]
+        elif cut is not None:  # the owner's rule leads and titles the message; the footer follows record lines only
             title, body = f"Cut line {quoted(cut)}: {label}", "\n".join(cut_lines(fill, cut) + ([body] if kinds else []))
             kinds = ["cut_line", *kinds]
         return FillInterrupt(
@@ -703,7 +836,24 @@ class FillInterrupts:
                 row.last_error = f"Not sent within {EXPIRE_SECONDS // 60} minutes of the fill or before the close, so it was not sent late."
                 db.commit()
                 return
-            if "cut_line" in row.kinds.split(",") and cut_line_enabled():
+            kinds = set(row.kinds.split(","))
+            if not (("next_day_size" in kinds and size_guard_enabled()) or ("cut_line" in kinds and cut_line_enabled())
+                    or (kinds - {"next_day_size", "cut_line"} and patterns_on())):
+                row.delivery, row.last_error = "expired", "Its switch was turned off before it was sent, so it was not sent."
+                db.commit()
+                return
+            if "next_day_size" in kinds:  # sales imported since it was judged (or since a failed try) change the ask
+                size = size_now(db, row, self.calendar)
+                if size is None and kinds == {"next_day_size"}:
+                    row.delivery = "expired"
+                    row.last_error = "The position was closed or sold under the cap before it went out, so it was not sent."
+                    db.commit()
+                    return
+                if size:
+                    head, lines = size_lines(size)
+                    row.title, row.body = SIZE_HEAD.sub(head, row.title, count=1), SIZE_LINE.sub(lines[0], row.body, count=1)
+                    db.commit()
+            if "cut_line" in kinds:  # the open-position check runs whenever a cut line would go
                 from app.engine.alert_scorecard import position_trade
                 trade = position_trade(db, row.account_id, row.ticker, row.fill_key, row.trade_id)
                 reason = cut_skip_reason(row.executed_at, trade.status if trade else "closed", now,
