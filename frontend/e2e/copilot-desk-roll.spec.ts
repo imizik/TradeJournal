@@ -160,6 +160,7 @@ async function pickDec255(page: Page) {
 test("Roll: the held call is leg 1, the chain picks leg 2, and the ticket prices the roll to copy", async ({ page }) => {
   const writes = await open(page);
   await book(page).getByRole("button", { name: "ORCL 11/20/26 250C" }).click();
+  await panel(page).getByTestId("position-more").click();
   await expect(panel(page).getByTestId("close-from-plan").getByRole("button")).toHaveText(["Close at target", "Close at stop"]);
   await expect(book(page).getByTestId("roll-open")).toHaveCount(0); // the panel's, not the book row's
   const before = writes.length; // the desk's own start-up writes (its Main chat) are not the roll's
@@ -236,6 +237,7 @@ test("Roll: the held call is leg 1, the chain picks leg 2, and the ticket prices
 test("a stale held quote: grey with its time, no net price, the net marked rough", async ({ page }) => {
   await open(page, { roll: q => rollReply(q, true) });
   await book(page).getByRole("button", { name: "ORCL 11/20/26 250C" }).click();
+  await panel(page).getByTestId("position-more").click();
   await panel(page).getByTestId("roll-open").click();
   await pickDec255(page);
   const r = rollView(page);
@@ -250,6 +252,7 @@ test("a stale held quote: grey with its time, no net price, the net marked rough
 test("a closing ticket offers Roll it instead", async ({ page }) => {
   await open(page);
   await book(page).getByRole("button", { name: "ORCL 11/20/26 250C" }).click();
+  await panel(page).getByTestId("position-more").click();
   await panel(page).getByRole("button", { name: "Close at target" }).click();
   await page.getByTestId("closing-roll").click();
   await expect(rollView(page)).toContainText("Roll your 2 ORCL $250 Call 11/20/26");
@@ -258,6 +261,7 @@ test("a closing ticket offers Roll it instead", async ({ page }) => {
 test("on a phone Roll is a full-size tap and the roll ticket fits", async ({ page }) => {
   await open(page, { width: 375, height: 812 });
   await book(page).getByRole("button", { name: "ORCL 11/20/26 250C" }).click();
+  await panel(page).getByTestId("position-more").click();
   const button = panel(page).getByTestId("roll-open"); // the Position panel under the chart on the ticker view
   await expect(button).toBeVisible();
   expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);

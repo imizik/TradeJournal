@@ -114,7 +114,7 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onlyNeeds = false }: {
               {item.cut ? (said[item.row.key] ? (
                 <span role="status" data-testid="right-now-said" className="shrink-0 text-xs text-emerald-300">{said[item.row.key]}</span>
               ) : item.row.symbol ? <>
-                <button type="button" data-testid="right-now-cut" onClick={() => void decide(item, "Exiting")} className={SMALL}>Cut it</button>
+                <button type="button" data-testid="right-now-cut" onClick={() => void decide(item, "Exiting")} className={SMALL}>I cut it</button>
                 <button type="button" data-testid="right-now-hold" onClick={() => void decide(item, "Holding")} className={SMALL}>Holding +15m</button>
                 {failed[item.row.key] && <span role="alert" data-testid="right-now-not-saved" className="shrink-0 text-xs text-amber-300">Not saved. Try again.</span>}
               </> : null) : (

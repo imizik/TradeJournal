@@ -141,6 +141,7 @@ test("a held call: Contract shows its trades, his fills and P&L at the cursor, a
   await expect(page.getByTestId("desk-contract-legend")).toContainText("mark (bid/ask mid, else last) while the desk was open");
   await expect(page.getByTestId("desk-contract-legend")).toContainText("your fills");
   // The closing tickets (and Roll) stay in the Position panel under the chart.
+  await page.getByTestId("desk-chart").getByTestId("desk-position").getByTestId("position-more").click();
   await expect(page.getByTestId("desk-chart").getByTestId("close-from-plan").getByRole("button")).toHaveText(["Close at target", "Close at stop"]);
   await expect(page.getByTestId("desk-chart").getByTestId("desk-position").getByTestId("roll-open")).toBeVisible();
   // At the cursor: the price and which it is, his P&L for 2 contracts, and ORCL then.

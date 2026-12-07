@@ -209,10 +209,13 @@ test("a real option: the panel shows the position and its plan, and the book row
   await expect(p.getByTestId("standing-break-even")).toContainText("256.20"); // 250 + 6.20
   await expect(p.getByTestId("standing-expiry")).toContainText("7d left");
   await expect(p.getByTestId("position-actions").getByRole("button"))
-    .toHaveText(["Stop / target", "Trim", "Close", "Roll", "Note", "Close at target", "Close at stop", "Cut or add?"]);
+    .toHaveText(["Close ticket", "Trim ticket", "More"]);
+  await p.getByTestId("position-more").click();
+  await expect(p.getByTestId("position-actions").getByRole("button"))
+    .toHaveText(["Close ticket", "Trim ticket", "More", "Alert lines", "Roll ticket", "Note", "Close at target", "Close at stop"]);
   // The book row: its standing line, and none of the buttons (they are the panel's).
   await expect(book(page).getByTestId("book-standing")).toHaveCount(0); // the panel has it; the row stays two lines
-  for (const name of ["Close at target", "Close at stop", "Roll", "Trim", "Close"])
+  for (const name of ["Close at target", "Close at stop", "Roll ticket", "Trim ticket", "Close ticket"])
     await expect(book(page).getByRole("button", { name, exact: true })).toHaveCount(0);
 });
 
@@ -241,6 +244,7 @@ test("an armed winner shows its breakeven and copies a breakeven stop, sending n
   const p = panel(page);
   await expect(p.getByTestId("position-breakeven")).toContainText("Cost floor 3.00");
   const before = writes.length;
+  await p.getByTestId("position-more").click();
   await p.getByTestId("position-breakeven-stop").click();
   await expect(p.getByTestId("position-said")).toContainText("stop $3.00");
   await expect(p.getByTestId("position-said")).toContainText("limit $2.85");
@@ -252,6 +256,7 @@ test("a winner that fell back under its floor shows it and offers no stop above 
   await open(page, { threads: { ...THREADS, threads: [under] } });
   const p = panel(page);
   await expect(p.getByTestId("position-breakeven")).toContainText("Cost floor 6.20 · under it");
+  await p.getByTestId("position-more").click();
   await expect(p.getByTestId("position-breakeven-stop")).toHaveCount(0);
 });
 
@@ -267,24 +272,7 @@ test("a short-dated position above its cut line copies a cut-line stop, sending 
   expect(sent(writes, before)).toEqual([]);
 });
 
-test("Cut or add? opens the copilot on this position with the question ready; nothing is sent to Robinhood", async ({ page }) => {
-  const short = { ...ORCL, investigation_id: null, book: { ...ORCL.book, state: null, planned: false, plan_levels: null, cut_line: 300 } };
-  const writes = await open(page, { threads: { ...THREADS, threads: [short] } });
-  const before = writes.length;
-  await panel(page).getByTestId("position-cut-or-add").click();
-  await expect.poll(() => new URL(page.url()).searchParams.get("context")).toBe("Cut or add? My ORCL 11/20/26 250C x2");
-  expect(new URL(page.url()).searchParams.get("symbol")).toBe("ORCL");
-  expect(sent(writes, before)).toEqual([]);
-});
-
-test("past the cut line there is no Cut or add?: Close stands out", async ({ page }) => {
-  const past = { ...ORCL, investigation_id: null, book: { ...ORCL.book, state: null, planned: false, plan_levels: null, cut_line: 500 } };
-  await open(page, { threads: { ...THREADS, threads: [past] } });
-  await expect(panel(page).getByTestId("position-close")).toBeVisible();
-  await expect(panel(page).getByTestId("position-cut-or-add")).toHaveCount(0);
-});
-
-test("Stop / target re-arms the plan's stop alert at the new price from a fresh quote and saves the target", async ({ page }) => {
+test("Alert lines re-arms the plan's stop alert at the new price from a fresh quote and saves the target", async ({ page }) => {
   const rearms: unknown[] = [], targets: unknown[] = [];
   await page.route("**/charts/alerts", route => route.fulfill({ json: { alerts: [ALERT], phone: false } }));
   await page.route("**/copilot/quote?*", route => route.fulfill({ json: { symbol: "ORCL", last: 247.2, trade_time: null, fetched_at: null, age_s: 2, issue: null, fresh: true } }));
@@ -294,6 +282,7 @@ test("Stop / target re-arms the plan's stop alert at the new price from a fresh 
   const writes = await open(page);
   await book(page).getByRole("button", { name: "ORCL 11/20/26 250C" }).click();
   await page.clock.runFor(6_000);
+  await panel(page).getByTestId("position-more").click();
   await panel(page).getByTestId("position-levels").click();
   const editor = panel(page).getByTestId("position-levels-editor");
   await expect(editor.getByLabel("Stop (stock price)")).toHaveValue("240");
@@ -381,6 +370,7 @@ test("a paper position: its own panel marked PAPER, the stop and target saved af
 test("on a phone the panel sits under the chart on the ticker view, with full-size taps", async ({ page }) => {
   await open(page, { width: 375, height: 812 });
   await book(page).getByRole("button", { name: "ORCL 11/20/26 250C" }).click();
+  await panel(page).getByTestId("position-more").click();
   const levels = panel(page).getByTestId("position-levels");
   await expect(levels).toBeVisible();
   expect((await levels.boundingBox())!.height).toBeGreaterThanOrEqual(44);

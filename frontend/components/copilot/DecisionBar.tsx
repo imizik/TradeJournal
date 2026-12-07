@@ -37,8 +37,8 @@ function save(day: string, write: DayJournalWrite, keepalive = false) {
  * (the plan ladder shrinks to one line while it asks). ``onReviewed`` hears the review answered or skipped, so the
  * desk's close pass can move on.
  */
-export default function DecisionBar({ symbol, close = null, fill, plan, onActive, onReviewed }: {
-  symbol: string | null; close?: DeskThread["close"]; fill(text: string): void; plan?(): void; onActive?(asking: boolean): void;
+export default function DecisionBar({ symbol, close = null, plan, onActive, onReviewed }: {
+  symbol: string | null; close?: DeskThread["close"]; fill?(text: string): void; plan?(): void; onActive?(asking: boolean): void;
   onReviewed?(symbol: string): void;
 }) {
   const [today, setToday] = useState<TodayBody | null>(null);
@@ -244,11 +244,8 @@ export default function DecisionBar({ symbol, close = null, fill, plan, onActive
       <p className="mt-1 text-sm text-foreground">{words.plan ?? "No plan on file for this position."}</p>
       <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
         {/* Close first and loudest: holding past a ping is the habit the pings exist to break. */}
-        <button type="button" onClick={() => choose("exiting")} className={`${BUTTON} bg-primary text-primary-foreground`}>Close it</button>
+        <button type="button" onClick={() => choose("exiting")} className={`${BUTTON} bg-primary text-primary-foreground`}>I cut it</button>
         <button type="button" onClick={() => choose("holding")} className={`${BUTTON} border text-foreground hover:bg-secondary`}>Holding</button>
-        <button type="button" onClick={() => fill(words.ask)} className="min-h-11 px-2 text-sm text-muted-foreground underline-offset-2 hover:text-foreground hover:underline sm:ml-auto sm:min-h-9">
-          Ask why
-        </button>
       </div>
       {error && <p role="status" className="mt-2 text-xs text-primary">Not saved: {error}. Tap again to retry.</p>}
     </section>

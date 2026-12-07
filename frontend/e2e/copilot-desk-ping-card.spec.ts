@@ -182,7 +182,7 @@ test("with check-in pings on, Keep holding says it will ping at that time", asyn
   await card(page).getByTestId("ping-card-hold").click();
   expect(posted(writes)).toEqual([]);
   const pick = card(page).getByTestId("ping-card-hold-pick");
-  await expect(pick.getByRole("button")).toHaveText(["+30m", "Price stop", "Set stop"]);
+  await expect(pick.getByRole("button")).toHaveText(["+30m", "Holding, alert at price", "Alert at price"]);
   await pick.getByRole("button", { name: "+30m" }).click();
   await expect(card(page).getByTestId("ping-card-done")).toHaveText("Holding. I'll ping you at 11:30 AM if it's still open.");
   await expect.poll(() => writes.filter(w => w.url().endsWith("/entries")).map(w => w.postDataJSON().check_in))
