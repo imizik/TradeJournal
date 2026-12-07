@@ -127,7 +127,8 @@ test("over the size cap on the next expiry leads the column: how many to sell, R
   await expect(first.getByTestId("right-now-what")).toHaveText("$1,600 on tomorrow's expiry, cap $1,000: sell 2 of 4 to get under");
   await expect(first.getByTestId("right-now-ask")).toHaveCount(0);
   await expect(first.getByTestId("right-now-cut")).toHaveCount(0);
-  await expect(first.getByTestId("right-now-robinhood")).toHaveAttribute("href", "https://robinhood.com/options/amd");
+  await expect(first.getByTestId("right-now-robinhood")).toHaveAttribute("href", "https://robinhood.com/options/amd");  // The book row says it too (on a phone it is the first thing he sees).
+  await expect(page.getByTestId("desk-book").getByTestId("book-size-guard")).toHaveText("Over $1,000 cap · sell 2 of 4");
 });
 
 test("a line opens its position on the desk", async ({ page }) => {

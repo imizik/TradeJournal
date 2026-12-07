@@ -401,6 +401,7 @@ export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read
   const allTicks = useDeskTicks(held.map(r => r.book?.tick?.quote));
   // The 0DTE countdown's clock, on the desk's shared minute.
   const [nowS, setNowS] = useState(() => Date.now() / 1000);
+  const nowMs = useNowMs(30_000);
   useEffect(() => everyDeskMinute(() => setNowS(Date.now() / 1000)), []);
   const moneyWords = dayMoneyWords(held, allTicks, realized, read);
   return (
@@ -454,6 +455,13 @@ export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read
                       {/* What makes this row need him now leads the line, in words; the cut price itself is in the strip and the panel. */}
                       {book && pastCut(book, ticks) && <span data-testid="book-past-cut" title={`Your cut line ${premium(book.cut_line! / 100)}`}
                         className="rounded bg-rose-500/20 px-1.5 py-px font-semibold text-rose-200">Past cut</span>}
+                      {/* The two guards (lib/guards.ts), as the strip and the ping say them: on a phone this row is where he looks. */}
+                      {(() => { const g = book ? guardsFor(book, row.instrument, nowMs, pastCut(book, ticks)) : null; return <>
+                        {g?.size && <span data-testid="book-size-guard" title={sizeWords(g.size)} className="rounded bg-amber-400/20 px-1.5 py-px font-semibold tabular-nums text-amber-200">
+                          Over ${g.size.cap.toLocaleString("en-US")} cap · sell {g.size.sell < g.size.open ? `${g.size.sell} of ${g.size.open}` : "all"}</span>}
+                        {g?.hour?.state === "under" && <span data-testid="book-hour" className="rounded bg-amber-400/20 px-1.5 py-px font-semibold text-amber-200">Hour up</span>}
+                        {g?.hour?.state === "waiting" && <span data-testid="book-hour" className="tabular-nums">hour mark {g.hour.at}</span>}
+                      </>; })()}
                       {book && state === EXPIRES_TODAY && <span data-testid="book-expires-today" className="rounded bg-amber-400/20 px-1.5 py-px font-semibold text-amber-200">Expires today</span>}
                       {/* Only what is known: no dash stands in for a missing price or move. */}
                       {book && now.price != null && <span data-testid="book-now" className={cn("tabular-nums md:hidden", now.stale && "opacity-50")}>
