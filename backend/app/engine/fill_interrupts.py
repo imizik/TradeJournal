@@ -67,7 +67,15 @@ as its own kind (``cut_line``, just below ``interrupt``, no daily budget), so it
 and a later pattern, no-exit or one-hour ping for the position is not held by it. It is not judged on the desk's play
 check.
 
-Off unless ``FILL_INTERRUPTS_ENABLED=true`` (the owner's switch). It runs on the level alert monitor's loop, at
+**Size guard (thesis v2, Dec 2026).** ``next_day_size``: an entry fill that leaves more than ``SIZE_CAP`` dollars
+(default $1,000, ``SIZE_GUARD_CAP``) of open cost in a long option expiring the next trading day, adds included. It fires
+on every such entry (each add is its own decision), leads and titles the message (``Size $2,400 on tomorrow's expiry:
+NBIS 160C``), says how many contracts to sell to get under the cap, makes a sound and goes as ``interrupt_size``. It
+is the one rule that was positive in both halves of the owner's history. Its own switch, ``SIZE_GUARD_ENABLED=true``,
+runs it even while the pattern lines are off; then it is the only line sent. ``SIZE_GUARD_SAME_DAY=true`` also covers
+same-day expiries (no tested rule there; off by default).
+
+Off unless ``FILL_INTERRUPTS_ENABLED=true`` (the owner's switch) or ``SIZE_GUARD_ENABLED=true``. It runs on the level alert monitor's loop, at
 most every ``RUN_SECONDS``. Pattern lines use the original startup and freshness window. The cut line uses the
 first buy's identity across restarts and sends late same-day buys still open in regular hours. Unsent cut lines carry a reason. Webull
 is dormant and left out. Each entry fill is judged once, anchored in its own source identity (``FillInterrupt``,
@@ -125,7 +133,8 @@ REENTRY_MINUTES = 5
 EPS = 1e-9
 CUT_PCT = 0.30  # the cut line: this far under a short-dated option's first entry price
 FLAT_BY = clock_time(13, 0)  # a same-day option bought before this is told to be flat by it
-LOUD_KINDS = frozenset({"size_by_adding", "cut_line"})  # position risk: these make a sound (phone.LOUD); the rest arrive silently
+SIZE_CAP = 1000.0  # dollars of open cost on a next-day expiry (``SIZE_GUARD_CAP`` overrides)
+LOUD_KINDS = frozenset({"size_by_adding", "cut_line", "next_day_size"})  # position risk: these make a sound (phone.LOUD); the rest arrive silently
 KINDS = ("add_to_loser", "put_entry", "opened_green", "late_short_dated", "ticker_record", "large_size", "size_by_adding",
          "quick_reentry")
 ONCE_PER_POSITION = ("put_entry", "opened_green", "late_short_dated", "ticker_record", "large_size", "size_by_adding", "quick_reentry")
@@ -143,13 +152,33 @@ def enabled() -> bool:
     return os.environ.get("FILL_INTERRUPTS_ENABLED", "").lower() == "true"
 
 
+def size_guard_enabled() -> bool:
+    return os.environ.get("SIZE_GUARD_ENABLED", "").lower() == "true"
+
+
+def active() -> bool:
+    """Whether the monitor runs this module at all: the pattern lines or the size guard."""
+    return enabled() or size_guard_enabled()
+
+
+def size_cap() -> float:
+    try:
+        return float(os.environ.get("SIZE_GUARD_CAP", "") or SIZE_CAP)
+    except ValueError:
+        return SIZE_CAP
+
+
+def size_same_day() -> bool:
+    return os.environ.get("SIZE_GUARD_SAME_DAY", "").lower() == "true"
+
+
 def cut_line_enabled() -> bool:
     return enabled() and os.environ.get("CUT_LINE_PINGS", "").lower() == "true"
 
 
 def policy_kind(kinds: set[str]) -> str:
     """The notification policy's kind for a message with these lines."""
-    return LOUD_POLICY_KIND if "size_by_adding" in kinds else CUT_POLICY_KIND if "cut_line" in kinds else "interrupt"
+    return LOUD_POLICY_KIND if kinds & {"size_by_adding", "next_day_size"} else CUT_POLICY_KIND if "cut_line" in kinds else "interrupt"
 
 
 # ------------------------------------------------------------------ the rules (pure)
@@ -222,6 +251,34 @@ def size_by_adding(fill: dict, prior: list[dict], usual: float | None) -> bool:
         return False
     return (0 <= (expiration - fill["executed_at"].date()).days <= BUILT_DAYS
             and position_premium(fill, prior) >= LARGE_MULTIPLE * usual - EPS)
+
+
+def next_day_size(fill: dict, prior: list[dict], cap: float, same_day: bool = False) -> dict | None:
+    """The size guard: an entry into a long option expiring the next trading day (or that day, with ``same_day``) that
+    leaves more than ``cap`` dollars of open cost. Returns the cost, the open contracts and how many to sell to get to
+    the cap or under (first in, first out: the oldest lots go first, as a sale would close them), else None."""
+    expiration = fill.get("expiration")
+    if fill["side"] != "buy_to_open" or fill.get("instrument_type") != "option" or expiration is None:
+        return None
+    days = trading_days(fill["executed_at"].date(), expiration)
+    if not (days == 1 or (same_day and days == 0)):
+        return None
+    lots = open_lots([*prior, fill])
+    if lots["direction"] != "long" or lots["open"] <= EPS or lots["avg_cost"] is None:
+        return None
+    cost = lots["open"] * lots["avg_cost"]
+    if cost <= cap + EPS:
+        return None
+    sell = min(math.ceil((cost - cap) / lots["avg_cost"] - EPS), math.ceil(lots["open"] - EPS))
+    return {"cost": cost, "open": lots["open"], "sell": sell, "cap": cap, "same_day": days == 0}
+
+
+def size_lines(size: dict) -> tuple[str, list[str]]:
+    """The size guard's title head and its lines."""
+    when = "today's" if size["same_day"] else "tomorrow's"
+    head = f"Size ${size['cost']:,.0f} on {when} expiry"
+    sell = f"Selling {size['sell']:g} of {size['open']:g} gets you under." if size["sell"] < size["open"] else "Selling it all gets you under."
+    return head, [f"${size['cost']:,.0f} on {when} expiry. Your cap is ${size['cap']:,.0f}. {sell}"]
 
 
 def cut_line(fill: dict, prior: list[dict]) -> float | None:
@@ -643,11 +700,16 @@ class FillInterrupts:
                 "large_size": record(rows, "large_size", key, day=fill["executed_at"].date()),
                 "size_by_adding": record(rows, "size_by_adding", key, day=fill["executed_at"].date())}
         kinds = [k for k in fired(fill, prior, day, recs["ticker_record"], recs["large_size"], recs["size_by_adding"], last)
-                 if k not in NOT_SENT and (k not in said or k not in ONCE_PER_POSITION)]
+                 if k not in NOT_SENT and (k not in said or k not in ONCE_PER_POSITION)] if enabled() or not size_guard_enabled() else []
         paid = {"size_by_adding": position_premium(fill, prior)}
         title, body = message(label, [line(k, recs.get(k) or record(rows, k, key), day, paid.get(k, premium(fill)), last, fill["executed_at"])
                                       for k in kinds],
                               practice_line(db, kinds, fill["executed_at"].date()))
+        size = next_day_size(fill, prior, size_cap(), size_same_day()) if size_guard_enabled() else None
+        if size is not None:  # the guard leads and titles the message; pattern lines (if any) follow under it
+            head, size_body = size_lines(size)
+            title, body = f"{head}: {label}", "\n".join(size_body + ([body] if kinds else []))
+            kinds = ["next_day_size", *kinds]
         if early is not None and not kinds:  # recorded as sent then, never sent twice
             return FillInterrupt(
                 **base, kinds="cut_line", title=early.title, body=early.body, late_reason=(early.cut_details or {}).get("late_reason"),
