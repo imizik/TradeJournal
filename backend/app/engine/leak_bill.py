@@ -437,6 +437,7 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
         cross = next((crosses[k] for k in keys if k in crosses), None)
         size_keys = [k for k in keys if k in sized]
         bars = bars_for(trade) if held or (receipt and cross is None) or size_keys else None
+        ignored_costs = []  # this position's priced ignored pings: their contracts overlap (FIFO), so its dollars count once
         for key in size_keys:  # each add over the cap was its own ping, so each is its own row
             delivered, body = sized[key]
             seen = size_follow(trade.expiration, trade.status == "expired", fills, bars, key[1], delivered, size_cap(),
@@ -449,7 +450,9 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
                                 "at": seen.get("at"), "state": seen["state"], "sell": seen.get("sell"), "usd": seen.get("cost")})
             if seen["state"] == "ignored" and seen.get("cost") is not None:
                 row["ignored_priced"] += 1
-                row["ignored_cost"] += seen["cost"]
+                ignored_costs.append(seen["cost"])
+        if ignored_costs:  # the largest one holds the most of the shared contracts; adding them would bill some twice
+            out["size_guard"]["ignored_cost"] += max(ignored_costs)
         if receipt:
             row = out["cut_line"]
             seen = follow(trade.status == "expired", fills, bars, pinged[receipt], cross=cross, pinged_key=receipt[1], closed=closed)

@@ -287,3 +287,23 @@ def test_the_size_guard_receipt_reads_the_holiday_and_the_count_the_ping_named()
     assert leak_bill.size_follow(TUE, False, early, bars, "big", ny(10, 1, day=16).replace(second=30), 1000, asked=5)["state"] == "ignored"
     assert leak_bill.asked_to_sell("$2,600 on tomorrow's expiry. Your cap is $1,000. Selling 8 of 13 gets you under.") == 8
     assert leak_bill.asked_to_sell("$1,500 on tomorrow's expiry. Your cap is $1,000. Selling it all gets you under.") is None
+
+
+def test_overlapping_size_guards_on_one_position_bill_its_contracts_once(engine):
+    # 12 at $200, then 2 more: both pings asked for a sale and both were ignored; all 14 went for $50. The second ping's
+    # contracts include the first's, so the week counts the larger, never the sum (which would pass the $2,100 lost).
+    from app.models import FillInterrupt
+    with Session(engine) as db:
+        fills = [buy(12, 200, ny(10, day=16)), buy(2, 200, ny(10, 5, day=16)), sell(14, 50, ny(14, day=16))]
+        trade(db, "SIZE", fills, expiration=TUE, pnl=-2100)
+        for i, minute in ((0, 1), (1, 6)):
+            db.add(FillInterrupt(account_id=ROTH, fill_key=f"SIZE-{i}", position_key="SIZE-0", trade_id=uuid.uuid4(), ticker="SIZE",
+                                 contract="SIZE", kinds="next_day_size", title="Size", body="", executed_at=ny(10, day=16),
+                                 detected_at=datetime(2026, 11, 16, 15, minute), delivery="sent"))  # 10:01 and 10:06 New York
+        db.commit()
+        bars = {"SIZE": [bar(10, 1, 2.00, day=16), bar(10, 6, 2.00, day=16)]}
+        bill = leak_bill.week_bill(db, date(2026, 11, 16), date(2026, 11, 22), lambda t: bars.get(t.ticker))
+        guard = bill["size_guard"]
+        costs = sorted(r["usd"] for r in guard["rows"])
+        assert guard["ignored"] == 2 and len(costs) == 2 and all(c is not None for c in costs)
+        assert guard["ignored_cost"] == max(costs) and guard["ignored_cost"] < sum(costs) and guard["ignored_cost"] <= 2100
