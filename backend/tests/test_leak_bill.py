@@ -217,7 +217,7 @@ def test_the_bill_says_whether_the_cut_pings_were_followed(engine):
         assert [(r["kind"], r["acted"], r["ignored_vs_alert_usd"]) for r in bill["pings"]] == [("hold_hour", 0, -140.0)]
         _, body = leak_bill.render(bill, "Nov 16")
     assert body.splitlines()[-3:] == [
-        "Did you follow the cut pings?",
+        "Did you follow the guards?",
         "Cut line: 2 pinged, 1 traded through it, you sold within 15 min on 0. Holding past it cost $70. 1 had incomplete minute prices.",
         "Held an hour ping: acted on 0 of 1. Ignoring 1 cost $140.",
     ]
@@ -242,3 +242,22 @@ def test_a_cross_before_the_ping_went_out_is_not_judged():
     assert leak_bill.follow(False, late, bars, ny(10, 14)) == {"state": "acted", "at": ny(10, 15), "held": 1, "cost": 20.0}
     assert leak_bill.follow(False, late, bars)["at"] == ny(10, 1)
     assert leak_bill.follow(False, late, bars[:1], ny(10, 14)) == {"state": "unpriced"}  # no price after the ping
+
+
+def test_the_size_guard_is_followed_when_he_sells_down_to_the_cap_within_15_minutes():
+    # Monday buy of Tuesday's expiry: 12 at $200 is $2,400 against a $1,000 cap, so the guard asks for 7.
+    big = {**buy(12, 200, ny(10, day=16)), "key": "big"}
+    bars = [bar(10, 1, 1.80, day=16)]
+    acted = leak_bill.size_follow(TUE, False, [big, sell(7, 190, ny(10, 10, day=16)), sell(5, 50, ny(14, day=16))],
+                                  bars, "big", ny(10, 1, day=16), 1000)
+    assert acted == {"state": "acted", "at": ny(10, 1, day=16), "sell": 7, "cost": None}
+    # Held them all: the 7 were worth $180 each at delivery and later sold for $50.
+    held = leak_bill.size_follow(TUE, False, [big, sell(12, 50, ny(14, day=16))], bars, "big", ny(10, 1, day=16), 1000)
+    assert held == {"state": "ignored", "at": ny(10, 1, day=16), "sell": 7, "cost": 910.0}
+    # Selling only some is not following it; expiring worthless prices the rest at nothing.
+    some = leak_bill.size_follow(TUE, True, [big, sell(3, 190, ny(10, 5, day=16))], bars, "big", ny(10, 1, day=16), 1000)
+    assert some["state"] == "ignored" and some["cost"] == 690.0  # 7 × $180, less the 3 sold at $190
+    # Closed before the ping went out: unscored. Under the cap at the bill's cap: not measured.
+    gone = leak_bill.size_follow(TUE, False, [big, sell(12, 190, ny(10, 0, day=16))], bars, "big", ny(10, 1, day=16), 1000)
+    assert gone["state"] == "already_closed"
+    assert leak_bill.size_follow(TUE, False, [big], bars, "big", ny(10, 1, day=16), 5000)["state"] == "not_measured"

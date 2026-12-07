@@ -30,6 +30,12 @@ short-dated, deep-red case is the only one sent) and 1 PM same-day pings come fr
 acted is a sale within the same minutes or an Exiting decision logged after it. Together they read how often the cut
 pings change an exit, the evidence for or against an automatic exit.
 
+Did the size guard get followed (``size_follow``). Each week's trade with a size-guard ping (``FillInterrupt`` with kind
+``next_day_size`` that reached the phone or may have) asked him to sell the oldest contracts until the open cost was at
+the cap or under. Acted is selling that many (less any sold between the buy and the ping) within ``ACT_MINUTES`` of
+delivery. Ignoring it is priced like the cut line: those contracts at the delivery minute's close, minus what they
+later sold for (nothing when they expired). A position closed before the ping went out is unscored.
+
 What he said against what he did (``said``): the week's trades with a voice journal note that has been tagged
 (``engine/voice_journal.py``) are read against the rules their own fills broke here, so the bill says how often he said
 he stuck to the cut and the fills agree, the breaks his note left out, and the mistakes he named. Nothing when no trade
@@ -67,7 +73,7 @@ from app.engine.chart_calendar import chart_calendar
 from app.engine.exit_scoring import fifo_exits, is_roll, observed_exits
 from app.engine.factory_data import NYSE_EARLY_CLOSES
 from app.engine.alert_scorecard import ACT_MINUTES, priced_at_delivery
-from app.engine.fill_interrupts import BUILT_DAYS, _order, cut_price
+from app.engine.fill_interrupts import BUILT_DAYS, _order, cut_price, next_day_size, size_cap
 from app.engine.position_alerts import AFTERNOON_MINUTE, DEEP_RED_PCT, HOLD_MINUTES, MORNING_END, SHORT_DATED_DAYS
 
 log = logging.getLogger(__name__)
@@ -292,6 +298,39 @@ def follow(expired: bool, fills: list[dict], bars: list[dict] | None, sent: date
             "cost": None if cost is None else round(cost, 2), **({"unmeasured_contracts": rolled} if rolled else {})}
 
 
+def size_follow(expiration: date, expired: bool, fills: list[dict], bars: list[dict] | None, pinged_key: str,
+                delivered: datetime, cap: float) -> dict:
+    """Whether the size guard's sale happened: ``state`` acted, ignored, already_closed or not_measured (the buy is
+    gone, or it is no longer over ``cap``); ``sell`` the contracts it asked for; ``cost`` what holding them cost
+    (positive) or paid, None when not priced. ``delivered`` is the naive New York moment the ping went out."""
+    ordered = sorted(fills, key=_order)
+    buy = next((f for f in ordered if f["role"] == "entry" and f.get("key") == pinged_key), None)
+    if buy is None:
+        return {"state": "not_measured"}
+    prior = [{**f, "side": f.get("side") or ("buy_to_open" if f["role"] == "entry" else "sell_to_close")}
+             for f in ordered if _order(f) < _order(buy)]
+    size = next_day_size({**buy, "side": "buy_to_open", "instrument_type": "option", "expiration": expiration}, prior, cap, same_day=True)
+    if size is None:
+        return {"state": "not_measured"}
+    at = delivered.replace(second=0, microsecond=0)
+    bought = sum(f["contracts"] for f in ordered if f["role"] == "entry" and _order(f) <= _order(buy))
+    sold_before = sum(f["contracts"] for f in ordered if f["role"] == "exit" and f["executed_at"] < at)
+    if bought - sold_before <= EPS:
+        return {"state": "already_closed", "at": at, "sell": size["sell"]}
+    sold_since_buy = sum(f["contracts"] for f in ordered if f["role"] == "exit" and _order(f) > _order(buy) and f["executed_at"] < at)
+    need = max(0.0, size["sell"] - sold_since_buy)
+    window = fifo_exits(fills, sold_before, need) if need > EPS else None
+    in_time = sum(f["contracts"] for f in ordered if f["role"] == "exit" and at <= f["executed_at"] <= at + timedelta(minutes=ACT_MINUTES))
+    acted = need <= EPS or in_time >= need - EPS
+    cost = None
+    if not acted and window is not None:
+        price = dict(marks(bars)).get(at)
+        measured = window.held - window.rolled
+        if price is not None and measured > EPS and (window.left <= EPS or expired):
+            cost = round(price * measured - window.proceeds, 2)
+    return {"state": "acted" if acted else "ignored", "at": at, "sell": size["sell"], "cost": cost}
+
+
 def _bars(trade, fast: bool = False, *, through: datetime | None = None) -> list[dict] | None:
     """The contract's minute bars over the trade (the window the path metrics fetch, so their cache serves it); None
     when it has no contract symbol, runs too long, or the read fails. ``fast``: one try, no waits (a request path)."""
@@ -348,13 +387,18 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
                         PhonePing.anchor.in_(anchors), PhonePing.delivered_at.is_not(None))).all():
         if not (ping.cut_details or {}).get("unconfirmed"):
             pinged[anchors[ping.anchor]] = wall_time(ping.delivered_at.replace(tzinfo=UTC)).replace(second=0, microsecond=0)
+    sized = {(r.account_id, r.fill_key): wall_time((r.delivered_at or r.claimed_at or r.detected_at).replace(tzinfo=UTC))
+             for r in db.exec(select(FillInterrupt).where(
+                 FillInterrupt.kinds.contains("next_day_size"), FillInterrupt.delivery.in_(alert_scorecard.SENT))).all()
+             if "next_day_size" in r.kinds.split(",")} if trades else {}
     crosses = {(a.account_id, a.source_key): a for a in db.exec(select(PositionAlert).where(
         PositionAlert.kind == "cut_cross", PositionAlert.crossed_at.is_not(None),
         PositionAlert.source_key.in_([k for _, k in anchors.values()]))).all()}
     out = {"trades": 0, "pnl": 0.0, "broke": 0, "broke_pnl": 0.0, "saved": 0.0, "unpriced": 0,
            "by_rule": {rule: {"trades": 0, "saved": 0.0} for rule, _ in RULES},
            "cut_line": {"pings": 0, "acted": 0, "ignored": 0, "not_hit": 0, "unpriced": 0, "ignored_cost": 0.0, "ignored_priced": 0,
-                        "rows": []}}
+                        "rows": []},
+           "size_guard": {"pings": 0, "acted": 0, "ignored": 0, "ignored_cost": 0.0, "ignored_priced": 0, "rows": []}}
     priced_rules = set()
     judged = []  # (trade, contract, the rules its fills broke): the voice journal's "what you did"
     for trade in trades:
@@ -370,7 +414,19 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
         keys = [(trade.account_id, f["key"]) for f in ordered]
         receipt = next((k for k in keys if k in pinged), None)
         cross = next((crosses[k] for k in keys if k in crosses), None)
-        bars = bars_for(trade) if held or (receipt and cross is None) else None
+        size_keys = [k for k in keys if k in sized]
+        bars = bars_for(trade) if held or (receipt and cross is None) or size_keys else None
+        for key in size_keys:  # each add over the cap was its own ping, so each is its own row
+            seen = size_follow(trade.expiration, trade.status == "expired", fills, bars, key[1], sized[key], size_cap())
+            row = out["size_guard"]
+            row["pings"] += 1
+            row[seen["state"]] = row.get(seen["state"], 0) + 1
+            row["rows"].append({"position": f"{trade.account_id}:{ordered[0]['key']}", "fill": key[1],
+                                "contract": contract_label(trade.ticker, "option", trade.option_type, trade.strike, trade.expiration),
+                                "at": seen.get("at"), "state": seen["state"], "sell": seen.get("sell"), "usd": seen.get("cost")})
+            if seen["state"] == "ignored" and seen.get("cost") is not None:
+                row["ignored_priced"] += 1
+                row["ignored_cost"] += seen["cost"]
         if receipt:
             row = out["cut_line"]
             seen = follow(trade.status == "expired", fills, bars, pinged[receipt], cross=cross, pinged_key=receipt[1], closed=closed)
@@ -415,6 +471,7 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
         out["saved"] = None
     out["broke_pnl"], out["pnl"] = round(out["broke_pnl"], 2), round(out["pnl"], 2)
     out["cut_line"]["ignored_cost"] = round(out["cut_line"]["ignored_cost"], 2)
+    out["size_guard"]["ignored_cost"] = round(out["size_guard"]["ignored_cost"], 2)
     start = datetime.combine(monday, datetime.min.time(), ET).astimezone(UTC).replace(tzinfo=None)
     end = datetime.combine(sunday + timedelta(days=1), datetime.min.time(), ET).astimezone(UTC).replace(tzinfo=None)
     out["pings"] = [r for r in alert_scorecard.week_by_kind(db, start, end) if r["kind"] in PING_KINDS]
@@ -504,6 +561,24 @@ def follow_lines(bill: dict) -> list[str]:
         if cut["unpriced"]:
             line += f" {cut['unpriced']} had incomplete minute prices."
         out.append(line)
+    size = bill.get("size_guard") or {}
+    if size.get("pings"):
+        scored = size["acted"] + size["ignored"]
+        line = f"Size guard: {size['pings']} pinged"
+        if scored:
+            line += f", you sold to get under within {ACT_MINUTES} min on {size['acted']} of {scored}"
+        line += "."
+        if size.get("already_closed"):
+            line += f" {size['already_closed']} closed before the ping."
+        if size.get("not_measured"):
+            line += f" {size['not_measured']} could not be measured."
+        if size["ignored_priced"]:
+            total = size["ignored_cost"]
+            what = f"cost ${total:,.0f}" if total > 0.5 else f"paid ${-total:,.0f}" if total < -0.5 else "came out even"
+            line += f" Holding over the cap {what}."
+        if missing := size["ignored"] - size["ignored_priced"]:
+            line += f" Holding cost was unmeasured on {missing}."
+        out.append(line)
     for r in bill.get("pings") or ():
         line = f"{r['kind_label']} ping: acted on {r['acted']} of {r['pings']}."
         if r["ignored_closed"]:
@@ -514,7 +589,7 @@ def follow_lines(bill: dict) -> list[str]:
             line += f" Rolled contracts unmeasured: {rolled:g}."
         out.append(line)
     if out:
-        out.insert(0, "Did you follow the cut pings?")
+        out.insert(0, "Did you follow the guards?")
     return out
 
 
