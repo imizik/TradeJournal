@@ -382,7 +382,7 @@ def test_a_cut_ping_has_cut_it_and_holding_15m_which_asks_for_a_check_in(case):
     from app.models import DayJournalEntry
     db_engine, alert = case
     buttons = telegram_replies.cut_buttons(alert, cut=True)
-    assert buttons == (("Cut it", f"cx:{alert}:c"), ("Holding +15m", f"cx:{alert}:h15"))  # no Why?
+    assert buttons == (("I cut it", f"cx:{alert}:c"), ("Holding +15m", f"cx:{alert}:h15"))  # no Why?
     assert all(len(data.encode()) <= telegram.CALLBACK_MAX for _, data in buttons)
     assert [label for label, _ in telegram_replies.feedback_buttons(alert, why=False)][-1] == "Not useful"
     bot = Bot()

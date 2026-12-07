@@ -1392,7 +1392,7 @@ def test_a_short_dated_option_down_thirty_percent_at_the_hour_gets_its_own_words
         assert facts["days"] == 2
         title, body, priority = position_alerts.message(alert, facts=facts)
         assert (title, priority) == ("🔴 SNDK 230C -$240 (-30%) an hour in, expires in 2 days. Cut?", 4)
-        assert body == ("2 contracts, bid $2.78 vs your $4.00.\nYour options with 3 days or less to expiry: closed within the hour, "
+        assert body == ("2 contracts, bid $2.78 vs your $4.00.\nWorth $560 now.\nYour options with 3 days or less to expiry: closed within the hour, "
                         "5 won 80% (+$320); held 2 h or more, 5 won 20% (-$1,140).") + OFF_CONTEXT
         alert.gain_pct = (7.07 - 10.10) / 10.10  # exactly 30% down, a hair above -0.30 as a float
         assert alert.gain_pct > -0.30 and position_alerts.hold_facts(db, alert, at(WED, "11:00"))["days"] == 2
@@ -1419,7 +1419,7 @@ def test_the_deep_red_hour_alert_is_sent_with_its_title_and_expiry_day_says_toda
     watcher.deliver()
     [(title, body)] = sent
     assert title.startswith("🔴 SNDK 230C -$") and title.endswith("(-50%) an hour in, expires today. Cut?")
-    assert body.split("\n\n")[0].count("\n") == 0  # no record yet: no line
+    assert body.split("\n\n")[0].split("\n") == ["1 contract, bid $1.98 vs your $4.00.", "Worth $200 now."]  # no record yet: no line
 
 
 def test_a_morning_same_day_option_still_open_at_one_gets_one_alert_with_the_record(engine, world, monkeypatch):
@@ -1653,7 +1653,7 @@ def test_the_cut_line_ping_has_cut_it_and_holding_15m_and_no_why(engine, world, 
     watcher.deliver()
     [(title, kw)] = sent
     assert "past your cut line $2.80" in title
-    assert kw["buttons"] == (("Cut it", f"cx:{alert.id}:c"), ("Holding +15m", f"cx:{alert.id}:h15"))
+    assert kw["buttons"] == (("I cut it", f"cx:{alert.id}:c"), ("Holding +15m", f"cx:{alert.id}:h15"))
     assert kw["path"].startswith("/copilot-lab?") and kw["links"] == (("Robinhood", "https://robinhood.com/stocks/SNDK"),)
 
 

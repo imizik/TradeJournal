@@ -203,7 +203,7 @@ AFTERNOON_MINUTE = 13 * 60  # ...and still open at 13:00 gets the 1 PM alert
 INDEX_UNDERLYING = {"SPXW": "SPY", "SPX": "SPY", "XSP": "SPY", "NDX": "QQQ", "NDXP": "QQQ"}
 KINDS = ("giveback", "expiry_first", "expiry_final", "expiry_eve", "hold_hour", "wrong_way", "no_exit", "same_day_1pm", "cut_cross", "ratchet",
          "no_stop")
-# The pings that ask for the cut by the owner's plain rule: Cut it / Holding +15m on Telegram, no Claude "Why?" (the Nov 27,
+# The pings that ask for the cut by the owner's plain rule: I cut it / Holding +15m on Telegram, no Claude "Why?" (the Nov 27,
 # 2026 leak replay: Claude's cut-or-hold calls lost to always cutting).
 CUT_KINDS = frozenset({"cut_cross", "hold_hour", "same_day_1pm"})
 # Recorded for the trade page, never sent (the November 25, 2026 ping review, from the edge audit's replay of each rule):
@@ -824,7 +824,8 @@ def _base_message(alert: PositionAlert, close_label: str | None = None, minutes_
         if facts.get("days") is not None and alert.gain_pct is not None:
             days = facts["days"]
             left = "expires today" if days == 0 else "expires tomorrow" if days == 1 else f"expires in {days} days"
-            return f"{name} {pnl} an hour in, {left}. Cut?", _lines(held + ".", record), 4
+            worth = f"Worth ${alert.mark * alert.contracts:,.0f} now." if alert.mark is not None else None  # the salvage, in dollars
+            return f"{name} {pnl} an hour in, {left}. Cut?", _lines(held + ".", worth, record), 4
         return f"{name} {pnl}, open an hour", _lines(held + "."), 4
     if alert.kind == "ratchet":
         return (f"{name} {pnl}. Stop to breakeven {_premium(alert.avg_cost)}?",
