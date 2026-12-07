@@ -139,7 +139,8 @@ def review(db: Session, day: date, bars_for: Callable | None = None) -> dict:
     (``alert_scorecard.week_by_kind``: acted, ignored once closed, or still ``open``); ``usd`` is what ignoring it cost
     against selling at the ping or cross (negative: holding paid), None when not priced. ``ignored_cost`` counts each
     position once, from its earliest priced ignored ping (several pings on one position price the same contracts, so
-    their dollars are alternatives, never added; as ``alert_scorecard`` reads them); ``ignored_priced`` is those
+    their dollars are alternatives, never added; as ``alert_scorecard`` reads them; a position's size guards are one
+    valuation, each sold contract once, as ``leak_bill.week_bill`` adds them); ``ignored_priced`` is those
     positions; ``leak`` is the day's leak-rule bill (``trades`` judged, ``broke``, ``saved``, ``unpriced``)."""
     from app.engine import leak_bill
     bill = leak_bill.week_bill(db, day, day, bars_for or _bars)
@@ -159,10 +160,16 @@ def review(db: Session, day: date, bars_for: Callable | None = None) -> dict:
     rows.sort(key=lambda r: r["at"] if r["at"] is not None else float("inf"))  # the full moment: a cross can be days back
     for r in rows:
         r["time"] = _clock(r["at"], day)
+    # A position's size guards are about the contracts each sold first in, first out: together they are one valuation
+    # (each contract once, as the weekly bill counts them), set against the position's other pings as an alternative.
+    sized: dict = {}
+    for r in bill.get("size_guard", {}).get("rows", []):
+        if r["state"] == "ignored" and r.get("billed") is not None:
+            sized[r["position"]] = sized.get(r["position"], 0.0) + r["billed"]
     once: dict = {}
     for r in rows:  # oldest first
         if r["state"] == "ignored" and r["usd"] is not None:
-            once.setdefault(r["position"], r["usd"])
+            once.setdefault(r["position"], sized.get(r["position"], r["usd"]) if r["kind"] == "size_guard" else r["usd"])
     return {"rows": rows, "unpriced_cut_lines": bill["cut_line"].get("unpriced", 0), "ignored_cost": round(sum(once.values()), 2), "ignored_priced": len(once),
             "leak": {**{k: bill[k] for k in ("trades", "broke", "saved", "unpriced")},
                      "unmeasured_contracts": bill.get("unmeasured_contracts", 0)}}

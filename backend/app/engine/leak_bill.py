@@ -464,7 +464,9 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
             row[seen["state"]] = row.get(seen["state"], 0) + 1
             row["rows"].append({"position": f"{trade.account_id}:{ordered[0]['key']}", "fill": key[1],
                                 "contract": contract_label(trade.ticker, "option", trade.option_type, trade.strike, trade.expiration),
-                                "at": seen.get("at"), "state": seen["state"], "sell": seen.get("sell"), "usd": seen.get("cost")})
+                                "at": seen.get("at"), "state": seen["state"], "sell": seen.get("sell"), "usd": seen.get("cost"),
+                                # its share of the position's bill: the contracts no earlier ping on it billed
+                                "billed": seen.get("new_cost", seen.get("cost"))})
             if seen["state"] == "ignored" and seen.get("cost") is not None:
                 row["ignored_priced"] += 1
                 row["ignored_cost"] += seen.get("new_cost", seen["cost"])  # contracts an earlier ping billed count once
