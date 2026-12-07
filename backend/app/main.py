@@ -581,6 +581,24 @@ async def lifespan(_app: FastAPI):
         restored = restore_manual_fills_from_backup(session)
         if restored:
             session.commit()
+    if os.environ.get("TJ_SANDBOX") == "true":
+        # The rework sandbox (deploy/sandbox/README.md): a copy of production for trying the UI.
+        # Nothing runs in the background (no pings, listeners, fill sync, Radar or paper loops).
+        # It refuses to start unless its network guard (deploy/sandbox/sitecustomize.py) loaded.
+        if os.environ.get("TJ_SANDBOX_GUARD") != "on":
+            raise SystemExit("TJ_SANDBOX is set but the sandbox network guard did not load")
+        from app.engine.chart_calendar import chart_calendar
+        from app.engine.chart_stream import ChartMarketStream
+        sandbox_stream = ChartMarketStream(calendar=chart_calendar.cached)
+        _app.state.chart_market_stream = sandbox_stream
+        _app.state.background_tasks = {}
+        from app.routers.copilot_desk import warm_at_start
+        warm_at_start()
+        try:
+            yield
+        finally:
+            await sandbox_stream.stop()
+        return
     from app.engine.job_runtime import resume_embedded_jobs
     resume_embedded_jobs()
     _maybe_autostart_webull_listener()

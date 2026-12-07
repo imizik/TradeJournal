@@ -1,0 +1,10 @@
+[Unit]
+Description=Install the newest rework sandbox build
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tradejournal-sandbox deploy
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=10
