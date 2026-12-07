@@ -158,10 +158,10 @@ function orclChart() {
 const ALERT = { id: "i1", symbol: "ORCL", price: 240, created_on: "2026-11-12", condition: "crosses", interval: null, session: "regular", direction: "down",
   source_kind: "copilot", source_id: PLAN, label: "ORCL invalidation", state: "active", armed_at: epoch("2026-11-12T15:00:00Z"), event: null, plan_role: "invalidation" };
 
-async function open(page: Page, { width = 1440, height = 900, threads = THREADS as object, ready = "desk-book" } = {}) {
+async function open(page: Page, { width = 1440, height = 900, threads = THREADS as object, ready = "desk-book", time = NOW } = {}) {
   const writes: Request[] = [];
   await page.setViewportSize({ width, height });
-  await page.clock.install({ time: NOW });
+  await page.clock.install({ time });
   await page.route("**/copilot/status", route => route.fulfill({ json: ON }));
   await page.route("**/copilot/desk/threads", route => route.fulfill({ json: threads }));
   await page.route("**/copilot/desk/session", route => route.fulfill({ json: SESSION }));
@@ -395,6 +395,15 @@ test("on a phone the panel sits under the chart on the ticker view, with full-si
   if (chart) expect(box!.y).toBeGreaterThan(chart.y);
   const width = await page.evaluate(() => document.documentElement.scrollWidth);
   expect(width).toBeLessThanOrEqual(375);
+});
+
+test("before the open the morning says what expires next session, with what it cost; nothing else held expires", async ({ page }) => {
+  // Friday 08:00 New York; the server says the next session is Monday the 16th (the ORCL call's expiry).
+  const monday = { ...ORCL, book: { ...ORCL.book, expiry: "2026-11-16", next_session: "2026-11-16" } };
+  await open(page, { threads: { ...THREADS, threads: [monday] }, time: new Date("2026-11-13T13:00:00Z") });
+  const line = page.getByTestId("expiring-line").first();
+  await expect(line.getByTestId("expiring-next")).toHaveText(/Monday: ORCL 11\/16\/26 250C \(\$1,240 paid\)|Monday: .*\(\$1,240 paid\)/);
+  await expect(line.getByTestId("expiring-today")).toHaveCount(0);
 });
 
 test("past the cut line Close ticket stands out", async ({ page }) => {

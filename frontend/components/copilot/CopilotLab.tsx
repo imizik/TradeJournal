@@ -35,7 +35,7 @@ import DeskFeed, { feedQuestion, useDeskFeed, useFeedNew, type FeedItem, type Fe
 import { useDeskUnusual } from "@/components/copilot/DeskUnusual";
 import { scannerGuides, useDeskScanner, type DeskScannerRow } from "@/components/copilot/DeskScanner";
 import { FuturesLine, marketWords, useDeskSession } from "@/components/copilot/SessionTape";
-import { Book, CentreChart, DayFacts, warmCharts, NeedsStrip, PositionStrip, RiskWord, SinceYouLooked, dayMoneyWords, pastCut, positionRows, rowNow, useSparks } from "@/components/copilot/Cockpit";
+import { Book, CentreChart, DayFacts, ExpiringLine, warmCharts, NeedsStrip, PositionStrip, RiskWord, SinceYouLooked, dayMoneyWords, pastCut, positionRows, rowNow, useSparks } from "@/components/copilot/Cockpit";
 import { useDeskTicks } from "@/lib/deskTicks";
 import type { DeskChartActions, DeskGuide } from "@/components/copilot/DeskChart";
 import MorningBrief from "@/components/copilot/MorningBrief";
@@ -1186,7 +1186,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // it is written), the day report after the close, else what changed since the owner last looked. Arm today's plans and Close
   // the day are not repeated here: Close the day is one quiet link under the day report (and in ⌘K), never the strip.
   const booked = forAccount(rows, live, account);
-  const lower = dayPhase === "pre" ? <><FuturesLine data={session.data} />{!phoneLean && <DayPlanCard className="mb-3" />}<MorningBrief prep={session.data?.prep} fill={fill} max={3} /></>
+  const lower = dayPhase === "pre" ? <><ExpiringLine rows={booked.rows} day={today} /><FuturesLine data={session.data} />{!phoneLean && <DayPlanCard className="mb-3" />}<MorningBrief prep={session.data?.prep} fill={fill} max={3} /></>
     : dayPhase === "close" ? (
       <section aria-label="Day report" data-testid="day-report" className="space-y-1.5">
         <DayReport rows={rows} rowsRead={rowsRead} onOpen={select} />

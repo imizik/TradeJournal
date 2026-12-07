@@ -28,7 +28,7 @@ import {
   DESK_MARKET, DESK_TIMEFRAMES, daysTo, deskSymbolThread, getDeskSparks, liveOn, money, nyDay, readLook, saveLook, signedPct, sinceLines,
   type DeskBookState, type DeskChartData, type DeskEvents, type DeskLive, type DeskLook, type DeskTimeframe, type DeskNeed, type DeskSession, type DeskSparks, type DeskThread, type DeskThreadRef,
 } from "@/lib/desk";
-import { guardsFor, heldClock, sizeWords } from "@/lib/guards";
+import { guardsFor, heldClock, sizeWords, tradingDaysTo } from "@/lib/guards";
 import { staleSince, tickFor, tickedBook, useDeskTicks } from "@/lib/deskTicks";
 import { Flash, PricesAsOf } from "@/components/copilot/Ticks";
 import { DeskPaperPosition, DeskPosition } from "@/components/copilot/DeskPosition";
@@ -61,6 +61,31 @@ const clockOf = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString
 /** The open positions' rows: the journal's ``trade:`` rows and, while the Robinhood feed is live, the ``robinhood:`` rows
  * of positions the journal does not have yet. */
 export const positionRows = (rows: DeskThread[]) => rows.filter(r => r.key.startsWith("trade:") || r.key.startsWith("robinhood:"));
+
+/** The morning's one line on expiries (thesis: "what expires today or tomorrow"): each long option he holds that expires
+ * today (amber: it needs him now) or the next trading day (the server's calendar, holidays known; weekdays without it),
+ * with what it cost. Facts only; "nothing expires" when nothing does. */
+export function ExpiringLine({ rows, day }: { rows: DeskThread[]; day: string }) {
+  const held = positionRows(rows).filter(r => !r.hidden && r.instrument !== "stock" && r.book?.expiry && r.book.option?.direction !== "short");
+  const next = (r: DeskThread) => r.book!.next_session ? r.book!.expiry === r.book!.next_session : tradingDaysTo(r.book!.expiry!, day) === 1;
+  const today = held.filter(r => daysTo(r.book!.expiry!, day) === 0);
+  const after = held.filter(r => daysTo(r.book!.expiry!, day) > 0 && next(r));
+  const nextDay = after[0]?.book?.expiry;
+  const nextWord = !nextDay ? "" : daysTo(nextDay, day) === 1 ? "Tomorrow"
+    : new Date(`${nextDay}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
+  const cost = (list: DeskThread[]) => list.reduce((n, r) => n + (r.book?.tick ? r.book.tick.cost * r.book.tick.quantity : 0), 0);
+  const names = (list: DeskThread[]) => list.map(r => r.instrument ?? r.symbol).join(", ");
+  const dollars = (v: number) => `$${Math.round(v).toLocaleString("en-US")}`;
+  return (
+    <section aria-label="Expiring" data-testid="expiring-line" className="rounded-lg border bg-card px-3 py-2 text-xs">
+      <span className="font-medium text-foreground">Expiring</span>
+      {!today.length && !after.length ? <span className="text-muted-foreground"> · nothing you hold expires today or next session</span> : <>
+        {today.length > 0 && <span data-testid="expiring-today" className="text-amber-300"> · Today: {names(today)} ({dollars(cost(today))} paid)</span>}
+        {after.length > 0 && <span data-testid="expiring-next" className="text-muted-foreground"> · {nextWord}: {names(after)} ({dollars(cost(after))} paid)</span>}
+      </>}
+    </section>
+  );
+}
 
 // ------------------------------------------------------------------------------------------------ the book's heading
 
