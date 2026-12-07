@@ -100,6 +100,7 @@ from datetime import date, datetime, time as clock_time, timedelta
 import logging
 import math
 import os
+import re
 from statistics import median
 import time
 from typing import Callable
@@ -297,6 +298,30 @@ def size_lines(size: dict) -> tuple[str, list[str]]:
     head = f"Size ${size['cost']:,.0f} on {when} expiry"
     sell = f"Selling {size['sell']:g} of {size['open']:g} gets you under." if size["sell"] < size["open"] else "Selling it all gets you under."
     return head, [f"${size['cost']:,.0f} on {when} expiry. Your cap is ${size['cap']:,.0f}. {sell}"]
+
+
+SIZE_HEAD = re.compile(r"Size \$[\d,]+ on (?:tomorrow's|today's) expiry")
+SIZE_LINE = re.compile(r"\$[\d,]+ on (?:tomorrow's|today's) expiry\. Your cap is \$[\d,]+\. Selling (?:[\d.]+ of [\d.]+|it all) gets you under\.")
+
+
+def size_now(db: Session, row: FillInterrupt, calendar=None) -> dict | None | bool:
+    """The size guard for ``row``'s buy as the journal holds it now (sales imported since it was judged count), for a
+    send or a retry: the guard (``next_day_size``), None when the position is closed or no longer over the cap, False
+    when the buy cannot be found (the saved words stand)."""
+    from app.engine.alert_scorecard import position_trade
+    trade = position_trade(db, row.account_id, row.ticker, row.position_key, row.trade_id)
+    if trade is None or trade.status != "open":
+        return None
+    links = db.exec(select(Fill.id, Fill.raw_email_id, Fill.side, Fill.contracts, Fill.price, Fill.executed_at)
+                    .join(TradeFill, TradeFill.fill_id == Fill.id).where(TradeFill.trade_id == trade.id)).all()
+    fills = [{"id": f.id, "key": f.raw_email_id or str(f.id), "side": f.side, "contracts": float(f.contracts),
+              "price": float(f.price), "executed_at": wall_time(f.executed_at)} for f in links]
+    buy = next((f for f in fills if f["key"] == row.fill_key and f["side"] == "buy_to_open"), None)
+    if buy is None:
+        return False
+    others = [f for f in fills if _order(f) < _order(buy) or (_order(f) > _order(buy) and f["side"] not in OPEN_SIDES)]
+    return next_day_size({**buy, "instrument_type": "option", "expiration": trade.expiration}, others, size_cap(),
+                         size_same_day(), calendar)
 
 
 def cut_line(fill: dict, prior: list[dict]) -> float | None:
@@ -817,6 +842,17 @@ class FillInterrupts:
                 row.delivery, row.last_error = "expired", "Its switch was turned off before it was sent, so it was not sent."
                 db.commit()
                 return
+            if "next_day_size" in kinds:  # sales imported since it was judged (or since a failed try) change the ask
+                size = size_now(db, row, self.calendar)
+                if size is None and kinds == {"next_day_size"}:
+                    row.delivery = "expired"
+                    row.last_error = "The position was closed or sold under the cap before it went out, so it was not sent."
+                    db.commit()
+                    return
+                if size:
+                    head, lines = size_lines(size)
+                    row.title, row.body = SIZE_HEAD.sub(head, row.title, count=1), SIZE_LINE.sub(lines[0], row.body, count=1)
+                    db.commit()
             if "cut_line" in kinds:  # the open-position check runs whenever a cut line would go
                 from app.engine.alert_scorecard import position_trade
                 trade = position_trade(db, row.account_id, row.ticker, row.fill_key, row.trade_id)

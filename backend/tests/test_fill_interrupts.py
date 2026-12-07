@@ -963,6 +963,28 @@ def test_the_size_guard_counts_a_sale_imported_before_the_late_buy_is_judged(eng
     assert sent and sent[-1][1].startswith("$2,600 on tomorrow's expiry. Your cap is $1,000. Selling 8 of 13 gets you under.")
 
 
+def test_the_size_guard_rereads_the_position_before_it_goes_out(engine, world, sent, monkeypatch):
+    # Judged and saved, then sales are imported before the send (or a retry): the ask follows what is held now.
+    monkeypatch.setenv("SIZE_GUARD_ENABLED", "true")
+    clock, interrupts = world
+    fill(engine, ny("14:05"), qty=12, price=200, expiration=THU)
+    clock.now = at("14:06")
+    interrupts.run()
+    fill(engine, ny("14:06"), side="sell_to_close", qty=4, price=210, expiration=THU)  # 8 left: $1,600
+    interrupts.deliver()
+    assert sent[-1][0] == "Size $1,600 on tomorrow's expiry: NBIS 160P"
+    assert sent[-1][1].startswith("$1,600 on tomorrow's expiry. Your cap is $1,000. Selling 3 of 8 gets you under.")
+    # Sold under the cap before it went out: nothing is sent.
+    fill(engine, ny("14:10"), qty=12, price=200, expiration=THU)  # 20 open: $4,000
+    clock.now = at("14:11")
+    interrupts.run()
+    fill(engine, ny("14:11"), side="sell_to_close", qty=15, price=210, expiration=THU)  # 5 left: $1,000
+    before = len(sent)
+    interrupts.deliver()
+    assert len(sent) == before
+    assert [r.delivery for r in rows(engine)][-1] == "expired"
+
+
 def test_next_day_size_sells_the_oldest_lots_first_and_knows_holidays():
     cheap = {**lot("buy_to_open", 200), "instrument_type": "option", "expiration": THU}
     dear = {**lot("buy_to_open", 1400, "10:30"), "instrument_type": "option", "expiration": THU}
