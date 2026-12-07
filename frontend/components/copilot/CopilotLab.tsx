@@ -962,7 +962,9 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // about, ``answerSymbol``; an answer with no clear subject shows the market), else the first followed position; none
   // is the market.
   const followed = useMemo(() => positionRows(rows).filter(r => !r.hidden), [rows]);
-  const centreSymbol = picked ?? talking ?? focus ?? (day && turnText ? null : followed[0]?.symbol ?? null);
+  // With nothing picked the chart opens on the first live option (thesis v2: the options he trades lead, stocks apart).
+  const firstRow = followed.find(r => r.instrument !== "stock" && !(r.book?.pct != null && r.book.pct <= -90)) ?? followed[0];
+  const centreSymbol = picked ?? talking ?? focus ?? (day && turnText ? null : firstRow?.symbol ?? null);
   // Another ticker on the chart drops a Scanner row's lines for good.
   useEffect(() => { if (scanLines && scanLines.symbol !== centreSymbol) setScanLines(null); }, [scanLines, centreSymbol]); // eslint-disable-line react-hooks/set-state-in-effect -- follows the chart's ticker
   // The row tapped when two contracts share the ticker: the Position panel acts on that one.
