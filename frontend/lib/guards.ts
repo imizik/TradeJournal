@@ -5,7 +5,9 @@
  *
  * - Size: more than ``SIZE_CAP`` dollars of open cost in a long option that expires the next trading day.
  * - Hour: a long option with 3 calendar days or less to expiry, bought today, one regular-session hour after the first
- *   buy (counted from 9:30 for a buy before the open); amber once the hour is up and it trades under its cut line.
+ *   buy (counted from 9:30 for a buy before the open), until the close; amber once the hour is up and it trades under its
+ *   cut line. Market holidays are not known here (the backend's ping uses the calendar), so the size guard can miss a
+ *   next trading day across a holiday on the desk while the phone still gets it.
  */
 import { daysTo, type DeskBook } from "@/lib/desk";
 
@@ -13,6 +15,7 @@ export const SIZE_CAP = 1000;
 const SHORT_DATED_DAYS = 3;
 const OPEN_MINUTE = 9 * 60 + 30;
 const HOUR = 60;
+const CLOSE_MINUTE = 16 * 60;
 
 /** New York wall-clock parts of an epoch-milliseconds moment. */
 function nyParts(ms: number): { day: string; minute: number } {
@@ -65,7 +68,7 @@ export function guardsFor(book: DeskBook | undefined, instrument: string | null,
   const none: Guards = { held: null, size: null, hour: null };
   if (!book) return none;
   const held = heldClock(book.opened_at, nowMs);
-  const option = instrument !== "stock" && !!book.expiry && book.option?.direction !== "short";
+  const option = instrument !== "stock" && !!book.expiry && book.option?.direction !== "short" && book.tick?.sign !== -1;
   if (!option || !book.expiry) return { ...none, held };
   const now = nyParts(nowMs);
   let size: Guards["size"] = null;
@@ -82,7 +85,7 @@ export function guardsFor(book: DeskBook | undefined, instrument: string | null,
   const days = daysTo(book.expiry, now.day);
   if (Number.isFinite(opened) && days >= 0 && days <= SHORT_DATED_DAYS) {
     const first = nyParts(opened);
-    if (first.day === now.day) {
+    if (first.day === now.day && now.minute < CLOSE_MINUTE) {  // after the close there is no hour left to watch
       const due = Math.max(first.minute, OPEN_MINUTE) + HOUR;
       hour = { state: now.minute < due ? "waiting" : pastCut ? "under" : "up", at: clock(due) };
     }

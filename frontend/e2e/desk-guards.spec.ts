@@ -43,4 +43,11 @@ test("hour guard: waiting until the hour mark, then up, amber under the cut line
   // Bought another day, or 4+ days to expiry: no hour guard.
   expect(guardsFor(BOOK({ opened_at: "2026-12-04T10:00:00-05:00" }), "x", ny("2026-12-07T11:13:00"), false).hour).toBeNull();
   expect(guardsFor(BOOK({ expiry: "2026-12-18" }), "x", ny("2026-12-07T11:13:00"), false).hour).toBeNull();
+  // After the close there is no hour left to watch.
+  expect(guardsFor(book, "x", ny("2026-12-07T16:05:00"), true).hour).toBeNull();
+});
+
+test("a short option is never told to sell, even with no option terms on the row", () => {
+  const short = BOOK({ option: null, tick: { quote: "x", scale: 100, cost: 200, quantity: 12, sign: -1 } });
+  expect(guardsFor(short, "x", ny("2026-12-07T11:13:00"), true)).toMatchObject({ size: null, hour: null });
 });

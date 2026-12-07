@@ -51,7 +51,11 @@ export function rightNowItem(row: DeskThread, day: string, ticks: ReturnType<typ
     parts.push(sizeWords(guard.size));
     if (past) parts.push(`past cut ${premium(book.cut_line! / 100)}`);
     if (guard.hour?.state === "under") parts.push("hour up");
-    return { row, rank: -1, risk: true, cut: false, guard: true, what: parts.join(" · "), ask: "", button };
+    if (!past && book.state === "past_stop") parts.push("past its stop");
+    // Past a cut line or stop as well: its I cut it / Holding +15m stay, under the size words.
+    const cutToo = past || book.state === "past_stop";
+    return { row, rank: -1, risk: true, cut: cutToo, guard: !cutToo, what: parts.join(" · "),
+      ask: cutToo ? (past ? `Past cut line ${premium(book.cut_line! / 100)} on the desk` : "Past its plan's stop on the desk") : "", button };
   }
   if (past) {
     risk = cut = true;

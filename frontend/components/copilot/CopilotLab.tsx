@@ -410,7 +410,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const phone = usePhone();
   // The laptop's two seats (rework, thesis v2): Chart is the TradingView seat (the chart full size, a slim position
   // strip on top, the copilot a dock that folds away); Desk is the full desk (book, smaller chart, copilot column).
-  const [seat, setSeat] = useStoredState<"chart" | "desk">("desk.seat.v1", "chart");
+  const [seat, setSeat] = useStoredState<"chart" | "desk">("desk.seat.v1", "chart", ["chart", "desk"]);
   const [sideFolded, setSideFolded] = useStoredState<boolean>("desk.side.folded.v1", false);
   // Practice and the lab (thesis v2 rule 7, "a lab piece reaches the front only once Proof shows it beats the plain
   // rule"): the paper scorecard, Practice (paper books, replay, proving ground), the 9:40 study nudge and the day call

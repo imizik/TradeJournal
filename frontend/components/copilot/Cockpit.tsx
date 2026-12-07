@@ -372,23 +372,26 @@ export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read
   const [deadOpen, setDeadOpen] = useState(false);
   const held = positionRows(rows);
   const shown = held.filter(r => !r.hidden);
-  // Live from Robinhood: options first; a stock without a plan (a long-term holding) waits behind "N stock positions".
+  // Options first; a stock without a plan (a long-term holding) waits behind "N stock positions" (thesis v2, Dec 2026:
+  // the book is for the options he trades, stocks apart), live from Robinhood or from the journal.
   const isLive = liveOn(live);
   // A stock with a Robinhood order working or filled today stays out in the open.
-  const folded = isLive ? shown.filter(r => r.instrument === "stock" && !r.book?.planned && !r.book?.orders?.length) : [];
+  const folded = shown.filter(r => r.instrument === "stock" && !r.book?.planned && !r.book?.orders?.length && r.key !== selectedKey);
   // An option down 90% or more (``NO_EXIT_FLOOR_PCT``) waits behind one grey "Nearly worthless" line, unless it is the
   // one picked: on his live desk three dead options filled the top of the book and pushed the live ones down.
   // Long options only: a short one down 90% has a growing buyback, not little left.
   const dead = shown.filter(r => r.instrument !== "stock" && r.book?.option?.direction === "long" && r.book.pct != null && r.book.pct <= NO_EXIT_FLOOR_PCT && r.key !== selectedKey);
-  const followed = (isLive ? [...shown.filter(r => r.instrument !== "stock"), ...shown.filter(r => r.instrument === "stock" && !folded.includes(r)),
-    ...(stocksOpen ? folded : [])] : [...shown]).filter(r => deadOpen || !dead.includes(r));
+  const followed = [...shown.filter(r => r.instrument !== "stock"), ...shown.filter(r => r.instrument === "stock" && !folded.includes(r)),
+    ...(stocksOpen ? folded : [])].filter(r => deadOpen || !dead.includes(r));
   // The account tag only when the book spans accounts: one account is the top bar's chip, not a word on every row.
   const mixed = new Set(followed.flatMap(r => r.book?.account ? [r.book.account.masked] : [])).size > 1;
   // One row is marked: the one tapped, else the first on the centre's ticker (two contracts can share a ticker).
   const marked = followed.find(r => r.key === selectedKey && r.symbol === selected)?.key ?? followed.find(r => r.symbol === selected)?.key;
   const ticks = useDeskTicks(followed.flatMap(r => [r.book?.tick?.quote, r.symbol]));
   // What needs him first: past a stop or cut line, then near a stop or expiring today, then the rest in the read's order.
-  followed.sort((a, b) => needRank(a, day, ticks) - needRank(b, day, ticks));
+  // Options stay above stocks; the folded stocks stay last.
+  const group = (r: DeskThread) => (r.instrument === "stock" ? 1 : 0) + (folded.includes(r) ? 1 : 0);
+  followed.sort((a, b) => group(a) - group(b) || needRank(a, day, ticks) - needRank(b, day, ticks));
   // His notes on each row's trade and on the Orders group's fills (DeskNotes.tsx).
   const notes = useDeskNotes(followed.flatMap(r => rowTrade(r) ?? []), isLive ? (live?.orders ?? []).filter(o => !o.working).map(fillKey) : []);
   const follow = (symbol: string, following: boolean) => {

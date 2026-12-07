@@ -7,14 +7,18 @@ import { useCallback, useEffect, useState } from "react";
  * Never account data: DeskMemory keeps that in memory only. The first render uses ``initial`` (the server cannot know
  * the stored value), then the stored one.
  */
-export function useStoredState<T>(key: string, initial: T): [T, (value: T) => void] {
+export function useStoredState<T>(key: string, initial: T, allowed?: readonly T[]): [T, (value: T) => void] {
   const [value, setValue] = useState<T>(initial);
   useEffect(() => {
+    let next = initial;
     try {
       const raw = window.localStorage.getItem(key);
-      if (raw != null) setValue(JSON.parse(raw) as T); // eslint-disable-line react-hooks/set-state-in-effect -- read after hydration
+      const parsed: unknown = raw != null ? JSON.parse(raw) : initial;
+      // A value of another type, or one no longer offered (an old seat name), is the default.
+      if (typeof parsed === typeof initial && parsed !== null && (!allowed || allowed.includes(parsed as T))) next = parsed as T;
     } catch { /* unreadable: keep the default */ }
-  }, [key]);
+    setValue(next); // eslint-disable-line react-hooks/set-state-in-effect -- read after hydration
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps -- initial and allowed are constants at each call
   const set = useCallback((next: T) => {
     setValue(next);
     try { window.localStorage.setItem(key, JSON.stringify(next)); } catch { /* storage off: this page only */ }
