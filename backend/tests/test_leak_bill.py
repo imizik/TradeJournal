@@ -261,3 +261,23 @@ def test_the_size_guard_is_followed_when_he_sells_down_to_the_cap_within_15_minu
     gone = leak_bill.size_follow(TUE, False, [big, sell(12, 190, ny(10, 0, day=16))], bars, "big", ny(10, 1, day=16), 1000)
     assert gone["state"] == "already_closed"
     assert leak_bill.size_follow(TUE, False, [big], bars, "big", ny(10, 1, day=16), 5000)["state"] == "not_measured"
+
+
+def test_the_size_guard_receipt_reads_the_holiday_and_the_count_the_ping_named():
+    # Monday buy of Wednesday's expiry over a Tuesday holiday: the sender saw the next session, so the bill does too.
+    wed = date(2026, 11, 18)
+    big = {**buy(12, 200, ny(10, day=16)), "key": "big"}
+    bars = [bar(10, 1, 1.80, day=16)]
+    class Calendar:
+        @staticmethod
+        def hours(day):
+            return {"status": "closed"} if day == date(2026, 11, 17) else {"status": "open", "open": 570, "close": 960}
+    fills = [big, sell(12, 50, ny(14, day=16))]
+    assert leak_bill.size_follow(wed, False, fills, bars, "big", ny(10, 1, day=16), 1000)["state"] == "not_measured"
+    held = leak_bill.size_follow(wed, False, fills, bars, "big", ny(10, 1, day=16), 1000, calendar=Calendar())
+    assert held["state"] == "ignored" and held["sell"] == 7
+    # The ping's own count stands over the replay's (it counted a sale imported before it went out).
+    asked = leak_bill.size_follow(TUE, False, fills, bars, "big", ny(10, 1, day=16), 1000, asked=8)
+    assert asked["sell"] == 8 and asked["cost"] == 1040.0  # 8 × $180, less 8 sold at $50
+    assert leak_bill.asked_to_sell("$2,600 on tomorrow's expiry. Your cap is $1,000. Selling 8 of 13 gets you under.") == 8
+    assert leak_bill.asked_to_sell("$1,500 on tomorrow's expiry. Your cap is $1,000. Selling it all gets you under.") is None

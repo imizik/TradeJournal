@@ -112,7 +112,7 @@ from sqlmodel import Session, select
 
 from app.engine import notification_policy, phone, ping_images, practice_goal
 from app.engine.analytics import wall_time
-from app.engine.chart_journal import OPEN_SIDES, contract_label, open_lots, stamp
+from app.engine.chart_journal import OPEN_SIDES, contract_label, fifo_lots, open_lots, stamp
 from app.engine.chart_math import ET, session_windows
 from app.engine.position_alerts import BACKOFF, CLAIM_SECONDS, _epoch, _surely_unsent, _utc, anchor, trading_days_after
 from app.models import Account, Fill, FillInterrupt, PhonePing, Trade, TradeFill
@@ -261,24 +261,6 @@ def size_by_adding(fill: dict, prior: list[dict], usual: float | None) -> bool:
             and position_premium(fill, prior) >= LARGE_MULTIPLE * usual - EPS)
 
 
-def _lots(fills: list[dict]) -> list[list[float]]:
-    """The open lots ``[contracts, price]``, oldest first, after replaying a long position's fills first in, first out
-    (the order ``chart_journal.open_lots`` uses)."""
-    lots: list[list[float]] = []
-    for f in sorted(fills, key=lambda f: (f["executed_at"], 0 if f["side"] in OPEN_SIDES else 1, str(f.get("id")))):
-        qty = float(f["contracts"])
-        if f["side"] in OPEN_SIDES:
-            lots.append([qty, float(f["price"])])
-            continue
-        while qty > EPS and lots:
-            used = min(lots[0][0], qty)
-            lots[0][0] -= used
-            qty -= used
-            if lots[0][0] <= EPS:
-                lots.pop(0)
-    return lots
-
-
 def next_day_size(fill: dict, prior: list[dict], cap: float, same_day: bool = False, calendar=None) -> dict | None:
     """The size guard: an entry into a long option expiring the next trading day (or that day, with ``same_day``) that
     leaves more than ``cap`` dollars of open cost. Returns the cost, the open contracts and how many to sell to get to
@@ -295,7 +277,7 @@ def next_day_size(fill: dict, prior: list[dict], cap: float, same_day: bool = Fa
     lots = open_lots([*prior, fill])
     if lots["direction"] != "long" or lots["open"] <= EPS or lots["avg_cost"] is None:
         return None
-    held = _lots([*prior, fill])
+    held = fifo_lots([*prior, fill])
     cost = sum(q * p for q, p in held)
     if cost <= cap + EPS:
         return None
@@ -692,8 +674,11 @@ class FillInterrupts:
             .order_by(FillInterrupt.detected_at)).first() or anchor(entries)
         prior = [f for f in fills if _order(f) < _order(fill)]
         cut = cut_line(fill, prior) if cut_line_enabled() else None
-        # The size guard, judged before anything that can return early, for a buy the position still holds.
-        size = (next_day_size(fill, prior, size_cap(), size_same_day(), self.calendar)
+        # The size guard, judged before anything that can return early, for a buy the position still holds. Sales after
+        # the buy that are already imported count (a late email may arrive after he trimmed under the cap); later buys
+        # do not, as each add is judged, and pinged, on its own.
+        sold_since = [f for f in fills if _order(f) > _order(fill) and f["side"] not in OPEN_SIDES]
+        size = (next_day_size(fill, prior + sold_since, size_cap(), size_same_day(), self.calendar)
                 if fill.get("size") and size_guard_enabled() and trade.status == "open" else None)
         label = short_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike)
         base = dict(account_id=fill["account_id"], fill_key=fill["key"], position_key=position, trade_id=trade.id, ticker=trade.ticker,

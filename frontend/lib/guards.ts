@@ -62,6 +62,20 @@ export type Guards = {
   hour: { state: "waiting" | "up" | "under"; at: string } | null;
 };
 
+/** Whole contracts to sell, oldest lots first, until what is left costs ``cap`` or less (``fill_interrupts.next_day_size``). */
+export function fifoSell(lots: [number, number][], cost: number, cap: number): number {
+  let sell = 0, left = cost;
+  for (const [qty, price] of lots) {
+    if (left - qty * price <= cap + 1e-9) {
+      sell += price > 0 ? Math.min(Math.ceil((left - cap) / price - 1e-9), Math.ceil(qty - 1e-9)) : Math.ceil(qty - 1e-9);
+      break;
+    }
+    sell += Math.ceil(qty - 1e-9);
+    left -= qty * price;
+  }
+  return sell;
+}
+
 /** What the two guards say about one held row now. ``pastCut`` is the row's cut-line test at the live price. */
 export function guardsFor(book: DeskBook | undefined, instrument: string | null, nowMs: number, pastCut: boolean,
   cap: number = SIZE_CAP): Guards {
@@ -74,10 +88,13 @@ export function guardsFor(book: DeskBook | undefined, instrument: string | null,
   let size: Guards["size"] = null;
   const terms = book.tick;
   if (terms && terms.scale === 100 && tradingDaysTo(book.expiry, now.day) === 1) {
-    const cost = terms.cost * terms.quantity;
+    // First in, first out, as a sale closes them and the phone ping counts: the journal's lots when they still add up
+    // to what is held (Robinhood may hold a size the journal has not seen yet), else one lot at the average cost.
+    const lots = book.lots && Math.abs(book.lots.reduce((n, [q]) => n + q, 0) - terms.quantity) < 1e-6
+      ? book.lots : [[terms.quantity, terms.cost] as [number, number]];
+    const cost = lots.reduce((n, [q, p]) => n + q * p, 0);
     if (cost > cap + 1e-9 && terms.cost > 0) {
-      const sell = Math.min(Math.ceil((cost - cap) / terms.cost - 1e-9), Math.ceil(terms.quantity - 1e-9));
-      size = { cost, cap, open: terms.quantity, sell };
+      size = { cost, cap, open: terms.quantity, sell: fifoSell(lots, cost, cap) };
     }
   }
   let hour: Guards["hour"] = null;

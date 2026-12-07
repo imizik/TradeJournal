@@ -33,6 +33,15 @@ test("size guard: over the cap on tomorrow's expiry says how many to sell", () =
   expect(guardsFor(BOOK({}), "stock", ny("2026-12-07T10:20:00"), false).size).toBeNull();
 });
 
+test("size guard sells the oldest lots first, as a sale closes them, not by the average cost", () => {
+  // $200 then $1,400: the average says sell 1, but FIFO sells the $200 lot first and leaves $1,400 open.
+  const tick = { quote: "x", scale: 100, cost: 800, quantity: 2, sign: 1 as const };
+  const at = ny("2026-12-07T10:20:00");
+  expect(guardsFor(BOOK({ tick, lots: [[1, 200], [1, 1400]] }), "x", at, false).size).toEqual({ cost: 1600, cap: 1000, open: 2, sell: 2 });
+  // Lots that no longer add up to what is held (Robinhood holds a size the journal has not seen): the average stands.
+  expect(guardsFor(BOOK({ tick, lots: [[1, 200], [2, 1400]] }), "x", at, false).size).toEqual({ cost: 1600, cap: 1000, open: 2, sell: 1 });
+});
+
 test("hour guard: waiting until the hour mark, then up, amber under the cut line", () => {
   const book = BOOK({});
   expect(guardsFor(book, "x", ny("2026-12-07T10:40:00"), false).hour).toEqual({ state: "waiting", at: "11:12" });

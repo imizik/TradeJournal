@@ -466,7 +466,7 @@ def _book(row: dict, plan: dict | None, flagged: dict | None) -> dict:
             # The plan's two exits on the underlying, for the closing ticket (``frontend/lib/closingTicket.ts``): the
             # invalidation (armed or hit) and the saved target; None without them.
             "plan_levels": {"stop": level.get("price") if level else None, "target": (plan or {}).get("target")},
-            "tick": _tick(row), "option": _option_terms(row)}
+            "tick": _tick(row), "option": _option_terms(row), "lots": row.get("open_lots")}
 
 
 def _option_terms(row: dict) -> dict | None:

@@ -377,6 +377,9 @@ def position_rows(db, limit: int = MAX_POSITIONS, first: str | None = None, only
             "mark": _round(mark), **({"mark_as_of": quoted_at} if quoted_at else {}), **greeks, "unrealized_usd": gain,
             "unrealized_pct": None if gain is None or not cost else round(100 * sign * (mark - cost) / cost, 1),
             "opened_at": _journal_time(trade.opened_at), "days_held": (now - opened).days,
+            # A long option bought at more than one price: its open lots [contracts, dollars a contract], oldest first,
+            # so the desk's size guard sells them first in, first out as the phone ping does.
+            **({"open_lots": p["lots"]} if len(p.get("lots") or []) > 1 else {}),
         }
         pairs.append((trade, _with_live(row, covered[p["trade_id"]], live["as_of"]) if p["trade_id"] in covered else row))
     return pairs, len(held)

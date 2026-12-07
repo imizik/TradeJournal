@@ -57,6 +57,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 from collections import defaultdict, deque
 from datetime import UTC, date, datetime, timedelta
@@ -298,20 +299,39 @@ def follow(expired: bool, fills: list[dict], bars: list[dict] | None, sent: date
             "cost": None if cost is None else round(cost, 2), **({"unmeasured_contracts": rolled} if rolled else {})}
 
 
+class _StoredCalendar:
+    """The market calendar's known sessions, without a provider request: ``trading_days_after`` reads ``hours``."""
+
+    @staticmethod
+    def hours(day: date) -> dict | None:
+        return chart_calendar.stored(day)
+
+
+def asked_to_sell(body: str) -> int | None:
+    """How many contracts the sent size guard asked him to sell, from its own words (``fill_interrupts.size_lines``):
+    None for "it all" or words this does not know, so the replay's count stands."""
+    found = re.search(r"Selling (\d+) of [\d.]+ gets you under", body or "")
+    return int(found.group(1)) if found else None
+
+
 def size_follow(expiration: date, expired: bool, fills: list[dict], bars: list[dict] | None, pinged_key: str,
-                delivered: datetime, cap: float) -> dict:
+                delivered: datetime, cap: float, calendar=None, asked: int | None = None) -> dict:
     """Whether the size guard's sale happened: ``state`` acted, ignored, already_closed or not_measured (the buy is
     gone, or it is no longer over ``cap``); ``sell`` the contracts it asked for; ``cost`` what holding them cost
-    (positive) or paid, None when not priced. ``delivered`` is the naive New York moment the ping went out."""
+    (positive) or paid, None when not priced. ``delivered`` is the naive New York moment the ping went out. The replay
+    reads the market ``calendar`` as the sender did (a holiday between the buy and the expiry), and ``asked``, the
+    count the sent ping named, stands over the replay's when given, so a receipt is scored on what he was told."""
     ordered = sorted(fills, key=_order)
     buy = next((f for f in ordered if f["role"] == "entry" and f.get("key") == pinged_key), None)
     if buy is None:
         return {"state": "not_measured"}
     prior = [{**f, "side": f.get("side") or ("buy_to_open" if f["role"] == "entry" else "sell_to_close")}
              for f in ordered if _order(f) < _order(buy)]
-    size = next_day_size({**buy, "side": "buy_to_open", "instrument_type": "option", "expiration": expiration}, prior, cap, same_day=True)
-    if size is None:
+    size = next_day_size({**buy, "side": "buy_to_open", "instrument_type": "option", "expiration": expiration}, prior, cap,
+                         same_day=True, calendar=calendar)
+    if size is None and asked is None:
         return {"state": "not_measured"}
+    size = {**(size or {}), "sell": asked if asked is not None else size["sell"]}
     at = delivered.replace(second=0, microsecond=0)
     bought = sum(f["contracts"] for f in ordered if f["role"] == "entry" and _order(f) <= _order(buy))
     sold_before = sum(f["contracts"] for f in ordered if f["role"] == "exit" and f["executed_at"] < at)
@@ -387,7 +407,7 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
                         PhonePing.anchor.in_(anchors), PhonePing.delivered_at.is_not(None))).all():
         if not (ping.cut_details or {}).get("unconfirmed"):
             pinged[anchors[ping.anchor]] = wall_time(ping.delivered_at.replace(tzinfo=UTC)).replace(second=0, microsecond=0)
-    sized = {(r.account_id, r.fill_key): wall_time((r.delivered_at or r.claimed_at or r.detected_at).replace(tzinfo=UTC))
+    sized = {(r.account_id, r.fill_key): (wall_time((r.delivered_at or r.claimed_at or r.detected_at).replace(tzinfo=UTC)), r.body)
              for r in db.exec(select(FillInterrupt).where(
                  FillInterrupt.kinds.contains("next_day_size"), FillInterrupt.delivery.in_(alert_scorecard.SENT))).all()
              if "next_day_size" in r.kinds.split(",")} if trades else {}
@@ -417,7 +437,9 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
         size_keys = [k for k in keys if k in sized]
         bars = bars_for(trade) if held or (receipt and cross is None) or size_keys else None
         for key in size_keys:  # each add over the cap was its own ping, so each is its own row
-            seen = size_follow(trade.expiration, trade.status == "expired", fills, bars, key[1], sized[key], size_cap())
+            delivered, body = sized[key]
+            seen = size_follow(trade.expiration, trade.status == "expired", fills, bars, key[1], delivered, size_cap(),
+                               calendar=_StoredCalendar(), asked=asked_to_sell(body))
             row = out["size_guard"]
             row["pings"] += 1
             row[seen["state"]] = row.get(seen["state"], 0) + 1

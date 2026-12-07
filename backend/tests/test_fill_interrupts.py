@@ -949,6 +949,20 @@ def test_the_size_guard_judges_a_buy_whose_email_came_late(engine, world, sent, 
     assert [(r.kinds, r.delivery) for r in rows(engine)] == [("next_day_size", "sent")]
 
 
+def test_the_size_guard_counts_a_sale_imported_before_the_late_buy_is_judged(engine, world, sent, monkeypatch):
+    monkeypatch.setenv("SIZE_GUARD_ENABLED", "true")
+    clock, interrupts = world
+    fill(engine, ny("14:05"), qty=12, price=200, expiration=THU)
+    fill(engine, ny("14:10"), side="sell_to_close", qty=7, price=210, expiration=THU)  # five left: $1,000, at the cap
+    tick(clock, interrupts, "14:12")
+    assert [r.kinds for r in rows(engine) if "next_day_size" in (r.kinds or "")] == [] and sent == []
+    # Trimmed, but still over: the ping counts what is left.
+    fill(engine, ny("14:15"), qty=12, price=200, expiration=THU)
+    fill(engine, ny("14:16"), side="sell_to_close", qty=4, price=210, expiration=THU)  # 13 left: $2,600
+    tick(clock, interrupts, "14:18")
+    assert sent and sent[-1][1].startswith("$2,600 on tomorrow's expiry. Your cap is $1,000. Selling 8 of 13 gets you under.")
+
+
 def test_next_day_size_sells_the_oldest_lots_first_and_knows_holidays():
     cheap = {**lot("buy_to_open", 200), "instrument_type": "option", "expiration": THU}
     dear = {**lot("buy_to_open", 1400, "10:30"), "instrument_type": "option", "expiration": THU}
