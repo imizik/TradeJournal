@@ -306,4 +306,22 @@ def test_overlapping_size_guards_on_one_position_bill_its_contracts_once(engine)
         guard = bill["size_guard"]
         costs = sorted(r["usd"] for r in guard["rows"])
         assert guard["ignored"] == 2 and len(costs) == 2 and all(c is not None for c in costs)
-        assert guard["ignored_cost"] == max(costs) and guard["ignored_cost"] < sum(costs) and guard["ignored_cost"] <= 2100
+        assert costs == [1050.0, 1350.0] and guard["ignored_cost"] == 1350.0  # 1,050 for the first 7, then 300 for 2 more
+
+
+def test_size_guards_over_different_contracts_on_one_position_both_count(engine):
+    # Trimmed after the first ping's window, added again, ignored again: the two pings were about different contracts.
+    from app.models import FillInterrupt
+    with Session(engine) as db:
+        fills = [buy(12, 200, ny(10, day=16)), sell(7, 50, ny(10, 30, day=16)), buy(7, 200, ny(10, 40, day=16)),
+                 sell(7, 50, ny(11, day=16)), sell(5, 50, ny(14, day=16))]
+        trade(db, "TWO", fills, expiration=TUE, pnl=-2850)
+        for i, minute in ((0, 1), (2, 41)):
+            db.add(FillInterrupt(account_id=ROTH, fill_key=f"TWO-{i}", position_key="TWO-0", trade_id=uuid.uuid4(), ticker="TWO",
+                                 contract="TWO", kinds="next_day_size", title="Size", body="", executed_at=ny(10, day=16),
+                                 detected_at=datetime(2026, 11, 16, 15, minute), delivery="sent"))
+        db.commit()
+        bars = {"TWO": [bar(10, 1, 2.00, day=16), bar(10, 41, 2.00, day=16)]}
+        guard = leak_bill.week_bill(db, date(2026, 11, 16), date(2026, 11, 22), lambda t: bars.get(t.ticker))["size_guard"]
+        assert sorted(r["usd"] for r in guard["rows"]) == [1050.0, 1050.0]
+        assert guard["ignored_cost"] == 2100.0

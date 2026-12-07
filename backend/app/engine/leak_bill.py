@@ -315,12 +315,16 @@ def asked_to_sell(body: str) -> int | None:
 
 
 def size_follow(expiration: date, expired: bool, fills: list[dict], bars: list[dict] | None, pinged_key: str,
-                delivered: datetime, cap: float, calendar=None, asked: int | None = None) -> dict:
+                delivered: datetime, cap: float, calendar=None, asked: int | None = None,
+                counted: list[tuple[float, float]] | None = None) -> dict:
     """Whether the size guard's sale happened: ``state`` acted, ignored, already_closed or not_measured (the buy is
     gone, or it is no longer over ``cap``); ``sell`` the contracts it asked for; ``cost`` what holding them cost
     (positive) or paid, None when not priced. ``delivered`` is the naive New York moment the ping went out. The replay
     reads the market ``calendar`` as the sender did (a holiday between the buy and the expiry), and ``asked``, the
-    count the sent ping named, stands over the replay's when given, so a receipt is scored on what he was told."""
+    count the sent ping named, stands over the replay's when given, so a receipt is scored on what he was told.
+    ``counted``: the stretches of this position's sales (first in, first out, as ``[from, to)`` in contracts sold)
+    an earlier ignored ping already billed; ``new_cost`` is this ping's cost on the contracts no earlier one billed,
+    and its own stretch is added, so two pings over the same contracts bill them once and disjoint ones both count."""
     ordered = sorted(fills, key=_order)
     buy = next((f for f in ordered if f["role"] == "entry" and f.get("key") == pinged_key), None)
     if buy is None:
@@ -343,13 +347,26 @@ def size_follow(expiration: date, expired: bool, fills: list[dict], bars: list[d
     window = fifo_exits(fills, sold_before, need) if need > EPS else None
     in_time = sum(f["contracts"] for f in ordered if f["role"] == "exit" and delivered <= f["executed_at"] <= delivered + timedelta(minutes=ACT_MINUTES))
     acted = need <= EPS or in_time >= need - EPS
-    cost = None
+    cost = new_cost = None
     if not acted and window is not None:
         price = dict(marks(bars)).get(at)
-        measured = window.held - window.rolled
-        if price is not None and measured > EPS and (window.left <= EPS or expired):
-            cost = round(price * measured - window.proceeds, 2)
-    return {"state": "acted" if acted else "ignored", "at": at, "sell": size["sell"], "cost": cost}
+
+        def priced(part) -> float | None:
+            measured = part.held - part.rolled
+            if price is not None and measured > EPS and (window.left <= EPS or expired):
+                return price * measured - part.proceeds
+            return None
+        whole = priced(window)
+        if whole is not None:
+            cost = round(whole, 2)
+            spans = [(sold_before, sold_before + need)]
+            for lo, hi in sorted(counted or []):  # cut out what an earlier ping billed
+                spans = [piece for a, b in spans for piece in ((a, min(b, lo)), (max(a, hi), b)) if piece[1] - piece[0] > EPS]
+            new_cost = round(sum(priced(fifo_exits(fills, a, b - a)) or 0.0 for a, b in spans), 2)
+            if counted is not None:
+                counted.append((sold_before, sold_before + need))
+    return {"state": "acted" if acted else "ignored", "at": at, "sell": size["sell"], "cost": cost,
+            **({"new_cost": new_cost} if counted is not None and new_cost is not None else {})}
 
 
 def _bars(trade, fast: bool = False, *, through: datetime | None = None) -> list[dict] | None:
@@ -437,11 +454,11 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
         cross = next((crosses[k] for k in keys if k in crosses), None)
         size_keys = [k for k in keys if k in sized]
         bars = bars_for(trade) if held or (receipt and cross is None) or size_keys else None
-        ignored_costs = []  # this position's priced ignored pings: their contracts overlap (FIFO), so its dollars count once
+        counted: list[tuple[float, float]] = []  # the stretches of this position's sales already billed (FIFO)
         for key in size_keys:  # each add over the cap was its own ping, so each is its own row
             delivered, body = sized[key]
             seen = size_follow(trade.expiration, trade.status == "expired", fills, bars, key[1], delivered, size_cap(),
-                               calendar=_StoredCalendar(), asked=asked_to_sell(body))
+                               calendar=_StoredCalendar(), asked=asked_to_sell(body), counted=counted)
             row = out["size_guard"]
             row["pings"] += 1
             row[seen["state"]] = row.get(seen["state"], 0) + 1
@@ -450,9 +467,7 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
                                 "at": seen.get("at"), "state": seen["state"], "sell": seen.get("sell"), "usd": seen.get("cost")})
             if seen["state"] == "ignored" and seen.get("cost") is not None:
                 row["ignored_priced"] += 1
-                ignored_costs.append(seen["cost"])
-        if ignored_costs:  # the largest one holds the most of the shared contracts; adding them would bill some twice
-            out["size_guard"]["ignored_cost"] += max(ignored_costs)
+                row["ignored_cost"] += seen.get("new_cost", seen["cost"])  # contracts an earlier ping billed count once
         if receipt:
             row = out["cut_line"]
             seen = follow(trade.status == "expired", fills, bars, pinged[receipt], cross=cross, pinged_key=receipt[1], closed=closed)
