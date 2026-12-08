@@ -28,6 +28,8 @@ Sources, each read on its own (``today._section``): one that fails reads ``unava
   Plan it. ``chatter.sources`` names each source's state (``on``, ``stale``, ``not set up``, ``unavailable``).
 - ``macro`` (``app/engine/macro_news.py``): the curated market and macro wire (free RSS feeds and the NYT, one story per
   event with its outlets), for the screen's Market › Macro pick only, apart from ``items`` as chatter is.
+- ``crowd`` (``app/engine/crowd.py``): the crowd tape (WSB comments, StockTwits, /biz/ /smg/), for the screen's
+  Market › Crowd pick only, apart from ``items`` as chatter is; a row's ``mine`` there means it names his symbol.
 
 Rank: items that touch the owner's book or plans (``mine``) first, then the rest, each newest first; then what is still
 ahead (``upcoming``), soonest first. A symbol the owner set to not followed is left out everywhere: an item about it,
@@ -445,6 +447,15 @@ def _tradingview(db: Session, now: float, mode: str) -> dict:
     return {"state": "ok", "rows": rows}
 
 
+def _crowd(now: float, mine: set[str], blocked: set[str]) -> dict:
+    from app.engine import crowd
+    try:
+        return crowd.view(mine, blocked, now)
+    except Exception as exc:  # the crowd tape failing leaves the feed alone
+        log.warning("feed crowd unavailable: %s", type(exc).__name__)
+        return crowd.off()
+
+
 def _macro_wire(now: float, held: set[str], blocked: set[str]) -> dict:
     from app.engine import macro_news
     try:
@@ -523,13 +534,14 @@ def build(db: Session, now: float, mode: str = "live") -> dict:
     if hidden["state"] == "ok":
         chatter = _chatter(now, book.get("held", set()), blocked)
         macro = _macro_wire(now, book.get("held", set()), blocked)
-    else:  # not knowing what is hidden, chatter and the macro wire (which name tickers) stay out
-        from app.engine import macro_news
+        crowd = _crowd(now, mine, blocked)
+    else:  # not knowing what is hidden, chatter, the macro wire and the crowd tape (which name tickers) stay out
+        from app.engine import crowd as crowd_tape, macro_news
         from app.engine.chatter import off
-        chatter, macro = off(), macro_news.off()
+        chatter, macro, crowd = off(), macro_news.off(), crowd_tape.off()
     last = None
     if hidden["state"] == "ok" and tradingview["state"] == "ok":
         last = today._section(db, "feed tradingview last", lambda: {"state": "ok", "at": _last_alert_at(db, now, mode, blocked)})
     return {"as_of": today._iso(now), "now": int(now), "day": day.isoformat(), "items": shown, "total": len(ranked),
             "sources": states, "unavailable": sorted(n for n, s in states.items() if s == "unavailable"),
-            "chatter": chatter, "macro": macro, "tradingview": {"last_at": (last or {}).get("at")}}
+            "chatter": chatter, "macro": macro, "crowd": crowd, "tradingview": {"last_at": (last or {}).get("at")}}

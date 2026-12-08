@@ -73,8 +73,8 @@ def nyt_enabled() -> bool:
 
 
 def enabled() -> bool:
-    from app.engine import macro_news
-    return (wsb_enabled() or nyt_enabled() or macro_news.enabled()) and os.environ.get("TJ_DOT_TRIAL_ENABLED") != "true"
+    from app.engine import crowd, macro_news
+    return (wsb_enabled() or nyt_enabled() or macro_news.enabled() or crowd.enabled()) and os.environ.get("TJ_DOT_TRIAL_ENABLED") != "true"
 
 
 # --------------------------------------------------------------------------- the saved state
@@ -249,6 +249,15 @@ class Chatter:
         if nyt_enabled() and self._due("nyt", NYT_UNTIL, now, False):
             self._read("nyt", lambda client: {**load("nyt", self.root), "items": read_nyt(client)}, now)
         self._macro(now)
+        self._crowd(now)
+
+    def _crowd(self, now: float) -> None:
+        """The crowd tape (``engine/crowd.py``) when it is due; it keeps its own per-source state."""
+        from app.engine import crowd
+        try:
+            crowd.run(self.engine, now, client_factory=self.client_factory, root=self.root)
+        except Exception as error:  # noqa: BLE001 - the other readers go on
+            log.warning("Crowd pass failed (%s)", type(error).__name__)
 
     def _macro(self, now: float) -> None:
         """The macro wire (``engine/macro_news.py``) when it is due, then its digest when a slot is open."""
