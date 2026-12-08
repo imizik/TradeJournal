@@ -34,7 +34,10 @@ export default function PhoneNotifications() {
     } finally { setBusy(false); }
   };
   const on = run(async () => {
-    const state = await turnOn(server!.public_key!);
+    // The first read can fail (signed out, offline): read again here so the tap says why instead of crashing.
+    const current = server ?? await serverState();
+    if (!current.public_key) throw new Error("App notifications are not set up on the server yet.");
+    const state = await turnOn(current.public_key);
     setServer(state); setStatus(await deviceStatus(state));
     const { sent } = await sendTest();
     return sent ? "On. A test ping is on its way." : null;
