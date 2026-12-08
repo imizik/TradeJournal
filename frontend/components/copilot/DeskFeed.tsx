@@ -14,8 +14,9 @@ import { todayNewYork } from "@/lib/charts";
 import type { FeedLink } from "@/lib/copilot";
 import { FoldMore, useFolds } from "@/components/copilot/DeskUse";
 import { recordVisit } from "@/lib/radar";
+import { CrowdTape, type DeskCrowd } from "@/components/copilot/DeskCrowd";
 
-export type FeedSource = "Alert" | "Plan" | "Radar" | "Radar setup" | "News" | "Calendar" | "Copilot note" | "TradingView" | "r/wallstreetbets" | "NYT" | "Macro";
+export type FeedSource = "Alert" | "Plan" | "Radar" | "Radar setup" | "News" | "Calendar" | "Copilot note" | "TradingView" | "r/wallstreetbets" | "NYT" | "Macro" | "WSB" | "StockTwits" | "/biz/";
 /** One feed row (``app/engine/desk_feed.py``). ``plan``: "setup" (a Radar setup card's own Plan it) or "own" (his own
  * position or plan); never on news, calendar or Radar events. */
 export type FeedItem = {
@@ -42,7 +43,7 @@ export type DeskChatter = { sources: Record<string, ChatterState>; buzz: Chatter
 export type DeskMacro = { state: ChatterState; down: string[]; as_of?: number; items: FeedItem[] };
 /** ``tradingview.last_at``: when his newest stored TradingView alert (on a ticker he follows) came in, or null. */
 export type DeskFeedBody = { as_of: string; now: number; day: string; items: FeedItem[]; total: number;
-  sources: Record<string, string>; unavailable: string[]; chatter?: DeskChatter; macro?: DeskMacro; tradingview?: { last_at: number | null } };
+  sources: Record<string, string>; unavailable: string[]; chatter?: DeskChatter; macro?: DeskMacro; crowd?: DeskCrowd; tradingview?: { last_at: number | null } };
 
 const SEEN_KEY = "desk.feed.seen.v1";
 /** The Feed row's secondary actions: a plain link, no box. */
@@ -55,7 +56,7 @@ type Group = (typeof GROUPS)[number][0];
 /** The group he picked last, kept in this browser so a reload opens the Feed where he left it. */
 const GROUP_KEY = "desk.feed.group.v1";
 type Idea = "radar" | "scanner" | "unusual";
-type MarketPick = "news" | "macro" | "chatter";
+type MarketPick = "news" | "macro" | "chatter" | "crowd";
 /** What the list shows: a group, or one of its second row's picks. */
 type Filter = "mine" | "all" | Idea | MarketPick;
 const RADAR: readonly FeedSource[] = ["Radar", "Radar setup"];
@@ -209,15 +210,18 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
   const chatterOn = (chatter?.items.length ?? 0) > 0;
   const macro = data?.macro ?? null;
   const macroOn = (macro?.items.length ?? 0) > 0;
+  const crowd = data?.crowd ?? null;
+  const crowdOn = (crowd?.items.length ?? 0) > 0;
   const scannerOn = !!scanner && scanner.state !== "off";
   const idea: Idea = ideaPick === "scanner" && !scannerOn ? "radar" : ideaPick;
   // Chatter folded away on the desk (DeskUse.tsx) waits in the Market row's More until shown for now.
   const folds = useFolds();
   const chatterShown = chatterOn && !folds.hidden("feed.chatter");
-  const marketShown: MarketPick = (marketPick === "chatter" && !chatterShown) || (marketPick === "macro" && !macroOn) ? "news" : marketPick;
+  const marketShown: MarketPick = (marketPick === "chatter" && !chatterShown) || (marketPick === "macro" && !macroOn)
+    || (marketPick === "crowd" && !crowdOn) ? "news" : marketPick;
   const filter: Filter = group === "ideas" ? idea : group === "market" ? marketShown : group;
   // Chatter gone (nothing to show this minute): back to News & calendar for good, so it never reopens without a tap.
-  useEffect(() => { if (data && ((marketPick === "chatter" && !chatterOn) || (marketPick === "macro" && !macroOn))) setMarket("news"); }, [marketPick, data, chatterOn, macroOn, setMarket]); // follows the feed's own read
+  useEffect(() => { if (data && ((marketPick === "chatter" && !chatterOn) || (marketPick === "macro" && !macroOn) || (marketPick === "crowd" && !crowdOn))) setMarket("news"); }, [marketPick, data, chatterOn, macroOn, crowdOn, setMarket]); // follows the feed's own read
   // Record one Radar visit each time the Radar ideas list becomes visible, so hits seen here do not stay marked new.
   const radarVisible = since !== null && !!data && !failed && !symbol && group === "ideas" && idea === "radar";
   const wasRadarVisible = useRef(false);
@@ -239,6 +243,7 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
   const radarCount = (data?.items ?? []).filter(i => !i.chatter && isRadar(i)).length;
   const ideas: readonly (readonly [Idea, string])[] = [["radar", "Radar"], ...(scannerOn ? [["scanner", "Scanner"] as const] : []), ["unusual", "Unusual options"]];
   const marketPicks: readonly (readonly [MarketPick, string])[] = [["news", "News & calendar"], ...(macroOn ? [["macro", "Macro"] as const] : []),
+    ...(crowdOn ? [["crowd", "Crowd"] as const] : []),
     ...(chatterShown ? [["chatter", "Chatter"] as const] : [])];
   const markets = marketPicks.length > 1 ? marketPicks : [];
   const macroNote = filter === "macro" && !symbol ? macroWhy(macro, day) : null;
@@ -271,7 +276,8 @@ export default function DeskFeed({ data, failed, since, onAsk, onPlan, onChart, 
         </div>
       )}
       {filter === "chatter" && !symbol && chatter && <div data-use="feed.chatter" className="contents"><ChatterHead chatter={chatter} day={day} /></div>}
-      {filter === "unusual" && !symbol ? <UnusualList reply={unusual} onPick={pick => onUnusual?.(pick)} />
+      {filter === "crowd" && !symbol && crowd ? <CrowdTape crowd={crowd} onAsk={onAsk} />
+        : filter === "unusual" && !symbol ? <UnusualList reply={unusual} onPick={pick => onUnusual?.(pick)} />
         : filter === "scanner" && !symbol ? <ScannerList paperMode={paperMode} reply={scanner} onOpen={row => onScanner?.(row)} onPlan={href => onScannerPlan?.(href)}
           focused={focus?.kind === "scanner" ? focus.id : null} /> : <>
       {!data && (failed ? <p className="text-xs text-muted-foreground">The feed could not be read right now.</p>
