@@ -663,6 +663,36 @@ To go back to ntfy, empty either value and restart `tradejournal-api.service`.
 The token gives control of the bot: keep it only in `alerts.env`, and revoke it
 with `@BotFather` (`/revoke`) if it leaks.
 
+### App notifications (Web Push)
+
+The same trading pings can arrive as TradeJournal's own notifications, from
+the app installed on the phone's home screen (iPhone iOS 16.4+, Android, or a
+desktop browser), instead of the Telegram bot (`backend/app/engine/web_push.py`,
+`frontend/public/sw.js`). A notification shows the ping's title and text and a
+tap opens its card on the desk; iPhone web notifications carry no reply
+buttons, so Cut it / Holding / Robinhood are on that card. Position-risk pings
+(`phone.LOUD`) go at high urgency with a sound; the rest arrive silently. The
+API only calls out to the browser's push service (Apple's or Google's): no
+inbound port, and the app itself still opens only on the tailnet.
+
+1. Make the key once and add it to `/etc/tradejournal/alerts.env`, then
+   restart the API:
+
+   ```bash
+   cd /opt/tradejournal/current/backend && .venv/bin/python -m app.engine.web_push key
+   ```
+
+   `WEB_PUSH_VAPID_KEY=...` (the printed line) is enough for a phone to sign
+   up and send itself a test; `WEB_PUSH_ENABLED=true` sends the real pings.
+   Optional `WEB_PUSH_SUBJECT` (a `mailto:` or `https:` contact the push
+   services may use). Changing the key signs every phone out.
+2. On the iPhone, open the app in Safari over Tailscale, Share > Add to Home
+   Screen, open it from the home screen, then Menu > Get pings on this
+   device and allow. A test ping follows.
+3. While Telegram is set up, each ping goes to both. Remove
+   `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` (and restart) to keep only the app's
+   notifications; ntfy then carries only the server health alerts.
+
 ## Retired TradingView webhook ingress
 
 C5.2 removes the public webhook application, its 8090 listener, deployment

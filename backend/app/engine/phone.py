@@ -1,4 +1,5 @@
-"""The one way the app's own trading pings reach the phone: Telegram when it is set up, else ntfy.
+"""The one way the app's own trading pings reach the phone: Telegram when it is set up, else the app's own
+notifications (Web Push) when they are on, else ntfy.
 
 Every trading sender asks ``notification_policy.decide`` first, then calls ``send``. With ``TELEGRAM_BOT_TOKEN`` and
 ``TELEGRAM_CHAT_ID`` set the ping goes to the Telegram bot (``engine/telegram.py``), with its reply ``buttons``
@@ -6,6 +7,10 @@ Every trading sender asks ``notification_policy.decide`` first, then calls ``sen
 senders sent it before, with ``ntfy_options`` (``tags``, ``direct_click``, ``more``) passed through unchanged (ntfy
 cannot carry reply buttons, so those are left off). Server health, deploy and watchdog pings (``deploy/alerts.py``)
 stay on ntfy and never come here.
+
+With ``WEB_PUSH_ENABLED`` (``engine/web_push.py``) every ping also goes to each device that turned on notifications in
+the installed app, beside Telegram, so both can be tried side by side; with Telegram's settings removed, Web Push alone
+carries them. A tap opens the ping's ``path`` in the app; reply buttons, links and pictures stay Telegram's.
 
 ``send`` returns ``(receipt, image state)`` as ``ping_images.publish`` does, and raises ``SendError`` (ntfy's error,
 which Telegram's extends) with the same at-most-once meaning on either transport. On Telegram ``more`` becomes extra
@@ -22,7 +27,7 @@ import logging
 import os
 from urllib.parse import quote, urlencode
 
-from app.engine import ntfy, ping_images, telegram
+from app.engine import ntfy, ping_images, telegram, web_push
 
 log = logging.getLogger(__name__)
 
@@ -69,11 +74,22 @@ def desk_link(fallback: str, **params: str | None) -> str:
 
 
 def configured() -> bool:
-    return telegram.configured() or ntfy.configured()
+    return telegram.configured() or web_push.enabled() or ntfy.configured()
 
 
 def transport() -> str | None:
-    return "telegram" if telegram.configured() else "ntfy" if ntfy.configured() else None
+    if telegram.configured():
+        return "telegram"
+    return "web_push" if web_push.enabled() else "ntfy" if ntfy.configured() else None
+
+
+def _web_push(title: str, message: str, kind: str, path: str, sound: bool) -> int | None:
+    """The app-notification copy beside Telegram: never fails the ping, which Telegram still carries."""
+    try:
+        return web_push.send(title, message, path=path, loud=sound, kind=kind)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("%s ping: app notification not sent: %s", kind, exc)
+        return None
 
 
 def send(title: str, message: str, *, kind: str, path: str = "", buttons: tuple[tuple[str, str], ...] = (), image: bytes | None = None,
@@ -86,9 +102,15 @@ def send(title: str, message: str, *, kind: str, path: str = "", buttons: tuple[
     ``sound``: the sender's own tier (``loud``); a ping that is not loud goes at ``SILENT`` priority or lower.
     ``keep_links``: ``more`` are action links, not ntfy's copies of the reply ``buttons``, so Telegram shows both.
     ``rich``: the message as Telegram HTML with its own links (``telegram.text_for``); ntfy sends the plain one."""
-    if not loud(kind, sound):
+    is_loud = loud(kind, sound)
+    if not is_loud:
         priority = min(3 if priority is None else priority, SILENT)
     external = (broker_link,) if broker_link else ()
+    if not telegram.configured() and web_push.enabled():
+        web_push.send(title, message, path=path, loud=is_loud, kind=kind)
+        return None, "none" if ping_images.enabled() else "off"  # no message id to reply to, no picture
+    if telegram.configured() and web_push.enabled():
+        _web_push(title, message, kind, path, is_loud)
     if telegram.configured():
         # The ping's own answer buttons replace its answer links; the added Why? does not.
         options = {"path": path, "buttons": with_why(kind, tuple(buttons)), "priority": 4 if priority is None else priority,
