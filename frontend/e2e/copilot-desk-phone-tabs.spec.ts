@@ -157,14 +157,14 @@ test("not live: the block says so in grey with its time and shows no money", asy
   // The book's own rows are counted all the same.
   await expect(value.getByTestId("value-read")).toHaveText("12 open+$11,707");
   await expect(value.getByTestId("value-flags")).toHaveText("1 near stop");
-  await page.getByTestId("desk-view-orders").click();
+  await page.getByTestId("desk-top-more").click(); await page.getByTestId("desk-view-orders").click(); // Orders is under the top row's More
   await expect(page.getByTestId("phone-orders-quiet")).toContainText("Robinhood stale");
 });
 
-test("the desk's tab bar: Positions, Chart, Chain, Orders and Ask, each thumb-sized, nothing sideways", async ({ page }) => {
+test("the desk's tab bar: Positions, Chart, Alerts and Ask, each thumb-sized, nothing sideways; Chain and Orders under the top row's More", async ({ page }) => {
   await open(page);
   const bar = tabs(page);
-  await expect(bar.getByRole("button")).toHaveText(["Positions", "NBIS", "Chain", "Orders", "Ask", "More"]);
+  await expect(bar.getByRole("button")).toHaveText([/^Positions$/, /^NBIS$/, /^Alerts/, /^Ask$/, /^More$/]);
   await expect(bar.getByRole("link")).toHaveCount(0); // Charts, Plan and Trades are under More (and Plan in the top row)
   for (const b of await bar.getByRole("button").all()) {
     const box = (await b.boundingBox())!;
@@ -193,7 +193,7 @@ test("the desk's tab bar: Positions, Chart, Chain, Orders and Ask, each thumb-si
   await expect(page.getByTestId("desk-dock")).toBeVisible();
 
   // Orders: working first (newest first), then today's fills, each with its contract. Read only.
-  await page.getByTestId("desk-view-orders").click();
+  await page.getByTestId("desk-top-more").click(); await page.getByTestId("desk-view-orders").click();
   const orders = page.getByTestId("phone-orders");
   await expect(orders).toBeVisible();
   await expect(orders.getByTestId("book-order")).toHaveText([/^MU 11\/20\/26 120CWorking: Buy to open 1 @ 3.10 · MCP/, /^NBIS 11\/21\/26 100CWorking: Sell to close 2 @ 4.50 · Roth IRA/,
@@ -225,8 +225,8 @@ test("the desk's tab bar: Positions, Chart, Chain, Orders and Ask, each thumb-si
 
 test("Chain: the held ticker's chain in one tap, and a chip switches to another ticker", async ({ page }) => {
   const reads = await open(page);
-  await page.getByTestId("desk-view-chain").click();
-  await expect(page.getByTestId("desk-view-chain")).toHaveAttribute("aria-pressed", "true");
+  await page.getByTestId("desk-top-more").click(); await page.getByTestId("desk-view-chain").click(); // Chain is under the top row's More
+  await expect(page.locator("[data-sheet][data-view]")).toHaveAttribute("data-view", "chain");
   const chips = page.getByTestId("chain-chip");
   // His book's tickers first, then the watched names; none he set to Not following.
   await expect(chips).toHaveText([...SYMBOLS, "MU"]);

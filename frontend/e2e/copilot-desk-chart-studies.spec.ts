@@ -293,6 +293,6 @@ test("never chosen on the desk, the chart starts from the lines his Charts works
   const canvas = pane.getByTestId("desk-chart-canvas");
   await expect(canvas).toHaveAttribute("data-studies", "vwap");  // EMAs off there, so off here
   await expect(canvas).toHaveAttribute("data-volume", "on");
-  await expect(canvas).toHaveAttribute("data-rsi", "on");  // RSI 14 on there: its own pane here
+  await expect(canvas).toHaveAttribute("data-rsi", "off");  // RSI stays off here until he turns it on in Studies
   await pane.screenshot({ path: test.info().outputPath("desk-chart-rsi.png") });
 });

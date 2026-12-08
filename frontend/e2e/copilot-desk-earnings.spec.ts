@@ -84,10 +84,8 @@ async function open(page: Page, path = "/copilot-lab", { width = 1440, height = 
 test("book and Watching rows: amber when the report is inside a held contract, grey within a week, none otherwise", async ({ page }) => {
   const asked = await open(page);
   const book = page.getByTestId("desk-book");
-  const orcl = book.getByRole("button", { name: /^ORCL / }).getByTestId("earnings-tag");
-  await expect(orcl).toHaveText("ER Thu");
-  await expect(orcl).toHaveAttribute("data-tone", "amber");
-  await expect(orcl).toHaveAttribute("title", /Earnings Thu Nov 19 \(confirmed\), 4 trading days away\. Your Nov 20 contract expires after it\. Time of day not published\./);
+  // The book row keeps to the cut and time held (Dec 8, 2026): the held contract's earnings are its header's, below.
+  await expect(book.getByRole("button", { name: /^ORCL / }).getByTestId("earnings-tag")).toHaveCount(0);
   const watching = page.getByTestId("desk-watching");
   const nvda = watching.getByTestId("watch-row").filter({ hasText: "NVDA" }).getByTestId("earnings-tag");
   await expect(nvda).toHaveText("ER Wed");

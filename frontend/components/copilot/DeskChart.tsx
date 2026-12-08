@@ -80,7 +80,7 @@ export const STUDIES: Record<DeskTimeframe, StudyKey[]> = {
 };
 /** Studies that start hidden until he turns them on. The paper momentum band is a lab piece: it starts on only while
  * Practice and lab is on (thesis v2, Dec 2026: off the front until Proof shows it helps). */
-const OFF_BY_DEFAULT = new Set<StudyKey>(["walls", "rsi"]);  // RSI: on when his Charts workspace shows it
+const OFF_BY_DEFAULT = new Set<StudyKey>(["walls", "rsi"]);  // RSI: off until he turns it on here
 const labOn = () => { try { return window.localStorage.getItem("desk.lab.v1") === "true"; } catch { return false; } };
 /** The Charts workspace's study colours (EMA 21 takes its EMA 20's, the SMAs its EMA 50's and 200's), thin and faded so
  * the plan's lines stay the boldest thing after price. */
@@ -530,7 +530,8 @@ export function rsi(closes: number[], period = 14): (number | null)[] {
   return out;
 }
 
-/** Volume and RSI each in their own pane under the price (volume first), made when shown and removed when not; a change
+/** Volume sits inside the price pane, along its bottom fifth on a scale of its own (the owner's pick, Dec 8, 2026: the
+ * price keeps the height); RSI has its own pane under the price. Each is made when shown and removed when not; a change
  * of which are shown rebuilds both, so a pane never holds the wrong series. */
 function setLower(current: Parts, data: DeskChartData | null, volumeOn: boolean, rsiOn: boolean) {
   const want = `${volumeOn && !!data ? "v" : ""}${rsiOn && !!data ? "r" : ""}`;
@@ -538,16 +539,18 @@ function setLower(current: Parts, data: DeskChartData | null, volumeOn: boolean,
     if (current.volume) { current.chart.removeSeries(current.volume); current.volume = null; }
     if (current.rsi) { current.chart.removeSeries(current.rsi); current.rsi = null; }
     while (current.chart.panes().length > 1) current.chart.removePane(current.chart.panes().length - 1);
-    let pane = 1;
+    const pane = 1;
     if (want.includes("v")) {
-      current.volume = current.chart.addSeries(HistogramSeries, { priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false }, pane++);
-      current.volume.priceScale().applyOptions({ scaleMargins: { top: 0.15, bottom: 0 } });
+      current.volume = current.chart.addSeries(HistogramSeries, { priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false, priceScaleId: "volume" }, 0);
+      current.volume.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
     }
     if (want.includes("r")) {
       current.rsi = current.chart.addSeries(LineSeries, { color: STUDY.rsi.color, lineWidth: 1, priceLineVisible: false, lastValueVisible: true,
-        crosshairMarkerVisible: false, autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) }, pane++);
+        crosshairMarkerVisible: false, autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) }, pane);
       for (const price of [70, 30]) current.rsi.createPriceLine({ price, color: "#8d8d9680", lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: "" });
     }
+    // The candles stop above the volume bars, so a bar never hides a wick.
+    current.candles.priceScale().applyOptions({ scaleMargins: { top: 0.1, bottom: want.includes("v") ? 0.2 : 0.08 } });
     const panes = current.chart.panes();
     panes[0].setStretchFactor(4);
     for (const extra of panes.slice(1)) extra.setStretchFactor(1);
@@ -799,10 +802,10 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     void readChartSettings().then(settings => {
       const ind = settings?.indicators as Partial<Record<string, boolean>> | undefined;
       if (!live || !ind) return;
-      const intraday: Shown = { vwap: ind.vwap ?? true, ema9: ind.ema9 ?? true, ema21: ind.ema20 ?? true, volume: ind.volume ?? true, rsi: ind.rsi ?? false };
+      const intraday: Shown = { vwap: ind.vwap ?? true, ema9: ind.ema9 ?? true, ema21: ind.ema20 ?? true, volume: ind.volume ?? true, rsi: false };  // RSI stays off here until he turns it on in Studies
       setChoices(now => now["2m"] || now["15m"] || now["1D"] ? now : { ...now,
         "2m": intraday, "15m": intraday,
-        "1D": { ema21: ind.ema20 ?? true, sma50: ind.ema50 ?? true, sma200: ind.ema200 ?? true, volume: ind.volume ?? true, rsi: ind.rsi ?? false },
+        "1D": { ema21: ind.ema20 ?? true, sma50: ind.ema50 ?? true, sma200: ind.ema200 ?? true, volume: ind.volume ?? true, rsi: false },
       });
     });
     return () => { live = false; };

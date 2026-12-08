@@ -158,10 +158,10 @@ function orclChart() {
 const ALERT = { id: "i1", symbol: "ORCL", price: 240, created_on: "2026-11-12", condition: "crosses", interval: null, session: "regular", direction: "down",
   source_kind: "copilot", source_id: PLAN, label: "ORCL invalidation", state: "active", armed_at: epoch("2026-11-12T15:00:00Z"), event: null, plan_role: "invalidation" };
 
-async function open(page: Page, { width = 1440, height = 900, threads = THREADS as object, ready = "desk-book" } = {}) {
+async function open(page: Page, { width = 1440, height = 900, threads = THREADS as object, ready = "desk-book", time = NOW } = {}) {
   const writes: Request[] = [];
   await page.setViewportSize({ width, height });
-  await page.clock.install({ time: NOW });
+  await page.clock.install({ time });
   await page.route("**/copilot/status", route => route.fulfill({ json: ON }));
   await page.route("**/copilot/desk/threads", route => route.fulfill({ json: threads }));
   await page.route("**/copilot/desk/session", route => route.fulfill({ json: SESSION }));
@@ -210,10 +210,10 @@ test("a real option: the panel shows the position and its plan, and the book row
   await expect(p.getByTestId("standing-break-even")).toContainText("256.20"); // 250 + 6.20
   await expect(p.getByTestId("standing-expiry")).toContainText("7d left");
   await expect(p.getByTestId("position-actions").getByRole("button"))
-    .toHaveText(["Close ticket", "Trim ticket", "More"]);
+    .toHaveText(["Close ticket", "Trim ticket", "More", "Hide details"]);
   await p.getByTestId("position-more").click();
   await expect(p.getByTestId("position-actions").getByRole("button"))
-    .toHaveText(["Close ticket", "Trim ticket", "More", "Alert lines", "Roll ticket", "Close at target", "Close at stop"]);
+    .toHaveText(["Close ticket", "Trim ticket", "More", "Alert lines", "Roll ticket", "Close at target", "Close at stop", "Hide details"]);
   // The book row: its standing line, and none of the buttons (they are the panel's).
   await expect(book(page).getByTestId("book-standing")).toHaveCount(0); // the panel has it; the row stays two lines
   for (const name of ["Close at target", "Close at stop", "Roll ticket", "Trim ticket", "Close ticket"])
@@ -229,7 +229,7 @@ test("a position with no plan: his cut line, how far the price is from it and hi
     open_positions: [], recent_trades: [], source: "Journal · all accounts", as_of: "2026-11-13T16:00:00Z", time_zone: "America/New_York" } }));
   await open(page, { threads: { ...THREADS, threads: [bare] } });
   const p = panel(page);
-  await expect(p.getByTestId("position-cut")).toHaveText(/^(Now \$[\d.]+ · )?Cut \$4\.34 · past it$/);
+  await expect(p.getByTestId("position-cut")).toHaveText(/^(Now \$[\d.]+ · )?Cut \$4\.34 · past it( · held .+)?$/);
   // Past the cut line, Close is the button that stands out.
   await expect(p.getByTestId("position-close")).toHaveClass(/rose/);
   await expect(p.getByTestId("position-record")).toHaveText("Your ORCL record 12 closed · 5 won · −$1,240");
@@ -397,6 +397,15 @@ test("on a phone the panel sits under the chart on the ticker view, with full-si
   expect(width).toBeLessThanOrEqual(375);
 });
 
+test("before the open the morning says what expires next session, with what it cost; nothing else held expires", async ({ page }) => {
+  // Friday 08:00 New York; the server says the next session is Monday the 16th (the ORCL call's expiry).
+  const monday = { ...ORCL, book: { ...ORCL.book, expiry: "2026-11-16", next_session: "2026-11-16" } };
+  await open(page, { threads: { ...THREADS, threads: [monday] }, time: new Date("2026-11-13T13:00:00Z") });
+  const line = page.getByTestId("expiring-line").first();
+  await expect(line.getByTestId("expiring-next")).toHaveText(/Monday: ORCL 11\/16\/26 250C \(\$1,240 paid\)|Monday: .*\(\$1,240 paid\)/);
+  await expect(line.getByTestId("expiring-today")).toHaveCount(0);
+});
+
 test("past the cut line Close ticket stands out", async ({ page }) => {
   const past = { ...ORCL, investigation_id: null, book: { ...ORCL.book, state: null, planned: false, plan_levels: null, cut_line: 500 } };
   await open(page, { threads: { ...THREADS, threads: [past] } });
@@ -418,8 +427,7 @@ test.describe("the Chart seat by default", () => {
     await expect(strip.getByTestId("strip-robinhood")).toHaveAttribute("href", /robinhood\.com/);
     await expect(page.getByTestId("desk-dock")).toBeHidden();
     await expect(page.getByTestId("paper-position-card")).toHaveCount(0);
-    await page.getByTestId("side-fold").click();
-    await expect(page.getByTestId("side-fold")).toHaveAttribute("aria-label", "Open the copilot");
+    await expect(page.getByTestId("side-fold")).toHaveAttribute("aria-label", "Open the copilot"); // folded until he opens it
     await page.getByTestId("seat-desk").click();
     await expect(page.getByTestId("desk-dock")).toBeVisible();
     await page.reload();
@@ -428,7 +436,6 @@ test.describe("the Chart seat by default", () => {
 
   test("a tool asked for by name shows: the copilot unfolds, and a dock tool moves to the Desk seat", async ({ page }) => {
     await open(page, { ready: "position-strip" });
-    await page.getByTestId("side-fold").click();
     await expect(page.getByTestId("side-fold")).toHaveAttribute("aria-label", "Open the copilot");
     await page.locator("body").press("f"); // F: the Feed, or the copilot when the Feed is up; either way it unfolds
     await expect(page.getByTestId("side-fold")).toHaveAttribute("aria-label", "Fold the copilot away");

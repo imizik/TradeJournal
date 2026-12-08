@@ -70,7 +70,7 @@ function chart(symbol: string) {
     events: { earnings: null, macro: [], note: null } };
 }
 
-async function open(page: Page, { width = 1440, height = 900, time = NOW }: { width?: number; height?: number; time?: Date } = {}) {
+async function open(page: Page, { width = 1440, height = 900, time = NOW, ready = "desk-book" }: { width?: number; height?: number; time?: Date; ready?: string } = {}) {
   await page.setViewportSize({ width, height });
   await page.clock.install({ time });
   await page.route("**/api/backend/**", route => route.fulfill({ status: 404, json: { detail: "Not in this test." } }));
@@ -88,7 +88,7 @@ async function open(page: Page, { width = 1440, height = 900, time = NOW }: { wi
     return route.fulfill({ json: { reads } });
   });
   await page.goto("/copilot-lab");
-  await expect(page.getByTestId("desk-book")).toBeVisible();
+  await expect(page.getByTestId(ready)).toBeVisible();
 }
 
 const centre = (page: Page) => page.getByRole("region", { name: "Chart and tools" });
@@ -214,22 +214,20 @@ test("a phone: one view at a time from the desk's tab bar, the strip on Position
   await expect.poll(names).toEqual(["Positions", "ORCL", "Feed1 new"]);
   // It opens on the Book: what needs him, then his positions; the ticker's tools and the Feed wait behind the switch.
   await expect(views.nth(0)).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByTestId("needs-you")).toBeVisible();
+  await expect(page.getByTestId("desk-view-needs")).toHaveText("1 need you"); // counted on the Alerts tab
   await expect(page.getByTestId("desk-book")).toBeVisible();
   await expect(centre(page)).toBeHidden();
   await expect(feedPane(page)).toBeHidden();
-  expect((await page.getByTestId("needs-you").boundingBox())!.y).toBeLessThan((await page.getByTestId("desk-book").boundingBox())!.y);
 
   // The Feed from More, and the Book's button carries the amber count of what needs him.
   await expect(views.nth(2)).toBeHidden(); // positions first: the chip shows only on the Feed (November 26, 2026)
   await page.getByTestId("desk-top-more").click(); await page.getByTestId("desk-top-feed").click(); // a phone's Feed is under More
   await expect(feedPane(page)).toBeVisible();
   await expect(page.getByTestId("desk-book")).toBeHidden();
-  await expect(page.getByTestId("needs-you")).toBeHidden();
   await expect(page.getByTestId("desk-view-needs")).toHaveText("1 need you");
   // A Feed row's Show on chart goes to the ticker's view, named for it, with a chart that fills its width.
   await page.getByTestId("desk-feed").getByTestId("feed-item").getByRole("button", { name: "Show on chart" }).click();
-  await expect.poll(names).toEqual(["Positions1 need you", "NVDA", "Feed"]);
+  await expect.poll(names).toEqual(["Positions", "NVDA", "Feed"]);
   await expect(views.nth(1)).toHaveAttribute("aria-pressed", "true");
   await expect(centre(page).getByTestId("desk-chart").getByText("NVDA", { exact: true }).first()).toBeVisible();
   // The chart on top; the ticker's tools dock under it, and the Grid is a button beside them.
@@ -242,8 +240,7 @@ test("a phone: one view at a time from the desk's tab bar, the strip on Position
 
   // Back to the Book: the strip again, no count on the button; a position's row opens its ticker's view.
   await views.nth(0).click();
-  await expect(page.getByTestId("needs-you")).toBeVisible();
-  await expect(page.getByTestId("desk-view-needs")).toHaveCount(0);
+  await expect(page.getByTestId("desk-view-needs")).toBeVisible(); // the Alerts tab keeps the count
   await page.getByTestId("desk-book").getByRole("button", { name: "ORCL 11/20/26 250C" }).click();
   await expect(views.nth(1)).toHaveAttribute("aria-pressed", "true");
   await expect(views.nth(1)).toHaveText("ORCL");
@@ -288,9 +285,11 @@ test("in the session the day's block comes under Watching, which comes straight 
   const top = async (locator: ReturnType<Page["getByTestId"]>) => (await locator.boundingBox())!.y;
   const watching = () => page.getByRole("region", { name: "Watching" });
   await open(page);
-  await expect(page.getByTestId("since-you-looked")).toBeVisible();
   expect(await top(page.getByTestId("desk-book"))).toBeLessThan(await top(watching()));
-  expect(await top(watching())).toBeLessThan(await top(page.getByTestId("since-you-looked")));
+  // Since you looked is the bell's (Dec 8, 2026): under today's pings.
+  await expect(page.getByTestId("since-you-looked")).toBeHidden();
+  await page.getByTestId("desk-bell").click();
+  await expect(page.getByTestId("bell-panel").getByTestId("since-you-looked")).toBeVisible();
 });
 
 test("after the close the day report takes the day's block, still under the book and Watching", async ({ page }) => {
@@ -299,4 +298,26 @@ test("after the close the day report takes the day's block, still under the book
   await expect(page.getByTestId("day-report")).toBeVisible();
   expect(await top(page.getByTestId("desk-book"))).toBeLessThan(await top(page.getByRole("region", { name: "Watching" })));
   expect(await top(page.getByRole("region", { name: "Watching" }))).toBeLessThan(await top(page.getByTestId("day-report")));
+});
+
+test.describe("the Chart seat before the open and after the close", () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test("after the close the day report shows in the copilot column, since the Chart seat has no book", async ({ page }) => {
+    await open(page, { time: new Date("2026-11-13T21:30:00Z"), ready: "seat-chart" }); // 16:30 New York
+    await expect(page.getByTestId("seat-chart")).toHaveAttribute("aria-selected", "true");
+    const seatDay = page.getByTestId("seat-day");
+    await page.getByTestId("side-fold").click(); // the copilot's column starts folded
+    await expect(seatDay.getByTestId("day-report")).toBeVisible();
+    await expect(seatDay.getByTestId("close-the-day")).toBeVisible();
+    await page.getByTestId("seat-desk").click(); // the Desk seat: back under the book, one copy
+    await expect(page.getByTestId("seat-day")).toHaveCount(0);
+    await expect(page.getByTestId("day-report")).toBeVisible();
+  });
+
+  test("during the session the column has no day block", async ({ page }) => {
+    await open(page, { ready: "seat-chart" });
+    await expect(page.getByTestId("seat-chart")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("seat-day")).toHaveCount(0);
+  });
 });

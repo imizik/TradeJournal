@@ -104,6 +104,20 @@ monitor's loop (``level_alert_monitor.py``), at most every ``RUN_SECONDS``:
   ticket, Robinhood). The leak bill already scores the cross itself (``leak_bill.follow``), so this kind stays out of
   its ``PING_KINDS``.
 
+- **Deep red past the hour, until sold.** Also off unless ``POSITION_DEEP_RED_ALERTS=true``. The Dec 7, 2026 review
+  of the leak: the one-hour alert fired once, in a 15-minute window, on the entry day only, measured against average
+  cost (so an add below cost made the position look less red), and a wide quote silenced it; the cut-cross fired once,
+  usually inside the first hour. The leak itself was a handful of short-dated positions held deep red for hours and
+  into expiry day. This is a state, not a moment: on every pass, a position with a cut line (a long option bought with
+  ``SHORT_DATED_DAYS`` or fewer days to expiry) that has been held ``HOLD_MINUTES`` of the regular session or more (a
+  position from an earlier day always has) and whose price is at or under the cut line (30% under the FIRST buy, never
+  the average) gets one alert, then another every ``DEEP_RED_REPEAT_MINUTES`` while it stays there, at most
+  ``DEEP_RED_MAX_PER_DAY`` a session. The price is the quote midpoint, else a last trade from the past
+  ``DEEP_RED_LAST_SECONDS`` (a collapsing option's quote is often too wide to judge). It stops for the day when he sells
+  any of it (fewer contracts than at the last alert) or taps I cut it, and starts again the next session if still held
+  and still under. The generation is the session's date ordinal times 100 plus the repeat number. With it on, the
+  one-hour alert is not written (this covers its only sent case).
+
 - **Breakeven stop at +20%.** Also off unless ``POSITION_RATCHET_PING=true``. Give-backs are where green trades
   turn red, so once a position has armed the give-back watch and its gain at the midpoint reaches ``RATCHET_PCT`` of
   cost, one alert asks him to move his stop to his cost (the breakeven floor the desk's Contract chart draws once the
@@ -198,14 +212,17 @@ FAR_PCT = 0.10  # a working sell limit this far over the mark is a take-profit: 
 RATCHET_PCT = 0.20  # of cost: an armed winner this far up gets the breakeven-stop alert (``POSITION_RATCHET_PING``)
 DEEP_RED_PCT = -0.30  # of cost: the one-hour alert's own words for a short-dated option down this much or more
 SHORT_DATED_DAYS = 3  # calendar days to expiry
+DEEP_RED_REPEAT_MINUTES = 15  # the deep-red alert repeats this often while the position stays under its cut line
+DEEP_RED_MAX_PER_DAY = 6
+DEEP_RED_LAST_SECONDS = 300  # a last trade this recent stands in for a quote too wide to judge
 MORNING_END = 12 * 60  # a same-day option first bought before noon New York...
 AFTERNOON_MINUTE = 13 * 60  # ...and still open at 13:00 gets the 1 PM alert
 INDEX_UNDERLYING = {"SPXW": "SPY", "SPX": "SPY", "XSP": "SPY", "NDX": "QQQ", "NDXP": "QQQ"}
 KINDS = ("giveback", "expiry_first", "expiry_final", "expiry_eve", "hold_hour", "wrong_way", "no_exit", "same_day_1pm", "cut_cross", "ratchet",
-         "no_stop")
+         "no_stop", "deep_red")
 # The pings that ask for the cut by the owner's plain rule: I cut it / Holding +15m on Telegram, no Claude "Why?" (the Nov 27,
 # 2026 leak replay: Claude's cut-or-hold calls lost to always cutting).
-CUT_KINDS = frozenset({"cut_cross", "hold_hour", "same_day_1pm"})
+CUT_KINDS = frozenset({"cut_cross", "hold_hour", "same_day_1pm", "deep_red"})
 # Recorded for the trade page, never sent (the November 25, 2026 ping review, from the edge audit's replay of each rule):
 # positions carried into expiry day had lost nearly all they would by 11:00, and the 30-minute final still goes out;
 # selling at the wrong-way alert would have cost more than holding.
@@ -250,6 +267,33 @@ def wrong_way_enabled() -> bool:
 
 def no_exit_enabled() -> bool:
     return enabled() and os.environ.get("POSITION_NO_EXIT_ALERTS", "").lower() == "true"
+
+
+def deep_red_enabled() -> bool:
+    return enabled() and os.environ.get("POSITION_DEEP_RED_ALERTS", "").lower() == "true"
+
+
+def held_minutes(opened_at: datetime, today: date, minute: int, regular) -> int:
+    """Regular-session minutes held at ``minute`` today, counted from the first entry (an entry before the open counts
+    from the open). A position from an earlier session has been held past any hour: ``HOLD_MINUTES`` or more."""
+    if opened_at.date() < today:
+        return max(HOLD_MINUTES, minute - regular[1])
+    return minute - max(opened_at.hour * 60 + opened_at.minute, regular[1])
+
+
+def deep_red_price(mark: dict | None, quote, now: float) -> tuple[str, float] | None:
+    """The price (dollars a contract) the deep-red state is judged on, and its source: the quote midpoint when it can be
+    judged, else a last trade from the past ``DEEP_RED_LAST_SECONDS``; None when neither."""
+    if mark and mark.get("mark") is not None:
+        return "quote", float(mark["mark"])
+    last, stamp = getattr(quote, "last", None), getattr(quote, "trade_date", None)
+    if last and stamp and 0 <= now - stamp / 1000 <= DEEP_RED_LAST_SECONDS:
+        return "last_trade", round(float(last) * 100, 6)
+    return None
+
+
+def deep_red_generation(today: date, repeat: int) -> int:
+    return today.toordinal() * 100 + repeat
 
 
 def cut_cross_enabled() -> bool:
@@ -571,6 +615,46 @@ def wrong_way_facts(db: Session, alert: PositionAlert) -> dict:
     return facts
 
 
+def cut_answered(db: Session, alert_ids: list, symbol: str | None = None, since: datetime | None = None) -> bool:
+    """Whether he said he is cutting: I cut it on one of these alerts (``telegram_replies._cut``'s Exiting decision
+    entry), or an Exiting decision on the desk for ``symbol`` logged since ``since`` (naive UTC), as the alert scorecard
+    counts one (``alert_scorecard._answers``)."""
+    from app.models import DayJournalEntry
+    if not alert_ids:
+        return False
+    rows = db.exec(select(DayJournalEntry.text).where(DayJournalEntry.operation_id.in_([f"telegram-cut-{a}" for a in alert_ids]))).all()
+    if any((text or "").startswith("Exiting") for text in rows):
+        return True
+    if symbol and since is not None:
+        desk = db.exec(select(DayJournalEntry.text).where(
+            DayJournalEntry.kind == "decision", DayJournalEntry.symbol == symbol, DayJournalEntry.created_at >= since,
+            DayJournalEntry.operation_id.not_like("telegram-cut-%"))).all()
+        return any((text or "").startswith("Exiting") for text in desk)
+    return False
+
+
+def deep_red_facts(db: Session, alert: PositionAlert) -> dict:
+    """The cut line and first buy for a ``deep_red`` message, how long it has been held, and which repeat this is."""
+    facts = cut_facts(db, alert)
+    try:
+        first = db.exec(select(Fill).where(Fill.account_id == alert.account_id, Fill.raw_email_id == alert.source_key)).first()
+        if first is not None:
+            facts["first_price"] = float(first.price)
+            facts["held"] = _held_words(first.executed_at, alert.detected_at.replace(tzinfo=UTC).astimezone(ET).replace(tzinfo=None))
+        facts["repeat"] = alert.generation % 100
+    except Exception:  # noqa: BLE001 - the alert matters more than its extras
+        log.warning("Deep-red facts skipped", exc_info=True)
+    return facts
+
+
+def _held_words(opened: datetime, now: datetime) -> str:
+    """'1h 35m' the same day, else 'since Tue'."""
+    if opened.date() != now.date():
+        return f"since {opened:%a}"
+    minutes = max(0, int((now - opened).total_seconds() // 60))
+    return f"{minutes // 60}h {minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
+
+
 def cut_facts(db: Session, alert: PositionAlert) -> dict:
     """The cut line a ``cut_cross`` alert crossed, from its position's first buy (its anchor), for the message."""
     from app.engine.fill_interrupts import cut_line
@@ -809,6 +893,17 @@ def _base_message(alert: PositionAlert, close_label: str | None = None, minutes_
             return (f"{name} crossed {level} at {when:%H:%M} ET.",
                     _lines(f"{earlier}{source}: {_premium(alert.cross_price)} at {when:%b %d %H:%M} ET.", held + ".", rule), 4)
         return f"{name} {pnl}, {line}. Cut it.", _lines(held + ".", rule, evidence), 4
+    if alert.kind == "deep_red":
+        cut, first, repeat = facts.get("cut"), facts.get("first_price"), facts.get("repeat") or 0
+        price = alert.cross_price
+        down = f"{(price / first - 1) * 100:+.0f}% from your first buy" if price is not None and first else "past your cut line"
+        held_for = f", held {facts['held']}" if facts.get("held") else ""
+        again = f" (reminder {repeat + 1})" if repeat else ""
+        source = "" if alert.cross_source == "quote" else f"Last trade {_premium(price)} (the quote is too wide to judge). "
+        line = f"Your cut line ${cut / 100:,.2f}" if cut is not None else "Your cut line"
+        return (f"{name} {down}{held_for}. Cut it.{again}",
+                _lines(f"{source}{line}: 30% under the first buy, held past the hour, is out. {held}.",
+                       f"Next reminder in {DEEP_RED_REPEAT_MINUTES} min while it stays under, until you sell."), 5)
     if alert.kind == "no_exit":
         return (f"{name}: no sell order set, {pnl}",
                 _lines(f"Bought {NO_EXIT_MINUTES} min ago, {held}. Nothing working on Robinhood: set your stop and target "
@@ -886,7 +981,7 @@ def desk_path(db: Session, alert: PositionAlert) -> str:
 ASK_KIND = {"giveback": "Give-back alert", "hold_hour": "One-hour alert", "expiry_first": "Expires-today alert",
             "expiry_final": "30-minutes-left alert", "expiry_eve": "Day-before-expiry alert", "wrong_way": "Wrong-way alert",
             "no_exit": "No-exit-order alert", "same_day_1pm": "1 PM same-day alert",
-            "cut_cross": "Cut-line alert", "ratchet": "Breakeven-stop alert"}
+            "cut_cross": "Cut-line alert", "ratchet": "Breakeven-stop alert", "deep_red": "Deep-red alert"}
 
 
 def ask_context(alert: PositionAlert) -> str:
@@ -1080,7 +1175,9 @@ class PositionAlerts:
                 PositionAlert.account_id == position["account_id"], PositionAlert.contract == position["contract"],
                 PositionAlert.kind == "same_day_1pm", PositionAlert.delivery != "expired")).first() is None:
             found.append(self._alert(position, "same_day_1pm", 0, mark, gain, gain_pct, None, now))
-        if hold_enabled():
+        if deep_red_enabled():
+            found.extend(self._deep_red(db, position, mark, today, minute, regular, now, quote, watch))
+        elif hold_enabled():
             due = hold_due(position["opened_at"], today, regular, position["expiration"] == today)
             if due is not None and due <= minute < due + FIRST_GRACE_MINUTES:
                 found.append(self._alert(position, "hold_hour", watch.generation, mark, gain, gain_pct, watch, now))
@@ -1105,6 +1202,38 @@ class PositionAlerts:
                 if move is not None and move * (1 if trade.option_type == "call" else -1) < 0:
                     found.append(self._alert(position, "wrong_way", 0, mark, gain, gain_pct, watch, now))
         return found
+
+    def _deep_red(self, db: Session, position: dict, mark: dict | None, today: date, minute: int, regular, now: float, quote,
+                  watch) -> list[PositionAlert]:
+        """The deep-red state (module docstring): held the hour or more and at or under the cut line (the first buy's), one
+        alert now and one every ``DEEP_RED_REPEAT_MINUTES`` while it holds, until a sale or an I cut it."""
+        if today > position["expiration"] or (cut := position_cut(position)) is None:
+            return []
+        if held_minutes(position["opened_at"], today, minute, regular) < HOLD_MINUTES:
+            return []
+        seen = deep_red_price(mark, quote, now)
+        if seen is None or seen[1] > cut + 1e-9:
+            return []
+        low, high = deep_red_generation(today, 0), deep_red_generation(today, 100)
+        sent = db.exec(select(PositionAlert).where(
+            PositionAlert.account_id == position["account_id"], PositionAlert.source_key.in_(position["entry_keys"]),
+            PositionAlert.kind == "deep_red", PositionAlert.generation >= low, PositionAlert.generation < high)
+            .order_by(PositionAlert.generation.desc())).all()
+        # Only pings that reached the phone (or may have) use up the day's count; any row spaces the next one.
+        reached = [a for a in sent if a.delivery in ("sent", "unknown")]
+        if sent:
+            last = sent[0]
+            if len(reached) >= DEEP_RED_MAX_PER_DAY or now - _epoch(last.detected_at) < DEEP_RED_REPEAT_MINUTES * 60 - 1:
+                return []
+            if position["contracts"] < last.contracts - 1e-9:
+                return []  # he sold some since the last one: the repeats stop for today
+            symbol = (position["contract"] or "").split(" ")[0]
+            if cut_answered(db, [a.id for a in sent], symbol, min(a.detected_at for a in sent)):
+                return []
+        gain, gain_pct = self._gain(position, mark)
+        alert = self._alert(position, "deep_red", deep_red_generation(today, len(sent)), mark, gain, gain_pct, watch, now)
+        alert.cross_source, alert.cross_price = seen[0], seen[1]
+        return [alert]
 
     def _no_exit(self, db: Session, positions: list[dict], marks: dict, today: date, minute: int, regular, now: float) -> list[PositionAlert]:
         """Positions opened today, ``NO_EXIT_MINUTES`` in, with no working sell order on Robinhood: one alert each."""
@@ -1279,6 +1408,7 @@ class PositionAlerts:
                      else hold_facts(db, alert, _epoch(alert.detected_at)) if alert.kind == "hold_hour"
                      else morning_facts(db, alert) if alert.kind == "same_day_1pm"
                      else cut_facts(db, alert) if alert.kind == "cut_cross"
+                     else deep_red_facts(db, alert) if alert.kind == "deep_red"
                      else self._no_stop_facts(db, alert, now) if alert.kind == "no_stop" else None)
             if (reason := not_sent(alert, facts)) is not None:
                 alert.delivery, alert.last_error = "held", reason

@@ -792,6 +792,10 @@
     display: none;
   }
 
+  .desk[data-seat="chart"] .seatDay {
+    display: block;
+  }
+
   .desk[data-seat="chart"] .centreBody {
     --desk-candles: max(260px, calc(100cqh - 72px));
   }
@@ -852,4 +856,9 @@
   .desk[data-seat="chart"][data-side="folded"] .feed {
     display: none !important;
   }
+}
+
+/* The day's block in the copilot column: only the Chart seat at laptop widths, where the book column is hidden. */
+.seatDay {
+  display: none;
 }

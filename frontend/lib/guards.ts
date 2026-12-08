@@ -3,11 +3,14 @@
  * backend (``fill_interrupts.next_day_size`` and the one-hour ``position_alerts`` alert); this is the same rule read from
  * the book row, so the strip and the book say what the ping says, before and after it fires. Facts only: no advice.
  *
- * - Size: more than ``SIZE_CAP`` dollars of open cost in a long option that expires the next trading day.
+ * - Size: more than the server's cap (``SIZE_GUARD_CAP``, else ``SIZE_CAP``) dollars of open cost in a long option that expires the next trading day,
+ *   or in one with 3 calendar days or less to expiry that was added to below cost (a lot bought under the average of the
+ *   lots before it: "cut, don't add").
  * - Hour: a long option with 3 calendar days or less to expiry, bought today, one regular-session hour after the first
  *   buy (counted from 9:30 for a buy before the open), until the close; amber once the hour is up and it trades under its
- *   cut line. Market holidays are not known here (the backend's ping uses the calendar), so the size guard can miss a
- *   next trading day across a holiday on the desk while the phone still gets it.
+ *   cut line. A position from an earlier session is past its hour: amber whenever it trades under its cut line (the
+ *   phone's deep-red alert repeats then). The next trading day comes from the server's market calendar (``book.next_session``), so a holiday
+ *   counts as the phone's ping counts it; the weekday count here is only a fallback.
  */
 import { daysTo, type DeskBook } from "@/lib/desk";
 
@@ -25,7 +28,7 @@ function nyParts(ms: number): { day: string; minute: number } {
   return { day: `${parts.year}-${parts.month}-${parts.day}`, minute: Number(parts.hour) * 60 + Number(parts.minute) };
 }
 
-/** Weekdays after ``day`` through ``expiry`` (holidays not known here): 1 is the next trading day. */
+/** Weekdays after ``day`` through ``expiry`` (holidays not known; the fallback without ``next_session``): 1 is the next trading day. */
 export function tradingDaysTo(expiry: string, day: string): number {
   const total = daysTo(expiry, day);
   if (total <= 0) return total;
@@ -56,7 +59,7 @@ export type Guards = {
   /** Time since the first buy, under a day ("1h 04m"). */
   held: string | null;
   /** The size guard, when it is over the cap: open cost, the cap, open contracts and how many to sell to get under. */
-  size: { cost: number; cap: number; open: number; sell: number } | null;
+  size: { cost: number; cap: number; open: number; sell: number; add?: boolean; when?: string } | null;
   /** The hour guard on a short-dated option bought today: ``waiting`` until ``at`` (New York, "10:34"), then ``up``;
    * ``under`` once the hour is up and it trades at or under its cut line. Null when the guard does not cover it. */
   hour: { state: "waiting" | "up" | "under"; at: string } | null;
@@ -87,32 +90,52 @@ export function guardsFor(book: DeskBook | undefined, instrument: string | null,
   const now = nyParts(nowMs);
   let size: Guards["size"] = null;
   const terms = book.tick;
-  if (terms && terms.scale === 100 && tradingDaysTo(book.expiry, now.day) === 1) {
-    // First in, first out, as a sale closes them and the phone ping counts: the journal's lots when they still add up
-    // to what is held (Robinhood may hold a size the journal has not seen yet), else one lot at the average cost.
-    const lots = book.lots && Math.abs(book.lots.reduce((n, [q]) => n + q, 0) - terms.quantity) < 1e-6
-      ? book.lots : [[terms.quantity, terms.cost] as [number, number]];
+  // The server's next trading day knows holidays; the weekday count is the fallback for an older payload.
+  const nextDay = book.next_session ? book.expiry === book.next_session : tradingDaysTo(book.expiry, now.day) === 1;
+  if (book.size_cap != null && cap === SIZE_CAP) cap = book.size_cap;
+  const days = daysTo(book.expiry, now.day);
+  // First in, first out, as a sale closes them and the phone ping counts: the journal's lots when they still add up
+  // to what is held (Robinhood may hold a size the journal has not seen yet), else one lot at the average cost.
+  const whole = !!book.lots && !!terms && Math.abs(book.lots.reduce((n, [q]) => n + q, 0) - terms.quantity) < 1e-6;
+  const added = whole && days >= 0 && days <= SHORT_DATED_DAYS && addedBelowCost(book.lots!);
+  if (terms && terms.scale === 100 && (nextDay || added)) {
+    const lots = whole ? book.lots! : [[terms.quantity, terms.cost] as [number, number]];
     const cost = lots.reduce((n, [q, p]) => n + q * p, 0);
     if (cost > cap + 1e-9 && terms.cost > 0) {
-      size = { cost, cap, open: terms.quantity, sell: fifoSell(lots, cost, cap) };
+      const when = days === 0 ? "today's" : nextDay ? "tomorrow's"
+        : `${new Date(`${book.expiry}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" })}'s`;
+      size = { cost, cap, open: terms.quantity, sell: fifoSell(lots, cost, cap), add: added, when };
     }
   }
   let hour: Guards["hour"] = null;
   const opened = book.opened_at ? Date.parse(book.opened_at) : NaN;
-  const days = daysTo(book.expiry, now.day);
   if (Number.isFinite(opened) && days >= 0 && days <= SHORT_DATED_DAYS) {
     const first = nyParts(opened);
     if (first.day === now.day && now.minute < CLOSE_MINUTE) {  // after the close there is no hour left to watch
       const due = Math.max(first.minute, OPEN_MINUTE) + HOUR;
       hour = { state: now.minute < due ? "waiting" : pastCut ? "under" : "up", at: clock(due) };
+    } else if (first.day < now.day && pastCut) {
+      hour = { state: "under", at: clock(OPEN_MINUTE) };  // held from an earlier session: past the hour, under the cut
     }
   }
   return { held, size, hour };
+}
+
+/** Whether a later lot was bought under the average of the lots before it (``fill_interrupts.adds_to_loser``). Lots
+ * are the open ones, oldest first: a lot already sold is gone, as the phone's rule judges what is still held. */
+export function addedBelowCost(lots: [number, number][]): boolean {
+  let qty = 0, cost = 0;
+  for (const [q, p] of lots) {
+    if (qty > 1e-9 && p < cost / qty - 1e-9) return true;
+    qty += q;
+    cost += q * p;
+  }
+  return false;
 }
 
 /** The size guard's words, as the ping says them. */
 export function sizeWords(size: NonNullable<Guards["size"]>): string {
   const money = (v: number) => `$${Math.round(v).toLocaleString("en-US")}`;
   const sell = size.sell < size.open ? `sell ${size.sell} of ${size.open} to get under` : "sell it all to get under";
-  return `${money(size.cost)} on tomorrow's expiry, cap ${money(size.cap)}: ${sell}`;
+  return `${size.add ? "Cut, don't add: " : ""}${money(size.cost)} on ${size.when ?? "tomorrow's"} expiry, cap ${money(size.cap)}: ${sell}`;
 }

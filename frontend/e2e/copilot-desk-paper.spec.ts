@@ -258,9 +258,8 @@ test("paper marks, the Paper button and the replay chip are violet; the Needs-yo
   expect(isViolet(await css(button, "color"))).toBe(true);
   expect(isViolet(await css(button, "border-top-color"))).toBe(true);
 
-  const strip = page.getByTestId("needs-you");
-  await expect(strip).toBeVisible();
-  expect(isAmber(await css(strip, "border-top-color"))).toBe(true);
+  await expect(page.getByTestId("desk-bell-count")).toBeVisible(); // what needs him: the bell, never violet
+  expect(isViolet(await css(page.getByTestId("desk-bell"), "color"))).toBe(false);
   const send = page.getByRole("button", { name: "Send", exact: true }).filter({ visible: true }).first();
   await expect(send).toBeVisible();
   expect(isAmber(await css(send, "background-color"))).toBe(true);

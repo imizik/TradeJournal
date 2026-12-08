@@ -107,9 +107,9 @@ for (const width of [1440, 375]) {
     await expect(book.getByTestId("exposure-line")).toHaveText("· at risk $680");
     await expect(book.getByTestId("exposure-line")).toBeVisible();
     await expect(book.getByTestId("exposure-line")).toHaveAttribute("title", "At risk now: $680 in 1 option · usual day $2,100");
-    await expect(page.getByTestId("since-you-looked")).toBeVisible();
+    await expect(page.getByTestId("since-you-looked")).toBeHidden(); // the bell's since Dec 8, 2026
     await expect(page.getByTestId("practice-line-replay")).toBeVisible();
-    const order = ["desk-book", "desk-watching", "since-you-looked", "desk-scorecard", "rules-goals", "desk-practice"];
+    const order = ["desk-book", "desk-watching", "desk-scorecard", "rules-goals", "desk-practice"];
     for (let i = 1; i < order.length; i++) expect(await top(page, order[i - 1])).toBeLessThan(await top(page, order[i]));
     // Practice: one line each, with its mark and figure, in this order.
     const practice = page.getByTestId("desk-practice");

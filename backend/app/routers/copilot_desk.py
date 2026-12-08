@@ -447,6 +447,23 @@ def _book_state(kinds: set[str], planned: bool, gave_back: bool, usd: float | No
     return "on_plan" if planned else "no_plan"
 
 
+def _guard_terms(now: datetime | None = None) -> dict:
+    """What the desk's guards (``frontend/lib/guards.ts``) take from the server: the next trading day after today in
+    New York from the market calendar's known sessions (so a holiday counts; weekdays when the calendar has none) and the
+    size guard's cap (``SIZE_GUARD_CAP``), so the desk's "sell N" line agrees with the phone's."""
+    from app.engine.chart_calendar import chart_calendar
+    from app.engine.fill_interrupts import size_cap
+    from app.engine.position_alerts import trading_days_after
+
+    class Stored:
+        @staticmethod
+        def hours(day: date) -> dict | None:
+            return chart_calendar.stored(day)
+    day = (now or datetime.now(UTC)).astimezone(ET).date()
+    after = trading_days_after(Stored(), day, 1)
+    return {"next_session": after[0].isoformat() if after else None, "size_cap": size_cap()}
+
+
 def _book(row: dict, plan: dict | None, flagged: dict | None) -> dict:
     """What the desk's book row shows beside the status line (docs/copilot-lab.md § The desk): the position's unrealized
     P&L in dollars and percent, its expiry and days held, where the underlying sits between the plan's invalidation and
@@ -466,7 +483,8 @@ def _book(row: dict, plan: dict | None, flagged: dict | None) -> dict:
             # The plan's two exits on the underlying, for the closing ticket (``frontend/lib/closingTicket.ts``): the
             # invalidation (armed or hit) and the saved target; None without them.
             "plan_levels": {"stop": level.get("price") if level else None, "target": (plan or {}).get("target")},
-            "tick": _tick(row), "option": _option_terms(row), "lots": row.get("open_lots")}
+            "tick": _tick(row), "option": _option_terms(row), "lots": row.get("open_lots"),
+            **(_guard_terms() if row.get("instrument") == "option" else {})}
 
 
 def _option_terms(row: dict) -> dict | None:
@@ -1959,6 +1977,49 @@ def desk_pings(day_only: bool = False, db: Session = Depends(get_session)):
     return {"day": datetime.fromtimestamp(now, ET).date().isoformat(), "since": first.isoformat(),
             "alerts": {"state": alerts["state"], "rows": [r for r in alerts.get("rows", []) if r["symbol"] not in hidden]},
             "radar": {"state": hits["state"], "reason": hits.get("reason"), "rows": [r for r in hits.get("rows", []) if r["symbol"] not in hidden]}}
+
+
+# The bell's filter chips (docs/copilot-lab.md § The desk, The bell): which chip a ping's kind sits under. A kind in
+# neither set is "other" (Radar, research, thesis watch, level alerts, plan nudges, paper).
+NOTIFICATION_REVIEWS = frozenset({"prep", "week_review", "day_replay", "morning_glance", "evening_review", "day_call", "paper_review",
+                                  "macro_digest", "radar_digest"})
+NOTIFICATION_GUARDS = frozenset({"expiry_final", "expiry_first", "expiry_eve", "invalidation", "giveback", "time_stop", "hold_hour",
+                                 "same_day_1pm", "cut_cross", "cut_line", "deep_red", "wrong_way", "no_exit", "no_stop", "ratchet",
+                                 "interrupt", "interrupt_size", "size_guard", "day_loss", "day_green", "plan_size", "plan_exit",
+                                 "plan_late"})
+NOTIFICATION_DAYS, NOTIFICATION_ROWS = 7, 200
+
+
+def notification_group(kind: str) -> str:
+    return "guards" if kind in NOTIFICATION_GUARDS else "reviews" if kind in NOTIFICATION_REVIEWS else "other"
+
+
+@router.get("/desk/notifications")
+def desk_notifications(db: Session = Depends(get_session)):
+    """The bell (docs/copilot-lab.md § The desk, The bell): every ping the app sent to the phone in the last
+    ``NOTIFICATION_DAYS`` days, newest first (``PhonePing`` rows the notification policy let through; held ones are
+    not listed), at most ``NOTIFICATION_ROWS``. Each row: when, its kind and chip (``group``: guards, reviews, other),
+    the ping's own title and body, and what he did next once the fills said (``then``, ``then_minutes``). ``day`` is
+    today in New York, for the panel's Earlier today / Older split. A ticker he does not follow stays out. Database
+    reads only, owner-only, refused while the lab is off."""
+    if not copilot.settings().enabled:
+        raise HTTPException(503, "Copilot Lab is off.")
+    from app.engine import day_journal
+    from app.engine import notification_policy as policy
+    from app.models import PhonePing
+    now = today._now()
+    start = datetime.fromtimestamp(now, UTC).replace(tzinfo=None) - timedelta(days=NOTIFICATION_DAYS)
+    hidden = day_journal.not_following(db)
+    query = select(PhonePing).where(PhonePing.decision == "sent", PhonePing.decided_at >= start)
+    if hidden:  # left out before the limit, so a ticker he stopped following cannot crowd out the rest
+        query = query.where((PhonePing.symbol.is_(None)) | (PhonePing.symbol.notin_(sorted(hidden))))
+    found = db.exec(query.order_by(PhonePing.decided_at.desc()).limit(NOTIFICATION_ROWS + 1)).all()
+    rows = [{"id": str(p.id), "at": _utc_epoch(p.decided_at), "kind": p.kind, "kind_label": policy._label(p.kind),
+             "group": notification_group(p.kind), "symbol": p.symbol, "title": p.title, "body": p.body,
+             "trade_id": str(p.trade_id) if p.trade_id else None, "then": p.then, "then_minutes": p.then_minutes}
+            for p in found[:NOTIFICATION_ROWS] if p.symbol not in hidden]
+    return {"day": datetime.fromtimestamp(now, ET).date().isoformat(), "days": NOTIFICATION_DAYS, "rows": rows,
+            "truncated": len(found) > NOTIFICATION_ROWS}
 
 
 @router.get("/desk/day-report")

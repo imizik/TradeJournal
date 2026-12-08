@@ -23,12 +23,12 @@ import { ChartHead, type ChartTools } from "@/components/copilot/DeskChartHead";
 import { noteChartPrice } from "@/components/copilot/DeskResearch";
 import { DeskTimeline } from "@/components/copilot/Inspector";
 import { ChartViewToggle, heldContract, useContractView } from "@/components/copilot/DeskContract";
-import { EarningsTag, PositionEarnings } from "@/components/copilot/EarningsTag";
+import { PositionEarnings } from "@/components/copilot/EarningsTag";
 import {
   DESK_MARKET, DESK_TIMEFRAMES, daysTo, deskSymbolThread, getDeskSparks, liveOn, money, nyDay, readLook, saveLook, signedPct, sinceLines,
   type DeskBookState, type DeskChartData, type DeskEvents, type DeskLive, type DeskLook, type DeskTimeframe, type DeskNeed, type DeskSession, type DeskSparks, type DeskThread, type DeskThreadRef,
 } from "@/lib/desk";
-import { guardsFor, heldClock, sizeWords } from "@/lib/guards";
+import { guardsFor, heldClock, sizeWords, tradingDaysTo } from "@/lib/guards";
 import { staleSince, tickFor, tickedBook, useDeskTicks } from "@/lib/deskTicks";
 import { Flash, PricesAsOf } from "@/components/copilot/Ticks";
 import { DeskPaperPosition, DeskPosition } from "@/components/copilot/DeskPosition";
@@ -61,6 +61,31 @@ const clockOf = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString
 /** The open positions' rows: the journal's ``trade:`` rows and, while the Robinhood feed is live, the ``robinhood:`` rows
  * of positions the journal does not have yet. */
 export const positionRows = (rows: DeskThread[]) => rows.filter(r => r.key.startsWith("trade:") || r.key.startsWith("robinhood:"));
+
+/** The morning's one line on expiries (thesis: "what expires today or tomorrow"): each long option he holds that expires
+ * today (amber: it needs him now) or the next trading day (the server's calendar, holidays known; weekdays without it),
+ * with what it cost. Facts only; "nothing expires" when nothing does. */
+export function ExpiringLine({ rows, day }: { rows: DeskThread[]; day: string }) {
+  const held = positionRows(rows).filter(r => !r.hidden && r.instrument !== "stock" && r.book?.expiry && r.book.option?.direction !== "short");
+  const next = (r: DeskThread) => r.book!.next_session ? r.book!.expiry === r.book!.next_session : tradingDaysTo(r.book!.expiry!, day) === 1;
+  const today = held.filter(r => daysTo(r.book!.expiry!, day) === 0);
+  const after = held.filter(r => daysTo(r.book!.expiry!, day) > 0 && next(r));
+  const nextDay = after[0]?.book?.expiry;
+  const nextWord = !nextDay ? "" : daysTo(nextDay, day) === 1 ? "Tomorrow"
+    : new Date(`${nextDay}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
+  const cost = (list: DeskThread[]) => list.reduce((n, r) => n + (r.book?.tick ? r.book.tick.cost * r.book.tick.quantity : 0), 0);
+  const names = (list: DeskThread[]) => list.map(r => r.instrument ?? r.symbol).join(", ");
+  const dollars = (v: number) => `$${Math.round(v).toLocaleString("en-US")}`;
+  return (
+    <section aria-label="Expiring" data-testid="expiring-line" className="rounded-lg border bg-card px-3 py-2 text-xs">
+      <span className="font-medium text-foreground">Expiring</span>
+      {!today.length && !after.length ? <span className="text-muted-foreground"> · nothing you hold expires today or next session</span> : <>
+        {today.length > 0 && <span data-testid="expiring-today" className="text-amber-300"> · Today: {names(today)} ({dollars(cost(today))} paid)</span>}
+        {after.length > 0 && <span data-testid="expiring-next" className="text-muted-foreground"> · {nextWord}: {names(after)} ({dollars(cost(after))} paid)</span>}
+      </>}
+    </section>
+  );
+}
 
 // ------------------------------------------------------------------------------------------------ the book's heading
 
@@ -120,7 +145,7 @@ function LiveLine({ live, onRefresh }: { live: DeskLive | null; onRefresh?(): vo
 
 // ------------------------------------------------------------------------------------------------ the strip
 
-type StripAction = { label: string; run(): void; primary?: boolean; title?: string };
+export type StripAction = { label: string; run(): void; primary?: boolean; title?: string };
 
 /**
  * The Needs-you strip: one card for the most urgent decision (``deskNeeds``' order) with its own answers, and "+N more"
@@ -256,6 +281,94 @@ export function needRank(row: DeskThread, day: string, ticks: ReturnType<typeof 
   return 2;
 }
 
+/** Where a short-dated long option trades against his cut line (30% under the first buy, ``book.cut_line``): the line,
+ * whether it is at or under it, how far over it in percent of the line, and where the price sits between the line (0)
+ * and the first buy (1). Nulls without a line or a price. */
+export function cutFacts(book: DeskThread["book"], ticks: ReturnType<typeof useDeskTicks>): { cut: number | null; past: boolean; pct: number | null; pos: number | null } {
+  if (!book || book.cut_line == null || book.cut_line <= 0) return { cut: null, past: false, pct: null, pos: null };
+  const now = rowNow(book, ticks).price;
+  if (now == null) return { cut: book.cut_line, past: false, pct: null, pos: null };
+  const price = now * 100, entry = book.cut_line / 0.7;
+  return { cut: book.cut_line, past: price <= book.cut_line + 1e-9, pct: (price - book.cut_line) / book.cut_line * 100,
+    pos: (price - book.cut_line) / (entry - book.cut_line) };
+}
+
+/** The rows' order (the owner's pick, Dec 8, 2026): closest to the cut first. Past a plan's stop, then past the cut
+ * line (the furthest under first), then near a stop, then by how far over the cut line, then an option expiring today,
+ * then the rest in the read's order. */
+export function cutOrder(row: DeskThread, day: string, ticks: ReturnType<typeof useDeskTicks>): number {
+  const book = row.book;
+  if (!book) return 2000;
+  if (book.state === "past_stop") return -2000;
+  const facts = cutFacts(book, ticks);
+  if (facts.past) return -1000 + (facts.pct ?? 0);
+  if (book.state === "near_stop") return -500;
+  if (facts.pct != null && !book.planned) return facts.pct;
+  if (book.expiry && row.instrument !== "stock" && daysTo(book.expiry, day) === 0) return 500;
+  return 1000;
+}
+
+/** The bar on a row (the owner's pick): the cut line at the left mark, the first buy at the right one, a dot for the
+ * price now; rose once at or under the line. Nothing without a cut line or a price. */
+export function CutBar({ book, ticks, className }: { book: DeskThread["book"]; ticks: ReturnType<typeof useDeskTicks>; className?: string }) {
+  const facts = cutFacts(book, ticks);
+  if (facts.pos == null || facts.cut == null) return null;
+  const at = Math.min(98, Math.max(2, 20 + facts.pos * 60));
+  return (
+    <div role="img" data-testid="cut-bar" data-past={facts.past || undefined}
+      aria-label={facts.past ? `Past your cut line ${premium(facts.cut / 100)}` : `${Math.round(facts.pct!)}% above your cut line ${premium(facts.cut / 100)}`}
+      className={cn("relative mb-1 mt-1.5 h-[3px] rounded bg-secondary", className)}>
+      <i className="absolute inset-y-0 left-0 w-[20%] rounded-l bg-rose-500/40" />
+      <i className="absolute -top-[3px] left-[20%] h-[9px] w-0.5 bg-rose-400" title="Your cut line" />
+      <i className="absolute -top-[3px] left-[80%] h-[9px] w-0.5 bg-muted-foreground/60" title="Your first buy" />
+      <u className={cn("absolute -top-[3px] -ml-1 h-[9px] w-[9px] rounded-full", facts.past ? "bg-rose-400" : "bg-foreground")} style={{ left: `${at}%` }} />
+    </div>
+  );
+}
+
+/** A row's one line of facts, the same on the book, the strip and the phone (the owner's pick): where it is against the
+ * cut line (or the plan's stop), how long it has been held, one tag at most (a plan's stop state), and on its last day
+ * the time left (0DTE). Where the data comes from (New, Not on Robinhood, the account) stays grey. */
+export function RowFacts({ row, day, ticks, nowMs, nowS, mixed = false, ownCut = false }: {
+  row: DeskThread; day: string; ticks: ReturnType<typeof useDeskTicks>; nowMs: number; nowS: number; mixed?: boolean;
+  /** The ping card above owns this row's cut line: not said twice. */
+  ownCut?: boolean;
+}) {
+  const book = row.book;
+  if (!book) return null;
+  const facts = cutFacts(book, ticks);
+  const guard = guardsFor(book, row.instrument, nowMs, facts.past);
+  const stop = book.state === "past_stop" || book.state === "near_stop" || book.state === "giving_back" ? STATE[book.state] : null;
+  const left = book.expiry && row.instrument !== "stock" ? daysTo(book.expiry, day) : null;
+  return <>
+    {facts.past ? <span data-testid="book-past-cut" className="rounded bg-rose-500/20 px-1.5 py-px font-semibold tabular-nums text-rose-200">past cut {premium(facts.cut! / 100)}</span>
+      : ownCut ? null : facts.pct != null && !book.planned ? <span data-testid="book-over-cut" className="tabular-nums" title={`Your cut line ${premium(facts.cut! / 100)}: 30% under the first buy`}>{Math.round(facts.pct)}% above cut</span>
+      : book.stop_pct != null ? <span className="tabular-nums">{Math.abs(book.stop_pct).toFixed(1)}% to stop</span> : null}
+    {guard.held ? <span data-testid="row-held" className="tabular-nums">held {guard.held}</span>
+      : book.days_held != null && row.instrument !== "stock" && <span data-testid="row-held" className="tabular-nums">held {book.days_held === 0 ? "today" : `${book.days_held}d`}</span>}
+    {stop && <span data-testid="book-state" className={cn("rounded border px-1", stop.className)}>{stop.label}</span>}
+    {zeroDte(row, day) && <ZeroDte now={nowS} />}
+    {left != null && left >= 1 && left <= 2 && <span data-testid="book-left" className="tabular-nums text-amber-300">{left}d left</span>}
+    {mixed && book.account && <span data-testid="book-account" title={`${book.account.label} ${book.account.masked}`}>{book.account.label}</span>}
+    {book.live === "new" && <span data-testid="book-new" aria-label="New · not in the journal yet" title="New · not in the journal yet" className="text-sky-300">New</span>}
+    {book.live === "not_on_robinhood" && <span data-testid="book-not-live">Not on Robinhood</span>}
+  </>;
+}
+
+/** The row's second line, only when a guard has fired, in the phone ping's words (the owner's pick): the size guard
+ * ("Cut, don't add" after an add below cost), else past the hour under the cut line. Null when none has. */
+export function guardLine(row: DeskThread, ticks: ReturnType<typeof useDeskTicks>, nowMs: number): { words: string; title?: string } | null {
+  const book = row.book;
+  if (!book) return null;
+  const guard = guardsFor(book, row.instrument, nowMs, cutFacts(book, ticks).past);
+  if (guard.size) {
+    const sell = guard.size.sell < guard.size.open ? `sell ${guard.size.sell} of ${guard.size.open}` : "sell it all";
+    return { words: `${guard.size.add ? "Cut, don't add" : `Over $${guard.size.cap.toLocaleString("en-US")} cap`} · ${sell}${guard.hour?.state === "under" ? " · hour up" : ""}`, title: sizeWords(guard.size) };
+  }
+  if (guard.hour?.state === "under") return { words: "Held past the hour, under your cut · cut it" };
+  return null;
+}
+
 /** The book row's tag, only when it tells the owner something: Past stop, Near stop and Giving back first, then
  * Expires today (an option), then On plan. A position with no plan has none: its missing plan bar and the day report's
  * "Open without a plan" line say so, and on four rows of five the tag said nothing. */
@@ -310,11 +423,6 @@ export function rowNow(book: DeskThread["book"], ticks: ReturnType<typeof useDes
   return { price, today, stale: !!tick?.stale };
 }
 
-const left = (expiry: string | null, day: string) => {
-  if (!expiry) return null;
-  const n = daysTo(expiry, day);
-  return n < 0 ? "expired" : n === 0 ? "expires today" : `${n}d left`;
-};
 
 /** An option that expires today (the book's ``day``, New York). */
 export const zeroDte = (row: DeskThread, day: string) => !!row.book?.expiry && row.instrument !== "stock" && daysTo(row.book.expiry, day) === 0;
@@ -334,14 +442,8 @@ function ZeroDte({ now }: { now: number }) {
     className={cn("rounded border px-1 font-semibold tabular-nums", left < 60 ? "border-rose-400/70 text-rose-300" : "border-amber-400/60 text-amber-300")}>0DTE · {words}</span>;
 }
 
-/** A long option with no sell-to-close order working (a working buy to open is a scale-in, not an exit), said only when every working order was just read (``orders_read``).
- * Not on one down 90% or more: nearly nothing is left to protect, and on his live desk the badge sat on every dead
- * option and drowned out the ones that matter. */
-export const NO_EXIT_FLOOR_PCT = -90;
-export const noExit = (row: DeskThread, read: boolean) => read && row.book?.option?.direction === "long"
-  && !(row.book.pct != null && row.book.pct <= NO_EXIT_FLOOR_PCT)
-  && (row.book.live === "matched" || row.book.live === "new") // Robinhood holds it now (not a row its close has yet to reach)
-  && !(row.book.orders ?? []).some(o => o.working && /^sell to close$/i.test(o.action));
+import { NO_EXIT_FLOOR_PCT } from "@/lib/deskPosition";
+export { NO_EXIT_FLOOR_PCT, noExit } from "@/lib/deskPosition";
 
 /**
  * The book: one dense row per followed open position (ticker, contract, unrealized P&L in dollars and percent, where it
@@ -350,7 +452,7 @@ export const noExit = (row: DeskThread, read: boolean) => read && row.book?.opti
  * and those sit behind "N not followed" at the bottom. The selected row (and its standing line) carry ``data-selected``:
  * a phone's ticker view keeps just that row above the chart (CopilotLab.module.css).
  */
-export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read, updating = false, live = null, earnings = null, risk = null, filter = null, accounts = null, realized = null, onRefreshLive, onSelect, onFollow, children }: {
+export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read, updating = false, live = null, risk = null, filter = null, accounts = null, realized = null, onRefreshLive, onSelect, onFollow, children }: {
   rows: DeskThread[]; sparks: DeskSparks | null; selected: string | null; selectedKey?: string | null; pingRowKey?: string; day: string; read: boolean;
   /** The book narrowed to one account (an account chip): "Showing Roth IRA only · Show all" under the heading. */
   filter?: { label: string; onShowAll(): void } | null;
@@ -388,10 +490,10 @@ export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read
   // One row is marked: the one tapped, else the first on the centre's ticker (two contracts can share a ticker).
   const marked = followed.find(r => r.key === selectedKey && r.symbol === selected)?.key ?? followed.find(r => r.symbol === selected)?.key;
   const ticks = useDeskTicks(followed.flatMap(r => [r.book?.tick?.quote, r.symbol]));
-  // What needs him first: past a stop or cut line, then near a stop or expiring today, then the rest in the read's order.
+  // Closest to the cut first (``cutOrder``): past a stop or the cut line, then by how far over the line, then the rest.
   // Options stay above stocks; the folded stocks stay last.
   const group = (r: DeskThread) => (r.instrument === "stock" ? 1 : 0) + (folded.includes(r) ? 1 : 0);
-  followed.sort((a, b) => group(a) - group(b) || needRank(a, day, ticks) - needRank(b, day, ticks));
+  followed.sort((a, b) => group(a) - group(b) || cutOrder(a, day, ticks) - cutOrder(b, day, ticks));
   // His notes on each row's trade and on the Orders group's fills (DeskNotes.tsx).
   const notes = useDeskNotes(followed.flatMap(r => rowTrade(r) ?? []), isLive ? (live?.orders ?? []).filter(o => !o.working).map(fillKey) : []);
   const follow = (symbol: string, following: boolean) => {
@@ -437,7 +539,6 @@ export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read
         <ul>
           {followed.map(row => {
             const book = row.book;
-            const state = bookTag(row, day);
             // "11/14 105C": this year's expiries drop the year, so the contract fits beside its line and figures.
             const full = row.instrument && row.instrument !== row.symbol ? row.instrument : row.title;
             const contract = full.replace(/\b(\d{1,2}\/\d{1,2})\/(\d{2})\b/, (date, monthDay: string, year: string) => year === day.slice(2, 4) ? monthDay : date);
@@ -454,43 +555,17 @@ export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read
                       <span className="text-sm font-semibold text-foreground">{row.symbol}</span>
                       <span className="min-w-0 truncate text-xs tabular-nums text-muted-foreground">{contract}{count}</span>
                     </span>
-                    {book ? <Track track={book.track} /> : <span className="block truncate text-xs text-muted-foreground">{row.status.text}</span>}
+                    {book ? (book.track ? <Track track={book.track} /> : !book.planned && row.key !== pingRowKey ? <CutBar book={book} ticks={ticks} /> : null) : <span className="block truncate text-xs text-muted-foreground">{row.status.text}</span>}
+                    {/* One line of facts (``RowFacts``): the cut, time held, one tag at most. The rest (no exit order, size
+                        against his usual, earnings, days left) is on the position card, a tap away. */}
                     <span data-testid="book-meta" className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground [&>*]:max-w-full [&>*]:truncate [&>*]:whitespace-nowrap">
-                      {/* What makes this row need him now leads the line, in words; the cut price itself is in the strip and the panel. */}
-                      {book && pastCut(book, ticks) && <span data-testid="book-past-cut" title={`Your cut line ${premium(book.cut_line! / 100)}`}
-                        className="rounded bg-rose-500/20 px-1.5 py-px font-semibold text-rose-200">Past cut</span>}
-                      {/* The two guards (lib/guards.ts), as the strip and the ping say them: on a phone this row is where he looks. */}
-                      {(() => { const g = book ? guardsFor(book, row.instrument, nowMs, pastCut(book, ticks)) : null; return <>
-                        {g?.size && <span data-testid="book-size-guard" title={sizeWords(g.size)} className="rounded bg-amber-400/20 px-1.5 py-px font-semibold tabular-nums text-amber-200">
-                          Over ${g.size.cap.toLocaleString("en-US")} cap · sell {g.size.sell < g.size.open ? `${g.size.sell} of ${g.size.open}` : "all"}</span>}
-                        {g?.hour?.state === "under" && <span data-testid="book-hour" className="rounded bg-amber-400/20 px-1.5 py-px font-semibold text-amber-200">Hour up</span>}
-                        {g?.hour?.state === "waiting" && <span data-testid="book-hour" className="tabular-nums">hour mark {g.hour.at}</span>}
-                      </>; })()}
-                      {book && state === EXPIRES_TODAY && <span data-testid="book-expires-today" className="rounded bg-amber-400/20 px-1.5 py-px font-semibold text-amber-200">Expires today</span>}
-                      {/* Only what is known: no dash stands in for a missing price or move. */}
                       {book && now.price != null && <span data-testid="book-now" className={cn("tabular-nums md:hidden", now.stale && "opacity-50")}>
-                        {now.price != null && <span data-testid="book-price">{premium(now.price)}</span>}
-                      </span>}
-                      {/* On a phone the price leads the line: a dot keeps it from running into what follows. */}
-                      {book && now.price != null && (book.expiry || book.stop_pct != null) && <span aria-hidden className="md:hidden">·</span>}
-                      {mixed && book?.account && <span data-testid="book-account" title={`${book.account.label} ${book.account.masked}`}>{book.account.label}</span>}
-                      {book?.stop_pct != null && <span className="tabular-nums">{Math.abs(book.stop_pct).toFixed(1)}% to stop</span>}
-                      {/* No plan: his cut line and how far over it the price is, so the line he goes by is on the row. */}
-                      {(() => { const over = overCut(book, ticks); return over != null && row.key !== pingRowKey && <span data-testid="book-over-cut" className="tabular-nums" title={`Your cut line: 30% under the first buy; ${Math.round(over)}% over it now`}>
-                        cut {premium(book!.cut_line! / 100)}</span>; })()}
-                      {book && left(book.expiry, day) && state !== EXPIRES_TODAY && <span className="tabular-nums">{left(book.expiry, day)}</span>}
-                      {/* Risk first: a same-day option's time left, no exit order working, a size well over his usual. */}
-                      {book && zeroDte(row, day) && <ZeroDte now={nowS} />}
-                      {book && noExit(row, isLive && live?.orders_read === true) && <span data-testid="book-no-exit" className="rounded border border-amber-400/60 px-1 font-medium text-amber-300">No exit order</span>}
-                      {book?.size_x != null && <span data-testid="book-size" title="Premium paid against your median long option position (last 12 months)"
-                        className="rounded border border-amber-400/60 px-1 font-medium tabular-nums text-amber-300">{book.size_x.toFixed(1)}× usual size</span>}
-                      {book?.live === "new" ? <span data-testid="book-state" aria-label="New · not in the journal yet" title="New · not in the journal yet"
-                        className="inline-flex items-center rounded text-sky-300 md:border md:border-sky-300/40 md:px-1">
-                        <span className="md:hidden">New</span><span className="max-md:hidden">New · not in the journal yet</span></span>
-                        : state && state !== EXPIRES_TODAY && <span data-testid="book-state" className={cn("rounded border px-1", state.className)}>{state.label}</span>}
-                      <EarningsTag tag={row.symbol ? earnings?.rows[row.symbol] : undefined} day={day} />
-                      {book?.live === "not_on_robinhood" && <span data-testid="book-not-live" className="rounded border px-1">Not on Robinhood</span>}
+                        <span data-testid="book-price">{premium(now.price)}</span></span>}
+                      {book && now.price != null && <span aria-hidden className="md:hidden">·</span>}
+                      <RowFacts row={row} day={day} ticks={ticks} nowMs={nowMs} nowS={nowS} mixed={mixed} ownCut={row.key === pingRowKey} />
                     </span>
+                    {(() => { const fired = guardLine(row, ticks, nowMs); return fired && <span data-testid="book-guard-line" title={fired.title}
+                      className="mt-0.5 block truncate text-[11px] font-semibold text-amber-300">{fired.words}</span>; })()}
                     {isLive && <OrderLines orders={book?.orders} />}
                   </span>
                   <span data-testid="book-pnl" className={cn("whitespace-nowrap text-right text-sm tabular-nums", !rowTrade(row) && "max-sm:pr-3", tone(pnl.usd), (updating || pnl.stale) && "opacity-50")}>
@@ -562,7 +637,9 @@ export function PositionStrip({ rows, selected, selectedKey = null, day, read, l
   const dead = shown.filter(r => r.instrument !== "stock" && r.book?.option?.direction === "long" && r.book.pct != null && r.book.pct <= NO_EXIT_FLOOR_PCT && r.key !== selectedKey);
   const options = shown.filter(r => r.instrument !== "stock" && !dead.includes(r));
   const ticks = useDeskTicks(shown.flatMap(r => [r.book?.tick?.quote, r.symbol]));
-  const byNeed = (a: DeskThread, b: DeskThread) => needRank(a, day, ticks) - needRank(b, day, ticks);
+  const byNeed = (a: DeskThread, b: DeskThread) => cutOrder(a, day, ticks) - cutOrder(b, day, ticks);
+  const [nowS, setNowS] = useState(() => Date.now() / 1000);
+  useEffect(() => everyDeskMinute(() => setNowS(Date.now() / 1000)), []);
   // Options first by need, then his stocks; only the nearly-worthless options wait behind the toggle.
   const chips = [...[...options].sort(byNeed), ...[...stocks].sort(byNeed), ...(extraOpen ? dead : [])];
   const marked = chips.find(r => r.key === selectedKey && r.symbol === selected)?.key ?? chips.find(r => r.symbol === selected)?.key;
@@ -578,42 +655,35 @@ export function PositionStrip({ rows, selected, selectedKey = null, day, read, l
           ? <span className="text-sm tabular-nums text-muted-foreground" data-testid="strip-total" title="No price for these positions yet">—</span>
           : <span className={cn("text-sm tabular-nums", tone(total))} data-testid="strip-total">{money(total)}</span>)}
       </div>
-      <div className="flex min-w-0 flex-1 items-stretch gap-1.5 overflow-x-auto [scrollbar-width:thin]">
+      <div className="flex min-w-0 flex-1 items-stretch gap-1.5 overflow-x-auto pr-6 [scrollbar-width:thin] [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)]">
       {!read && <span className="self-center px-2 text-xs text-muted-foreground">Reading positions…</span>}
       {read && !shown.length && <span className="self-center px-2 text-xs text-muted-foreground">No open positions. The chart follows what you pick.</span>}
       {chips.map(row => {
         const book = row.book;
         const pnl = tickedBook(book, ticks);
         const past = book ? pastCut(book, ticks) : false;
-        const today = bookTag(row, day) === EXPIRES_TODAY;
         const full = row.instrument && row.instrument !== row.symbol ? row.instrument : row.title;
         const contract = full.replace(/\b(\d{1,2}\/\d{1,2})\/(\d{2})\b/, (date, monthDay: string, year: string) => year === day.slice(2, 4) ? monthDay : date)
           .replace(row.symbol ?? "", "").trim();
         const on = row.key === marked;
-        const guard = guardsFor(book, row.instrument, nowMs, past);
-        const fired = !!guard.size || guard.hour?.state === "under";
+        const line = guardLine(row, ticks, nowMs);
+        const fired = !!line;
         return (
           <button key={row.key} type="button" onClick={() => onSelect(row)} aria-pressed={on} data-testid="strip-chip" data-past-cut={past || undefined}
-            data-guard={fired || undefined} title={guard.size ? sizeWords(guard.size) : undefined}
-            className={cn("flex shrink-0 flex-col justify-center rounded-md border px-2.5 py-1 text-left hover:bg-secondary",
+            data-guard={fired || undefined} title={line?.title}
+            className={cn("flex min-w-[168px] shrink-0 flex-col justify-center rounded-md border px-2.5 py-1 text-left hover:bg-secondary",
               on && "bg-secondary border-foreground/60", (past || fired) && "border-amber-400/70 bg-amber-400/10")}>
             <span className="flex items-baseline gap-1.5 whitespace-nowrap">
               <span className="text-sm font-semibold">{row.symbol}</span>
               {row.instrument !== "stock" && <span className="text-xs tabular-nums text-muted-foreground">{contract}</span>}
-              <span className={cn("text-sm tabular-nums", tone(pnl.usd), pnl.stale && "opacity-50")}>{pnl.usd != null ? money(pnl.usd) : "—"}</span>
+              <span className={cn("ml-auto text-sm tabular-nums", tone(pnl.usd), pnl.stale && "opacity-50")}>{pnl.usd != null ? money(pnl.usd) : "—"}</span>
               {pnl.pct != null && <span className={cn("text-[11px] tabular-nums", tone(pnl.usd))}>{signedPct(pnl.pct)}</span>}
             </span>
             <span className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-muted-foreground">
-              {past ? <span className="font-semibold text-amber-300">Past cut {premium(book!.cut_line! / 100)}</span>
-                : book?.cut_line != null ? <span className="tabular-nums">cut {premium(book.cut_line / 100)}</span> : null}
-              {today ? <span className="font-semibold text-amber-300">Expires today</span> : book && left(book.expiry, day) && <span className="tabular-nums">{left(book.expiry, day)}</span>}
-              {guard.held ? <span className="tabular-nums" data-testid="strip-held">held {guard.held}</span>
-                : book?.days_held != null && row.instrument !== "stock" && <span className="tabular-nums">held {book.days_held === 0 ? "today" : `${book.days_held}d`}</span>}
-              {guard.hour && <span data-testid="strip-hour" className={cn("tabular-nums", guard.hour.state === "under" && "font-semibold text-amber-300")}>
-                {guard.hour.state === "waiting" ? `hour mark ${guard.hour.at}` : guard.hour.state === "under" ? "Hour up, under cut" : "hour up"}</span>}
+              <RowFacts row={row} day={day} ticks={ticks} nowMs={nowMs} nowS={nowS} />
             </span>
-            {guard.size && <span data-testid="strip-size" className="whitespace-nowrap text-[11px] font-semibold text-amber-300">
-              Over ${guard.size.cap.toLocaleString("en-US")} cap · sell {guard.size.sell < guard.size.open ? `${guard.size.sell} of ${guard.size.open}` : "all"}</span>}
+            {!book?.track && !book?.planned && <CutBar book={book} ticks={ticks} className="mb-0.5 mt-1" />}
+            {line && <span data-testid="strip-size" className="whitespace-nowrap text-[11px] font-semibold text-amber-300">{line.words}</span>}
           </button>
         );
       })}
@@ -640,7 +710,15 @@ export function PositionStrip({ rows, selected, selectedKey = null, day, read, l
  * "Since you looked · 10:20": what changed since the owner last left the desk in this browser (``sinceLines``), four
  * lines at most. The look is saved when the page is hidden or left, and read again when it shows.
  */
-export function SinceYouLooked({ rows, session, read }: { rows: DeskThread[]; session: DeskSession | null; read: boolean }) {
+export function SinceYouLooked({ rows, session, read, seen = true }: {
+  rows: DeskThread[]; session: DeskSession | null; read: boolean;
+  /** Whether it is on screen (the bell holds it while closed too): a look is saved only after he has seen it. */
+  seen?: boolean;
+}) {
+  const saw = useRef(seen);
+  useEffect(() => { if (seen) saw.current = true; }, [seen]);
+  const live = useRef(seen);
+  useEffect(() => { live.current = seen; }, [seen]);
   const [look, setLook] = useState<DeskLook | null | undefined>(undefined);
   useEffect(() => { setLook(readLook()); }, []); // eslint-disable-line react-hooks/set-state-in-effect -- the store is read after hydration
   const current = useMemo<DeskLook | null>(() => {
@@ -652,9 +730,10 @@ export function SinceYouLooked({ rows, session, read }: { rows: DeskThread[]; se
   }, [rows, read]);
   useEffect(() => {
     if (!current) return;
-    const away = () => { if (document.visibilityState === "hidden") saveLook({ ...current, at: Math.floor(Date.now() / 1000) }); };
+    const keep = () => { if (!saw.current) return; saveLook({ ...current, at: Math.floor(Date.now() / 1000) }); saw.current = live.current; };
+    const away = () => { if (document.visibilityState === "hidden") keep(); };
     const back = () => { if (document.visibilityState === "visible") setLook(readLook()); };
-    const leave = () => saveLook({ ...current, at: Math.floor(Date.now() / 1000) });
+    const leave = keep;
     document.addEventListener("visibilitychange", away);
     document.addEventListener("visibilitychange", back);
     window.addEventListener("pagehide", leave);

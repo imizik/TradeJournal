@@ -1907,3 +1907,117 @@ def test_restart_retains_failed_bar_check_and_quote_cross_wins_once(engine, worl
     [cross] = alerts(engine)
     assert cross.cross_source == "quote" and reads == [1]
     assert "Quote midpoint" in position_alerts.message(cross)[1]
+
+
+@pytest.fixture
+def deep_red_on(monkeypatch):
+    monkeypatch.setenv("POSITION_ALERTS_ENABLED", "true")
+    monkeypatch.setenv("POSITION_DEEP_RED_ALERTS", "true")
+    monkeypatch.setenv("POSITION_HOLD_ALERTS", "true")
+    monkeypatch.delenv("POSITION_CUT_LINE_ALERTS", raising=False)
+
+
+def deep_reds(engine):
+    return [(a.generation % 100, datetime.fromtimestamp(_epoch_of(a.detected_at), ET).strftime("%a %H:%M"))
+            for a in alerts(engine) if a.kind == "deep_red"]
+
+
+def _epoch_of(moment):
+    return moment.replace(tzinfo=UTC).timestamp()
+
+
+def test_deep_red_past_the_hour_repeats_every_15_minutes_until_a_sale(engine, world, deep_red_on):
+    clock, quotes, watcher = world
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 2, 400, "2026-10-21T09:45")  # Friday expiry: cut line $2.80 from the first buy
+    quotes.set(2.00)  # mid $2.02: past the line, but only 15 min in
+    run_at(clock, watcher, WED, "10:00", "10:30")
+    assert deep_reds(engine) == []
+    run_at(clock, watcher, WED, "10:45", "10:50", "10:55")
+    assert deep_reds(engine) == [(0, "Wed 10:45")]
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 2, 150, "2026-10-21T10:58")  # averaging down: the average is $2.75, the cut line stays $2.80
+    run_at(clock, watcher, WED, "11:00", "11:15")
+    assert deep_reds(engine) == [(0, "Wed 10:45"), (1, "Wed 11:00"), (2, "Wed 11:15")]
+    with Session(engine) as db:
+        fill(db, "sell_to_close", 1, 200, "2026-10-21T11:20")  # a sale: no more today
+    run_at(clock, watcher, WED, "11:30", "12:00")
+    assert len(deep_reds(engine)) == 3
+    run_at(clock, watcher, THU, "09:31")  # still held and under the next session: again, from the open
+    assert deep_reds(engine)[-1] == (0, "Thu 09:31")
+    assert "hold_hour" not in kinds(engine)  # this covers the one-hour alert's only sent case
+
+
+def test_deep_red_stops_on_i_cut_it_and_says_the_first_buy(engine, world, deep_red_on):
+    from app.models import DayJournalEntry
+    clock, quotes, watcher = world
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 2, 400, "2026-10-21T09:00")  # before the open: the hour counts from 9:30
+    quotes.set(1.98)  # mid $2.00
+    run_at(clock, watcher, WED, "10:29")
+    assert deep_reds(engine) == []
+    run_at(clock, watcher, WED, "10:30")
+    [alert] = alerts(engine)
+    with Session(engine) as db:
+        facts = position_alerts.deep_red_facts(db, alert)
+        db.add(DayJournalEntry(operation_id=f"telegram-cut-{alert.id}", day=WED, kind="decision",
+                               text="Exiting. Deep-red alert at 10:30; tapped Cut it on the phone."))
+        db.commit()
+    title, body, priority = position_alerts.message(alert, facts=facts)
+    assert title == "🔴 SNDK 230C -50% from your first buy, held 1h 30m. Cut it."
+    assert "Your cut line $2.80: 30% under the first buy, held past the hour, is out." in body
+    assert priority == 5
+    run_at(clock, watcher, WED, "10:45", "11:00")
+    assert len(deep_reds(engine)) == 1
+
+
+def test_deep_red_reads_a_recent_last_trade_when_the_quote_is_too_wide(engine, world, deep_red_on):
+    clock, quotes, watcher = world
+
+    def wide(symbols):
+        now = int(clock() * 1000)
+        return {s: TradierQuote(symbol=s, bid=0.50, ask=2.50, last=1.20, trade_date=now - 60_000, bid_date=now, ask_date=now) for s in symbols}
+
+    watcher.quotes = wide
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T09:45")
+    run_at(clock, watcher, WED, "10:45")
+    [alert] = alerts(engine)
+    assert (alert.kind, alert.mark, alert.cross_source, alert.cross_price) == ("deep_red", None, "last_trade", 120)
+    with Session(engine) as db:
+        title, body, _ = position_alerts.message(alert, facts=position_alerts.deep_red_facts(db, alert))
+    assert title.startswith("SNDK 230C -70% from your first buy")
+    assert body.startswith("Last trade $1.20 (the quote is too wide to judge).")
+
+
+def test_deep_red_is_off_by_default_and_skips_longer_dated_options(engine, world, monkeypatch):
+    clock, quotes, watcher = world
+    monkeypatch.setenv("POSITION_ALERTS_ENABLED", "true")
+    monkeypatch.delenv("POSITION_DEEP_RED_ALERTS", raising=False)
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T09:45")
+    quotes.set(1.00)
+    run_at(clock, watcher, WED, "10:45")
+    assert "deep_red" not in kinds(engine)
+    monkeypatch.setenv("POSITION_DEEP_RED_ALERTS", "true")
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T09:45", expiration=date(2026, 10, 30))  # 9 days out: no cut line
+    run_at(clock, watcher, WED, "11:00")
+    assert [a.contract for a in alerts(engine) if a.kind == "deep_red"] == ["SNDK 10/23/26 230C"]
+
+
+def test_deep_red_stops_on_a_desk_exiting_decision_and_is_loud_without_why(engine, world, deep_red_on):
+    from app.engine import phone
+    from app.models import DayJournalEntry
+    assert phone.loud("deep_red") and "deep_red" in phone.NO_WHY
+    clock, quotes, watcher = world
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 2, 400, "2026-10-21T09:45")
+    quotes.set(2.00)
+    run_at(clock, watcher, WED, "10:45")
+    with Session(engine) as db:
+        db.add(DayJournalEntry(operation_id="decision-abc", day=WED, kind="decision", symbol="SNDK",
+                               text="Exiting. Cutting it from the desk."))
+        db.commit()
+    run_at(clock, watcher, WED, "11:00", "11:15")
+    assert len(deep_reds(engine)) == 1

@@ -255,8 +255,7 @@ test("a laptop card owns only the matched contract's cut statement", async ({ pa
   await open(page, { width: 1440, height: 900, threads: { ...THREADS, threads: [other, unplanned] } });
   await expect(card(page).getByTestId("ping-card-figures")).toContainText(/Cut\s*\$4\.50/);
   await page.clock.runFor(6_000);
-  await expect(page.getByTestId("needs-you-title")).toContainText("255C");
-  await expect(page.getByTestId("needs-you-title")).not.toContainText("250C");
+  await expect(page.getByTestId("bell-panel").getByTestId("right-now-item").filter({ hasText: "255C" })).toHaveCount(1); // the other contract's cut is the bell's
   await expect(page.getByTestId("position-cut")).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Conversation" })).toBeHidden();
   await page.screenshot({ path: test.info().outputPath("ping-card-laptop.png") });

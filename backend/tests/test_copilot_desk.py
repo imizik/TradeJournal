@@ -640,3 +640,15 @@ def test_giving_back_needs_no_new_high_since_the_give_back_fired(monkeypatch):
     assert plan_positions._watch(None, None)[2] is True
     watch["peak_at"] = 3_000  # a new high after the alert
     assert plan_positions._watch(None, None)[2] is False
+
+
+def test_the_desk_guard_terms_know_holidays_and_the_cap(monkeypatch):
+    from datetime import UTC, date, datetime
+    from app.engine.chart_calendar import chart_calendar
+    from app.routers import copilot_desk as desk_router
+    # Monday Dec 7 2026; Tuesday a holiday in the calendar: the next session is Wednesday.
+    monkeypatch.setattr(chart_calendar, "stored", lambda day: {"status": "closed"} if day == date(2026, 12, 8)
+                        else {"status": "open", "open": 570, "close": 960})
+    monkeypatch.setenv("SIZE_GUARD_CAP", "1500")
+    terms = desk_router._guard_terms(datetime(2026, 12, 7, 15, 0, tzinfo=UTC))
+    assert terms == {"next_session": "2026-12-09", "size_cap": 1500.0}

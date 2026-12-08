@@ -85,8 +85,8 @@ for (const width of [1440, 375]) {
     await expect(nbis).toContainText("Roth IRA");
     await expect(nbis).toContainText("10/30 100C ×2"); // this year's expiry drops the year
     await expect(nbis).toContainText("+$220");
-    await expect(nbis).toContainText("On plan");
-    await expect(shelf.getByRole("button", { name: /^APLD/ })).toContainText("New · not in the journal yet");
+    await expect(nbis).not.toContainText("On plan"); // on plan is the quiet case: no tag
+    await expect(shelf.getByRole("button", { name: /^APLD/ })).toContainText("New"); // "not in the journal yet" on hover
     await expect(shelf.getByRole("button", { name: /^APLD/ })).toContainText("MCP");
     await expect(shelf.getByRole("button", { name: /^CRWV/ })).toContainText("Not on Robinhood");
     await shelf.getByTestId("book-stocks").click();

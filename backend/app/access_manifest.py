@@ -129,6 +129,7 @@ DOMAIN_ROUTES = frozenset({
     'POST /copilot/desk/day-plan',  # saves today's plan as a day-journal entry; never an order, never Robinhood
     'GET /copilot/desk/ping-card',  # the ping card: one alert or interrupt and its habit line; database reads only
     'GET /copilot/desk/pings',
+    'GET /copilot/desk/notifications',  # the bell: the phone pings sent in the last week; database reads only
     'GET /copilot/desk/day-report',
     'GET /copilot/desk/notes',  # his notes on the book's trades: database reads only; no Robinhood
     'POST /copilot/desk/notes',  # one note saved with a trade (never a plan); no Robinhood, never changes fills or P&L
