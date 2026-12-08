@@ -1247,7 +1247,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
                 while a money source is behind (red); a phone (no status line) keeps the dot as it was. */}
             <div data-use="health" className="contents"><DeskHealthDot onlyRed={!phone} /></div>
             {/* The bell (DeskBell.tsx): what needs him, counted once, and every ping the app sent. No banner, no Right now box. */}
-            <DeskBell open={bellOpen} onOpenChange={setBellOpen} onCount={onBellCount} needs={needs} actions={needActions} rows={booked.rows} day={today} phone={phone} blind={blind}
+            <DeskBell open={bellOpen} onOpenChange={setBellOpen} onCount={onBellCount} needs={needs} actions={needActions} rows={rows} day={today} phone={phone} blind={blind}
               since={<SinceYouLooked rows={rows} session={session.data} read={rowsRead} seen={bellOpen} />}
               onOpenRow={row => { select(row); setDockPick("position"); showCentre(); }} onOpenSymbol={symbol => { const row = booked.rows.find(r => r.symbol === symbol && r.book) ?? rows.find(r => r.symbol === symbol); if (row) select(row); else selectWatched(symbol); }}
               onAsk={actions.ask} />

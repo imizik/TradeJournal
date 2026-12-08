@@ -172,7 +172,7 @@ export function DeskBell({ open, onOpenChange, onCount, needs, actions, rows, da
           <div className="min-h-0 flex-1 overflow-y-auto pb-3">
             <section aria-label="Needs you now" data-testid="bell-needs">
               <h3 className={cn(LABEL, "px-4 pb-1 pt-3", amber && "text-amber-300")}>Needs you now</h3>
-              {count === 0 && !unpriced && <p data-testid="bell-calm" className="px-4 pb-1 text-sm text-muted-foreground">Nothing needs you.</p>}
+              {count === 0 && guarded.length === 0 && !unpriced && <p data-testid="bell-calm" className="px-4 pb-1 text-sm text-muted-foreground">Nothing needs you.</p>}
               {blind.map(item => (
                 <div key={item.key} data-testid="bell-blind" className="border-t border-rose-400/40 bg-rose-500/10 px-4 py-2.5">
                   <p className="text-sm font-semibold text-rose-200">{item.title}</p>
@@ -205,6 +205,7 @@ export function DeskBell({ open, onOpenChange, onCount, needs, actions, rows, da
             {filter === "all" && since && <div data-testid="bell-since" className="px-3 pt-3">{since}</div>}
             <History title="Older" rows={older} older onOpen={symbol => pick(() => onOpenSymbol(symbol))()} />
             {failed && !data && <p role="status" data-testid="bell-unread" className="px-4 pt-3 text-xs text-muted-foreground">Could not read the pings just now. It will try again in a minute.</p>}
+            {data?.truncated && <p data-testid="bell-truncated" className="px-4 pt-3 text-xs text-muted-foreground">Showing the newest {data.rows.length}. Older pings from these {data.days} days are not listed.</p>}
             {data && !shown.length && <p data-testid="bell-empty" className="px-4 pt-3 text-xs text-muted-foreground">
               {filter === "all" ? `No pings in the last ${data.days} days.` : `No ${FILTERS.find(f => f[0] === filter)![1].toLowerCase()} pings in the last ${data.days} days.`}</p>}
           </div>

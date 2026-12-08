@@ -92,7 +92,8 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onlyNeeds = false, bell
   onSaid?(key: string, until: number): void;
 }) {
   const open = positionRows(rows).filter(r => !r.hidden && r.book);
-  const [said, setSaid] = useState<Record<string, string>>({});
+  // His answer to a cut line stands until its check-again time; then the buttons come back if it is still under.
+  const [said, setSaid] = useState<Record<string, { text: string; until: number }>>({});
   const [failed, setFailed] = useState<Record<string, boolean>>({});
   const decide = async (item: Item, choice: "Exiting" | "Holding") => {
     const at = Date.now() + 15 * 60_000;
@@ -101,7 +102,7 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onlyNeeds = false, bell
     try {
       await saveCutDecision(item.row.symbol!, choice, what);
       onSaid?.(item.row.key, at);
-      setSaid(s => ({ ...s, [item.row.key]: choice === "Exiting" ? "Saved: cutting it. Sell it in Robinhood." : `Holding. Check again at ${clock(at)}.` }));
+      setSaid(s => ({ ...s, [item.row.key]: { until: at, text: choice === "Exiting" ? "Saved: cutting it. Sell it in Robinhood." : `Holding. Check again at ${clock(at)}.` } }));
     } catch {
       setFailed(f => ({ ...f, [item.row.key]: true }));  // the buttons stay, to try again
     }
@@ -137,8 +138,8 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onlyNeeds = false, bell
                 <a href={item.row.book.robinhood_url} target="_blank" rel="noreferrer" data-testid="right-now-robinhood"
                   className={SMALL}>Robinhood</a>
               )}
-              {item.guard ? null : item.cut ? (said[item.row.key] ? (
-                <span role="status" data-testid="right-now-said" className="shrink-0 text-xs text-emerald-300">{said[item.row.key]}</span>
+              {item.guard ? null : item.cut ? (said[item.row.key]?.until > nowMs ? (
+                <span role="status" data-testid="right-now-said" className="shrink-0 text-xs text-emerald-300">{said[item.row.key].text}</span>
               ) : item.row.symbol ? <>
                 <button type="button" data-testid="right-now-cut" onClick={() => void decide(item, "Exiting")} className={SMALL}>I cut it</button>
                 <button type="button" data-testid="right-now-hold" onClick={() => void decide(item, "Holding")} className={SMALL}>Holding +15m</button>

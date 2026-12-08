@@ -2009,9 +2009,11 @@ def desk_notifications(db: Session = Depends(get_session)):
     from app.models import PhonePing
     now = today._now()
     start = datetime.fromtimestamp(now, UTC).replace(tzinfo=None) - timedelta(days=NOTIFICATION_DAYS)
-    found = db.exec(select(PhonePing).where(PhonePing.decision == "sent", PhonePing.decided_at >= start)
-                    .order_by(PhonePing.decided_at.desc()).limit(NOTIFICATION_ROWS + 1)).all()
     hidden = day_journal.not_following(db)
+    query = select(PhonePing).where(PhonePing.decision == "sent", PhonePing.decided_at >= start)
+    if hidden:  # left out before the limit, so a ticker he stopped following cannot crowd out the rest
+        query = query.where((PhonePing.symbol.is_(None)) | (PhonePing.symbol.notin_(sorted(hidden))))
+    found = db.exec(query.order_by(PhonePing.decided_at.desc()).limit(NOTIFICATION_ROWS + 1)).all()
     rows = [{"id": str(p.id), "at": _utc_epoch(p.decided_at), "kind": p.kind, "kind_label": policy._label(p.kind),
              "group": notification_group(p.kind), "symbol": p.symbol, "title": p.title, "body": p.body,
              "trade_id": str(p.trade_id) if p.trade_id else None, "then": p.then, "then_minutes": p.then_minutes}
