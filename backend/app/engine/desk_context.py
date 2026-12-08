@@ -477,13 +477,15 @@ def cached_minutes(symbol: str, day: date) -> list[dict]:
     return chart_bars(found[0], [], "1m", "extended", {day: chart_calendar.hours(day)}) if found else []
 
 
-def stored_sessions(symbol: str, before: date, count: int) -> list[tuple[date, dict | None, list[dict]]]:
+def stored_sessions(symbol: str, before: date, count: int, fetch: int = 0) -> list[tuple[date, dict | None, list[dict]]]:
     """Up to ``count`` completed sessions before ``before`` that are already on disk (no bar request; the market
     calendar's month may be read once to skip holidays), oldest first: each date, its calendar hours and its minutes,
-    split-adjusted like a chart page. Stops at the first missing one, so the sessions are always consecutive."""
+    split-adjusted like a chart page. Stops at the first missing one, so the sessions are always consecutive. ``fetch``
+    lets that many missing sessions be fetched once and stored (``chart_history.session``, as the 15m chart does for
+    its two), so a ticker nobody has charted yet still gets its last sessions; a failed fetch stops there."""
     from app.engine.chart_adjust import adjust_minutes
     from app.engine.chart_calendar import chart_calendar
-    from app.engine.chart_history import chart_history
+    from app.engine.chart_history import HistoryError, chart_history
     from app.engine.chart_splits import UNAVAILABLE
     info = chart_history.splits.get(symbol) if chart_history.splits else UNAVAILABLE
     out: list[tuple[date, dict | None, list[dict]]] = []
@@ -496,6 +498,15 @@ def stored_sessions(symbol: str, before: date, count: int) -> list[tuple[date, d
         if day.weekday() >= 5 or (hours is not None and hours["status"] == "closed"):
             continue
         raw = chart_history.stored(symbol, day)
+        if raw is None and fetch > 0:
+            fetch -= 1
+            try:
+                raw = chart_history.session(symbol, day)
+            except HistoryError:
+                raw = None
+            except Exception:  # noqa: BLE001 - an earlier session is a bonus: never the reason a chart fails
+                log.warning("Desk chart history fetch for %s %s failed", symbol, day, exc_info=True)
+                raw = None
         if raw is None:
             break
         if raw:
@@ -538,19 +549,22 @@ EARLIER_SESSIONS = {"2m": 3, "15m": 20}
 
 def _earlier(symbol: str, timeframe: str, before: date) -> list[dict]:
     """The stored sessions' candles before ``before`` for scrolling back (2m: pre-market to after hours; 15m: the regular
-    session), oldest first. Kept for the process once any are found (the key holds the date, so a new day reads again);
-    nothing stored yet is not remembered, so the next read finds a session once it is on disk."""
+    session), oldest first. 2m may fetch one missing session a read (the rest follow on the next minutes' reads) and is
+    kept for the process once all its sessions are there; 15m is from disk only and kept once any are found (the key
+    holds the date, so a new day reads again). Nothing found is not remembered."""
     key = (symbol, f"earlier:{timeframe}", before)
     with _warmed_lock:
         kept = _warmed.get(key)
     if kept is not None:
         return kept
-    sessions = stored_sessions(symbol, before, EARLIER_SESSIONS[timeframe])
+    count = EARLIER_SESSIONS[timeframe]
     if timeframe == "2m":
+        sessions = stored_sessions(symbol, before, count, fetch=1)
         found = [b for day, hours, raw in sessions for b in _two_minute(chart_bars(raw, [], "1m", "extended", {day: hours}))]
     else:
+        sessions = stored_sessions(symbol, before, count)
         found = [b for day, hours, raw in sessions for b in chart_bars(raw, [], "15m", "regular", {day: hours})]
-    if found:
+    if found and (timeframe != "2m" or len(sessions) == count):
         with _warmed_lock:
             while len(_warmed) >= 64:
                 _warmed.pop(next(iter(_warmed)))
@@ -627,8 +641,13 @@ def _desk_read(symbol: str, timeframe: str, now: float) -> dict | None:
     if not shown:
         return None
     # Earlier sessions to scroll back through, when they are on disk: they warm the averages too.
-    earlier = [] if timeframe == "1D" else [b for b in _earlier(symbol, timeframe, datetime.fromtimestamp(shown[0]["time"], ET).date())
-                                            if b["time"] < shown[0]["time"]]
+    earlier: list[dict] = []
+    if timeframe != "1D":
+        try:
+            earlier = [b for b in _earlier(symbol, timeframe, datetime.fromtimestamp(shown[0]["time"], ET).date())
+                       if b["time"] < shown[0]["time"]]
+        except Exception:  # noqa: BLE001 - scrolling back is a bonus: today's candles still show
+            log.warning("Desk chart earlier sessions for %s %s failed", symbol, timeframe, exc_info=True)
     lead = earlier or (warm_of() if warm_of else warm)
     every = lead + shown
     closes = [float(b["close"]) for b in every]

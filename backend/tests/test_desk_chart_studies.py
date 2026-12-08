@@ -56,7 +56,7 @@ def install(monkeypatch, stored: bool = True, today: list[dict] | None = None, k
     monkeypatch.setattr(desk_context, "fifteen_bars", lambda symbol: [b for day in EARLIER[-2:] for b in fifteen(day, RAW[day])]
                         + [{**b, "rvol": 1.25} for b in fifteen(TODAY, raw_today)])
 
-    def stored_sessions(symbol, before, count):
+    def stored_sessions(symbol, before, count, fetch=0):
         days = [d for d in EARLIER if d < before][-count:] if stored else []
         return [(d, None, RAW[d]) for d in days]
     monkeypatch.setattr(desk_context, "stored_sessions", stored_sessions)
@@ -147,7 +147,7 @@ def test_the_warm_up_candles_are_read_from_disk_once(monkeypatch):
     install(monkeypatch)
     asked = []
     stored = desk_context.stored_sessions
-    monkeypatch.setattr(desk_context, "stored_sessions", lambda *args: asked.append(args) or stored(*args))
+    monkeypatch.setattr(desk_context, "stored_sessions", lambda *args, **kw: asked.append(args) or stored(*args))
     first = desk_context._desk_read("NBIS", "2m", NOW)
     assert desk_context._desk_read("NBIS", "2m", NOW) == first and len(asked) == 1
     desk_context._desk_read("NBIS", "15m", NOW)
@@ -155,15 +155,15 @@ def test_the_warm_up_candles_are_read_from_disk_once(monkeypatch):
     assert len(asked) == 2
     # Earlier sessions found on disk are kept for the day, even when only some are there yet.
     monkeypatch.setattr(desk_context, "_warmed", {})
-    monkeypatch.setattr(desk_context, "stored_sessions", lambda *args: asked.append(args) or stored(*args)[-1:])
+    monkeypatch.setattr(desk_context, "stored_sessions", lambda *args, **kw: asked.append(args) or stored(*args)[-1:])
     desk_context._desk_read("NBIS", "15m", NOW)
     desk_context._desk_read("NBIS", "15m", NOW)
     assert len(asked) == 3
     # Nothing stored yet is not remembered: once the session is on disk, the next read finds it.
     monkeypatch.setattr(desk_context, "_warmed", {})
-    monkeypatch.setattr(desk_context, "stored_sessions", lambda *args: asked.append(args) or [])
+    monkeypatch.setattr(desk_context, "stored_sessions", lambda *args, **kw: asked.append(args) or [])
     assert desk_context._desk_read("NBIS", "2m", NOW)["studies"]["ema21"][0] is None
-    monkeypatch.setattr(desk_context, "stored_sessions", lambda *args: asked.append(args) or stored(*args))
+    monkeypatch.setattr(desk_context, "stored_sessions", lambda *args, **kw: asked.append(args) or stored(*args))
     assert opened(desk_context._desk_read("NBIS", "2m", NOW))[1]["ema21"][0] is not None
 
 
