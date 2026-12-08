@@ -46,7 +46,10 @@ KEEP_SECONDS = 6 * 3600  # rows older than this are not shown
 STALE_SECONDS = 10 * 60
 PER_SOURCE = 80  # rows kept per source per pass
 MAX_FEED = 150
-MAX_SYMBOL_STREAMS = 6
+MAX_SYMBOL_STREAMS = 4
+# Seconds between reads of a source; StockTwits' unauthenticated limit is about 200 calls an hour, and one pass is
+# 1 + MAX_SYMBOL_STREAMS calls.
+EVERY = {"stocktwits": 120}
 MAX_BLUESKY_QUERIES = 4
 MAX_CASHTAGS = 4
 MAX_TEXT = 320
@@ -108,18 +111,22 @@ def tickers(text: str, known: frozenset[str]) -> list[str]:
 
 def _row(source: str, key: str, at: float, text: str, known: frozenset[str], *, author: str | None = None,
          url: str | None = None, mood: str | None = None, symbols: list[str] | None = None, score: int | None = None):
+    """One saved row; ``tags`` keeps every symbol the source tagged (known or not) so a ticker set to not followed is
+    left out even when the app does not know it."""
     text = clean(text)
     if not text or _SLURS.search(text) or text in ("[deleted]", "[removed]"):
         return None
     found = list(dict.fromkeys([*(s for s in (symbols or []) if s in known), *tickers(text, known)]))
+    tags = sorted({*(s for s in (symbols or []) if s), *_CASHTAG.findall(text.upper())})
     return {"source": source, "id": f"{source}:{key}", "at": int(at), "text": text[:MAX_TEXT * 2],
-            "author": author or None, "url": url, "mood": mood, "symbols": found[:5], "score": score}
+            "author": author or None, "url": url, "mood": mood, "symbols": found[:5], "tags": tags, "score": score}
 
 
 # --------------------------------------------------------------------------- readers
 
 def _get(client: httpx.Client, url: str, **params) -> dict:
-    response = client.get(url, params=params or None, headers={"User-Agent": UA, "Accept": "application/json"})
+    response = client.get(url, params=params or None, headers={"User-Agent": UA, "Accept": "application/json"},
+                          follow_redirects=True)
     response.raise_for_status()
     body = response.json()
     if not isinstance(body, dict):
@@ -157,7 +164,7 @@ def read_bluesky(client: httpx.Client, mine: list[str], known: frozenset[str]) -
     for symbol in [*mine[:MAX_BLUESKY_QUERIES - 1], "SPY"][:MAX_BLUESKY_QUERIES]:
         try:
             rows += parse_bluesky(_get(client, BLUESKY, q=f"${symbol}", sort="latest", limit=25), known)
-        except (httpx.HTTPError, ValueError) as error:  # one search failing leaves the rest
+        except Exception as error:  # noqa: BLE001 - one search failing leaves the rest
             log.info("Crowd Bluesky %s unavailable (%s)", symbol, type(error).__name__)
     unique: dict[str, dict] = {}
     for row in rows:
@@ -166,7 +173,9 @@ def read_bluesky(client: httpx.Client, mine: list[str], known: frozenset[str]) -
 
 
 _TG_POST = re.compile(r'data-post="([A-Za-z0-9_]+)/(\d+)"')
-_TG_TEXT = re.compile(r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', re.S)
+# The message's own text (``js-message_text``), not a reply's quote of another (``js-message_reply_text``), which
+# comes first in the markup.
+_TG_TEXT = re.compile(r'<div class="[^"]*\bjs-message_text\b[^"]*"[^>]*>(.*?)</div>', re.S)
 _TG_TIME = re.compile(r'<time[^>]*datetime="([^"]+)"')
 
 
@@ -197,7 +206,7 @@ def read_telegram(client: httpx.Client, known: frozenset[str]) -> dict:
     channels = telegram_channels()
     for channel in channels:
         try:
-            response = client.get(f"https://t.me/s/{channel}", headers={"User-Agent": UA})
+            response = client.get(f"https://t.me/s/{channel}", headers={"User-Agent": UA}, follow_redirects=True)
             response.raise_for_status()
             rows += parse_telegram(response.text, known)
         except httpx.HTTPError as error:
@@ -206,6 +215,10 @@ def read_telegram(client: httpx.Client, known: frozenset[str]) -> dict:
     if channels and failed == len(channels):
         raise httpx.HTTPError("every channel failed")
     return {"rows": sorted(rows, key=lambda r: -r["at"])[:PER_SOURCE]}
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
 def parse_stocktwits(body: dict, known: frozenset[str]) -> list[dict]:
@@ -217,15 +230,16 @@ def parse_stocktwits(body: dict, known: frozenset[str]) -> list[dict]:
             at = datetime.fromisoformat(str(m.get("created_at")).replace("Z", "+00:00")).timestamp()
         except ValueError:
             continue
-        user = m.get("user") if isinstance(m.get("user"), dict) else {}
+        user = _dict(m.get("user"))
         name = str(user.get("username") or "") or None
         mid = str(m.get("id") or "")
         if not mid:
             continue
-        mood = ((m.get("entities") or {}).get("sentiment") or {}).get("basic") if isinstance(m.get("entities"), dict) else None
-        symbols = [str(s.get("symbol") or "").upper() for s in m.get("symbols") or [] if isinstance(s, dict)]
+        mood = _dict(_dict(m.get("entities")).get("sentiment")).get("basic")
+        tagged = m.get("symbols") if isinstance(m.get("symbols"), list) else []
+        symbols = [str(s.get("symbol") or "").upper() for s in tagged if isinstance(s, dict)]
         url = f"https://stocktwits.com/{name}/message/{mid}" if name else None
-        likes = (m.get("likes") or {}).get("total") if isinstance(m.get("likes"), dict) else None
+        likes = _dict(m.get("likes")).get("total")
         row = _row("stocktwits", mid, at, m.get("body"), known, author=name, url=url,
                    mood=mood if mood in ("Bullish", "Bearish") else None, symbols=symbols,
                    score=likes if isinstance(likes, int) else None)
@@ -239,7 +253,7 @@ def read_stocktwits(client: httpx.Client, mine: list[str], known: frozenset[str]
     for symbol in mine[:MAX_SYMBOL_STREAMS]:
         try:
             rows += parse_stocktwits(_get(client, f"{STOCKTWITS}/symbol/{symbol}.json"), known)
-        except (httpx.HTTPError, ValueError) as error:  # one symbol failing leaves the rest
+        except Exception as error:  # noqa: BLE001 - one symbol failing leaves the rest
             log.info("Crowd StockTwits %s unavailable (%s)", symbol, type(error).__name__)
     unique: dict[str, dict] = {}
     for row in rows:
@@ -248,18 +262,20 @@ def read_stocktwits(client: httpx.Client, mine: list[str], known: frozenset[str]
 
 
 def read_biz(client: httpx.Client, known: frozenset[str]) -> dict:
-    catalog = client.get(f"{BIZ}/catalog.json", headers={"User-Agent": UA})
+    catalog = client.get(f"{BIZ}/catalog.json", headers={"User-Agent": UA}, follow_redirects=True)
     catalog.raise_for_status()
     best = None
     for page in catalog.json() or []:
         for t in (page.get("threads") or []) if isinstance(page, dict) else []:
+            if not isinstance(t, dict):
+                continue
             sub = str(t.get("sub") or "").lower()
             if "/smg/" in sub and (best is None or (t.get("last_modified") or 0) > (best.get("last_modified") or 0)):
                 best = t
     if best is None:
         return {"rows": [], "thread": None}
     no = best.get("no")
-    thread = client.get(f"{BIZ}/thread/{no}.json", headers={"User-Agent": UA})
+    thread = client.get(f"{BIZ}/thread/{no}.json", headers={"User-Agent": UA}, follow_redirects=True)
     thread.raise_for_status()
     rows = []
     for p in (thread.json().get("posts") or [])[1:]:  # the opening post is the thread's link list, not a reaction
@@ -289,6 +305,9 @@ def read(client: httpx.Client, mine: set[str], held: set[str], known: frozenset[
     order = sorted(mine, key=lambda s: (s not in held, s))
     for name in sources():
         prior = out["sources"].get(name) or {}
+        last = max(prior.get("ok_at") or 0, prior.get("error_at") or 0)
+        if now - last < EVERY.get(name, PASS_SECONDS) - 5:
+            continue  # this source is read less often
         try:
             if name == "stocktwits":
                 got = read_stocktwits(client, order, known)
@@ -339,7 +358,9 @@ def view(mine: set[str], blocked: set[str], now: float, root=None) -> dict:
     if not enabled():
         return off("not set up")
     state = chatter.load(STATE, root)
-    named = re.compile(r"\b(?:" + "|".join(re.escape(s) for s in sorted(blocked)) + r")\b") if blocked else None
+    names = "|".join(re.escape(s) for s in sorted(blocked))
+    # $nvda in any case; a bare name only in capitals ("ON" the ticker, not "on")
+    named = re.compile(rf"(?i:\$(?:{names}))\b|\b(?:{names})\b") if blocked else None
     states, items = {}, []
     for name in sources():
         got = (state.get("sources") or {}).get(name) or {}
@@ -351,7 +372,8 @@ def view(mine: set[str], blocked: set[str], now: float, root=None) -> dict:
         else:
             states[NAMES[name]] = "stale" if now - ok_at >= STALE_SECONDS else "on"
         for row in got.get("rows") or []:
-            if row["at"] < now - KEEP_SECONDS or set(row["symbols"]) & blocked or (named and named.search(row["text"])):
+            if (row["at"] < now - KEEP_SECONDS or set(row["symbols"]) & blocked or set(row.get("tags") or ()) & blocked
+                    or (named and named.search(row["text"]))):
                 continue
             symbol = next((s for s in row["symbols"] if s in mine), None) or (row["symbols"][0] if row["symbols"] else None)
             detail = " · ".join(p for p in (row.get("mood"), f"@{row['author']}" if row.get("author") else None) if p)

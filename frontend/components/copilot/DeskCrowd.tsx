@@ -30,7 +30,11 @@ export function CrowdTape({ crowd, onAsk }: { crowd: DeskCrowd; onAsk(item: Feed
     return n;
   }, [crowd.items]);
   const mineCount = crowd.items.filter(i => i.mine).length;
-  const rows = crowd.items.filter(i => (pick === "all" || i.crowd === pick) && (!mineOnly || i.mine)).slice(0, SHOWN);
+  // A kept pick whose source has nothing this minute (or My tickers with none) falls back, so the tape never sits empty
+  // behind a button that is not shown.
+  const shown: Pick = pick === "all" || counts[pick] ? pick : "all";
+  const mine = mineOnly && mineCount > 0;
+  const rows = crowd.items.filter(i => (shown === "all" || i.crowd === shown) && (!mine || i.mine)).slice(0, SHOWN);
   const down = Object.entries(crowd.sources).filter(([, s]) => s === "unavailable").map(([name]) => name);
   const stale = Object.entries(crowd.sources).filter(([, s]) => s === "stale").map(([name]) => name);
   return (
@@ -38,15 +42,15 @@ export function CrowdTape({ crowd, onAsk }: { crowd: DeskCrowd; onAsk(item: Feed
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
         <div role="group" aria-label="Crowd source" className="inline-flex flex-wrap gap-x-2.5">
           {PICKS.filter(([id]) => id === "all" || counts[id]).map(([id, label]) => (
-            <button key={id} type="button" aria-pressed={pick === id} onClick={() => setPick(id)}
-              className={cn("min-h-11 border-b text-xs sm:min-h-7", pick === id ? "border-foreground font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
+            <button key={id} type="button" aria-pressed={shown === id} onClick={() => setPick(id)}
+              className={cn("min-h-11 border-b text-xs sm:min-h-7", shown === id ? "border-foreground font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
               {label} <span className="tabular-nums text-muted-foreground">{counts[id] ?? 0}</span>
             </button>
           ))}
         </div>
         {mineCount > 0 && (
-          <button type="button" aria-pressed={mineOnly} onClick={() => setMineOnly(!mineOnly)} data-testid="crowd-mine"
-            className={cn("ml-auto min-h-11 rounded-full border px-2 text-xs sm:min-h-6", mineOnly ? "border-foreground text-foreground" : "text-muted-foreground hover:text-foreground")}>
+          <button type="button" aria-pressed={mine} onClick={() => setMineOnly(!mine)} data-testid="crowd-mine"
+            className={cn("ml-auto min-h-11 rounded-full border px-2 text-xs sm:min-h-6", mine ? "border-foreground text-foreground" : "text-muted-foreground hover:text-foreground")}>
             My tickers <span className="tabular-nums">{mineCount}</span>
           </button>
         )}

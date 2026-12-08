@@ -118,6 +118,38 @@ def test_one_pass_reads_each_source_and_the_view_merges_them_newest_first(flags,
     assert body["items"][0]["url"] == "https://t.me/financialjuice/901"
 
 
+def test_odd_shapes_are_skipped_never_fail_the_source():
+    odd = {"messages": [{"id": 1, "body": "x $NVDA", "created_at": iso(NOW), "entities": {"sentiment": "Bullish"},
+                         "symbols": 5, "likes": [], "user": "nobody"}, "junk", {"id": 2, "created_at": "soon"}]}
+    rows = crowd.parse_stocktwits(odd, KNOWN)
+    assert [(r["text"], r["mood"], r["author"], r["symbols"]) for r in rows] == [("x $NVDA", None, None, ["NVDA"])]
+    reply = ('<div data-post="ch/5"><div class="tgme_widget_message_text js-message_reply_text">quoted</div>'
+             '<div class="tgme_widget_message_text js-message_text" dir="auto">the reply</div>'
+             '<time datetime="2026-12-08T15:00:00+00:00"></time></div>')
+    assert [r["text"] for r in crowd.parse_telegram(reply, KNOWN)] == ["the reply"]
+
+
+def test_stocktwits_is_read_every_other_minute(flags, tmp_path):
+    flags("stocktwits")
+    calls: list[str] = []
+    with httpx.Client(transport=transport(calls)) as client:
+        crowd.read(client, set(), set(), KNOWN, NOW, tmp_path)
+        crowd.read(client, set(), set(), KNOWN, NOW + 60, tmp_path)
+        crowd.read(client, set(), set(), KNOWN, NOW + 120, tmp_path)
+    assert len([c for c in calls if "trending" in c]) == 2
+
+
+def test_a_ticker_not_followed_stays_out_even_unknown_or_lowercase(flags, tmp_path):
+    flags()
+    rows = [crowd._row("stocktwits", "1", NOW - 60, "moon soon", KNOWN, symbols=["ZZZQ"]),
+            crowd._row("bluesky", "2", NOW - 50, "$nvda dumping", KNOWN),
+            crowd._row("bluesky", "3", NOW - 40, "turn it on now", KNOWN)]
+    chatter.save(crowd.STATE, {"sources": {"stocktwits": {"ok_at": NOW, "rows": rows[:1]},
+                                           "bluesky": {"ok_at": NOW, "rows": rows[1:]}}}, tmp_path)
+    shown = crowd.view(set(), {"ZZZQ", "NVDA", "ON"}, NOW, tmp_path)["items"]
+    assert [i["text"] for i in shown] == ["turn it on now"]
+
+
 def test_a_failing_source_keeps_its_last_rows_and_is_named(flags, tmp_path):
     flags()
     with httpx.Client(transport=transport([])) as client:
