@@ -43,7 +43,10 @@ export async function deviceStatus(server: WebPushState | null): Promise<DeviceS
   if (Notification.permission === "denied") return "blocked";
   const registration = await navigator.serviceWorker.getRegistration("/");
   const subscription = await registration?.pushManager.getSubscription();
-  return subscription && server?.devices.some((d) => d.endpoint === subscription.endpoint) ? "on" : "off";
+  if (!subscription || !server?.devices.some((d) => d.endpoint === subscription.endpoint)) return "off";
+  // After a server key change the old subscription can no longer take pushes: offer to sign up again (turnOn renews it).
+  const current = subscription.options.applicationServerKey;
+  return server.public_key && current && new Uint8Array(current).join() !== keyBytes(server.public_key).join() ? "off" : "on";
 }
 
 /** Asks for permission (must run from a tap on iPhone), subscribes and saves this device on the server. */
