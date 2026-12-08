@@ -35,7 +35,8 @@ log = logging.getLogger(__name__)
 
 STORE = "web-push"  # ChartSettingsRecord.name
 MAX_DEVICES = 10
-BODY_LIMIT = 1800  # push services take about 4 KB of encrypted payload; the lock screen shows far less
+BODY_LIMIT = 1800  # characters; the lock screen shows far less
+PAYLOAD_BYTES = 3000  # the JSON before encryption: push services need only take 4,096 bytes with 103 bytes of overhead (RFC 8291 section 4)
 TTL = 4 * 3600  # an undelivered ping older than this is stale
 
 
@@ -125,7 +126,9 @@ def _save(db: Session, rows: list[dict]) -> None:
 def add_device(db: Session, endpoint: str, p256dh: str, auth: str, label: str = "") -> dict:
     """Save one browser's subscription (replacing the same endpoint); the newest ``MAX_DEVICES`` are kept."""
     try:
-        valid = len(unb64u(p256dh)) == 65 and len(unb64u(auth)) == 16
+        point = unb64u(p256dh)
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)  # a real P-256 point, not just 65 bytes
+        valid = len(point) == 65 and len(unb64u(auth)) == 16
     except ValueError:
         valid = False
     if not valid:
@@ -193,6 +196,19 @@ def _vapid(endpoint: str, key: ec.EllipticCurvePrivateKey) -> str:
 
 # ------------------------------------------------------------------ send
 
+def _payload(title: str, message: str, path: str, loud: bool, kind: str) -> bytes:
+    """The JSON the worker shows, cut to ``BODY_LIMIT`` characters and then to ``PAYLOAD_BYTES`` bytes."""
+    fields = {"title": title[:200], "url": (path or "/copilot-lab")[:500], "loud": loud, "kind": kind[:40],
+              "tag": f"{kind[:40]}-{int(time.time() * 1000)}"}
+    text, cut = message[:BODY_LIMIT - 1], len(message) > BODY_LIMIT - 1
+    while True:
+        payload = json.dumps({**fields, "body": text + ("…" if cut else "")}, ensure_ascii=False).encode()
+        if len(payload) <= PAYLOAD_BYTES or not text:
+            return payload
+        # Every character is at least one byte of JSON, so dropping the excess in characters always makes progress.
+        text, cut = text[:-(len(payload) - PAYLOAD_BYTES)], True
+
+
 def send(title: str, message: str, *, path: str = "", loud: bool = False, kind: str = "",
          client: httpx.Client | None = None, every: bool = False) -> int:
     """Push one ping to every saved device that chose its ``category``; returns how many took it (0 when every device
@@ -210,9 +226,7 @@ def send(title: str, message: str, *, path: str = "", loud: bool = False, kind: 
     rows = rows if every else [d for d in rows if group in d.get("categories", CATEGORIES)]
     if not rows:
         return 0
-    body = message if len(message) <= BODY_LIMIT else message[:BODY_LIMIT - 1] + "…"
-    payload = json.dumps({"title": title, "body": body, "url": path or "/copilot-lab", "loud": loud, "kind": kind,
-                          "tag": f"{kind}-{int(time.time() * 1000)}"}).encode()
+    payload = _payload(title, message, path, loud, kind)
     own = client is None
     client = client or httpx.Client(timeout=10)
     sent, gone, uncertain = 0, [], None
@@ -220,7 +234,12 @@ def send(title: str, message: str, *, path: str = "", loud: bool = False, kind: 
         for device in rows:
             endpoint = device["endpoint"]
             try:
-                response = client.post(endpoint, content=encrypt(payload, device["p256dh"], device["auth"]), headers={
+                sealed = encrypt(payload, device["p256dh"], device["auth"])
+            except ValueError as exc:  # a stored key that is not a curve point: skip this device, keep the rest
+                log.warning("Web Push to %s skipped: %s", urlsplit(endpoint).netloc, exc)
+                continue
+            try:
+                response = client.post(endpoint, content=sealed, headers={
                     "Authorization": _vapid(endpoint, key), "Content-Encoding": "aes128gcm",
                     "Content-Type": "application/octet-stream", "TTL": str(TTL), "Urgency": "high" if loud else "normal"})
             except httpx.HTTPError as exc:

@@ -233,3 +233,40 @@ def test_each_device_gets_only_the_groups_it_chose(on, monkeypatch):
     assert phone.send("T", "m", kind="radar_event") == (None, "off")
     assert web_push.send("Test", "m", kind="test", loud=True, every=True) == 2
     assert web_push.category("cut_cross", True) == "guards" and web_push.category("morning_glance", True) == "reviews"
+
+
+def test_a_unicode_heavy_ping_stays_under_the_push_size_limit(on, monkeypatch):
+    browser = Browser()
+    add(browser)
+    seen = stub(monkeypatch)
+    web_push.send("🔴 " * 50, "• 🔴 ✅ ñ\n" * 700, kind="evening_review")
+    assert len(seen[0].content) <= 4096
+    payload = browser.open(seen[0].content)
+    assert payload["body"].endswith("…") and payload["body"].startswith("• 🔴")
+
+
+def test_a_bad_curve_point_is_refused_and_a_stored_one_does_not_stop_the_others(on, monkeypatch):
+    bogus = web_push.b64u(b"\x04" + b"\x01" * 64)  # 65 bytes, not on P-256
+    with Session(engine) as db, pytest.raises(ValueError):
+        web_push.add_device(db, "https://x.example/y", bogus, web_push.b64u(b"0" * 16))
+    good = Browser()
+    add(good)
+    with Session(engine) as db:  # an older row that slipped in before the check
+        rows = [{"endpoint": "https://x.example/bad", "p256dh": bogus, "auth": web_push.b64u(b"0" * 16)}, *web_push.devices(db)]
+        web_push._save(db, rows)
+    seen = stub(monkeypatch)
+    assert web_push.send("T", "m", kind="prep") == 1 and [str(r.url) for r in seen] == [APPLE]
+
+
+def test_no_copy_when_telegram_fails_so_a_retry_does_not_repeat_it(on, monkeypatch):
+    add(Browser())
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1")
+
+    def refused(*a, **k):
+        raise telegram.TelegramError("401")
+    monkeypatch.setattr(telegram, "publish", refused)
+    seen = stub(monkeypatch)
+    with pytest.raises(phone.SendError):
+        phone.send("T", "m", kind="cut_cross")
+    assert seen == []

@@ -109,19 +109,23 @@ def send(title: str, message: str, *, kind: str, path: str = "", buttons: tuple[
     if not telegram.configured() and web_push.enabled():
         web_push.send(title, message, path=path, loud=is_loud, kind=kind)
         return None, "none" if ping_images.enabled() else "off"  # no message id to reply to, no picture
-    if telegram.configured() and web_push.enabled():
-        _web_push(title, message, kind, path, is_loud)
     if telegram.configured():
         # The ping's own answer buttons replace its answer links; the added Why? does not.
         options = {"path": path, "buttons": with_why(kind, tuple(buttons)), "priority": 4 if priority is None else priority,
                    "links": (() if buttons and not keep_links else tuple(ntfy_options.get("more", ()))) + external, "reply_to": reply_to,
                    "open_label": open_label, "rich": rich}
+        sent = None
         if image is not None and telegram.caption_fits(title, message):
             try:
-                return telegram.publish(title, message, image=image, **options), "attached"
+                sent = telegram.publish(title, message, image=image, **options), "attached"
             except telegram.ImageRefused as exc:
                 log.warning("%s ping: %s; sending the text alone", kind, exc)
-        return telegram.publish(title, message, **options), "none" if ping_images.enabled() else "off"
+        sent = sent or (telegram.publish(title, message, **options), "none" if ping_images.enabled() else "off")
+        # The copy only after Telegram took the ping: a Telegram failure is retried by the sender, and a copy sent
+        # before it would repeat on every try.
+        if web_push.enabled():
+            _web_push(title, message, kind, path, is_loud)
+        return sent
     if priority is not None:
         ntfy_options["priority"] = priority
     if external and len(ntfy_options.get("more", ())) < 2:  # ntfy shows three actions, Open app first
