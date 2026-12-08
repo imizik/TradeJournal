@@ -1197,7 +1197,9 @@ The cockpit's panes in detail:
     same cached chart-feed read as a ping picture, as 2-minute candles on the even minute; pre-market and after-hours
     candles are shaded), **15m** (regular-session 15-minute bars of today and the two completed sessions before it,
     those from the chart history: disk, or fetched once and stored) and **1D** (the last two years of the chart feed's
-    daily bars; it opens on the newest four months and scrolls back). The buttons keep their choice for the tab's session (`desk.chart.timeframe.v1`), across positions
+    daily bars; it opens on the newest four months and scrolls back). The intraday charts scroll back too: the read carries the stored
+    sessions before the first candle it opens on (**2m** three, **15m** twenty; from disk only, `first` marks where the
+    chart opens), with the averages run through them; VWAP and RVol are drawn for today only. The buttons keep their choice for the tab's session (`desk.chart.timeframe.v1`), across positions
     and tab switches. On every timeframe: the plan's **entry** and **invalidation** as labelled dashed lines (named in
     the row above the chart too; a line more than 10% from the last price does not stretch the price scale and says
     "(off the chart)"; "no plan lines saved" without a plan); the owner's **fills** in the symbol since the first

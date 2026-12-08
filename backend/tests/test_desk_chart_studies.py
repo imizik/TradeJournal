@@ -63,6 +63,12 @@ def install(monkeypatch, stored: bool = True, today: list[dict] | None = None, k
     return minutes
 
 
+def opened(read: dict) -> tuple[list[dict], dict]:
+    """The candles the chart opens on and their studies: the ones before ``first`` are earlier sessions to scroll back to."""
+    first = read["first"]
+    return read["bars"][first:], {name: values[first:] for name, values in read["studies"].items()}
+
+
 def workspace_fifteen() -> list[dict]:
     """What the workspace's 15m chart computes for these candles: each session resampled on its own, then the
     averages over all of them (a history page's indicators, warmed on everything before)."""
@@ -85,7 +91,7 @@ def test_the_averages_are_the_workspace_ema_for_any_length_and_a_plain_simple_av
 def test_fifteen_minute_studies_agree_with_the_workspace_from_the_first_candle(monkeypatch):
     install(monkeypatch)
     read = desk_context._desk_read("NBIS", "15m", NOW)
-    shown, studies = read["bars"], read["studies"]
+    shown, studies = opened(read)
     assert {datetime.fromtimestamp(b["time"], ET).date() for b in shown} == {*EARLIER[-2:], TODAY}
     expected = {b["time"]: b for b in workspace_fifteen()}
     closes = pd.Series([b["close"] for b in workspace_fifteen()])
@@ -100,12 +106,18 @@ def test_fifteen_minute_studies_agree_with_the_workspace_from_the_first_candle(m
     # RVol only on today's candles; the earlier sessions show none rather than a made-up one.
     assert {datetime.fromtimestamp(b["time"], ET).date() for b, v in zip(shown, studies["rvol"]) if v is not None} == {TODAY}
     assert set(studies) == {"ema9", "ema21", "vwap", "rvol"}
+    # The stored sessions before those are there to scroll back to, oldest first, each study as long as the candles.
+    earlier = read["bars"][:read["first"]]
+    assert {datetime.fromtimestamp(b["time"], ET).date() for b in earlier} == set(EARLIER[:-2])
+    assert [b["time"] for b in read["bars"]] == sorted(b["time"] for b in read["bars"])
+    assert all(len(values) == len(read["bars"]) for values in read["studies"].values())
+    assert set(read["studies"]["rvol"][:read["first"]]) == {None}
 
 
 def test_two_minute_vwap_is_the_workspace_minute_vwap_and_the_averages_carry_over_from_the_session_before(monkeypatch):
     minutes = install(monkeypatch)
     read = desk_context._desk_read("NBIS", "2m", NOW)
-    shown, studies = read["bars"], read["studies"]
+    shown, studies = opened(read)
     by_minute = {m["time"]: m for m in minutes}
     for bar, vwap in zip(shown, studies["vwap"]):
         last = by_minute.get(bar["time"] + 60) or by_minute[bar["time"]]  # the candle's last minute
@@ -141,18 +153,18 @@ def test_the_warm_up_candles_are_read_from_disk_once(monkeypatch):
     desk_context._desk_read("NBIS", "15m", NOW)
     desk_context._desk_read("NBIS", "15m", NOW)
     assert len(asked) == 2
-    # A 15m warm-up with only some of its sessions on disk is read again until the rest arrive.
+    # Earlier sessions found on disk are kept for the day, even when only some are there yet.
     monkeypatch.setattr(desk_context, "_warmed", {})
     monkeypatch.setattr(desk_context, "stored_sessions", lambda *args: asked.append(args) or stored(*args)[-1:])
     desk_context._desk_read("NBIS", "15m", NOW)
     desk_context._desk_read("NBIS", "15m", NOW)
-    assert len(asked) == 4
+    assert len(asked) == 3
     # Nothing stored yet is not remembered: once the session is on disk, the next read finds it.
     monkeypatch.setattr(desk_context, "_warmed", {})
     monkeypatch.setattr(desk_context, "stored_sessions", lambda *args: asked.append(args) or [])
     assert desk_context._desk_read("NBIS", "2m", NOW)["studies"]["ema21"][0] is None
     monkeypatch.setattr(desk_context, "stored_sessions", lambda *args: asked.append(args) or stored(*args))
-    assert desk_context._desk_read("NBIS", "2m", NOW)["studies"]["ema21"][0] is not None
+    assert opened(desk_context._desk_read("NBIS", "2m", NOW))[1]["ema21"][0] is not None
 
 
 def test_the_reading_line_and_the_reference_lines(monkeypatch):
@@ -201,7 +213,7 @@ def test_daily_averages_run_over_the_whole_history_and_volume_is_against_the_thi
     monkeypatch.setattr(desk_context, "CHART_DAILY_DAYS", 120)  # a short window, so the 600 days leave bars to warm on
     install(monkeypatch)
     read = desk_context._desk_read("NBIS", "1D", NOW)
-    shown, studies = read["bars"], read["studies"]
+    shown, studies = opened(read)
     assert len(shown) == desk_context.CHART_DAILY_DAYS and read["reference"] == []
     first = len(daily) - len(shown)
     closes = pd.Series([b["close"] for b in daily])

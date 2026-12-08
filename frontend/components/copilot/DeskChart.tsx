@@ -473,7 +473,8 @@ const DAILY_VIEW = 85;
 function defaultRange(parts: Parts, data: DeskChartData, host: HTMLElement | null) {
   const last = data.bars.length - 1;
   // Daily candles go back two years; the chart opens on the newest DAILY_VIEW of them and scrolls back for the rest.
-  const first = data.timeframe === "1D" ? Math.max(0, last - (DAILY_VIEW - 1)) : 0;
+  // Intraday candles before ``data.first`` are earlier sessions: the chart opens on the ones from there on.
+  const first = data.timeframe === "1D" ? Math.max(0, last - (DAILY_VIEW - 1)) : Math.min(Math.max(0, data.first ?? 0), last);
   const count = last - first + 1;
   const ahead = data.time_stop && data.timeframe !== "1D" ? Math.ceil((data.time_stop.at - data.bars[last].time) / data.step) : 0;
   // On daily candles a report in the next couple of weeks is kept in view, so its chip sits on the axis.
@@ -1451,7 +1452,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
           <div data-testid="desk-chart-overlay" className="pointer-events-none absolute left-1.5 top-6 z-[3] max-w-[calc(100%-4.5rem)] text-[11px] leading-4 tabular-nums [text-shadow:0_0_3px_#0e0e10,0_0_2px_#0e0e10]">
             <p className={cn("truncate text-muted-foreground", !hover?.bar && "invisible")} data-testid="desk-chart-readout">
               {nyWhen(readout.time, daily)} · O {price(readout.open)} H {price(readout.high)} L {price(readout.low)} C <span className="text-foreground">{price(readout.close)}</span>
-              {readout.extended && <> · {readout.time < (data?.bars.find(b => !b.extended)?.time ?? Infinity) ? "pre-market" : "after hours"}</>}
+              {readout.extended && <> · {readout.time < (data?.bars.find(b => !b.extended && nyDayOf(b.time) === nyDayOf(readout.time))?.time ?? Infinity) ? "pre-market" : "after hours"}</>}
             </p>
             {values.length > 0 && (
               <p data-testid="desk-chart-values" className={cn("truncate", !hover?.bar && "invisible")}>

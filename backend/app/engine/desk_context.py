@@ -531,6 +531,33 @@ def _warm(symbol: str, timeframe: str, before: date) -> list[dict]:
     return found
 
 
+# Completed sessions the desk's intraday charts can scroll back through, before the first candle they open on: from
+# disk only (``stored_sessions``), so a ticker with nothing stored shows what it showed before.
+EARLIER_SESSIONS = {"2m": 3, "15m": 20}
+
+
+def _earlier(symbol: str, timeframe: str, before: date) -> list[dict]:
+    """The stored sessions' candles before ``before`` for scrolling back (2m: pre-market to after hours; 15m: the regular
+    session), oldest first. Kept for the process once any are found (the key holds the date, so a new day reads again);
+    nothing stored yet is not remembered, so the next read finds a session once it is on disk."""
+    key = (symbol, f"earlier:{timeframe}", before)
+    with _warmed_lock:
+        kept = _warmed.get(key)
+    if kept is not None:
+        return kept
+    sessions = stored_sessions(symbol, before, EARLIER_SESSIONS[timeframe])
+    if timeframe == "2m":
+        found = [b for day, hours, raw in sessions for b in _two_minute(chart_bars(raw, [], "1m", "extended", {day: hours}))]
+    else:
+        found = [b for day, hours, raw in sessions for b in chart_bars(raw, [], "15m", "regular", {day: hours})]
+    if found:
+        with _warmed_lock:
+            while len(_warmed) >= 64:
+                _warmed.pop(next(iter(_warmed)))
+            _warmed[key] = found
+    return found
+
+
 def _at_candles(candles: list[dict], step: int, minutes: list[dict], key: str) -> list[float | None]:
     """Each candle's ``key`` as of its last minute (the RTH VWAP and RVol are running values), None without one."""
     out: list[float | None] = []
@@ -571,12 +598,13 @@ def _desk_read(symbol: str, timeframe: str, now: float) -> dict | None:
     today = datetime.fromtimestamp(now, ET).date()
     on_today = lambda bars: [b for b in bars if b["time"] <= now and datetime.fromtimestamp(b["time"], ET).date() == today]  # noqa: E731
     warm: list[dict] = []
+    warm_of = None  # the intraday warm-up, read only when no earlier session is there to do it
     if timeframe == "2m":
         minutes = on_today(today_minutes(symbol))
         shown = _two_minute(minutes)
         for candle, vwap, rvol in zip(shown, _at_candles(shown, 120, minutes, "vwap"), _at_candles(shown, 120, minutes, "rvol")):
             candle.update(vwap=vwap, rvol=rvol)
-        warm = _warm(symbol, "2m", today) if shown else []
+        warm_of = lambda: _warm(symbol, "2m", today)  # noqa: E731
     else:
         try:
             # 15m's own read makes this same request (a cache hit); 1D takes only what the cache already holds, so the
@@ -587,8 +615,7 @@ def _desk_read(symbol: str, timeframe: str, now: float) -> dict | None:
             minutes = []
         if timeframe == "15m":
             shown = [b for b in fifteen_bars(symbol) if b["time"] <= now]
-            if shown:
-                warm = _warm(symbol, "15m", datetime.fromtimestamp(shown[0]["time"], ET).date())
+            warm_of = lambda: _warm(symbol, "15m", datetime.fromtimestamp(shown[0]["time"], ET).date())  # noqa: E731
         else:
             history = [dict(b) for b in daily_bars(symbol) if b["time"] <= now]
             closed = datetime.fromtimestamp(now, ET).hour >= 16
@@ -599,16 +626,25 @@ def _desk_read(symbol: str, timeframe: str, now: float) -> dict | None:
             warm, shown = history[:cut], history[cut:]
     if not shown:
         return None
-    every = warm + shown
+    # Earlier sessions to scroll back through, when they are on disk: they warm the averages too.
+    earlier = [] if timeframe == "1D" else [b for b in _earlier(symbol, timeframe, datetime.fromtimestamp(shown[0]["time"], ET).date())
+                                            if b["time"] < shown[0]["time"]]
+    lead = earlier or (warm_of() if warm_of else warm)
+    every = lead + shown
     closes = [float(b["close"]) for b in every]
     studies: dict[str, list[float | None]] = {}
+    before: dict[str, list[float | None]] = {}
     for name, average, length in AVERAGES[timeframe]:
-        studies[name] = average(closes, length)[len(warm):]
+        values = average(closes, length)
+        studies[name], before[name] = values[len(lead):], values[:len(lead)]
     for name in ("vwap", "rvol"):
         studies[name] = [b.get(name) for b in shown]
     if len(shown) > MAX_BARS:
         shown = shown[-MAX_BARS:]
         studies = {name: values[-MAX_BARS:] for name, values in studies.items()}
+    first = len(earlier)  # the chart opens on the candles from here on
+    if earlier:
+        studies = {name: (before.get(name) or [None] * first) + values for name, values in studies.items()}
     studies = {name: [None if v is None else round(float(v), 4) for v in values] for name, values in studies.items()}
     regular = [m for m in minutes if not m.get("extended")]
     last = minutes[-1] if minutes else shown[-1]
@@ -634,7 +670,7 @@ def _desk_read(symbol: str, timeframe: str, now: float) -> dict | None:
             high, low = max(m["high"] for m in pre), min(m["low"] for m in pre)
             reference += [{"key": "pm_high", "price": round(float(high), 4), "label": f"PM high {_price(high)}"},
                           {"key": "pm_low", "price": round(float(low), 4), "label": f"PM low {_price(low)}"}]
-    return {"bars": [_plain(b) for b in shown], "studies": studies, "reading": reading, "reference": reference,
+    return {"bars": [_plain(b) for b in earlier + shown], "first": first, "studies": studies, "reading": reading, "reference": reference,
             # Only today's candles can be the delayed fallback (stored earlier sessions carry the SIP source too); on 1D the
             # fallback's daily series ends yesterday, so a SIP last candle means the backup is showing and today is missing.
             "delayed": (bool(shown) and shown[-1].get("source") == "alpaca_sip") if timeframe == "1D" else
