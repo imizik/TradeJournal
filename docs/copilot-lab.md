@@ -4949,6 +4949,29 @@ minutes late is dropped, and it is claimed once through the notification policy 
 the one-hour alert, anchored to the position). Off, the hold is logged as before and nothing pings. On an interrupt's card any choice also records its Noted. Nothing is sent to Robinhood. The decision bar's
 primary button is **Close it** (saved as Exiting), with Holding beside it.
 
+### App notifications (Web Push)
+
+The same pings can arrive as TradeJournal's own notifications from the app installed on the phone's home screen
+(iPhone iOS 16.4+, Android, a desktop browser) instead of the Telegram bot (`app/engine/web_push.py`,
+`frontend/public/sw.js`). A notification shows the ping's title and text; a tap opens its desk link above. iPhone web
+notifications carry no reply buttons, so Cut it / Holding / Robinhood are on the card it opens. `phone.LOUD` kinds go
+at high urgency with a sound and stay on screen; the rest arrive silently. Each device picks which groups it gets
+(menu chips, `web_push.category`): Guards (the loud position-risk pings: cut, deep red, size, expiry, no exit order),
+Reviews (morning glance, evening and week review, day replay, leak bill, digests) and Other (Radar, plans, thesis
+watch, the companion, research); all three to start. The test ping ignores the choice. The API only calls out to the browser's
+push service (Apple's or Google's): no inbound port, and the app still opens only on the tailnet.
+
+Owner steps:
+
+1. Make the key once (`cd /opt/tradejournal/current/backend && .venv/bin/python -m app.engine.web_push key`), add the
+   printed `WEB_PUSH_VAPID_KEY=...` to `/etc/tradejournal/alerts.env` and restart the API. The key alone lets a phone
+   sign up and send itself a test; `WEB_PUSH_ENABLED=true` sends the real pings. Optional `WEB_PUSH_SUBJECT` (a
+   `mailto:` or `https:` contact for the push services). A new key signs every phone out.
+2. On the iPhone, open the app in Safari over Tailscale, Share › Add to Home Screen, open it from the home screen, then
+   Menu › Get pings on this device and allow. A test ping follows.
+3. While Telegram is set up each ping goes to both. Unset `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` and restart to keep
+   only the app's notifications; ntfy then carries only the server health alerts.
+
 ## Position companion
 
 Every unplanned long option is adopted by the copilot, watched, and kept in one Telegram conversation until it

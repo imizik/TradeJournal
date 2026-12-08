@@ -14,6 +14,7 @@ import StatusPanel, { useAnyJobRunning } from "@/components/StatusPanel";
 import { useGmailHealth } from "@/lib/useGmailHealth";
 import type { GmailHealth } from "@/lib/api";
 import { fullScreenRoute } from "@/components/AppMain";
+import PhoneNotifications, { useNotificationWorker } from "@/components/PhoneNotifications";
 
 /** On a clicked link while its page loads: the click answers at once, and a fast page
  * is not held back by a loading screen (React delays revealing those by ~300ms). */
@@ -342,6 +343,7 @@ export function Nav({ owner = true, journal = true }: { owner?: boolean; journal
   const deskBar = pathname === "/copilot-lab" && copilot && access.owner;
   const rail = chartsRoute && !wide && !deskMenu;
   const groups = useNavGroups(pathname, copilot);
+  useNotificationWorker(access.owner);
   useEffect(() => {
     setFolded(deskMenu);
     opener = () => setMenuOpen(true);
@@ -394,6 +396,7 @@ export function Nav({ owner = true, journal = true }: { owner?: boolean; journal
               </button>
             </div>
             <NavLinks pathname={pathname} groups={groups} onNavigate={() => setMenuOpen(false)} />
+            {access.owner && <PhoneNotifications />}
             <div className="mt-auto flex flex-wrap items-center gap-1 pt-4"><QuietLinks pathname={pathname} onNavigate={() => setMenuOpen(false)} /></div>
           </nav>
         </div>
