@@ -49,6 +49,8 @@ export function thenWords(row: Pick<DeskNotification, "then" | "then_minutes">):
 }
 
 function History({ title, rows, older, onOpen }: { title: string; rows: DeskNotification[]; older?: boolean; onOpen(symbol: string): void }) {
+  // A long ping (the morning brief, the macro note) shows two lines; a tap on it shows the rest.
+  const [wide, setWide] = useState<Record<string, boolean>>({});
   if (!rows.length) return null;
   return (
     <section aria-label={title} data-testid={older ? "bell-older" : "bell-today"}>
@@ -61,12 +63,13 @@ function History({ title, rows, older, onOpen }: { title: string; rows: DeskNoti
               <span className="min-w-0 flex-1 text-sm font-medium text-foreground">{row.title}</span>
               <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{older ? `${weekday(row.at)} ` : ""}{clock(row.at)}</span>
             </span>
-            {row.body && <span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">{row.body}</span>}
+            {row.body && <span data-testid="bell-body" className={cn("mt-0.5 text-xs text-muted-foreground", wide[row.id] ? "block whitespace-pre-line" : "line-clamp-2")}>{row.body}</span>}
             {then && <span data-testid="bell-then" className="mt-0.5 block text-xs text-emerald-300">{then}</span>}
           </>;
           return (
             <li key={row.id} data-testid="bell-row" data-group={row.group} className="border-t">
               {row.symbol ? <button type="button" onClick={() => onOpen(row.symbol!)} className="block w-full px-4 py-2.5 text-left hover:bg-secondary">{body}</button>
+                : row.body.length > 140 ? <button type="button" aria-expanded={!!wide[row.id]} onClick={() => setWide(w => ({ ...w, [row.id]: !w[row.id] }))} className="block w-full px-4 py-2.5 text-left hover:bg-secondary">{body}</button>
                 : <div className="px-4 py-2.5">{body}</div>}
             </li>
           );
@@ -137,7 +140,8 @@ export function DeskBell({ open, onOpenChange, onCount, needs, actions, rows, da
   const amber = counted.length > 0 || blind.length > 0 || waiting.some(n => n.kind === "cut");
   useEffect(() => { onCount?.(count, amber); }, [count, amber, onCount]);
 
-  const shown = (data?.rows ?? []).filter(r => filter === "all" || r.group === filter);
+  // A self-check that passed is not news (the status bar says when one fails): it stays off the list.
+  const shown = (data?.rows ?? []).filter(r => (filter === "all" || r.group === filter) && !(r.kind === "self_check" && r.title.includes("\u2705")));
   const today = shown.filter(r => dayOf(r.at) === (data?.day ?? day));
   const older = shown.filter(r => dayOf(r.at) !== (data?.day ?? day));
   const pick = (run: () => void) => () => { onOpenChange(false); run(); };
