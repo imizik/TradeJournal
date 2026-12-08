@@ -18,12 +18,13 @@ export default function PhoneNotifications() {
 
   useEffect(() => {
     let live = true;
+    // No server answer: show nothing rather than a button that cannot work.
     serverState().then(async (state) => { if (live) { setServer(state); setStatus(await deviceStatus(state)); } })
-      .catch(async () => { if (live) setStatus(await deviceStatus(null)); });
+      .catch(() => { if (live) setStatus("unsupported"); });
     return () => { live = false; };
   }, []);
 
-  if (!status || status === "unsupported" || (server && !server.public_key && status !== "install")) return null;
+  if (!status || status === "unsupported" || (!server?.public_key && status !== "install")) return null;
 
   const run = (work: () => Promise<string | null>) => async () => {
     setBusy(true); setNote(null);

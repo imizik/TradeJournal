@@ -282,11 +282,11 @@ DOMAIN_ROUTES = frozenset({
     'GET /trades/{trade_id}/replay',
     'GET /trades/{trade_id}/phone-alerts',
     'PUT /trades/{trade_id}/phone-alerts/{alert_id}/feedback',
-    'GET /web-push',  # the app's own notifications: VAPID public key and saved devices (engine/web_push.py)
-    'POST /web-push/devices',
-    'POST /web-push/devices/categories',
-    'POST /web-push/devices/remove',
-    'POST /web-push/test',
+    'GET /copilot/web-push',  # the app's own notifications: VAPID public key and saved devices (engine/web_push.py)
+    'POST /copilot/web-push/devices',
+    'POST /copilot/web-push/devices/categories',
+    'POST /copilot/web-push/devices/remove',
+    'POST /copilot/web-push/test',
     'GET /trades/{trade_id}/plan-link',
     'GET /trades/{trade_id}/fill-interrupts',
     'POST /trades/{trade_id}/fill-interrupts/{interrupt_id}/noted',
