@@ -154,6 +154,26 @@ export function useRobinhoodBehind(): HealthRow | null {
   return row && BAD.includes(row.state) ? row : null;
 }
 
+// --------------------------------------------------------------------------- when the guards are blind
+
+/** A feed the guards cannot work without is down (the owner's pick, Dec 8, 2026: the one red bar, and a line in the
+ * bell). Fill emails disconnected: a new buy is not seen. Robinhood down: positions and orders are old. No option
+ * prices while he holds an option: the cut line cannot be checked. A source that is only behind stays a dot in the
+ * status line. ``unpriced``: held options the desk has no price for now. */
+export type Blind = { key: string; title: string; detail: string | null };
+export function blindFeeds(rows: HealthRow[] | null, holding: number, unpriced: number): Blind[] {
+  if (!rows) return [];
+  const row = (id: string) => rows.find(r => r.id === id);
+  const out: Blind[] = [];
+  const gmail = row("gmail"), robinhood = row("robinhood"), prices = row("prices");
+  if (gmail?.state === "down") out.push({ key: "gmail", title: "Fill emails are down: a new buy will not be seen, so no guard fires on it.", detail: gmail.line });
+  if (robinhood?.state === "down") out.push({ key: "robinhood", title: "Robinhood is not answering: positions and orders here may be old.", detail: robinhood.line });
+  if (holding > 0 && (prices?.state === "down" || (prices?.state === "live" && unpriced > 0)))
+    out.push({ key: "prices", title: prices.state === "down" ? "No live prices: your cut lines are not being checked."
+      : `No price for ${unpriced === 1 ? "1 option" : `${unpriced} options`} you hold: ${unpriced === 1 ? "its cut line is" : "their cut lines are"} not being checked.`, detail: prices.state === "down" ? prices.line : null });
+  return out;
+}
+
 // --------------------------------------------------------------------------- the dot
 
 const DOT: Record<HealthState, string> = {

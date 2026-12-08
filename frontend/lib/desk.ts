@@ -774,6 +774,23 @@ export async function getDeskPings(signal?: AbortSignal, dayOnly = false): Promi
   return body as DeskPings;
 }
 
+// --------------------------------------------------------------------------- the bell
+
+/** One ping sent to the phone (``PhonePing``): its chip (``group``), the ping's own words, and what he did next. */
+export type DeskNotification = {
+  id: string; at: number; kind: string; kind_label: string; group: "guards" | "reviews" | "other"; symbol: string | null;
+  title: string; body: string; trade_id: string | null; then: string | null; then_minutes: number | null;
+};
+/** ``GET /copilot/desk/notifications``: every ping sent in the last ``days`` days, newest first; ``day`` is today in New York. */
+export type DeskNotifications = { day: string; days: number; rows: DeskNotification[]; truncated: boolean };
+
+export async function getDeskNotifications(signal?: AbortSignal): Promise<DeskNotifications> {
+  const response = await fetch(apiUrl("/copilot/desk/notifications"), { cache: "no-store", signal });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || !Array.isArray(body?.rows)) throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (${response.status}).`);
+  return body as DeskNotifications;
+}
+
 // --------------------------------------------------------------------------- the day report
 
 /** One checked call scored from the price when he checked to the close (``engine/day_report.py``). ``way`` is the contract's

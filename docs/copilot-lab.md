@@ -544,6 +544,46 @@ screen of #733): one screen that says in a few seconds what is going on and puts
 plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and one for What's moving
 (`GET /copilot/desk/moving`):
 
+- **The desk he picked** (2026-12-08; eight choices he made one screen at a time, on the `rework` sandbox first).
+  Where a bullet below still describes the Needs-you strip, the Right now box or the older row, this one wins.
+  1. **Position rows** (`Cockpit.tsx` `RowFacts`, `CutBar`, `guardLine`, `cutOrder`). One line: the ticker and
+     contract, P&L in dollars and percent, where it is against his cut line ("31% above cut", or "past cut $2.80" in
+     rose; a planned position keeps "N% to stop"), time held, at most one amber tag (Past stop, Near stop, Giving
+     back) and, on its last day only, "0DTE · 5h left". A bar runs from the cut line to the first buy with a dot for
+     the price now, rose once past the line. A second line appears only when a guard fired, in the ping's words
+     ("Cut, don't add · sell 2 of 4", "Over $1,000 cap · sell 2 of 4", "Held past the hour, under your cut · cut
+     it"). Rows sort closest to the cut first. No exit order, size against his usual, earnings and days left are on
+     the position card. The Chart seat's strip chips say the same.
+  2. **The bell** (`DeskBell.tsx`, `GET /copilot/desk/notifications`). No banner and no Right now box. A bell in the
+     top bar counts what needs him and is amber while a guard waits. It opens a wide dropdown on a laptop (a click
+     outside or Escape closes it) and a full screen on a phone. **Needs you now** is pinned: positions past a cut
+     line or stop or over the size cap, each with I cut it, Holding +15m and Robinhood (`DeskRightNow` in its `bell`
+     form), then what else waits on a decision (`deskNeeds`), then any feed the guards are blind without. Under it,
+     **Earlier today** and **Older**: every ping sent to the phone in the last 7 days (`PhonePing` rows with decision
+     `sent`), each with what he did next once the fills said. Chips narrow it (All, Guards, Reviews, Other) and the
+     pick is kept on the device. Since you looked sits under today's pings.
+  3. **The chart** (`DeskChart.tsx` `setLower`). Volume is drawn inside the price pane, along its bottom fifth on its
+     own scale. RSI is off until he turns it on in Studies (his Charts workspace no longer turns it on here). His cut
+     line is drawn only on the option's own chart, as before.
+  4. **The left column** is the book alone. Watching and What's moving wait behind **Watch** in the top bar (in the
+     Chart seat it gives way to the Desk seat); Practice, the scorecard, the practice goal and his rules wait behind
+     the top bar's menu ("Practice, rules and scorecards"). Both are kept per device (`desk.watch.v1`,
+     `desk.extras.v1`). The day's block shows only before the open (the brief) and after the close (the day report).
+  5. **The position card** (`DeskPosition.tsx`) is short: the contract and P&L, the price against his cut line with
+     time held (or the plan's entry, stop and target), one warning line at most (only a take-profit working; else no
+     exit order working; else "Worth $0 at expiry if NBIS stays here"), Open in Robinhood, and **Details** for the
+     rest (the price and the stock now, tickets, More, his record, the option's standing), kept as he left it
+     (`desk.position.details.v1`).
+  6. **A phone's tab bar** is Positions, Chart, Alerts, Ask, then the app's More. Alerts opens the bell full screen
+     and carries its count. Chain and Orders moved to the top row's ⋯ menu. The top row keeps its buttons and gains
+     the bell.
+  7. **The copilot column** starts folded on the Chart seat and stays as he left it per device
+     (`desk.side.folded.v1`).
+  8. **One red bar** (`DeskHealth.tsx` `blindFeeds`), only while the guards are blind: fill emails down, Robinhood
+     not answering, or no option prices while he holds an option. The same line is pinned in the bell. A source that
+     is only behind stays a dot in the status line.
+  The older browser specs open with Details, Watch, Practice and the copilot column shown (`playwright.config.ts`);
+  `frontend/e2e/copilot-desk-risk-badges.spec.ts` ("the desk he picked") checks the new defaults and the bell.
 - **Where things live** (the layout pass of 2026-11-13; `frontend/e2e/copilot-desk-layout.spec.ts`). The order follows
   his day. What needs a decision keeps the top (the Needs-you strip) and his positions the left (the book, always
   first in its column). The centre is the selected ticker's tools and nothing else: the **Chart** always on top, and

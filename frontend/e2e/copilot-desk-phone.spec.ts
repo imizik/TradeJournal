@@ -92,13 +92,11 @@ const centreTop = (page: Page) => page.locator("#desk-centre").evaluate(el => el
 for (const width of [375, 393, 440]) {
   test(`at ${width} px: nothing scrolls sideways, the strip and the book come first, the sheet opens and closes`, async ({ page }) => {
     await open(page, { width });
-    await expect(page.getByTestId("needs-you")).toBeVisible();
+    await expect(page.getByTestId("desk-view-needs")).toBeVisible(); // what needs him: the Alerts tab's count
     expect(await sideways(page)).toBeLessThanOrEqual(0);
     // The first screen: the value block (since 2026-11-16, in the old account line's place), the strip, then the book's
     // heading and its first rows above the tab bar.
     const tabBar = await page.getByRole("navigation", { name: "Main tabs" }).evaluate(el => el.getBoundingClientRect().top);
-    expect(await top(page, "desk-value")).toBeLessThan(await top(page, "needs-you"));
-    expect(await top(page, "needs-you")).toBeLessThan(300);
     const third = await page.getByTestId("desk-book").locator("li").nth(2).evaluate(el => el.getBoundingClientRect().bottom);
     expect(third).toBeLessThanOrEqual(tabBar);
     // The accounts open from the value as rows, one under another (nothing swipes sideways); the numbers stay masked.
@@ -196,5 +194,5 @@ test("a phone row is about 50 px, so eight positions fit a screen", async ({ pag
   expect(heights.length).toBe(12);
   expect(Math.max(...heights)).toBeLessThanOrEqual(56);
   // The "not in the journal yet" chip folds to an icon that still says so.
-  await expect(rows.first().getByTestId("book-state")).toHaveAttribute("aria-label", "New · not in the journal yet");
+  await expect(rows.first().getByTestId("book-new")).toHaveAttribute("aria-label", "New · not in the journal yet");
 });

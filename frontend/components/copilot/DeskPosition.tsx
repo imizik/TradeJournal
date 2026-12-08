@@ -30,6 +30,12 @@
  *   of adding below cost, the breakeven floor (docs/copilot-lab.md § Fact sheet). Past the line Close stands out instead:
  *   the rule has already answered.
  * Nothing here sends anything to Robinhood or tells him what to do.
+ *
+ * The short card (the owner's pick, Dec 8, 2026): what he acts on and nothing else. The contract and its P&L, the price
+ * against his cut line with the time held (or the plan's entry, stop and target), one warning line at most (only a
+ * take-profit working, no exit order working, or all of it is time value), Open in Robinhood, and Details. Details
+ * holds everything else above (the price and the stock now, the tickets, More, his record, the option's standing) and
+ * stays as he left it on this device (``desk.position.details.v1``).
  */
 
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
@@ -42,8 +48,10 @@ import { CLOSING_LABEL, trimCount } from "@/lib/closingTicket";
 import { copyText } from "@/lib/clipboard";
 import {
   accountWords, heldContracts, levelsProblem, markNow, onlyTakeProfit, panelCloseTicket, paperBreakEven, planSide, savePlanLevels,
-  cutStopText, stopWorking, type PanelPlan, type PlanSide,
+  cutStopText, noExit, stopWorking, type PanelPlan, type PlanSide,
 } from "@/lib/deskPosition";
+import { heldClock } from "@/lib/guards";
+import { useStoredState } from "@/lib/storedState";
 import { paperPnl, setPaperLevels, type PaperPosition, type PaperWorkingOrder } from "@/lib/paperBook";
 import { openClosingTicket, openRollTicket } from "@/components/copilot/DeskTicket";
 import { OptionStanding, useStanding, type PlanLevels } from "@/components/copilot/OptionStanding";
@@ -169,6 +177,9 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
   const [saved, setSaved] = useState<{ stop: number | null; target: number | null } | null>(null);
   const planKey = plan ? `${plan.investigationId}|${plan.stop}|${plan.target}` : "";
   const [seen, setSeen] = useState(planKey);
+  const [details, setDetails] = useStoredState<boolean>("desk.position.details.v1", false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => { const timer = window.setInterval(() => setNowMs(Date.now()), 30_000); return () => window.clearInterval(timer); }, []);
   if (seen !== planKey) { setSeen(planKey); setSaved(null); }
   if (!book || !row.symbol) return null;
 
@@ -211,6 +222,12 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
   // Time left where the option's standing below does not already say it.
   const days = !standing && book.option && book.expiry ? daysLeft(book.expiry, todayNewYork()) : null;
 
+  // How long he has held it: the clock inside a session, else days.
+  const heldFor = book.option ? heldClock(book.opened_at, nowMs) ?? (book.days_held == null ? null : book.days_held === 0 ? "today" : `${book.days_held}d`) : null;
+  // One warning at most, the worst first: a take-profit that looks like protection, no exit order at all, then an option
+  // whose whole value is time (worth nothing at expiry if the stock stays here).
+  const exitMissing = takeProfit == null && noExit(row, ordersLive);
+  const allTime = standing && book.option?.direction === "long" && standing.standing.atExpiry === 0 && (standing.standing.worth ?? 0) > 0;
   const toggle = (next: Open) => { setSaid(null); setOpen(open === next ? null : next); };
   const hasMore = Boolean((current && side) || floorStop || roll || closing.length > 0);
   const openTrim = () => { setTrimText(half ? String(half) : ""); toggle("trim"); };
@@ -228,8 +245,9 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
             {pnl.usd != null ? money(pnl.usd) : "—"}{pnl.pct != null && ` (${signedPct(pnl.pct, 1)})`}
           </span>
         </Fig>
-        {mark && (shown || cut == null) && <Fig label="Now" testId="position-mark" className={cn(!mark.live && "opacity-60")}>{priceText(mark.share)}{book.option ? " a share" : ""}</Fig>}
-        {stock && book.option && <StockNow symbol={symbol} last={stock.last} change={stock.change} live={stock.live} />}
+        {details && mark && (shown || cut == null) && <Fig label="Now" testId="position-mark" className={cn(!mark.live && "opacity-60")}>{priceText(mark.share)}{book.option ? " a share" : ""}</Fig>}
+        {details && stock && book.option && <StockNow symbol={symbol} last={stock.last} change={stock.change} live={stock.live} />}
+        {heldFor && (hideCut || shown || cut == null) && <Fig label="Held" testId="position-held">{heldFor}</Fig>}
       </div>
       {/* The line he goes by, in one bold line: the price now against his cut line (a short-dated long option with no plan). */}
       {!hideCut && !shown && cut != null && (
@@ -238,7 +256,14 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
           {overCut != null && (overCut <= 0
             ? <span className="text-rose-300"> · past it</span>
             : <span className="font-normal text-muted-foreground"> · {overCut.toFixed(0)}% over it</span>)}
+          {heldFor && <span data-testid="position-held" className="font-normal text-muted-foreground"> · held {heldFor}</span>}
         </p>
+      )}
+      {exitMissing && (
+        <p data-testid="position-no-exit" className="tabular-nums text-amber-300">No exit order working: nothing sells if it drops.</p>
+      )}
+      {takeProfit == null && !exitMissing && allTime && (
+        <p data-testid="position-all-time" className="tabular-nums text-amber-300">Worth $0 at expiry if {symbol} stays here.</p>
       )}
       {takeProfit != null && (
         <p data-testid="position-no-stop" className="tabular-nums text-amber-300">
@@ -246,7 +271,7 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
           <span className="text-muted-foreground"> Robinhood holds your contracts for one sell, so swap it for a stop{cut != null ? ` at your cut line $${priceText(cut)}` : ""}{held && held >= 2 ? ", or split them" : ""}.</span>
         </p>
       )}
-      <div data-testid="position-plan" className="flex flex-wrap items-baseline gap-x-3 gap-y-1 tabular-nums">
+      {(details || shown) && <div data-testid="position-plan" className="flex flex-wrap items-baseline gap-x-3 gap-y-1 tabular-nums">
         {shown ? <>
           <Fig label="Entry">{level(shown.entry)}</Fig>
           <Fig label="Stop" testId="position-stop">{level(shown.stop)}</Fig>
@@ -258,33 +283,33 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
             ? <span className="text-muted-foreground"> · {((mark.share - floor) / floor * 100).toFixed(0)}% over it</span>
             : <span className="text-rose-300"> · under it: too late for a stop here</span>)}</Fig>}
         {working.length > 0 && <span data-testid="position-orders" className="min-w-0"><OrderLines orders={working} /></span>}
-      </div>
+      </div>}
       <div role="group" aria-label="Manage this position" data-testid="position-actions" className="flex flex-wrap items-center gap-1.5">
         {book.robinhood_url && (
           <a href={book.robinhood_url} target="_blank" rel="noreferrer" data-testid="position-robinhood"
             title="Sell it in Robinhood, where your contracts are. Nothing is sent from here."
             className={cn(BUTTON, pastLine && "border-rose-400 bg-rose-500 px-6 text-sm font-semibold text-white hover:bg-rose-500/90 sm:min-h-9")}>Open in Robinhood</a>
         )}
-        {ticketButtons && (
+        {details && ticketButtons && (
           <button type="button" data-testid="position-close" onClick={() => { setOpen(null); openClosingTicket(closeAll); }}
             title={`Close all ${held}: a closing ticket at the mark now, to copy into Robinhood. Nothing is sent.`}
             className={cn(BUTTON, pastLine && !book.robinhood_url && "border-rose-400 bg-rose-500 px-6 text-sm font-semibold text-white hover:bg-rose-500/90 sm:min-h-9")}>Close ticket</button>
         )}
-        {cutStop && (
+        {cutStop && (details || takeProfit != null || exitMissing) && (
           <button type="button" data-testid="position-cut-stop"
             onClick={async () => { setOpen(null); setSaid(await copyText(cutStop.text) ? cutStop.said : `The clipboard refused the copy: stop ${cutStop.stop}, limit ${cutStop.limit}.`); }}
             title={`Copy a stop-limit sell of all ${held} at your cut line (stop ${cutStop.stop}), to paste into Robinhood. Nothing is sent.`}
             className={cn(BUTTON, takeProfit != null && "border-amber-400/70 text-amber-200")}>Copy cut stop</button>
         )}
-        {ticketButtons && held! >= 2 && (
+        {details && ticketButtons && held! >= 2 && (
           <button type="button" data-testid="position-trim" aria-expanded={open === "trim"} onClick={openTrim}
             title="Sell part of it: a closing ticket at the mark now, to copy into Robinhood. Nothing is sent." className={cn(BUTTON, pastLine && !book.robinhood_url && "px-5 text-sm sm:min-h-9")}>Trim ticket</button>
         )}
-        {hasMore && (
+        {details && hasMore && (
           <button type="button" data-testid="position-more" aria-expanded={open === "more"} onClick={() => toggle("more")}
             className={BUTTON}>More</button>
         )}
-        {open === "more" && <>
+        {details && open === "more" && <>
           {current && side ? (
             <button type="button" data-testid="position-levels" aria-expanded={false} onClick={() => toggle("levels")}
               title="Move the plan's stop or target (stock prices). The stop's alert is armed again at the new price. Nothing is sent." className={BUTTON}>Alert lines</button>
@@ -311,6 +336,8 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
             </span>
           )}
         </>}
+        <button type="button" data-testid="position-details" aria-expanded={details} onClick={() => { setOpen(null); setDetails(!details); }}
+          title="The price and the stock now, tickets, your record here and the option's standing" className={QUIET}>{details ? "Hide details" : "Details"}</button>
       </div>
       {open === "levels" && current && side && (
         <LevelsEditor symbol={symbol} side={side} last={stock?.last ?? null} stop={current.stop} target={current.target} needStop={current.stop !== null}
@@ -334,9 +361,9 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
         </div>
       )}
       {said && <p role="status" data-testid="position-said" className="text-emerald-300">{said}</p>}
-      {!shown && <p className="tabular-nums"><YourRecord symbol={symbol} record={record} /></p>}
+      {details && !shown && <p className="tabular-nums"><YourRecord symbol={symbol} record={record} /></p>}
       {/* The details (break-even, what it is worth at expiry, Greeks, What if) come after what he acts on. */}
-      {book.option && <OptionStanding row={row} rows={rows} fallback={fallback}
+      {details && book.option && <OptionStanding row={row} rows={rows} fallback={fallback}
         levels={current ? { entry: current.entry ?? levels.entry, stop: current.stop, target: current.target } : levels} earnings={earnings} />}
     </section>
   );

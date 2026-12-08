@@ -192,3 +192,12 @@ export async function savePlanLevels({ symbol, plan, side, stop, target }: {
   window.dispatchEvent(new CustomEvent(DESK_CHANGED_EVENT, { detail: {} }));
   return { text: `Plan updated: ${symbol} ${said.join(", ")}.${failed}`, stop: stopMoved ? stop : plan.stop, target: savedTarget };
 }
+
+/** A long option with no sell-to-close order working (a working buy to open is a scale-in, not an exit), said only when every working order was just read (``orders_read``).
+ * Not on one down 90% or more: nearly nothing is left to protect, and on his live desk the badge sat on every dead
+ * option and drowned out the ones that matter. */
+export const NO_EXIT_FLOOR_PCT = -90;
+export const noExit = (row: DeskThread, read: boolean) => read && row.book?.option?.direction === "long"
+  && !(row.book.pct != null && row.book.pct <= NO_EXIT_FLOOR_PCT)
+  && (row.book.live === "matched" || row.book.live === "new") // Robinhood holds it now (not a row its close has yet to reach)
+  && !(row.book.orders ?? []).some(o => o.working && /^sell to close$/i.test(o.action));

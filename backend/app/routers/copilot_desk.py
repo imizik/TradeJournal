@@ -1979,6 +1979,47 @@ def desk_pings(day_only: bool = False, db: Session = Depends(get_session)):
             "radar": {"state": hits["state"], "reason": hits.get("reason"), "rows": [r for r in hits.get("rows", []) if r["symbol"] not in hidden]}}
 
 
+# The bell's filter chips (docs/copilot-lab.md § The desk, The bell): which chip a ping's kind sits under. A kind in
+# neither set is "other" (Radar, research, thesis watch, level alerts, plan nudges, paper).
+NOTIFICATION_REVIEWS = frozenset({"prep", "week_review", "day_replay", "morning_glance", "evening_review", "day_call", "paper_review",
+                                  "macro_digest", "radar_digest"})
+NOTIFICATION_GUARDS = frozenset({"expiry_final", "expiry_first", "expiry_eve", "invalidation", "giveback", "time_stop", "hold_hour",
+                                 "same_day_1pm", "cut_cross", "cut_line", "deep_red", "wrong_way", "no_exit", "no_stop", "ratchet",
+                                 "interrupt", "interrupt_size", "size_guard", "day_loss", "day_green", "plan_size", "plan_exit",
+                                 "plan_late"})
+NOTIFICATION_DAYS, NOTIFICATION_ROWS = 7, 200
+
+
+def notification_group(kind: str) -> str:
+    return "guards" if kind in NOTIFICATION_GUARDS else "reviews" if kind in NOTIFICATION_REVIEWS else "other"
+
+
+@router.get("/desk/notifications")
+def desk_notifications(db: Session = Depends(get_session)):
+    """The bell (docs/copilot-lab.md § The desk, The bell): every ping the app sent to the phone in the last
+    ``NOTIFICATION_DAYS`` days, newest first (``PhonePing`` rows the notification policy let through; held ones are
+    not listed), at most ``NOTIFICATION_ROWS``. Each row: when, its kind and chip (``group``: guards, reviews, other),
+    the ping's own title and body, and what he did next once the fills said (``then``, ``then_minutes``). ``day`` is
+    today in New York, for the panel's Earlier today / Older split. A ticker he does not follow stays out. Database
+    reads only, owner-only, refused while the lab is off."""
+    if not copilot.settings().enabled:
+        raise HTTPException(503, "Copilot Lab is off.")
+    from app.engine import day_journal
+    from app.engine import notification_policy as policy
+    from app.models import PhonePing
+    now = today._now()
+    start = datetime.fromtimestamp(now, UTC).replace(tzinfo=None) - timedelta(days=NOTIFICATION_DAYS)
+    found = db.exec(select(PhonePing).where(PhonePing.decision == "sent", PhonePing.decided_at >= start)
+                    .order_by(PhonePing.decided_at.desc()).limit(NOTIFICATION_ROWS + 1)).all()
+    hidden = day_journal.not_following(db)
+    rows = [{"id": str(p.id), "at": _utc_epoch(p.decided_at), "kind": p.kind, "kind_label": policy._label(p.kind),
+             "group": notification_group(p.kind), "symbol": p.symbol, "title": p.title, "body": p.body,
+             "trade_id": str(p.trade_id) if p.trade_id else None, "then": p.then, "then_minutes": p.then_minutes}
+            for p in found[:NOTIFICATION_ROWS] if p.symbol not in hidden]
+    return {"day": datetime.fromtimestamp(now, ET).date().isoformat(), "days": NOTIFICATION_DAYS, "rows": rows,
+            "truncated": len(found) > NOTIFICATION_ROWS}
+
+
 @router.get("/desk/day-report")
 def desk_day_report(db: Session = Depends(get_session)):
     """The cockpit's after-close day report, the parts the other reads do not hold (docs/copilot-lab.md § The desk;

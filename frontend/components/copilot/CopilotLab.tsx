@@ -1,13 +1,13 @@
 "use client";
 
 import { DeskDayCall, useDayCall } from "@/components/copilot/DeskDayCall";
-import { DeskRightNow } from "@/components/copilot/DeskRightNow";
+import { DeskBell } from "@/components/copilot/DeskBell";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { ArrowLeft, Briefcase, CalendarCheck, ChartCandlestick, Ellipsis, LayoutGrid, ListChecks, Menu, MessageCircle, PanelRightClose, PanelRightOpen, MessagesSquare, Moon, PanelLeft, Search, Sunrise, TableProperties, X } from "lucide-react";
+import { ArrowLeft, Bell, Binoculars, Briefcase, CalendarCheck, ChartCandlestick, Ellipsis, LayoutGrid, ListChecks, Menu, MessageCircle, PanelRightClose, PanelRightOpen, MessagesSquare, Moon, PanelLeft, Search, Sunrise, TableProperties, X } from "lucide-react";
 import { openNavMenu, useDeskTabSlot, useFoldedNav } from "@/components/Nav";
 import ClosePass, { closeSteps } from "@/components/copilot/ClosePass";
 import CommandPalette, { KBD, useJumpKey, type PaletteCommand } from "@/components/copilot/CommandPalette";
@@ -35,7 +35,7 @@ import DeskFeed, { feedQuestion, useDeskFeed, useFeedNew, type FeedItem, type Fe
 import { useDeskUnusual } from "@/components/copilot/DeskUnusual";
 import { scannerGuides, useDeskScanner, type DeskScannerRow } from "@/components/copilot/DeskScanner";
 import { FuturesLine, marketWords, useDeskSession } from "@/components/copilot/SessionTape";
-import { Book, CentreChart, DayFacts, ExpiringLine, warmCharts, NeedsStrip, PositionStrip, RiskWord, SinceYouLooked, dayMoneyWords, pastCut, positionRows, rowNow, useSparks } from "@/components/copilot/Cockpit";
+import { Book, CentreChart, DayFacts, ExpiringLine, warmCharts, PositionStrip, RiskWord, SinceYouLooked, dayMoneyWords, pastCut, positionRows, rowNow, useSparks } from "@/components/copilot/Cockpit";
 import { useDeskTicks } from "@/lib/deskTicks";
 import type { DeskChartActions, DeskGuide } from "@/components/copilot/DeskChart";
 import MorningBrief from "@/components/copilot/MorningBrief";
@@ -54,7 +54,7 @@ import { cn } from "@/lib/utils";
 import type { DeskTicks } from "@/lib/deskTicks";
 import { DeskAccounts, activeAccount, forAccount } from "@/components/copilot/DeskAccounts";
 import { ChainPicker, PhoneOrders, PhoneValue, usePhone } from "@/components/copilot/DeskPhone";
-import DeskHealthDot, { DeskStatusLine, reportBookLive } from "@/components/copilot/DeskHealth";
+import DeskHealthDot, { DeskStatusLine, blindFeeds, reportBookLive, useDeskHealth } from "@/components/copilot/DeskHealth";
 import { DeskSyncCenter, openSyncCenter } from "@/components/DashboardActions";
 import DeskJournal, { openJournal } from "@/components/copilot/DeskJournal";
 import { DeskLogs, openRadarLog, openScannerHistory } from "@/components/copilot/DeskLogs";
@@ -330,7 +330,14 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // The laptop's two seats (rework, thesis v2): Chart is the TradingView seat (the chart full size, a slim position
   // strip on top, the copilot a dock that folds away); Desk is the full desk (book, smaller chart, copilot column).
   const [seat, setSeat] = useStoredState<"chart" | "desk">("desk.seat.v1", "chart", ["chart", "desk"]);
-  const [sideFolded, setSideFolded] = useStoredState<boolean>("desk.side.folded.v1", false);
+  const [sideFolded, setSideFolded] = useStoredState<boolean>("desk.side.folded.v1", true); // folded until he opens it; kept per device (Dec 8, 2026)
+  // The laptop's left column is the book alone (Dec 8, 2026): Watching and What's moving wait behind the top bar's Watch,
+  // and Practice, the scorecard and his rules behind the top bar's menu. Both are kept per device.
+  const [watchShown, setWatchShown] = useStoredState<boolean>("desk.watch.v1", false);
+  const [extras, setExtras] = useStoredState<boolean>("desk.extras.v1", false);
+  const [bellOpen, setBellOpen] = useState(false);
+  const [bell, setBell] = useState({ count: 0, amber: false });
+  const onBellCount = useCallback((count: number, amber: boolean) => setBell(was => was.count === count && was.amber === amber ? was : { count, amber }), []);
   // A tool asked for by name (a ticket link, a key, ⌘K, the Chain's Check) shows: the Chart seat has no dock, so the
   // laptop moves to the Desk seat, where it is.
   const toolsSeat = useCallback(() => { if (!narrow()) setSeat("desk"); }, [setSeat]);
@@ -421,7 +428,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // rule"): the paper scorecard, Practice (paper books, replay, proving ground), the 9:40 study nudge and the day call
   // stay off the desk until opened from ⌘K, Practice and lab. Kept for this browser.
   const [lab, setLab] = useStoredState<boolean>("desk.lab.v1", false);
-  const phoneLean = phone && !phoneExtras; // a phone's home without Practice, the scorecard and rules (under More)
+  const phoneLean = phone ? !phoneExtras : !extras; // the book's column without Practice, the scorecard and rules (under the menu)
   const hydrated = useSyncExternalStore(noSubscribe, () => true, () => false); // the first render cannot know it is a phone
   // A phone draws the chart (and loads its library and first read) only once its ticker or Chain view is shown; after
   // that it stays, so going back to it is instant.
@@ -749,7 +756,8 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // place inside a line under the book (``place``: a Practice line, My rules) opens that line first.
   const reveal = useCallback((pieces: string[], where: string | string[], click = false, place?: DeskPlace) => {
     // A phone keeps Practice, paper, the scorecard and rules under More: asking for one (⌘K, a key) opens them.
-    if (typeof where === "string" && /^(desk-paper|rules-toggle|goals-set|whats-working-toggle|practice-line-)/.test(where)) setPhoneExtras(true);
+    if (typeof where === "string" && /^(desk-paper|rules-toggle|goals-set|whats-working-toggle|practice-line-)/.test(where)) { setPhoneExtras(true); setExtras(true); }
+    if (typeof where === "string" && /^(desk-watching|watch-|moving)/.test(where)) setWatchShown(true);
     if (typeof where === "string" && /^(desk-paper|whats-working-toggle|practice-line-)/.test(where)) setLab(true);
     for (const piece of pieces) showNow(piece);
     if (place) openDeskPlace(place);
@@ -761,7 +769,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
       if (click && target.getAttribute("aria-expanded") !== "true") target.click();
       else target.focus({ preventScroll: true });
     }));
-  }, [showNow, showBook, setLab]);
+  }, [showNow, showBook, setLab, setExtras, setWatchShown]);
   // Replay a past day; Redo opens the same screen on its "Redo my worst" list.
   const openReplay = useCallback((redoList = false) => {
     setReplay(true);
@@ -874,6 +882,8 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
       if (event.defaultPrevented || event.isComposing || typing(event.target)) return;
       // The open dialog itself, not state: Escape closes it before React re-renders this listener.
       if (desk.current?.querySelector("dialog[open]")) return;
+      // The open bell (a div, not a <dialog>) takes Escape and the letter keys the same way.
+      if (document.querySelector('[data-testid="bell-panel"]:not([hidden])')) return;
       const key = event.key.toLowerCase();
       // ⌘K or Ctrl+K on any platform: outside a field neither does anything in the browser.
       if (key === "k" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
@@ -1152,6 +1162,10 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     const price = rowNow(r.book, cutTicks).price;
     return pastCut(r.book, cutTicks) && price != null ? [[r.key, price]] : [];
   }));
+  // The guards' feeds: when one is down the desk says so in one red bar and in the bell; anything less is the status line's dot.
+  const feeds = useDeskHealth().rows;
+  const heldOptions = positionRows(rows).filter(r => !r.hidden && r.book?.option && r.book.tick?.quote);
+  const blind = on && rowsRead ? blindFeeds(feeds, heldOptions.length, heldOptions.filter(r => rowNow(r.book, cutTicks).price == null).length) : [];
   const needs = on && rowsRead ? deskNeeds({ rows, alerts: session.data?.to_answer?.alerts?.rows ?? [], plans, day: nyDay(), closing: closingNow,
     fills: fills.waiting.length, opened, pastCut: pastCutNow }).filter(need => !(cardOwnsCut && need.row?.key === cardRow?.key
       && (need.kind === "cut" || (card?.kind === "alert" && need.key === `alert:${card.id}`)))) : [];
@@ -1195,7 +1209,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
         {/* Watch your day's replay of today, only once one was kept: the day's one way back to it from the desk. */}
         <WatchDayLink from={today} className="inline-flex min-h-11 items-center gap-1.5 px-1 text-xs text-muted-foreground hover:text-foreground sm:min-h-0" />
       </section>
-    ) : <SinceYouLooked rows={rows} session={session.data} read={rowsRead} />;
+    ) : null;
 
   // The status line's first words: the mode's mark and whose book. Real names the account line's account (label and
   // masked number, never the full one); paper and replay say the real book is untouched.
@@ -1232,6 +1246,17 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
             {/* Data health, said once: from 768 px the status line along the bottom has it, so the bar shows the dot only
                 while a money source is behind (red); a phone (no status line) keeps the dot as it was. */}
             <div data-use="health" className="contents"><DeskHealthDot onlyRed={!phone} /></div>
+            {/* The bell (DeskBell.tsx): what needs him, counted once, and every ping the app sent. No banner, no Right now box. */}
+            <DeskBell open={bellOpen} onOpenChange={setBellOpen} onCount={onBellCount} needs={needs} actions={needActions} rows={booked.rows} day={today} phone={phone} blind={blind}
+              since={<SinceYouLooked rows={rows} session={session.data} read={rowsRead} seen={bellOpen} />}
+              onOpenRow={row => { select(row); setDockPick("position"); showCentre(); }} onOpenSymbol={symbol => { const row = booked.rows.find(r => r.symbol === symbol && r.book) ?? rows.find(r => r.symbol === symbol); if (row) select(row); else selectWatched(symbol); }}
+              onAsk={actions.ask} />
+            {/* Watch: the names he watches and what is moving, under the book (the Chart seat gives way to the Desk seat). */}
+            {!phone && <button type="button" data-testid="desk-watch" aria-pressed={watchShown} title="Watching and what's moving, under your positions"
+              onClick={() => { if (!watchShown) toolsSeat(); setWatchShown(!watchShown); }}
+              className={cn("inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs text-muted-foreground hover:text-foreground sm:min-h-8", watchShown && "bg-secondary text-foreground")}>
+              <Binoculars size={14} aria-hidden />Watch
+            </button>}
             {/* The Day button: the day's routine as one checklist, by the New York clock. A phone keeps an icon and one word.
                 One amber thing at a time: while the Needs-you strip asks something, it stays plain (its count in words). */}
             <button type="button" onClick={toggleDay} aria-pressed={dayShown} data-testid="desk-day-button" data-use="day" data-phase={dayPhase ?? "session"}
@@ -1262,29 +1287,37 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
               {/* A phone keeps the bar short: icons only, as the button's label already says. */}
               <Search size={14} aria-hidden /><span className="hidden sm:inline">Jump to or ask…</span><kbd className={cn(KBD, "hidden md:inline")}>{jumpKey}</kbd>
             </button>
-            {phone && (
+            {(
               <div className="relative">
-                <button type="button" onClick={() => setTopMore(was => !was)} aria-expanded={topMore} aria-label="More: threads" data-testid="desk-top-more"
-                  className={cn("inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border text-muted-foreground hover:text-foreground", (topMore || threadsShown) && "bg-secondary")}>
+                <button type="button" onClick={() => setTopMore(was => !was)} aria-expanded={topMore} aria-label={phone ? "More: threads" : "More: practice and rules"} data-testid="desk-top-more"
+                  className={cn("inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border text-muted-foreground hover:text-foreground sm:min-h-8 sm:min-w-8", (topMore || (phone && threadsShown)) && "bg-secondary")}>
                   <Ellipsis size={16} aria-hidden />
                 </button>
                 {topMore && (
                   <div role="menu" data-testid="desk-top-menu" className="absolute right-0 top-full z-30 mt-1 w-56 rounded-lg border bg-card p-1 shadow-lg">
-                    <button type="button" role="menuitem" onClick={() => { setTopMore(false); toggleThreads(); }} aria-pressed={threadsShown} data-use="threads"
+                    {<button type="button" role="menuitem" onClick={() => { setTopMore(false); toggleThreads(); }} aria-pressed={threadsShown} data-use="threads"
                       className="flex min-h-11 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm hover:bg-secondary">
                       <PanelLeft size={15} aria-hidden />Threads and previous days
-                    </button>
+                    </button>}
+                    {/* Off the phone's tab bar (Dec 8, 2026): the Chain and Orders views, one tap further. */}
+                    {phone && ([["chain", "Chain", TableProperties, showChain], ["orders", "Orders", ListChecks, showOrders]] as const).map(([id, label, Icon, run]) => (
+                      <button key={id} type="button" role="menuitem" data-testid={`desk-view-${id}`} data-use={`view.${id}`} aria-pressed={phoneView === id}
+                        onClick={() => { setTopMore(false); run(); }}
+                        className={cn("flex min-h-11 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm hover:bg-secondary", phoneView === id && "bg-secondary")}>
+                        <Icon size={15} aria-hidden />{label}
+                      </button>
+                    ))}
                     {/* Off the phone's home (November 26, 2026): the Feed, Practice and the mode switch live here. */}
-                    <button type="button" role="menuitem" data-testid="desk-top-feed" onClick={() => { setTopMore(false); showFeed(); }}
+                    {phone && <button type="button" role="menuitem" data-testid="desk-top-feed" onClick={() => { setTopMore(false); showFeed(); }}
                       className="flex min-h-11 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm hover:bg-secondary">
                       Feed{feedNew.count > 0 && <span className="text-xs tabular-nums text-muted-foreground">{feedNew.count} new</span>}
-                    </button>
+                    </button>}
                     <button type="button" role="menuitem" data-testid="desk-top-practice"
-                      onClick={() => { setTopMore(false); setPhoneExtras(was => !was); showBook(); }}
+                      onClick={() => { setTopMore(false); if (phone) setPhoneExtras(was => !was); else setExtras(!extras); showBook(); }}
                       className="flex min-h-11 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm hover:bg-secondary">
-                      {phoneExtras ? "Hide practice and scorecards" : "Practice, plan and scorecards"}
+                      {!phoneLean ? "Hide practice, rules and scorecards" : "Practice, rules and scorecards"}
                     </button>
-                    <div className="px-1.5 py-1"><ModeSwitch mode={mode} onPick={next => { setTopMore(false); pickMode(next); }} /></div>
+                    {phone && <div className="px-1.5 py-1"><ModeSwitch mode={mode} onPick={next => { setTopMore(false); pickMode(next); }} /></div>}
                   </div>
                 )}
               </div>
@@ -1321,6 +1354,14 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
         {on && viewMode === "paper" && <div className={cn("contents", styles.wideOnly)}><PaperValue book={paper.book} failed={paper.failed} onOpen={openPaper} className="sm:order-last" /></div>}
         {on && lab && <ScalpShortlistNudge onOpen={() => reveal([], "practice-line-scalp", false, "scalp")} />}
       </header>
+      {on && <div className="px-3 empty:hidden md:px-4">
+            {blind.length > 0 && (
+              <div role="alert" data-testid="desk-blind-bar" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-rose-400 bg-rose-500/20 px-3 py-2 text-sm font-semibold text-rose-100">
+                <span className="min-w-0 flex-1">{blind[0].title}{blind.length > 1 && <span className="font-normal text-rose-200"> +{blind.length - 1} more in the bell</span>}</span>
+                <button type="button" onClick={() => setBellOpen(true)} className="inline-flex min-h-11 items-center rounded-md border border-rose-300/60 px-2.5 text-xs hover:bg-rose-500/30 sm:min-h-8">See it</button>
+              </div>
+            )}
+      </div>}
       </div>
       {/* Replay never hides real money: one REAL line in its header from the rows, feed and session the hidden desk
           keeps reading (every account, whatever the account line's pick), read only. */}
@@ -1349,7 +1390,6 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
         {on && (
           <div className={styles.strip}>
             {/* A phone shows the strip on its Book view; on the other two the Book's button carries the amber count. */}
-            {needs.length > 0 && <div className={styles.needs} data-use="needs"><NeedsStrip needs={needs} actions={needActions} /></div>}
             {unchecked && <p data-testid="needs-you-unchecked" className="px-1 pt-1 text-xs text-muted-foreground">Needs you could not check {unchecked} just now; it will read again in a minute.</p>}
             {/* What's moving, folded until opened; a tile selects its symbol in place, as a watched name does. A phone puts it
                 under the book; a wider desk keeps it under the book too (Dec 5, 2026: above it, it pushed positions down). */}
@@ -1381,13 +1421,14 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
               accounts={!phone && <div className={cn("min-w-0 px-3 pb-1.5", styles.wideOnly)}><Fold id="accounts" compact><DeskAccounts live={rowsFresh && liveOn(live) ? live : null} rows={rows} active={account} onPick={setAccount} stacked /></Fold></div>}
               filter={account ? { label: live?.accounts?.find(a => a.masked === account)?.label ?? account, onShowAll: () => setAccount(null) } : null}
               live={booked.live} onRefreshLive={() => { refreshRobinhood().catch(() => { /* the line says so on the next read */ }).finally(() => setRefresh(n => n + 1)); }} /></div>
-            {!phone && <div className={styles.moving}><Fold id="moving"><MovingStrip on={on} selected={centreSymbol} onSelect={selectWatched} /></Fold></div>}
+            {!phone && watchShown && <div className={styles.moving}><Fold id="moving"><MovingStrip on={on} selected={centreSymbol} onSelect={selectWatched} /></Fold></div>}
             {/* After 14 days of desk use: one quiet card offering to fold what he never opens. Never folds unasked. */}
             {!phoneLean && <FoldSuggestion />}
-            <Fold id="watching"><Watching data={rowsRead ? watching.data : null} failed={watching.failed} sparks={sparks} earnings={events} held={held} selected={centreSymbol}
-              onSelect={selectWatched} onAsk={askWatched} onPlan={planWatched} onChange={watching.set} /></Fold>
-            {/* The day's block (the brief, Since you looked, the day report) and the practice goal under it. */}
-            <div data-use="dayblock" className="contents">{lower}<DayFacts /></div>
+            {(phone || watchShown) && <Fold id="watching"><Watching data={rowsRead ? watching.data : null} failed={watching.failed} sparks={sparks} earnings={events} held={held} selected={centreSymbol}
+              onSelect={selectWatched} onAsk={askWatched} onPlan={planWatched} onChange={watching.set} /></Fold>}
+            {/* The day's block (the brief before the open, the day report after the close; nothing in between) and, with
+                Practice and rules shown, the practice goal under it. */}
+            <div data-use="dayblock" className="contents">{lower}{(phone || !phoneLean) && <DayFacts />}</div>
             {/* How I'm doing this week: real beside paper, outside the paper frame (replay keeps its own score in Practice). */}
             {!phoneLean && lab && <Fold id="scorecard"><HowImDoing book={paper.book} /></Fold>}
             {/* His rules and goals: one neutral line, outside the paper frame, since they cover real trades too. */}
@@ -1565,12 +1606,11 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
                 <ThreadAlertAnswers symbol={thread.symbol ?? null} rows={alertRows} /></>} />
           ) : null)}
           <CopilotPanel variant="page" link={link} desk={hooks} daily={daily}
-            rightNow={on && !replay && (lab && dayCall?.enabled && dayCall.calls.length > 0 || positionRows(booked.rows).some(r => !r.hidden && r.book) || (!phone && seat === "chart" && dayPhase)) && <>
+            rightNow={on && !replay && (lab && dayCall?.enabled && dayCall.calls.length > 0 || (!phone && seat === "chart" && dayPhase)) && <>
               {/* Before the open and after the close, the Chart seat (no book column) shows the day's block here: the
                   morning brief, or the day report with Close the day. The book keeps its own copy for the Desk seat. */}
               {!phone && seat === "chart" && dayPhase && <div className={styles.seatDay} data-testid="seat-day">{lower}</div>}
               {lab && dayCall?.enabled && dayCall.calls.length > 0 && <DeskDayCall found={dayCall} />}
-              {positionRows(booked.rows).some(r => !r.hidden && r.book) && <DeskRightNow rows={booked.rows} day={today} onOpen={select} onAsk={actions.ask} />}
             </>} />
         </section>
         </div>
@@ -1589,18 +1629,19 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
       {/* Under the copilot's open sheet (which covers the bar) the desk's tabs wait hidden; More stays. */}
       {on && !replay && tabSlot && createPortal(<>
         {([["book", "Positions", Briefcase, showBook], ["ticker", centreSymbol ?? "Market", ChartCandlestick, showChart],
-          ["chain", "Chain", TableProperties, showChain], ["orders", "Orders", ListChecks, showOrders]] as const).map(([id, label, Icon, run]) => {
-          const active = phoneView === id;
+          ["alerts", "Alerts", Bell, () => setBellOpen(true)]] as const).map(([id, label, Icon, run]) => {
+          const active = id === "alerts" ? bellOpen : phoneView === id;
           return (
             <button key={id} type="button" onClick={() => run()} aria-pressed={active} data-testid={`desk-view-${id}`} data-use={`view.${id}`}
               className={cn("relative flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 text-[11px] font-medium transition-colors",
                 active ? "text-foreground" : "text-muted-foreground hover:text-foreground", sheet && "hidden")}>
               <Icon className={cn("h-5 w-5 shrink-0", active && "text-primary")} aria-hidden />
               <span className="max-w-full truncate">{label}</span>
-              {/* Off Positions, what needs him is counted on its tab, amber. */}
-              {id === "book" && !active && needs.length > 0 && <span data-testid="desk-view-needs"
-                className="absolute right-[calc(50%-20px)] top-1.5 min-w-4 rounded-full bg-primary px-1 text-center text-[10px] font-semibold leading-4 tabular-nums text-primary-foreground">
-                {needs.length}<span className="sr-only"> need you</span></span>}
+              {/* What needs him is counted on the Alerts tab, amber while a guard waits. */}
+              {id === "alerts" && bell.count > 0 && <span data-testid="desk-view-needs"
+                className={cn("absolute right-[calc(50%-20px)] top-1.5 min-w-4 rounded-full px-1 text-center text-[10px] font-semibold leading-4 tabular-nums",
+                  bell.amber ? "bg-amber-400 text-black" : "bg-secondary text-foreground")}>
+                {bell.count}<span className="sr-only"> need you</span></span>}
             </button>
           );
         })}

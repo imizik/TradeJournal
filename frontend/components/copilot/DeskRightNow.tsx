@@ -81,10 +81,15 @@ export function rightNowItem(row: DeskThread, day: string, ticks: ReturnType<typ
   return { row, rank: needRank(row, day, ticks), risk, cut, what: parts.join(" · "), ask, button };
 }
 
-export function DeskRightNow({ rows, day, onOpen, onAsk, onlyNeeds = false }: {
+export function DeskRightNow({ rows, day, onOpen, onAsk, onlyNeeds = false, bell = false, onSaid }: {
   rows: DeskThread[]; day: string; onOpen(row: DeskThread): void; onAsk(text: string): void;
   /** Beside the Feed: nothing at all unless something needs a look. */
   onlyNeeds?: boolean;
+  /** In the bell's Needs you now (DeskBell.tsx): only the guards' lines (past a cut line or stop, over the size cap),
+   * with no box, heading or all-clear of its own. */
+  bell?: boolean;
+  /** He answered a cut line (I cut it, or Holding): the bell stops counting that position until this time. */
+  onSaid?(key: string, until: number): void;
 }) {
   const open = positionRows(rows).filter(r => !r.hidden && r.book);
   const [said, setSaid] = useState<Record<string, string>>({});
@@ -95,6 +100,7 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onlyNeeds = false }: {
     setFailed(f => ({ ...f, [item.row.key]: false }));
     try {
       await saveCutDecision(item.row.symbol!, choice, what);
+      onSaid?.(item.row.key, at);
       setSaid(s => ({ ...s, [item.row.key]: choice === "Exiting" ? "Saved: cutting it. Sell it in Robinhood." : `Holding. Check again at ${clock(at)}.` }));
     } catch {
       setFailed(f => ({ ...f, [item.row.key]: true }));  // the buttons stay, to try again
@@ -103,7 +109,7 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onlyNeeds = false }: {
   const ticks = useDeskTicks(open.flatMap(r => [r.book?.tick?.quote, r.symbol]));
   const nowMs = useNowMs(30_000);
   if (!open.length) return null;
-  const items = open.flatMap(r => rightNowItem(r, day, ticks, nowMs) ?? [])
+  const items = open.flatMap(r => rightNowItem(r, day, ticks, nowMs) ?? []).filter(item => !bell || item.cut || item.guard)
     .sort((a, b) => a.rank - b.rank || Number(b.risk) - Number(a.risk));
   // A cut line with no price to hold it against cannot be checked: never an all-clear for it.
   const listed = new Set(items.map(i => i.row.key));
@@ -113,10 +119,10 @@ export function DeskRightNow({ rows, day, onOpen, onAsk, onlyNeeds = false }: {
       No price yet for {unchecked === 1 ? "1 position" : `${unchecked} positions`} with a cut line: not checked against it.
     </p>
   );
-  if (onlyNeeds && !items.length) return null;
+  if ((onlyNeeds || bell) && !items.length) return bell ? uncheckedLine || null : null;
   return (
-    <section aria-label="Right now" data-testid="right-now" className={cn("rounded-lg border bg-card", onlyNeeds && "mb-2")}>
-      <h2 className="px-3 pb-1 pt-2.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Right now</h2>
+    <section aria-label={bell ? "Guards" : "Right now"} data-testid="right-now" className={cn(!bell && "rounded-lg border bg-card", onlyNeeds && "mb-2", bell && "[&_li]:px-4 [&_p]:px-4")}>
+      {!bell && <h2 className="px-3 pb-1 pt-2.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Right now</h2>}
       {items.length ? (
         <ul>
           {items.map(item => (

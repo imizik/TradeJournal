@@ -128,7 +128,7 @@ for (const live of ["matched", "new"] as const) {
     await open(page, { threads: [orcl(live), AAPL], time: FRIDAY, session: IN_SESSION });
     await expect(conversation(page).getByRole("heading", { name: /Main chat/ })).toBeVisible();
     await expect(strip(page).getByTestId("needs-you-title")).toHaveText("ORCL 11/13/26 160C expires today");
-    await expect(strip(page).getByRole("button")).toHaveText(["Open it"]);
+    await expect(strip(page).locator("button")).toHaveText(["Open it"]);
     // Opening the position counts as having seen it: the item clears itself, and stays cleared after a reload today.
     await page.getByTestId("desk-book").getByRole("button", { name: /^ORCL / }).click();
     await expect(strip(page)).toHaveCount(0);
@@ -157,7 +157,7 @@ for (const [view, path] of [["Now", "/copilot-lab"], ["a saved conversation", `/
       // Today's give-back alert on ORCL, a ticker this view has not opened.
       await open(page, { path, time: FRIDAY, threads: [orcl("matched"), AAPL],
         session: { ...IN_SESSION, to_answer: { alerts: { count: 1, rows: [giveback("ORCL", "ORCL 11/13/26 160C", ORCL, "2026-11-13T14:45:00Z")] }, radar: null } } });
-      await expect(strip(page).getByTestId("needs-you-title")).toHaveText("ORCL 11/13/26 160C: give-back alert at 9:45 AM");
+      await expect(strip(page).getByTestId("needs-you-title").first()).toHaveText("ORCL 11/13/26 160C: give-back alert at 9:45 AM");
       await expect(strip(page).getByRole("button", { name: "Seen" })).toHaveCount(0);
     });
   }
@@ -227,7 +227,7 @@ for (const width of [1440, 375]) {
     for (const symbol of ["ORCL", "AAPL"]) {
       const item = rows.filter({ has: page.getByRole("button", { name: new RegExp(`^${symbol} `) }) });
       await expect(item.getByRole("img", { name: `${symbol} today` })).toHaveCount(0);
-      const tag = await item.getByTestId("book-state").boundingBox();
+      const tag = await item.getByTestId("book-meta").locator("> *").last().boundingBox();
       const pnl = await item.getByTestId("book-pnl").boundingBox();
       expect(tag && pnl, symbol).toBeTruthy();
       expect(tag!.x + tag!.width, `${symbol}'s tag ends before its P&L`).toBeLessThanOrEqual(pnl!.x);
@@ -245,11 +245,11 @@ test("each tag the book can show reads in the desk's words", async ({ page }) =>
     tagged("NER", "near_stop", -40), tagged("PST", "past_stop", -200), today] });
   const tag = (symbol: string) => page.getByTestId("desk-book").getByRole("button", { name: new RegExp(`^${symbol} `) }).getByTestId("book-state");
   await expect(tag("GRN")).toHaveText("Giving back");
-  await expect(tag("RED")).toHaveCount(0); // no plan: no tag, the days left still show
-  await expect(page.getByTestId("desk-book").getByRole("button", { name: /^RED / })).toContainText("37d left");
+  await expect(tag("RED")).toHaveCount(0); // no plan: no tag, and no days left until its last day (the position card has them)
+  await expect(page.getByTestId("desk-book").getByRole("button", { name: /^RED / })).not.toContainText("d left");
   await expect(tag("TOD")).toHaveCount(0); // its last day is the 0DTE badge, with the time left, not a tag
   await expect(page.getByTestId("desk-book").getByRole("button", { name: /^TOD / }).getByTestId("book-0dte")).toContainText(/^0DTE · /);
-  await expect(tag("PLN")).toHaveText("On plan");
+  await expect(tag("PLN")).toHaveCount(0); // on plan is the quiet case: no tag
   await expect(tag("NER")).toHaveText("Near stop");
   await expect(tag("PST")).toHaveText("Past stop");
 });

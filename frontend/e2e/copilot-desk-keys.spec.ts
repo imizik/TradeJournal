@@ -360,14 +360,14 @@ for (const [width, height] of [[1440, 900], [375, 812]] as const) {
     const strip = page.getByTestId("needs-you");
     await expect(strip.getByTestId("needs-you-title")).toHaveText("NBIS 10/23/26 100C expires today");
     await expect(strip).not.toContainText("+$180"); // the P&L and the stop distance are the book row's, not repeated here
-    await expect(strip.getByRole("button")).toHaveText(["Open it"]);
+    await expect(strip.locator("button")).toHaveText(["Open it"]); // in the bell's list, closed until he opens it
     await expect(page.getByText(/to rate|Rate yesterday|alerts? to answer/)).toHaveCount(0);
     // The book: the followed position with its tag, expiry and plan track; the centre on it with its tiles.
     const book = page.getByTestId("desk-book");
     const nbis = book.getByRole("button", { name: "NBIS 10/23/26 100C" });
     await expect(nbis).toContainText("+$180+29%");
     await expect(nbis).toContainText("1.0% to stop");
-    await expect(nbis).toContainText("expires today");
+    await expect(nbis.getByTestId("book-0dte")).toContainText("0DTE"); // its last day: the time left, said once
     await expect(nbis.getByTestId("book-state")).toHaveText("Near stop");
     await expect(nbis.getByRole("img", { name: "NBIS today" })).toHaveCount(0); // no sparkline: the chart has the day
     // The tiles carry only what the row does not: the stock against SPY and time held.
@@ -419,17 +419,17 @@ const CARD = row({ key: `draft:${APLD}`, group: "draft", symbol: "APLD", title: 
 test("the strip shows the top decision and +N more lists every other at once, each with its answers; nothing is dismissed", async ({ page }) => {
   await lab(page, { showThreads: false, session: ALERTED, threads: () => ({ ...DESK, threads: [...DESK.threads, CARD] }) });
   const strip = page.getByTestId("needs-you");
-  await expect(strip.getByTestId("needs-you-title")).toHaveText("NBIS 10/23/26 100C: give-back alert at 10:31 AM");
-  await expect(strip.getByRole("button")).toHaveText(["Open it", "Ask why", "+2 more ▾"]);
-  await strip.getByRole("button", { name: "+2 more ▾" }).click();
-  const more = strip.getByTestId("needs-you-more");
-  await expect(more).toHaveText([/^APLD: a card to confirm or dismissOpen the card$/, /^NBIS 10\/23\/26 100C expires todayOpen it$/]);
+  // The bell lists every one at once, the most urgent first, each with its answers.
+  await expect(page.getByTestId("desk-bell-count")).toHaveText("3");
+  await page.getByTestId("desk-bell").click();
+  const more = strip.getByTestId("bell-need");
+  await expect(more).toHaveText([/^NBIS 10\/23\/26 100C: give-back alert at 10:31 AMOpen itAsk why$/, /^APLD: a card to confirm or dismiss.*Open the card$/, /^NBIS 10\/23\/26 100C expires todayOpen it$/]);
   // No Seen anywhere: nothing has to be clicked away to see the next.
   await expect(page.getByRole("button", { name: "Seen" })).toHaveCount(0);
   await expect(page.getByLabel("Seen")).toHaveCount(0);
   // Opening the card's thread clears its item; the rest stay.
   await more.filter({ hasText: "APLD" }).getByRole("button", { name: "Open the card" }).click();
-  await expect(strip.getByRole("button", { name: /^\+1 more/ })).toBeVisible(); // the list stays open: "+1 more ▴"
+  await expect(strip.getByTestId("needs-you-title")).toHaveCount(2);
   // A book of positions with no plan, no alert and nothing expiring today: no strip at all.
   await page.unroute("**/copilot/desk/threads");
   await page.unroute("**/copilot/desk/session");
@@ -444,6 +444,7 @@ test("the strip shows the top decision and +N more lists every other at once, ea
 test("Ask why sends one turn about the strip's item, opening the copilot", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const { chats } = await lab(page, { showThreads: false, session: ALERTED });
+  await page.getByTestId("desk-bell").click();
   await page.getByTestId("needs-you").getByRole("button", { name: "Ask why" }).click();
   await expect.poll(() => chats.length).toBe(1);
   expect(JSON.stringify(chats[0])).toContain("Why is NBIS moving today?");
@@ -582,7 +583,7 @@ test("before the open the book's lower block is the morning brief alone, cut sho
   await page.getByTestId("desk-day-button").click();
   await expect(page.getByTestId("day-checklist").getByRole("button", { name: /Arm today's plans/ })).toBeVisible();
   await page.getByTestId("desk-day-button").click();
-  await expect(page.getByTestId("since-you-looked")).toHaveCount(0);
+  await expect(page.getByTestId("since-you-looked")).toBeHidden(); // the bell's, not the column's
   await page.screenshot({ path: test.info().outputPath("cockpit-before-open-1280.png") });
   await page.unroute("**/copilot/desk/session");
   await page.route("**/copilot/desk/session", (route) => route.fulfill({ json: { ...SESSION, phase: "closed", open: null, close: null, events: [], time_stops: [] } }));
@@ -1135,7 +1136,7 @@ test("before the open the Day button is Start the day: one checklist, Arm opens 
   // Not started yet, but the Needs-you strip is asking (NBIS expires today): one amber thing at a time, so the Day
   // button stays plain with its words (the calm pass; with the strip empty it is amber, as the test below shows).
   await expect(dayButton(page)).toHaveText("Start the day", { useInnerText: true });
-  await expect(page.getByTestId("needs-you")).toBeVisible();
+  await expect(page.getByTestId("desk-bell-count")).toBeVisible();
   await expect(dayButton(page)).not.toHaveClass(/bg-primary/);
   await page.screenshot({ path: test.info().outputPath("day-button-before-open-1440.png") });
   await dayButton(page).click();

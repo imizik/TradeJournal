@@ -190,7 +190,7 @@ test("a phone: one top row, no market line under it; its health dot stays (no st
   expect(value.y - rowBottom).toBeLessThan(24);
   await expect(page.getByTestId("desk-health")).toHaveAttribute("data-tone", "red");
   await expect(page.getByTestId("desk-status-line")).toHaveCount(0);
-  await expect(page.getByTestId("needs-you")).toBeVisible();
+  await expect(page.getByTestId("desk-bell-count")).toBeVisible(); // what needs him is the bell's count
   await expect(page.getByTestId("desk-book").getByRole("button", { name: /^NVDA / })).toBeVisible();
 });
 
@@ -238,7 +238,7 @@ test("nothing behind: no dot in the bar, and the status line says it once", asyn
 test("one amber thing at a time; the book is one heading line; the chart is candles; an answer has one row under it", async ({ page }) => {
   await busyDesk(page);
   // The Needs-you strip asks; the Day button is plain.
-  await expect(page.getByTestId("needs-you")).toBeVisible();
+  await expect(page.getByTestId("desk-bell-count")).toBeVisible();
   await expect(page.getByTestId("desk-day-button")).not.toHaveAttribute("data-amber", "true");
 
   // The book: "Your book · 8 · at risk $1,969" and REAL; "usual day" and the day's money on hover; no sparkline.

@@ -60,7 +60,11 @@ export default defineConfig({
     // The desk's specs were written for its full Desk seat; the laptop now opens on the Chart seat (thesis v2, tab 1).
     // Practice and lab (paper, replay, the scorecard, the day call) now wait behind ⌘K; the older specs open with it on.
     // desk-seats.spec.ts checks the new defaults with this cleared.
-    storageState: { cookies: [], origins: [{ origin: `http://127.0.0.1:${FRONTEND_PORT}`, localStorage: [{ name: "desk.seat.v1", value: '"desk"' }, { name: "desk.lab.v1", value: "true" }] }] },
+    storageState: { cookies: [], origins: [{ origin: `http://127.0.0.1:${FRONTEND_PORT}`, localStorage: [{ name: "desk.seat.v1", value: '"desk"' }, { name: "desk.lab.v1", value: "true" },
+      // Dec 8, 2026 (the desk the owner picked): the position card's Details, Watch, and Practice and rules are folded by
+      // default and the copilot column starts folded on the Chart seat; copilot-desk-risk-badges.spec.ts ("the desk he picked") checks those defaults.
+      { name: "desk.position.details.v1", value: "true" }, { name: "desk.watch.v1", value: "true" }, { name: "desk.extras.v1", value: "true" },
+      { name: "desk.side.folded.v1", value: "false" }] }] },
   },
 
   projects: [

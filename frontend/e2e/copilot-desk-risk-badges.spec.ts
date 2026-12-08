@@ -116,21 +116,22 @@ test("the badges' rules: today's expiry, minutes to 16:00 New York, and no exit 
   expect(noExit(row({ ...long, live: undefined }), true)).toBe(false);
 });
 
-test("a phone row shows 0DTE with time left, No exit order and the size, and no eye beside its Note", async ({ page }) => {
+test("a phone row shows 0DTE with time left and no eye beside its Note; No exit order and the size are the card's", async ({ page }) => {
   await open(page, { threads: LIVE_THREADS });
   const r = book(page).locator("li").filter({ hasText: "ORCL" }).first();
   await expect(r.getByTestId("book-0dte")).toHaveText("0DTE · 5h 00m left");
-  await expect(r.getByTestId("book-no-exit")).toHaveText("No exit order");
-  await expect(r.getByTestId("book-size")).toHaveText("2.6× usual size");
+  await expect(r.getByTestId("book-no-exit")).toHaveCount(0);
+  await expect(r.getByTestId("book-size")).toHaveCount(0);
   await expect(r.getByRole("button", { name: /^Hide ORCL/ })).toBeHidden();
   await expect(r.getByTestId("book-0dte")).not.toHaveAttribute("data-urgent");
 });
 
-test("the laptop's position strip says No exit order too", async ({ page }) => {
+test("the laptop's position strip keeps a chip to the cut, time held and the time left", async ({ page }) => {
   await open(page, { threads: LIVE_THREADS, width: 1440, height: 900, ready: "seat-chart" });
   await page.getByTestId("seat-chart").click();
   const chip = page.getByTestId("strip-chip").filter({ hasText: "ORCL" }).first();
-  await expect(chip.getByTestId("strip-no-exit")).toHaveText("No exit order");
+  await expect(chip.getByTestId("strip-no-exit")).toHaveCount(0);
+  await expect(chip.getByTestId("book-0dte")).toContainText("0DTE");
 });
 
 test("in the last hour the 0DTE badge is red", async ({ page }) => {
@@ -147,4 +148,143 @@ test("a phone's top row keeps Threads in its More", async ({ page }) => {
   await page.getByTestId("desk-top-more").click();
   await page.getByTestId("desk-top-menu").getByRole("menuitem", { name: "Threads and previous days" }).click();
   await expect(page.getByTestId("desk-top-menu")).toHaveCount(0);
+});
+
+// The desk he picked (docs/copilot-lab.md § The desk, "The desk he picked", 2026-12-08): the new defaults, with nothing
+// kept from the older specs' storage (the Chart seat, the copilot folded, Details, Watch and Practice folded).
+test.describe("the desk he picked", () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  const NBIS_ID = "22222222-2222-4222-8222-222222222222";
+  // Bought 4 at $5.00, added 4 at $2.50 under cost; cut line $3.50, now $3.80 on ORCL's and $3.80 here: NBIS is past a $4.00 line.
+  const NBIS = {
+    key: `trade:${NBIS_ID}`, group: "watch", symbol: "NBIS", title: "NBIS 11/13/26 100C", instrument: "11/13/26 100C", trade_id: NBIS_ID,
+    value: null, status: { text: "No plan", tone: "muted" }, path: null, hidden: false, meter: null, investigation_id: null, radar_event_id: null,
+    changed_at: null, book: { usd: -760, pct: -42, expiry: "2026-11-13", days_held: 0, track: null, state: "no_plan", planned: false, stop_pct: null,
+      live: "matched", opened_at: "2026-11-13T09:48:00-05:00", cut_line: 400, lots: [[4, 500], [4, 250]], robinhood_url: "https://robinhood.com/options/nbis",
+      account: { label: "Roth IRA", masked: "••8267" }, tick: { quote: NBIS_CALL, scale: 100, cost: 375, quantity: 8, sign: 1 },
+      option: { side: "call", strike: 100, expiry: "2026-11-13", direction: "long", quantity: 8, multiplier: 100, cost: 375, greeks: null } },
+  };
+  // ORCL unplanned, over its cut line: $4.10 against a $3.00 line.
+  const CALM = { ...ZERO, status: { text: "No plan", tone: "muted" }, investigation_id: null,
+    book: { ...ZERO.book, state: "no_plan", planned: false, plan_levels: undefined, cut_line: 300, opened_at: "2026-11-13T10:10:00-05:00", days_held: 0 } };
+  const PICKED = { ...LIVE_THREADS, threads: [CALM, NBIS] };
+  const at = (iso: string) => epoch(iso);
+  const NOTES = { day: "2026-11-13", days: 7, truncated: false, rows: [
+    { id: "n1", at: at("2026-11-13T15:20:00Z"), kind: "deep_red", kind_label: "deep-red", group: "guards", symbol: "NBIS",
+      title: "NBIS 100C -50% from your first buy, held 1h 30m. Cut it.", body: "8 contracts · now $2.50 · first buy $5.00", trade_id: NBIS_ID, then: null, then_minutes: null },
+    { id: "n2", at: at("2026-11-13T13:25:00Z"), kind: "prep", kind_label: "pre-market prep", group: "reviews", symbol: null,
+      title: "Morning brief", body: "QQQ flat into CPI. Two names on your list.", trade_id: null, then: null, then_minutes: null },
+    { id: "n3", at: at("2026-11-12T16:05:00Z"), kind: "cut_cross", kind_label: "cut line", group: "guards", symbol: "ORCL",
+      title: "ORCL 250C crossed your cut line $3.00", body: "Cut it.", trade_id: ORCL_ID, then: "closed", then_minutes: 4 },
+  ] };
+  const picked = async (page: Page, options: Parameters<typeof open>[1] = {}) => {
+    await page.route("**/copilot/desk/notifications", route => route.fulfill({ json: NOTES }));
+    return open(page, { threads: PICKED, ...options });
+  };
+
+  test("a laptop opens with no banner or Right now box: the bell counts what needs him and lists every ping", async ({ page }) => {
+    await picked(page, { width: 1440, height: 900, ready: "position-strip" });
+    await expect(page.getByTestId("seat-chart")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("side-fold")).toHaveAttribute("aria-label", "Open the copilot"); // folded until he opens it
+    await expect(page.getByTestId("needs-you")).toBeHidden(); // no banner: the list waits in the bell
+    await expect(page.getByTestId("right-now")).toBeHidden();
+    // The strip: closest to the cut first, the cut bar, and the guard's own words on the one that fired.
+    const chips = page.getByTestId("strip-chip");
+    await expect(chips.first()).toContainText("NBIS");
+    await expect(chips.first().getByTestId("book-past-cut")).toHaveText("past cut $4.00");
+    await expect(chips.first().getByTestId("strip-size")).toContainText("Cut, don't add · sell");
+    await expect(chips.nth(1).getByTestId("book-over-cut")).toHaveText("37% above cut");
+    await expect(chips.nth(1).getByTestId("cut-bar")).toBeVisible();
+    const bell = page.getByTestId("desk-bell");
+    await expect(bell).toHaveAttribute("data-amber", "true");
+    await expect(page.getByTestId("desk-bell-count")).toHaveText("3"); // NBIS's guard and the two that expire today
+    await page.screenshot({ path: test.info().outputPath("picked-laptop-chart.png") });
+    await bell.click();
+    const panel = page.getByTestId("bell-panel");
+    await expect(panel).toBeVisible();
+    const guard = panel.getByTestId("right-now-item");
+    await expect(guard).toHaveCount(1);
+    await expect(guard).toContainText("NBIS 11/13/26 100C");
+    await expect(guard.getByTestId("right-now-cut")).toHaveText("I cut it");
+    await expect(guard.getByTestId("right-now-hold")).toHaveText("Holding +15m");
+    await expect(guard.getByTestId("right-now-robinhood")).toHaveAttribute("href", "https://robinhood.com/options/nbis");
+    await expect(panel.getByTestId("bell-today").getByTestId("bell-row")).toHaveCount(2);
+    await expect(panel.getByTestId("bell-older").getByTestId("bell-row")).toHaveText(/ORCL 250C crossed your cut line \$3\.00.*You sold 4 min later/);
+    await page.screenshot({ path: test.info().outputPath("picked-bell.png") });
+    // A chip narrows it, and the pick is kept.
+    await panel.getByTestId("bell-filter-reviews").click();
+    await expect(panel.getByTestId("bell-row")).toHaveText([/Morning brief/]);
+    await expect(guard).toBeVisible(); // what needs him stays pinned under any chip
+    await page.mouse.click(300, 500); // a click outside closes it
+    await expect(panel).toBeHidden();
+    await page.reload();
+    await page.getByTestId("desk-bell").click();
+    await expect(page.getByTestId("bell-filter-reviews")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("the Desk seat's left column is the book alone; Watch and the menu bring the rest back; the card is short until Details", async ({ page }) => {
+    await picked(page, { width: 1440, height: 900, ready: "seat-desk" });
+    await page.getByTestId("seat-desk").click();
+    const rows = book(page).locator("li.group\\/row");
+    await expect(rows.first()).toContainText("NBIS");
+    await expect(rows.first().getByTestId("book-guard-line")).toContainText("Cut, don't add · sell");
+    await expect(page.getByTestId("desk-watching")).toHaveCount(0);
+    await page.getByTestId("desk-watch").click();
+    await expect(page.getByTestId("desk-watching")).toBeVisible();
+    await page.getByTestId("desk-watch").click();
+    await expect(page.getByTestId("desk-watching")).toHaveCount(0);
+    await page.getByTestId("desk-top-more").click();
+    await expect(page.getByTestId("desk-top-practice")).toHaveText("Practice, rules and scorecards");
+    await page.getByTestId("desk-top-more").click();
+    // The card: P&L, the cut and time held, one warning, Robinhood, Details.
+    await rows.first().getByRole("button", { name: /^NBIS / }).click();
+    const card = page.getByTestId("desk-position");
+    await expect(card.getByTestId("position-cut")).toContainText("Cut $4.00");
+    await expect(card.getByTestId("position-cut")).toContainText("past it");
+    await expect(card.getByTestId("position-held")).toContainText("held 1h 12m");
+    await expect(card.getByTestId("position-no-exit")).toHaveText("No exit order working: nothing sells if it drops.");
+    await expect(card.getByTestId("position-robinhood")).toBeVisible();
+    await expect(card.getByTestId("position-details")).toHaveAttribute("aria-expanded", "false");
+    await expect(card.getByTestId("option-standing")).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath("picked-laptop-desk.png") });
+    await card.getByTestId("position-details").click();
+    await expect(card.getByTestId("position-details")).toHaveText("Hide details");
+    await expect(card.getByTestId("position-mark").or(card.getByTestId("position-stock")).first()).toBeVisible();
+  });
+
+  test("a phone's tab bar is Positions, Chart, Alerts and Ask; Alerts opens the bell full screen; Chain and Orders are in the top menu", async ({ page }) => {
+    await picked(page);
+    await expect(page.getByTestId("desk-view-alerts")).toBeVisible();
+    await expect(page.getByTestId("desk-view-chain")).toHaveCount(0);
+    await expect(page.getByTestId("desk-view-needs")).toHaveText(/3/);
+    await page.screenshot({ path: test.info().outputPath("picked-phone.png") });
+    await page.getByTestId("desk-view-alerts").click();
+    const panel = page.getByTestId("bell-panel");
+    await expect(panel).toBeVisible();
+    const box = (await panel.boundingBox())!;
+    expect([Math.round(box.x), Math.round(box.width)]).toEqual([0, 375]);
+    await expect(panel.getByTestId("right-now-item")).toContainText("NBIS");
+    await page.screenshot({ path: test.info().outputPath("picked-phone-bell.png") });
+    await panel.getByTestId("bell-close").click();
+    await expect(panel).toBeHidden();
+    await page.getByTestId("desk-top-more").click();
+    await page.getByTestId("desk-view-chain").click();
+    await expect(page.getByTestId("desk-top-menu")).toHaveCount(0);
+  });
+
+  test("one red bar, only while the guards are blind", async ({ page }) => {
+    const source = (id: string, name: string, state: string, line: string) => ({ id, name, state, line, last_at: null, affects: "", fix: null });
+    let gmail = "live";
+    await page.route("**/copilot/desk/health", route => route.fulfill({ json: { as_of: "", now: epoch("2026-11-13T16:00:00Z"), phase: "regular", overall: gmail === "live" ? "ok" : "bad",
+      sources: [source("robinhood", "Robinhood", "live", "Live"), source("prices", "Prices", "stale", "Last price 2 min ago"), source("gmail", "Fill emails", gmail, gmail === "live" ? "Live" : "Gmail disconnected · 10:40 AM")] } }));
+    await picked(page, { width: 1440, height: 900, ready: "position-strip" });
+    await expect(page.getByTestId("desk-bell")).toBeVisible();
+    await expect(page.getByTestId("desk-blind-bar")).toHaveCount(0); // prices only behind: the status line's dot
+    gmail = "down";
+    await page.reload();
+    await expect(page.getByTestId("desk-blind-bar")).toContainText("Fill emails are down");
+    await page.getByTestId("desk-blind-bar").getByRole("button", { name: "See it" }).click();
+    await expect(page.getByTestId("bell-blind")).toContainText("Gmail disconnected");
+  });
 });

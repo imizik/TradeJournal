@@ -78,27 +78,27 @@ async function open(page: Page, width: number, height: number, threads: object =
   await expect(page.getByTestId("desk-book")).toBeVisible();
 }
 
-const rightNow = (page: Page) => page.getByRole("region", { name: "Conversation" }).getByTestId("right-now");
+// Since Dec 8, 2026 these lines are the bell's "Needs you now" (DeskBell.tsx): only the guards' lines, no box in the
+// copilot's column. The panel is in the page while closed, so its words can be read; a click opens the bell first.
+const rightNow = (page: Page) => page.getByTestId("bell-panel").getByTestId("right-now");
+const openBell = (page: Page) => page.getByTestId("desk-bell").click();
 
-test("the copilot's empty column says what needs a look right now, most urgent first, with one question each", async ({ page }) => {
+test("the bell's Needs you now holds only the guards' lines: past a cut line, not what is merely giving back", async ({ page }) => {
   await open(page, 1440, 900);
+  await expect(page.getByRole("region", { name: "Conversation" }).getByTestId("right-now")).toHaveCount(0); // no Right now box
+  await expect(page.getByTestId("desk-bell")).toHaveAttribute("data-amber", "true");
   const items = rightNow(page).getByTestId("right-now-item");
-  await expect(items).toHaveCount(2); // NBIS is on plan and far from its stop: nothing to say
+  await expect(items).toHaveCount(1); // NBIS is on plan; MU is giving back, which its row's tag says
   await expect(items.nth(0)).toContainText("ORCL 11/14/26 250C");
   await expect(items.nth(0).getByTestId("right-now-what")).toHaveText("past cut $3.78 · now $3.35 · expires tomorrow");
-  await expect(items.nth(1).getByTestId("right-now-what")).toHaveText("giving back · 31% over cut $5.60");
-  // The generic hint gives way to it.
-  await expect(page.getByText("Ask about an opportunity, push back on the read")).toHaveCount(0);
-  // Giving back still asks the copilot.
-  const asked = page.waitForRequest(r => r.url().includes("/copilot/chat"));
-  await items.nth(1).getByTestId("right-now-ask").click();
-  expect((await asked).postData()).toContain("MU 11/21/26 240P is giving back its gain.");
+  await expect(items.nth(0).getByTestId("right-now-ask")).toHaveCount(0);
 });
 
 test("past the cut line there is no question for Claude: Robinhood, Cut it or Holding +15m", async ({ page }) => {
   const threads = { ...THREADS, threads: THREADS.threads.map(t => t.symbol === "ORCL"
     ? { ...t, book: { ...t.book, robinhood_url: "https://robinhood.com/options/abc" } } : t) };
   await open(page, 1440, 900, threads);
+  await openBell(page);
   const orcl = rightNow(page).getByTestId("right-now-item").nth(0);
   await expect(orcl.getByTestId("right-now-ask")).toHaveCount(0);
   await expect(orcl.getByText("Cut or hold?")).toHaveCount(0);
@@ -116,7 +116,7 @@ test("past the cut line there is no question for Claude: Robinhood, Cut it or Ho
   await expect(orcl.getByTestId("right-now-cut")).toHaveCount(0);
 });
 
-test("over the size cap on the next expiry leads the column: how many to sell, Robinhood beside it, no question", async ({ page }) => {
+test("over the size cap on the next expiry leads the bell: how many to sell, Robinhood beside it, no question", async ({ page }) => {
   const AMD = "55555555-5555-4555-8555-555555555555";
   const big = T(AMD, "AMD", "11/16/26 200C", ["−$80.00", "loss"], ["", "muted"],
     { usd: -80, pct: -5, expiry: "2026-11-16", days_held: 0, track: null, state: "no_plan", planned: false, stop_pct: null, quantity: 4, mark: 380,
@@ -128,20 +128,25 @@ test("over the size cap on the next expiry leads the column: how many to sell, R
   await expect(first.getByTestId("right-now-ask")).toHaveCount(0);
   await expect(first.getByTestId("right-now-cut")).toHaveCount(0);
   await expect(first.getByTestId("right-now-robinhood")).toHaveAttribute("href", "https://robinhood.com/options/amd");  // The book row says it too (on a phone it is the first thing he sees).
-  await expect(page.getByTestId("desk-book").getByTestId("book-size-guard")).toHaveText("Over $1,000 cap · sell 2 of 4");
+  await expect(page.getByTestId("desk-book").getByTestId("book-guard-line")).toHaveText("Over $1,000 cap · sell 2 of 4");
 });
 
 test("a line opens its position on the desk", async ({ page }) => {
   await open(page, 1440, 900);
-  await rightNow(page).getByRole("button", { name: "Open MU 11/21/26 240P" }).click();
-  await expect(page.getByTestId("desk-chart").getByText("MU", { exact: true }).first()).toBeVisible();
+  await openBell(page);
+  await rightNow(page).getByRole("button", { name: "Open ORCL 11/14/26 250C" }).click();
+  await expect(page.getByTestId("bell-panel")).toBeHidden();
+  await expect(page.getByTestId("desk-chart").getByText("ORCL", { exact: true }).first()).toBeVisible();
+  await expect(page.getByTestId("desk-dock").getByRole("tab", { name: "Position" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("desk-position")).toContainText("Cut $3.78");
 });
 
 test("the book row of a position with no plan says how far over its cut line it trades; a planned one keeps its stop", async ({ page }) => {
   await open(page, 1440, 900);
   const book = page.getByTestId("desk-book");
   await expect(book.getByTestId("book-over-cut")).toHaveCount(1);
-  await expect(book.getByTestId("book-over-cut")).toHaveText("cut $5.60");
+  await expect(book.getByTestId("book-over-cut")).toHaveText("31% above cut");
+  await expect(book.getByTestId("cut-bar")).toHaveCount(2); // ORCL and MU: from his cut line to his first buy, a dot for now; a planned one keeps its stop
   await expect(book.getByRole("button", { name: "NBIS 11/20/26 100C" })).toContainText("3.1% to stop");
 });
 
@@ -165,15 +170,16 @@ test("a Feed row keeps one first step in view and the rest as quiet links on hov
 
 test("nothing needing a look is one quiet line", async ({ page }) => {
   await open(page, 1440, 900, { ...THREADS, threads: THREADS.threads.filter(t => t.symbol === "NBIS") });
-  await expect(rightNow(page).getByTestId("right-now-calm")).toHaveText("Nothing needs you · 1 open, none past a cut line or stop.");
+  await expect(page.getByTestId("desk-bell-count")).toHaveCount(0);
+  await expect(page.getByTestId("bell-calm")).toHaveText("Nothing needs you.");
 });
 
 test("a cut line with no price yet is never called clear", async ({ page }) => {
   const quiet = THREADS.threads.filter(t => t.symbol !== "ORCL").map(t => t.symbol === "MU" ? { ...t, book: { ...t.book, state: "no_plan" } } : t);
   await open(page, 1440, 900, { ...THREADS, threads: quiet }, false);
   // MU has a cut line and no plan, but no price: it cannot be checked. NBIS is planned.
-  await expect(rightNow(page).getByTestId("right-now-unchecked")).toHaveText("No price yet for 1 position with a cut line: not checked against it.");
-  await expect(rightNow(page).getByTestId("right-now-calm")).toHaveCount(0);
+  await expect(page.getByTestId("bell-panel").getByTestId("right-now-unchecked")).toHaveText("No price yet for 1 position with a cut line: not checked against it.");
+  await expect(page.getByTestId("bell-calm")).toHaveCount(0);
 });
 
 // The day call (docs/copilot-lab.md § The day call): Claude's paper risk-on/off read sits above Right now.
@@ -193,7 +199,7 @@ test("the day call leads the empty column: the call, what it flipped from, what 
   await expect(call.getByTestId("day-call-read")).toHaveText("SPY lost VWAP and the open; IWM rolled over.");
   await expect(call.getByTestId("day-call-flips")).toHaveText("Flips if SPY vs VWAP above +0.20% · VIX below 16.50");
   await expect(call.getByTestId("day-call-record")).toHaveText("Paper call · 2 calls today · 7 of 11 right over 4 days");
-  await expect(column.getByTestId("right-now-item")).toHaveCount(2); // Right now still follows it
+  await expect(column.getByTestId("right-now-item")).toHaveCount(0); // what needs him is the bell's
 });
 
 test("the day call shows with no open positions, and an off or empty day call shows nothing", async ({ page }) => {
@@ -208,21 +214,15 @@ test("the day call shows with no open positions, and an off or empty day call sh
 
 test("with the day call off the column is as before", async ({ page }) => {
   await open(page, 1440, 900);
-  await expect(rightNow(page).getByTestId("right-now-item")).toHaveCount(2);
   await expect(page.getByTestId("day-call")).toHaveCount(0);
 });
 
-test("past the cut line: a red strip on top with one Review position, opening its Position panel", async ({ page }) => {
+test("past the cut line: no banner; the bell is amber and its line gives way to nothing else on that position", async ({ page }) => {
   await open(page, 1440, 900);
-  const strip = page.getByTestId("needs-you");
-  await expect(strip).toHaveAttribute("data-kind", "cut");
-  await expect(strip.getByTestId("needs-you-title")).toHaveText("ORCL 11/14/26 250C · now $3.35 · cut $3.78");
-  await expect(strip.getByRole("button")).toHaveText(["Review position"]);
-  // The give-back alert on the same position gives way to it.
-  await expect(strip).not.toContainText("give-back");
-  await strip.getByTestId("needs-you-primary").click();
-  await expect(page.getByTestId("desk-dock").getByRole("tab", { name: "Position" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByTestId("desk-position")).toContainText("Cut $3.78");
+  await expect(page.getByTestId("desk-bell")).toHaveAttribute("data-amber", "true");
+  // The give-back alert on the same position gives way to the cut line: one line for ORCL, none in the waiting list.
+  await expect(page.getByTestId("bell-panel").getByTestId("bell-needs")).not.toContainText("give-back");
+  await expect(rightNow(page).getByTestId("right-now-item")).toHaveText([/ORCL 11\/14\/26 250C/]);
   await expect(rightNow(page).getByTestId("right-now-close")).toHaveCount(0);
 });
 
@@ -235,17 +235,17 @@ test("options down 90% or more wait behind one grey line", async ({ page }) => {
   await expect(book.getByRole("button", { name: /^DRAM / })).toBeVisible();
 });
 
-test("one leg of a spread past its cut line: Review position only, never a ticket that closes the long leg alone", async ({ page }) => {
+test("one leg of a spread past its cut line: its line in the bell, never a ticket that closes the long leg alone", async ({ page }) => {
   const orcl = THREADS.threads.find(t => t.symbol === "ORCL")!;
   const short = T("55555555-5555-4555-8555-555555555555", "ORCL", "11/14/26 260C", ["+$80.00", "win"], ["", "muted"],
     { usd: 80, pct: 40, expiry: "2026-11-14", days_held: 1, track: null, state: "no_plan", planned: false, stop_pct: null, quantity: 2, mark: 120, cut_line: null,
       tick: { quote: "ORCL261114C00260000", scale: 100, cost: 200, quantity: 2, sign: -1 },
       option: { side: "call", strike: 260, expiry: "2026-11-14", direction: "short", quantity: 2, multiplier: 100, cost: 200, greeks: null } });
   await open(page, 1440, 900, { ...THREADS, threads: [orcl, short] });
-  const strip = page.getByTestId("needs-you");
-  await expect(strip).toHaveAttribute("data-kind", "cut");
-  await expect(strip.getByRole("button", { name: "Close ticket" })).toHaveCount(0);
-  await expect(strip.getByTestId("needs-you-primary")).toHaveText("Review position");
+  await openBell(page);
+  const panel = page.getByTestId("bell-panel");
+  await expect(rightNow(page).getByTestId("right-now-item")).toContainText(["ORCL 11/14/26 250C"]);
+  await expect(panel.getByRole("button", { name: "Close ticket" })).toHaveCount(0);
   await expect(rightNow(page).getByTestId("right-now-close")).toHaveCount(0);
 });
 

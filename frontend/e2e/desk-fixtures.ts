@@ -1,5 +1,13 @@
 import { expect, type Page } from "@playwright/test";
 
+/** Opens the bell (the top bar's, every width) and returns its panel: Needs you now, then every ping sent. */
+export async function openBell(page: Page) {
+  const panel = page.getByTestId("bell-panel");
+  if (!(await panel.isVisible())) await page.getByTestId("desk-bell").click();
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
 /** Opens the thread list's drawer from the top bar's Threads button once the desk has rendered (every width; a phone
  * keeps it in the top row's More). */
 export async function openDeskThreads(page: Page) {
