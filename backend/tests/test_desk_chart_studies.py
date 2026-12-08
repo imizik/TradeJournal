@@ -198,10 +198,11 @@ def test_daily_averages_run_over_the_whole_history_and_volume_is_against_the_thi
     daily = [{"time": int(start + 86400 * i), "open": 50.0, "high": 52.0, "low": 49.0, "close": 50 + 10 * math.sin(i / 23) + i / 50,
               "volume": 1_000_000 + (i % 17) * 10_000} for i in range(600)]
     monkeypatch.setattr(desk_context, "daily_bars", lambda symbol: daily)
+    monkeypatch.setattr(desk_context, "CHART_DAILY_DAYS", 120)  # a short window, so the 600 days leave bars to warm on
     install(monkeypatch)
     read = desk_context._desk_read("NBIS", "1D", NOW)
     shown, studies = read["bars"], read["studies"]
-    assert len(shown) == desk_context.DAILY_DAYS and read["reference"] == []
+    assert len(shown) == desk_context.CHART_DAILY_DAYS and read["reference"] == []
     first = len(daily) - len(shown)
     closes = pd.Series([b["close"] for b in daily])
     for name, series in (("ema21", _ema(closes, 21)), ("sma50", _sma(closes, 50)), ("sma200", _sma(closes, 200))):

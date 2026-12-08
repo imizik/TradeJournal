@@ -336,7 +336,7 @@ def test_the_chart_reads_each_timeframe_and_says_why_when_there_are_no_bars(lab,
     assert body["state"] == "ok" and body["step"] == 900 and len(body["bars"]) == 30
     assert body["levels"] == [] and body["time_stop"] is None and body["marks"] == []
     body = lab.get(f"/copilot/desk/{NBIS}/chart?timeframe=1D").json()
-    assert body["step"] == 86400 and len(body["bars"]) == desk_context.DAILY_DAYS + 1
+    assert body["step"] == 86400 and len(body["bars"]) == 201  # the whole fixture: the chart scrolls back CHART_DAILY_DAYS
     body = lab.get(f"/copilot/desk/{NBIS}/chart").json()
     assert body["state"] == "unavailable" and body["bars"] == [] and body["reason"] == "No NBIS minute bars for today yet."
     assert lab.get(f"/copilot/desk/{NBIS}/chart?timeframe=1h").status_code == 422

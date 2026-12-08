@@ -58,6 +58,9 @@ DAY_BARS = 24 * 60
 TIMEFRAMES = ("2m", "15m", "1D")
 SESSIONS_15M = 3  # today and the completed sessions before it on the 15m picture
 DAILY_DAYS = 120  # calendar days of daily bars on the 1D picture
+# Calendar days of daily candles the desk's 1D chart can scroll back through (about 500 sessions, under MAX_BARS). The
+# chart opens on the newest few months; the picture Claude reads keeps DAILY_DAYS.
+CHART_DAILY_DAYS = 730
 WHAT = {"2m": "minute bars for today", "15m": "15-minute bars", "1D": "daily bars"}
 # Today's events on the thread's symbol, as dots on the intraday pictures: (label of the first, colour).
 EVENT_TONE = {"fill": ("FILL", "amber"), "ping": ("PING", "violet"), "radar": ("RADAR", "blue")}
@@ -592,7 +595,7 @@ def _desk_read(symbol: str, timeframe: str, now: float) -> dict | None:
             for bar, usual in zip(history, _usual_volume(history)):
                 # Today's candle before the close holds part of a day's volume: against whole days it would mislead.
                 bar["rvol"] = None if datetime.fromtimestamp(bar["time"], ET).date() == today and not closed else usual
-            cut = next((i for i, b in enumerate(history) if b["time"] >= now - DAILY_DAYS * 86400), len(history))
+            cut = next((i for i, b in enumerate(history) if b["time"] >= now - CHART_DAILY_DAYS * 86400), len(history))
             warm, shown = history[:cut], history[cut:]
     if not shown:
         return None

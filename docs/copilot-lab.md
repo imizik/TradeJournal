@@ -1196,8 +1196,8 @@ The cockpit's panes in detail:
     in the browser with lightweight-charts. Timeframes **2m** (the default: today's minutes from 04:00 to now, from the
     same cached chart-feed read as a ping picture, as 2-minute candles on the even minute; pre-market and after-hours
     candles are shaded), **15m** (regular-session 15-minute bars of today and the two completed sessions before it,
-    those from the chart history: disk, or fetched once and stored) and **1D** (the last 120 days of the chart feed's
-    daily bars). The buttons keep their choice for the tab's session (`desk.chart.timeframe.v1`), across positions
+    those from the chart history: disk, or fetched once and stored) and **1D** (the last two years of the chart feed's
+    daily bars; it opens on the newest four months and scrolls back). The buttons keep their choice for the tab's session (`desk.chart.timeframe.v1`), across positions
     and tab switches. On every timeframe: the plan's **entry** and **invalidation** as labelled dashed lines (named in
     the row above the chart too; a line more than 10% from the last price does not stretch the price scale and says
     "(off the chart)"; "no plan lines saved" without a plan); the owner's **fills** in the symbol since the first
