@@ -759,7 +759,7 @@ if os.environ.get("TJ_DOT_TRIAL_ENABLED") != "true":
 app.include_router(captures_router.router, prefix="/charts", tags=["charts"])
 app.include_router(check_links_router.router, prefix="/jo/check-links", tags=["personal Jo"])
 app.include_router(position_alerts_router.router, prefix="/trades", tags=["position alerts"])
-app.include_router(web_push_router.router, prefix="/web-push", tags=["app notifications"])
+app.include_router(web_push_router.router, prefix="/copilot/web-push", tags=["app notifications"])
 app.include_router(exit_habits_router.router, prefix="/analytics", tags=["exit habits"])
 app.include_router(daily_review.router, prefix="/daily-review", tags=["daily-review"])
 app.include_router(day_journal.router, prefix="/day-journal", tags=["day-journal"])

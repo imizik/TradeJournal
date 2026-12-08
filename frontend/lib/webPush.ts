@@ -30,7 +30,7 @@ async function json<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json();
 }
 
-export const serverState = () => json<WebPushState>("/web-push");
+export const serverState = () => json<WebPushState>("/copilot/web-push");
 
 /** Keeps the worker current; it is what shows a ping and opens its card. Safe to call on every page. */
 export async function registerWorker() {
@@ -61,7 +61,7 @@ export async function turnOn(publicKey: string): Promise<WebPushState> {
   if (subscription && current && new Uint8Array(current).join() !== key.join()) { await subscription.unsubscribe(); subscription = null; }
   subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
   const label = isIos() ? (/iPad/.test(navigator.userAgent) ? "iPad" : "iPhone") : /Android/.test(navigator.userAgent) ? "Android" : "Computer";
-  return json<WebPushState>("/web-push/devices", { method: "POST", body: JSON.stringify({ ...subscription.toJSON(), label }) });
+  return json<WebPushState>("/copilot/web-push/devices", { method: "POST", body: JSON.stringify({ ...subscription.toJSON(), label }) });
 }
 
 export async function turnOff(): Promise<WebPushState> {
@@ -70,7 +70,7 @@ export async function turnOff(): Promise<WebPushState> {
   if (!subscription) return serverState();
   const endpoint = subscription.endpoint;
   await subscription.unsubscribe().catch(() => false);
-  return json<WebPushState>("/web-push/devices/remove", { method: "POST", body: JSON.stringify({ endpoint }) });
+  return json<WebPushState>("/copilot/web-push/devices/remove", { method: "POST", body: JSON.stringify({ endpoint }) });
 }
 
 /** This device's subscription endpoint, when it has one. */
@@ -83,7 +83,7 @@ export async function thisEndpoint() {
 export async function chooseCategories(categories: Category[]): Promise<WebPushState> {
   const endpoint = await thisEndpoint();
   if (!endpoint) return serverState();
-  return json<WebPushState>("/web-push/devices/categories", { method: "POST", body: JSON.stringify({ endpoint, categories }) });
+  return json<WebPushState>("/copilot/web-push/devices/categories", { method: "POST", body: JSON.stringify({ endpoint, categories }) });
 }
 
-export const sendTest = () => json<{ sent: number }>("/web-push/test", { method: "POST" });
+export const sendTest = () => json<{ sent: number }>("/copilot/web-push/test", { method: "POST" });

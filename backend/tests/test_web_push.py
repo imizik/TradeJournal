@@ -194,7 +194,7 @@ def test_phone_copies_to_app_notifications_beside_telegram_and_never_fails_on_th
 
 def test_routes_save_a_device_send_a_test_and_remove_it(on, monkeypatch):
     app = FastAPI()
-    app.include_router(routes.router, prefix="/web-push")
+    app.include_router(routes.router, prefix="/copilot/web-push")
 
     def session():
         with Session(engine) as db:
@@ -203,16 +203,16 @@ def test_routes_save_a_device_send_a_test_and_remove_it(on, monkeypatch):
     browser = Browser()
     seen = stub(monkeypatch)
     with TestClient(app) as client:
-        state = client.get("/web-push").json()
+        state = client.get("/copilot/web-push").json()
         assert state["enabled"] and state["public_key"] == web_push.public_key() and state["devices"] == []
-        saved = client.post("/web-push/devices", json={**browser.subscription(), "expirationTime": None, "label": "iPhone"})
+        saved = client.post("/copilot/web-push/devices", json={**browser.subscription(), "expirationTime": None, "label": "iPhone"})
         assert saved.status_code == 200 and saved.json()["devices"][0]["label"] == "iPhone"
-        assert client.post("/web-push/test").json() == {"sent": 1}
+        assert client.post("/copilot/web-push/test").json() == {"sent": 1}
         assert browser.open(seen[0].content)["url"] == "/copilot-lab"
-        assert client.post("/web-push/devices/remove", json={"endpoint": browser.endpoint}).json()["devices"] == []
-        assert client.post("/web-push/test").status_code == 502
+        assert client.post("/copilot/web-push/devices/remove", json={"endpoint": browser.endpoint}).json()["devices"] == []
+        assert client.post("/copilot/web-push/test").status_code == 502
         monkeypatch.delenv("WEB_PUSH_VAPID_KEY")
-        assert client.post("/web-push/devices", json=browser.subscription()).status_code == 409
+        assert client.post("/copilot/web-push/devices", json=browser.subscription()).status_code == 409
 
 
 def test_each_device_gets_only_the_groups_it_chose(on, monkeypatch):
