@@ -1,7 +1,10 @@
 import { apiUrl } from "@/lib/api";
 
 /** The app's own phone notifications (backend/app/engine/web_push.py, public/sw.js). */
-export type WebPushState = { enabled: boolean; public_key: string | null; devices: { endpoint: string; label: string; added_at: number | null }[] };
+export type Category = "guards" | "reviews" | "other";
+export const CATEGORY_LABELS: Record<Category, string> = { guards: "Guards", reviews: "Reviews", other: "Other" };
+export type WebPushState = { enabled: boolean; public_key: string | null; categories: Category[];
+  devices: { endpoint: string; label: string; added_at: number | null; categories: Category[] }[] };
 
 export type DeviceStatus =
   | "unsupported" // this browser has no Web Push
@@ -65,6 +68,19 @@ export async function turnOff(): Promise<WebPushState> {
   const endpoint = subscription.endpoint;
   await subscription.unsubscribe().catch(() => false);
   return json<WebPushState>("/web-push/devices/remove", { method: "POST", body: JSON.stringify({ endpoint }) });
+}
+
+/** This device's subscription endpoint, when it has one. */
+export async function thisEndpoint() {
+  const registration = await navigator.serviceWorker.getRegistration("/");
+  return (await registration?.pushManager.getSubscription())?.endpoint ?? null;
+}
+
+/** Which groups of pings buzz this device (Guards: cut, deep red, size, expiry, no exit order; Reviews; Other). */
+export async function chooseCategories(categories: Category[]): Promise<WebPushState> {
+  const endpoint = await thisEndpoint();
+  if (!endpoint) return serverState();
+  return json<WebPushState>("/web-push/devices/categories", { method: "POST", body: JSON.stringify({ endpoint, categories }) });
 }
 
 export const sendTest = () => json<{ sent: number }>("/web-push/test", { method: "POST" });

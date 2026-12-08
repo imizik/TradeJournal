@@ -39,6 +39,18 @@ BODY_LIMIT = 1800  # push services take about 4 KB of encrypted payload; the loc
 TTL = 4 * 3600  # an undelivered ping older than this is stale
 
 
+# What each device may choose to get (the same groups as the desk's notification list): Guards are the position-risk
+# pings that make a sound (``phone.LOUD``, or a sender's own ``sound``); Reviews are the scheduled read-outs; Other is
+# the rest (Radar, plans, thesis watch, the companion, research). A new device gets all three.
+CATEGORIES = ("guards", "reviews", "other")
+REVIEWS = frozenset({"morning_glance", "evening_review", "week_review", "week_review_auto", "day_replay", "leak_bill",
+                     "note_digest", "prep", "premarket_prep", "paper_review", "macro_digest", "close_note"})
+
+
+def category(kind: str, loud: bool) -> str:
+    return "reviews" if kind in REVIEWS else "guards" if loud else "other"
+
+
 class Error(NtfyError):
     """No device took the ping (``phone.SendError``, like ntfy's and Telegram's)."""
 
@@ -119,10 +131,23 @@ def add_device(db: Session, endpoint: str, p256dh: str, auth: str, label: str = 
     if not valid:
         raise ValueError("Not a Web Push subscription key")
     rows = [d for d in devices(db) if d.get("endpoint") != endpoint]
-    device = {"endpoint": endpoint, "p256dh": p256dh, "auth": auth, "label": label[:60], "added_at": int(time.time())}
+    old = next((d for d in devices(db) if d.get("endpoint") == endpoint), {})
+    device = {"endpoint": endpoint, "p256dh": p256dh, "auth": auth, "label": label[:60], "added_at": int(time.time()),
+              "categories": old.get("categories", list(CATEGORIES))}
     rows = [*rows, device][-MAX_DEVICES:]
     _save(db, rows)
     return device
+
+
+def set_categories(db: Session, endpoint: str, chosen: list[str]) -> bool:
+    """Which groups of pings this device gets (``CATEGORIES``; an empty list mutes it without signing it out)."""
+    rows = devices(db)
+    for row in rows:
+        if row.get("endpoint") == endpoint:
+            row["categories"] = [c for c in CATEGORIES if c in chosen]
+            _save(db, rows)
+            return True
+    return False
 
 
 def remove_device(db: Session, endpoint: str) -> bool:
@@ -169,9 +194,11 @@ def _vapid(endpoint: str, key: ec.EllipticCurvePrivateKey) -> str:
 # ------------------------------------------------------------------ send
 
 def send(title: str, message: str, *, path: str = "", loud: bool = False, kind: str = "",
-         client: httpx.Client | None = None) -> int:
-    """Push one ping to every saved device; returns how many took it. Raises ``Error`` when none did (or none are
-    saved). ``loud``: a position-risk ping (``phone.LOUD``), sent at high urgency with sound; the rest arrive silently."""
+         client: httpx.Client | None = None, every: bool = False) -> int:
+    """Push one ping to every saved device that chose its ``category``; returns how many took it (0 when every device
+    left that group out, which is the owner's choice, not a failure). Raises ``Error`` when none of the devices that
+    wanted it took it, or none are saved. ``loud``: a position-risk ping (``phone.LOUD``), sent at high urgency with
+    sound; the rest arrive silently. ``every``: ignore each device's choice (the test ping)."""
     key = _key()
     if key is None:
         raise Error("Web Push has no VAPID key")
@@ -179,6 +206,10 @@ def send(title: str, message: str, *, path: str = "", loud: bool = False, kind: 
         rows = devices(db)
     if not rows:
         raise Error("No device has turned on notifications")
+    group = category(kind, loud)
+    rows = rows if every else [d for d in rows if group in d.get("categories", CATEGORIES)]
+    if not rows:
+        return 0
     body = message if len(message) <= BODY_LIMIT else message[:BODY_LIMIT - 1] + "…"
     payload = json.dumps({"title": title, "body": body, "url": path or "/copilot-lab", "loud": loud, "kind": kind,
                           "tag": f"{kind}-{int(time.time() * 1000)}"}).encode()

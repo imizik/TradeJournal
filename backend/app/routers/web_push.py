@@ -1,6 +1,8 @@
 """The app's own phone notifications (Web Push): the key a browser subscribes with, its saved subscription, and a test
 ping; see app/engine/web_push.py. Owner-only through the route boundary (access_manifest.DOMAIN_ROUTES)."""
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
@@ -29,9 +31,16 @@ class Endpoint(BaseModel):
     endpoint: str = Field(min_length=1, max_length=1000)
 
 
+class Categories(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    endpoint: str = Field(min_length=1, max_length=1000)
+    categories: list[Literal["guards", "reviews", "other"]] = Field(max_length=3)
+
+
 def _state(db: Session) -> dict:
-    return {"enabled": web_push.enabled(), "public_key": web_push.public_key(),
-            "devices": [{"endpoint": d["endpoint"], "label": d.get("label", ""), "added_at": d.get("added_at")} for d in web_push.devices(db)]}
+    return {"enabled": web_push.enabled(), "public_key": web_push.public_key(), "categories": list(web_push.CATEGORIES),
+            "devices": [{"endpoint": d["endpoint"], "label": d.get("label", ""), "added_at": d.get("added_at"),
+                         "categories": d.get("categories", list(web_push.CATEGORIES))} for d in web_push.devices(db)]}
 
 
 @router.get("")
@@ -50,6 +59,13 @@ def add(body: Device, db: Session = Depends(get_session)):
     return _state(db)
 
 
+@router.post("/devices/categories")
+def choose(body: Categories, db: Session = Depends(get_session)):
+    if not web_push.set_categories(db, body.endpoint, list(body.categories)):
+        raise HTTPException(404, "This device is not signed up for notifications.")
+    return _state(db)
+
+
 @router.post("/devices/remove")
 def remove(body: Endpoint, db: Session = Depends(get_session)):
     web_push.remove_device(db, body.endpoint)
@@ -63,7 +79,7 @@ def test():
         raise HTTPException(409, "App notifications are not set up on this server.")
     try:
         sent = web_push.send("🔔 TradeJournal notifications work", "Cut-line and guard pings will arrive like this. Tap to open the desk.",
-                             path="/copilot-lab", loud=True, kind="test")
+                             path="/copilot-lab", loud=True, kind="test", every=True)
     except web_push.Error as exc:
         raise HTTPException(502, str(exc)) from exc
     return {"sent": sent}

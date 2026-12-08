@@ -284,6 +284,7 @@ DOMAIN_ROUTES = frozenset({
     'PUT /trades/{trade_id}/phone-alerts/{alert_id}/feedback',
     'GET /web-push',  # the app's own notifications: VAPID public key and saved devices (engine/web_push.py)
     'POST /web-push/devices',
+    'POST /web-push/devices/categories',
     'POST /web-push/devices/remove',
     'POST /web-push/test',
     'GET /trades/{trade_id}/plan-link',

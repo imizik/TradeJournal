@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { Bell, BellOff } from "lucide-react";
-import { deviceStatus, registerWorker, sendTest, serverState, turnOff, turnOn, type DeviceStatus, type WebPushState } from "@/lib/webPush";
+import { CATEGORY_LABELS, chooseCategories, deviceStatus, registerWorker, sendTest, serverState, thisEndpoint, turnOff, turnOn,
+  type Category, type DeviceStatus, type WebPushState } from "@/lib/webPush";
 
 /** The menu's one line for the app's own phone notifications (lib/webPush.ts): turn them on for this device, send a
  * test, or the one step that stands in the way (add to Home Screen on iPhone, unblock in Settings). */
@@ -11,6 +12,9 @@ export default function PhoneNotifications() {
   const [status, setStatus] = useState<DeviceStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [endpoint, setEndpoint] = useState<string | null>(null);
+
+  useEffect(() => { if (status === "on") void thisEndpoint().then(setEndpoint).catch(() => null); }, [status]);
 
   useEffect(() => {
     let live = true;
@@ -36,6 +40,12 @@ export default function PhoneNotifications() {
     return sent ? "On. A test ping is on its way." : null;
   });
   const off = run(async () => { const state = await turnOff(); setServer(state); setStatus(await deviceStatus(state)); return "Off on this device."; });
+  const chosen = server?.devices.find((d) => d.endpoint === endpoint)?.categories ?? [];
+  const toggle = (category: Category) => run(async () => {
+    const next = chosen.includes(category) ? chosen.filter((c) => c !== category) : [...chosen, category];
+    setServer(await chooseCategories(next));
+    return null;
+  });
   const test = run(async () => { const { sent } = await sendTest(); return `Test sent to ${sent} device${sent === 1 ? "" : "s"}.`; });
 
   const button = "flex min-h-11 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-secondary hover:text-foreground md:min-h-8";
@@ -48,6 +58,13 @@ export default function PhoneNotifications() {
         <span className="flex items-center gap-1.5 px-2 text-foreground"><Bell className="h-3.5 w-3.5 text-emerald-400" aria-hidden />Pings on{server && !server.enabled ? " (server switch off)" : ""}</span>
         <button disabled={busy} onClick={test} className={button}>Send a test</button>
         <button disabled={busy} onClick={off} className={button}>Turn off</button>
+      </div>}
+      {status === "on" && endpoint && <div role="group" aria-label="Which pings buzz this device" className="mt-1 flex flex-wrap gap-1.5 px-2">
+        {(server?.categories ?? []).map((category) => {
+          const picked = chosen.includes(category);
+          return <button key={category} disabled={busy} aria-pressed={picked} onClick={toggle(category)}
+            className={`min-h-9 rounded-full border px-3 text-xs md:min-h-7 ${picked ? "border-primary/60 bg-primary/15 text-foreground" : "border-border text-muted-foreground"}`}>{CATEGORY_LABELS[category]}</button>;
+        })}
       </div>}
       {note && <p role="status" className="mt-1 px-2">{note}</p>}
     </div>

@@ -4915,7 +4915,10 @@ The same pings can arrive as TradeJournal's own notifications from the app insta
 (iPhone iOS 16.4+, Android, a desktop browser) instead of the Telegram bot (`app/engine/web_push.py`,
 `frontend/public/sw.js`). A notification shows the ping's title and text; a tap opens its desk link above. iPhone web
 notifications carry no reply buttons, so Cut it / Holding / Robinhood are on the card it opens. `phone.LOUD` kinds go
-at high urgency with a sound and stay on screen; the rest arrive silently. The API only calls out to the browser's
+at high urgency with a sound and stay on screen; the rest arrive silently. Each device picks which groups it gets
+(menu chips, `web_push.category`): Guards (the loud position-risk pings: cut, deep red, size, expiry, no exit order),
+Reviews (morning glance, evening and week review, day replay, leak bill, digests) and Other (Radar, plans, thesis
+watch, the companion, research); all three to start. The test ping ignores the choice. The API only calls out to the browser's
 push service (Apple's or Google's): no inbound port, and the app still opens only on the tailnet.
 
 Owner steps:

@@ -213,3 +213,23 @@ def test_routes_save_a_device_send_a_test_and_remove_it(on, monkeypatch):
         assert client.post("/web-push/test").status_code == 502
         monkeypatch.delenv("WEB_PUSH_VAPID_KEY")
         assert client.post("/web-push/devices", json=browser.subscription()).status_code == 409
+
+
+def test_each_device_gets_only_the_groups_it_chose(on, monkeypatch):
+    phone_, laptop = Browser(), Browser("https://fcm.googleapis.com/fcm/send/laptop")
+    add(phone_)
+    add(laptop)
+    with Session(engine) as db:
+        assert web_push.set_categories(db, laptop.endpoint, ["reviews", "bogus"])
+        assert [d["categories"] for d in web_push.devices(db)] == [list(web_push.CATEGORIES), ["reviews"]]
+        add(laptop)  # signing up again keeps the choice
+        assert web_push.devices(db)[-1]["categories"] == ["reviews"]
+    seen = stub(monkeypatch)
+    assert web_push.send("T", "m", kind="cut_cross", loud=True) == 1 and str(seen[-1].url) == APPLE
+    assert web_push.send("T", "m", kind="evening_review") == 2
+    with Session(engine) as db:
+        web_push.set_categories(db, phone_.endpoint, [])
+    assert web_push.send("T", "m", kind="radar_event") == 0  # nobody wants Other: chosen, not failed
+    assert phone.send("T", "m", kind="radar_event") == (None, "off")
+    assert web_push.send("Test", "m", kind="test", loud=True, every=True) == 2
+    assert web_push.category("cut_cross", True) == "guards" and web_push.category("morning_glance", True) == "reviews"
