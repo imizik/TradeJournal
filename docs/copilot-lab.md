@@ -3270,7 +3270,8 @@ post at its source or puts it in the copilot box unsent. Third-party text never 
 
 Sources, each read once a minute from 06:00 to 23:00 New York, every day (all free, no key, no login):
 
-- **StockTwits**: the public streams API, trending plus the stream of each held or planned symbol (at most six, held
+- **StockTwits** (every two minutes: its unauthenticated limit is about 200 calls an hour): the public streams API,
+  trending plus the stream of each held or planned symbol (at most four, held
   first), with the author's own Bullish/Bearish tag.
 - **/biz/**: 4chan's official read-only JSON API, the newest replies in the live "/smg/" (Stock Market General) thread.
   Posts with racial, homophobic or antisemitic slurs are dropped.
