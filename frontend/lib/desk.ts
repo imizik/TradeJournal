@@ -593,6 +593,8 @@ export type DeskChartData = {
   delayed?: boolean;
   symbol: string; timeframe: DeskTimeframe; step: number; as_of: number; live: boolean;
   state: "ok" | "unavailable"; reason: string | null;
+  /** Index of the first candle the chart opens on: the ones before it are earlier sessions, there to scroll back to. */
+  first?: number;
   bars: { time: number; open: number; high: number; low: number; close: number; volume: number; extended: boolean }[];
   /** One value per candle, null where the study has none (VWAP outside the regular session, an average still warming,
    * RVol on an earlier session): 2m and 15m carry ``vwap``, ``ema9``, ``ema21``, ``rvol``; 1D ``ema21``, ``sma50``,

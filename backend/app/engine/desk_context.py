@@ -58,6 +58,9 @@ DAY_BARS = 24 * 60
 TIMEFRAMES = ("2m", "15m", "1D")
 SESSIONS_15M = 3  # today and the completed sessions before it on the 15m picture
 DAILY_DAYS = 120  # calendar days of daily bars on the 1D picture
+# Calendar days of daily candles the desk's 1D chart can scroll back through (about 500 sessions, under MAX_BARS). The
+# chart opens on the newest few months; the picture Claude reads keeps DAILY_DAYS.
+CHART_DAILY_DAYS = 730
 WHAT = {"2m": "minute bars for today", "15m": "15-minute bars", "1D": "daily bars"}
 # Today's events on the thread's symbol, as dots on the intraday pictures: (label of the first, colour).
 EVENT_TONE = {"fill": ("FILL", "amber"), "ping": ("PING", "violet"), "radar": ("RADAR", "blue")}
@@ -474,13 +477,15 @@ def cached_minutes(symbol: str, day: date) -> list[dict]:
     return chart_bars(found[0], [], "1m", "extended", {day: chart_calendar.hours(day)}) if found else []
 
 
-def stored_sessions(symbol: str, before: date, count: int) -> list[tuple[date, dict | None, list[dict]]]:
+def stored_sessions(symbol: str, before: date, count: int, fetch: int = 0) -> list[tuple[date, dict | None, list[dict]]]:
     """Up to ``count`` completed sessions before ``before`` that are already on disk (no bar request; the market
     calendar's month may be read once to skip holidays), oldest first: each date, its calendar hours and its minutes,
-    split-adjusted like a chart page. Stops at the first missing one, so the sessions are always consecutive."""
+    split-adjusted like a chart page. Stops at the first missing one, so the sessions are always consecutive. ``fetch``
+    lets that many missing sessions be fetched once and stored (``chart_history.session``, as the 15m chart does for
+    its two), so a ticker nobody has charted yet still gets its last sessions; a failed fetch stops there."""
     from app.engine.chart_adjust import adjust_minutes
     from app.engine.chart_calendar import chart_calendar
-    from app.engine.chart_history import chart_history
+    from app.engine.chart_history import HistoryError, chart_history
     from app.engine.chart_splits import UNAVAILABLE
     info = chart_history.splits.get(symbol) if chart_history.splits else UNAVAILABLE
     out: list[tuple[date, dict | None, list[dict]]] = []
@@ -493,6 +498,15 @@ def stored_sessions(symbol: str, before: date, count: int) -> list[tuple[date, d
         if day.weekday() >= 5 or (hours is not None and hours["status"] == "closed"):
             continue
         raw = chart_history.stored(symbol, day)
+        if raw is None and fetch > 0:
+            fetch -= 1
+            try:
+                raw = chart_history.session(symbol, day)
+            except HistoryError:
+                raw = None
+            except Exception:  # noqa: BLE001 - an earlier session is a bonus: never the reason a chart fails
+                log.warning("Desk chart history fetch for %s %s failed", symbol, day, exc_info=True)
+                raw = None
         if raw is None:
             break
         if raw:
@@ -521,6 +535,36 @@ def _warm(symbol: str, timeframe: str, before: date) -> list[dict]:
     else:
         found = [b for day, hours, raw in sessions for b in chart_bars(raw, [], "15m", "regular", {day: hours})]
     if len(sessions) == count:  # a partial warm-up is read again until the rest is stored
+        with _warmed_lock:
+            while len(_warmed) >= 64:
+                _warmed.pop(next(iter(_warmed)))
+            _warmed[key] = found
+    return found
+
+
+# Completed sessions the desk's intraday charts can scroll back through, before the first candle they open on: from
+# disk only (``stored_sessions``), so a ticker with nothing stored shows what it showed before.
+EARLIER_SESSIONS = {"2m": 3, "15m": 20}
+
+
+def _earlier(symbol: str, timeframe: str, before: date) -> list[dict]:
+    """The stored sessions' candles before ``before`` for scrolling back (2m: pre-market to after hours; 15m: the regular
+    session), oldest first. 2m may fetch one missing session a read (the rest follow on the next minutes' reads) and is
+    kept for the process once all its sessions are there; 15m is from disk only and kept once any are found (the key
+    holds the date, so a new day reads again). Nothing found is not remembered."""
+    key = (symbol, f"earlier:{timeframe}", before)
+    with _warmed_lock:
+        kept = _warmed.get(key)
+    if kept is not None:
+        return kept
+    count = EARLIER_SESSIONS[timeframe]
+    if timeframe == "2m":
+        sessions = stored_sessions(symbol, before, count, fetch=1)
+        found = [b for day, hours, raw in sessions for b in _two_minute(chart_bars(raw, [], "1m", "extended", {day: hours}))]
+    else:
+        sessions = stored_sessions(symbol, before, count)
+        found = [b for day, hours, raw in sessions for b in chart_bars(raw, [], "15m", "regular", {day: hours})]
+    if found and (timeframe != "2m" or len(sessions) == count):
         with _warmed_lock:
             while len(_warmed) >= 64:
                 _warmed.pop(next(iter(_warmed)))
@@ -568,12 +612,13 @@ def _desk_read(symbol: str, timeframe: str, now: float) -> dict | None:
     today = datetime.fromtimestamp(now, ET).date()
     on_today = lambda bars: [b for b in bars if b["time"] <= now and datetime.fromtimestamp(b["time"], ET).date() == today]  # noqa: E731
     warm: list[dict] = []
+    warm_of = None  # the intraday warm-up, read only when no earlier session is there to do it
     if timeframe == "2m":
         minutes = on_today(today_minutes(symbol))
         shown = _two_minute(minutes)
         for candle, vwap, rvol in zip(shown, _at_candles(shown, 120, minutes, "vwap"), _at_candles(shown, 120, minutes, "rvol")):
             candle.update(vwap=vwap, rvol=rvol)
-        warm = _warm(symbol, "2m", today) if shown else []
+        warm_of = lambda: _warm(symbol, "2m", today)  # noqa: E731
     else:
         try:
             # 15m's own read makes this same request (a cache hit); 1D takes only what the cache already holds, so the
@@ -584,28 +629,41 @@ def _desk_read(symbol: str, timeframe: str, now: float) -> dict | None:
             minutes = []
         if timeframe == "15m":
             shown = [b for b in fifteen_bars(symbol) if b["time"] <= now]
-            if shown:
-                warm = _warm(symbol, "15m", datetime.fromtimestamp(shown[0]["time"], ET).date())
+            warm_of = lambda: _warm(symbol, "15m", datetime.fromtimestamp(shown[0]["time"], ET).date())  # noqa: E731
         else:
             history = [dict(b) for b in daily_bars(symbol) if b["time"] <= now]
             closed = datetime.fromtimestamp(now, ET).hour >= 16
             for bar, usual in zip(history, _usual_volume(history)):
                 # Today's candle before the close holds part of a day's volume: against whole days it would mislead.
                 bar["rvol"] = None if datetime.fromtimestamp(bar["time"], ET).date() == today and not closed else usual
-            cut = next((i for i, b in enumerate(history) if b["time"] >= now - DAILY_DAYS * 86400), len(history))
+            cut = next((i for i, b in enumerate(history) if b["time"] >= now - CHART_DAILY_DAYS * 86400), len(history))
             warm, shown = history[:cut], history[cut:]
     if not shown:
         return None
-    every = warm + shown
+    # Earlier sessions to scroll back through, when they are on disk: they warm the averages too.
+    earlier: list[dict] = []
+    if timeframe != "1D":
+        try:
+            earlier = [b for b in _earlier(symbol, timeframe, datetime.fromtimestamp(shown[0]["time"], ET).date())
+                       if b["time"] < shown[0]["time"]]
+        except Exception:  # noqa: BLE001 - scrolling back is a bonus: today's candles still show
+            log.warning("Desk chart earlier sessions for %s %s failed", symbol, timeframe, exc_info=True)
+    lead = earlier or (warm_of() if warm_of else warm)
+    every = lead + shown
     closes = [float(b["close"]) for b in every]
     studies: dict[str, list[float | None]] = {}
+    before: dict[str, list[float | None]] = {}
     for name, average, length in AVERAGES[timeframe]:
-        studies[name] = average(closes, length)[len(warm):]
+        values = average(closes, length)
+        studies[name], before[name] = values[len(lead):], values[:len(lead)]
     for name in ("vwap", "rvol"):
         studies[name] = [b.get(name) for b in shown]
     if len(shown) > MAX_BARS:
         shown = shown[-MAX_BARS:]
         studies = {name: values[-MAX_BARS:] for name, values in studies.items()}
+    first = len(earlier)  # the chart opens on the candles from here on
+    if earlier:
+        studies = {name: (before.get(name) or [None] * first) + values for name, values in studies.items()}
     studies = {name: [None if v is None else round(float(v), 4) for v in values] for name, values in studies.items()}
     regular = [m for m in minutes if not m.get("extended")]
     last = minutes[-1] if minutes else shown[-1]
@@ -631,7 +689,7 @@ def _desk_read(symbol: str, timeframe: str, now: float) -> dict | None:
             high, low = max(m["high"] for m in pre), min(m["low"] for m in pre)
             reference += [{"key": "pm_high", "price": round(float(high), 4), "label": f"PM high {_price(high)}"},
                           {"key": "pm_low", "price": round(float(low), 4), "label": f"PM low {_price(low)}"}]
-    return {"bars": [_plain(b) for b in shown], "studies": studies, "reading": reading, "reference": reference,
+    return {"bars": [_plain(b) for b in earlier + shown], "first": first, "studies": studies, "reading": reading, "reference": reference,
             # Only today's candles can be the delayed fallback (stored earlier sessions carry the SIP source too); on 1D the
             # fallback's daily series ends yesterday, so a SIP last candle means the backup is showing and today is missing.
             "delayed": (bool(shown) and shown[-1].get("source") == "alpaca_sip") if timeframe == "1D" else

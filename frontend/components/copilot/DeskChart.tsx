@@ -467,8 +467,15 @@ const MIN_BAR_SPACING = 0.5;
 
 /** The default view: every candle, plus room on the right for a time stop still ahead, and ``EDGE_PX`` clear at both
  * ends. Reports where the first and last candles sit (``data-edges``) for the browser test. */
+/** Daily candles on show when the 1D chart opens (about four months). */
+const DAILY_VIEW = 85;
+
 function defaultRange(parts: Parts, data: DeskChartData, host: HTMLElement | null) {
   const last = data.bars.length - 1;
+  // Daily candles go back two years; the chart opens on the newest DAILY_VIEW of them and scrolls back for the rest.
+  // Intraday candles before ``data.first`` are earlier sessions: the chart opens on the ones from there on.
+  const first = data.timeframe === "1D" ? Math.max(0, last - (DAILY_VIEW - 1)) : Math.min(Math.max(0, data.first ?? 0), last);
+  const count = last - first + 1;
   const ahead = data.time_stop && data.timeframe !== "1D" ? Math.ceil((data.time_stop.at - data.bars[last].time) / data.step) : 0;
   // On daily candles a report in the next couple of weeks is kept in view, so its chip sits on the axis.
   const report = data.timeframe === "1D" && data.events?.earnings?.next ? eventLogical(data, data.events.earnings.next.date) : null;
@@ -481,13 +488,13 @@ function defaultRange(parts: Parts, data: DeskChartData, host: HTMLElement | nul
   if (host) { if (width > 0) delete host.dataset.unfit; else host.dataset.unfit = "1"; }
   // Bars that make EDGE_PX at the spacing the whole view will have (a little more than needed, never less). A whole
   // 2m day on a phone needs candles thinner than the usual minimum to fit between the margins: allow just that.
-  const edge = width > 4 * EDGE_PX ? EDGE_PX * (last + 1 + room) / (width - 2 * EDGE_PX) : 1;
+  const edge = width > 4 * EDGE_PX ? EDGE_PX * (count + room) / (width - 2 * EDGE_PX) : 1;
   if (width > 4 * EDGE_PX)
-    parts.chart.applyOptions({ timeScale: { minBarSpacing: Math.max(0.1, Math.min(MIN_BAR_SPACING, (width - 2 * EDGE_PX) / (last + 1 + room + 2 * edge))) } });
-  scale.setVisibleLogicalRange({ from: -Math.max(1, edge), to: last + Math.max(room, edge) });
+    parts.chart.applyOptions({ timeScale: { minBarSpacing: Math.max(0.1, Math.min(MIN_BAR_SPACING, (width - 2 * EDGE_PX) / (count + room + 2 * edge))) } });
+  scale.setVisibleLogicalRange({ from: first - Math.max(1, edge), to: last + Math.max(room, edge) });
   if (host) requestAnimationFrame(() => { // once the chart has applied the range
-    const first = scale.logicalToCoordinate(0 as Logical), end = scale.logicalToCoordinate(last as Logical);
-    if (first !== null && end !== null) host.dataset.edges = `${Math.round(first)},${Math.round(scale.width() - end)}`;
+    const left = scale.logicalToCoordinate(first as Logical), end = scale.logicalToCoordinate(last as Logical);
+    if (left !== null && end !== null) host.dataset.edges = `${Math.round(left)},${Math.round(scale.width() - end)}`;
   });
 }
 
@@ -1445,7 +1452,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
           <div data-testid="desk-chart-overlay" className="pointer-events-none absolute left-1.5 top-6 z-[3] max-w-[calc(100%-4.5rem)] text-[11px] leading-4 tabular-nums [text-shadow:0_0_3px_#0e0e10,0_0_2px_#0e0e10]">
             <p className={cn("truncate text-muted-foreground", !hover?.bar && "invisible")} data-testid="desk-chart-readout">
               {nyWhen(readout.time, daily)} · O {price(readout.open)} H {price(readout.high)} L {price(readout.low)} C <span className="text-foreground">{price(readout.close)}</span>
-              {readout.extended && <> · {readout.time < (data?.bars.find(b => !b.extended)?.time ?? Infinity) ? "pre-market" : "after hours"}</>}
+              {readout.extended && <> · {readout.time < (data?.bars.find(b => !b.extended && nyDayOf(b.time) === nyDayOf(readout.time))?.time ?? Infinity) ? "pre-market" : "after hours"}</>}
             </p>
             {values.length > 0 && (
               <p data-testid="desk-chart-values" className={cn("truncate", !hover?.bar && "invisible")}>
