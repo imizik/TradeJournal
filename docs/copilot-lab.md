@@ -3259,6 +3259,39 @@ follows the Chatter fences (its own pick, never in Mine, Ideas, News & calendar 
 This is the one place third-party headlines reach a model in the background: a bounded pick with no tools, no owner
 context beyond the symbols he holds or plans, and no trade words.
 
+## Crowd tape
+
+A live tape of what people are saying about the market, behind the desk Feed's **Market › Crowd** pick
+(`backend/app/engine/crowd.py`, read through `GET /copilot/desk/feed` as its `crowd` block;
+`frontend/components/copilot/DeskCrowd.tsx`). Isaac asked on December 8, 2026 for a WSB-style live thread inside the
+app, from free sources only and nothing delayed. It follows the Chatter fences: its own pick, never in Mine, Ideas, News
+& calendar, All, a symbol's story or the position card, never counted as new, never a ping, no Plan it; a row opens the
+post at its source or puts it in the copilot box unsent. Third-party text never enters a model's context.
+
+Sources, each read once a minute from 06:00 to 23:00 New York, every day (all free, no key, no login):
+
+- **StockTwits**: the public streams API, trending plus the stream of each held or planned symbol (at most six, held
+  first), with the author's own Bullish/Bearish tag.
+- **/biz/**: 4chan's official read-only JSON API, the newest replies in the live "/smg/" (Stock Market General) thread.
+  Posts with racial, homophobic or antisemitic slurs are dropped.
+- **Bluesky**: the AppView search on `api.bsky.app` (`public.api.bsky.app` refuses search) for each held or planned
+  symbol's cashtag and $SPY, newest first; a post naming more than four cashtags (a bot's list) is dropped.
+- **Telegram**: the public web preview (`t.me/s/<channel>`) of each channel in `CROWD_TELEGRAM_CHANNELS`
+  (comma-separated; `financialjuice` when unset).
+
+Left out on purpose (checked from the VPS on December 8, 2026): Reddit refuses every unauthenticated read (JSON 403, RSS
+404/429, old.reddit login) and approves no new API apps, and the free Arctic Shift archive runs 10-30 minutes behind, so
+r/wallstreetbets stays as buzz counts under Chatter; X has no free route (official reads cost half a cent each, Nitter
+is gone); Polymarket comments came back empty; HN, Mastodon and Bogleheads answer but run 20-60+ minutes old.
+
+Rows are saved in `backend/data/chatter/crowd.json` (no table), up to 80 per source, shown for six hours, newest first,
+at most 150. A source whose read fails keeps its last rows and is named under the pick; one not read for 10 minutes is
+named as not updated. Rows naming a ticker set to not followed are left out. A row naming a held or planned symbol is
+marked, and **My tickers** narrows the tape to those.
+
+Switch: `CROWD_TAPE_ENABLED=true` in `/etc/tradejournal/backend.env`, then restart the API. `CROWD_SOURCES` picks
+sources (comma-separated: stocktwits, biz, bluesky, telegram; all when unset).
+
 ## Check a call
 
 Isaac shares a trade call from his Discord group and gets one card back saying
