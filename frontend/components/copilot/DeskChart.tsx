@@ -491,7 +491,9 @@ function defaultRange(parts: Parts, data: DeskChartData, host: HTMLElement | nul
   const edge = width > 4 * EDGE_PX ? EDGE_PX * (count + room) / (width - 2 * EDGE_PX) : 1;
   if (width > 4 * EDGE_PX)
     parts.chart.applyOptions({ timeScale: { minBarSpacing: Math.max(0.1, Math.min(MIN_BAR_SPACING, (width - 2 * EDGE_PX) / (count + room + 2 * edge))) } });
-  scale.setVisibleLogicalRange({ from: first - Math.max(1, edge), to: last + Math.max(room, edge) });
+  // With earlier sessions before it, an intraday chart opens flush on its first candle: a margin would show yesterday's last ones.
+  const lead = data.timeframe !== "1D" && first > 0 ? 0.5 : Math.max(1, edge);
+  scale.setVisibleLogicalRange({ from: first - lead, to: last + Math.max(room, edge) });
   if (host) requestAnimationFrame(() => { // once the chart has applied the range
     const left = scale.logicalToCoordinate(first as Logical), end = scale.logicalToCoordinate(last as Logical);
     if (left !== null && end !== null) host.dataset.edges = `${Math.round(left)},${Math.round(scale.width() - end)}`;
@@ -601,7 +603,7 @@ function paint(current: Parts, read: Read, state: Painted, host: HTMLElement | n
   // Faint context first, then the alerts, then the plan's lines on top: the boldest thing on the chart after price.
   if (offers("levels")) {
     current.lines.push(...(next.reference ?? []).map(line => current.candles.createPriceLine({
-      price: line.price, color: COLOR.reference, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: current.quiet ? "" : REFERENCE_TITLE[line.key],
+      price: line.price, color: COLOR.reference, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: !current.quiet, title: current.quiet ? "" : REFERENCE_TITLE[line.key],  // the library draws a title only with its axis label
     })));
   }
   for (const alert of alerts) {
