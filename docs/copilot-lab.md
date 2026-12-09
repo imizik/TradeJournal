@@ -1774,7 +1774,7 @@ a wide screen (1024 px and up) the desk takes the whole screen, as Charts does (
 book, the centre and the copilot each scroll on their own. From 768 px the
 app's navigation folds into one **Menu** button at the left of the top bar
 (`useFoldedNav` / `openNavMenu` in `Nav.tsx`), so the desk gets the full
-width; it opens the labelled menu (every page, sync, the plan streak), whose
+width; it opens the labelled menu (every page, sync, phone notifications), whose
 **Keep the sidebar open** shows the full sidebar instead, remembered in this
 browser with the same key as Charts' expanded rail (its Collapse folds it
 back). A phone keeps its tab bar. Every icon in the Charts rail names itself
@@ -2358,9 +2358,9 @@ are not retired yet (bare `/dashboard` opens the desk while the lab is on).
 
 The app's navigation (`Nav.tsx`) leads with the desk (Dashboard while the lab is off) and **Proof**, then Charts and
 Trades, in the sidebar, the menu and the phone's tab bar. Everything else folds into two groups: **Journal** (Fills,
-Daily Review, Analytics; with the desk home, Journal summary and How I use the desk first) and **More pages** (Signals,
-Jo, Experiments, Advisor review, Strategy Lab, Level 2 lab, Research Studio, Company Research, AI Buildout, and Radar,
-Scanner and Daily Practice while the lab is off). No page is removed.
+Daily Review, Analytics; with the desk home, Journal summary and How I use the desk first) and **More pages** (Theses,
+Company Research, and Radar, Scanner and Daily Practice while the lab is off). Signals, Jo, Experiments, Advisor review,
+Strategy Lab, Level 2 lab, Research Studio and AI Buildout left the menu on December 5, 2026 (unused). No page is removed.
 
 From 768 px the **status line** along the desk's bottom (`DeskStatusLine` in `DeskHealth.tsx`) shows the mode's mark
 and whose book, then only what is not fine, in words: a source behind, money first, red when it leaves positions,
