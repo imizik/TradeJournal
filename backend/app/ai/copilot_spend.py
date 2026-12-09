@@ -96,7 +96,7 @@ def record_refused(*, kind: str, source: str, backend: str, code: str, symbol: s
                   kind=kind, source=source, error=code)
 
 
-CALL_KEYS = ("name", "status", "ms", "queue_ms", "feed_wait_ms", "feed_ms", "symbol")  # copilot.call_metrics' row
+CALL_KEYS = ("name", "status", "ms", "queue_ms", "feed_wait_ms", "feed_ms", "symbol", "results")  # copilot.call_metrics' row; results: a web search's hits
 MAX_ROUNDS = 12
 
 

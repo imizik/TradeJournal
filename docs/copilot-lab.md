@@ -5694,7 +5694,10 @@ evidence, and so does the [morning brief](#pre-market-prep) since 2026-11-03
 (the owner approved its roughly $0.03 a morning). Other background turns (the
 week review, the position companion) never do, and neither do replay (the web is hindsight) or the
 fixture. `copilot.run_turn(..., web=True)` adds Anthropic's server-side
-`web_search` tool (`web_search_20260209`) once a round may call tools, with
+`web_search` tool (`web_search_20250305`, the basic search: on 2026-12-09 the
+dynamic-filtering `_20260209` tool's model-written filter crashed on the
+results and the brief reported a failed search over seven current hits) once a
+round may call tools, with
 `max_uses` set to `copilot.WEB_SEARCHES` (3) and `blocked_domains` set to
 `copilot.WEB_BLOCKED_DOMAINS`: opinion, stock-pick and repost sites (Motley
 Fool, Zacks, InvestorPlace, Seeking Alpha, Yahoo Finance, Nasdaq.com and

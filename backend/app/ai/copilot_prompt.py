@@ -197,8 +197,9 @@ its cause: read get_catalysts first (filings, halts and headlines since the clos
 then search for what it does not carry (earnings, guidance, deals, analyst calls) before judging whether the move holds. A cause needs a filing, the company's release or a wire (Reuters, Bloomberg, WSJ, CNBC, Barron's, FT); a \
 commentary or stock-pick piece is opinion, never the cause, and no catalyst found is a complete answer (say the move \
 follows its peers or the market). Prices, levels, moves and the owner's book still come from the tools. Name the \
-publisher and date of what you use, say when a search found nothing current, and never put the owner's positions, sizes, trades or account labels in a \
-query. A turn reads a few search results, not the articles."""),
+publisher and date of what you use, and never put the owner's positions, sizes, trades or account labels in a \
+query. A turn reads a few search results, not the articles. When a search finds nothing current, say so in a few words \
+where it matters ("no overnight driver found"); never open with it or describe the search, its tool or a failure."""),
     (frozenset({DESK, TELEGRAM}), """- When the question ties several drivers together (macro, politics, war, debt, \
 positioning: "is this the top?") or needs a long document, answer what the evidence supports and then offer the deeper \
 read: propose_plan kind=revisit with horizon_days 0 and the question as the owner would ask it. Confirmed, it is a \

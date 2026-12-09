@@ -1814,9 +1814,12 @@ async def _warm(name: str, args: dict, evidence, timeout: float) -> None:
 
 # A live API turn may search the web: Anthropic's server-side search, about WEB_SEARCHES a turn, a cent each on top of
 # tokens. No web fetch: the query is the only thing that leaves, and a page cannot steer a request to a URL. Replay (the
-# web is hindsight) and the fixture never search.
+# web is hindsight) and the fixture never search. The basic search, not the dynamic-filtering one (``_20260209``): that
+# one hands results to a model-written Python filter first, and on 2026-12-09 the brief's filter crashed on the results
+# (a JSON string, not a list) and the model wrote "search failed to return usable results" over seven current hits. A
+# turn reads a few results, so there is nothing to filter.
 WEB_SEARCHES = 3
-WEB_SEARCH_TOOL = "web_search_20260209"
+WEB_SEARCH_TOOL = "web_search_20250305"
 WEB_LINKS = 8
 WEB_SEARCH_USD = 0.01  # per search, as api_runner prices it
 WEB_TURN_EXTRA_USD = 0.15  # a turn that may search reads pages of results: its cap is the turn budget plus this
@@ -1873,7 +1876,7 @@ def web_row(search_id: str | None, query: str | None, found: Any, now: datetime)
                   **({"page_age": str(r["page_age"])[:40]} if r.get("page_age") else {})} for r in pages[:WEB_LINKS]]
         links = list({link["url"]: link for link in links}.values())
         hosts = [h for h in dict.fromkeys(_host(link["url"]) for link in links) if h]
-        event.update(status="ok", links=links, summary=f"{len(pages)} results" + (f": {', '.join(hosts[:4])}" if hosts else ""),
+        event.update(status="ok", results=len(pages), links=links, summary=f"{len(pages)} results" + (f": {', '.join(hosts[:4])}" if hosts else ""),
                      fact=copilot_tool_summary.summarize("web_search", {"results": len(pages)}))
     else:
         code = found.get("error_code", "no result") if isinstance(found, dict) else "no result"
@@ -2021,7 +2024,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                 for event in rows:
                     seen()
                     # The query is kept with the turn's record: what left the server is visible after the fact.
-                    metrics["tool_calls"].append({k: event.get(k) for k in ("name", "status", "ms")} | {"query": event["input"]["query"]})
+                    metrics["tool_calls"].append({k: event.get(k) for k in ("name", "status", "ms", "results")} | {"query": event["input"]["query"]})
                     yield event
                 metrics.update(usage=dict(usage), cost_usd=round(spent_usd, 6) if cfg.backend == "anthropic" else 0.0)
                 if final.model:

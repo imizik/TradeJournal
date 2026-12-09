@@ -68,6 +68,10 @@ def test_a_live_api_turn_offers_three_searches():
     assert first["provenance"]["kind"] == "fetched" and "untrusted" in first["provenance"]["source"]
     done = events[-1]["metrics"]
     assert done["cost_usd"] == pytest.approx(0.02) and [t["name"] for t in done["tool_calls"]].count("web_search") == 2
+    # The hit count is kept with the turn's record, so an answer that says "nothing usable" can be checked afterwards.
+    assert [t.get("results") for t in done["tool_calls"] if t["name"] == "web_search"] == [2, rows[1]["results"]]
+    # The basic search: the dynamic-filtering one runs a model-written filter that crashed on 2026-12-09.
+    assert copilot.WEB_SEARCH_TOOL == "web_search_20250305"
 
 
 def test_the_tool_stays_offered_unchanged_in_every_round():
