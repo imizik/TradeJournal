@@ -171,7 +171,7 @@ def test_it_is_sent_once_on_sunday_evening_and_is_off_by_default(engine, monkeyp
         bars = week(db)
     monkeypatch.setattr(notification_policy, "enabled", lambda: False)
     assert leak_bill.LeakBill(engine, clock=lambda: SUNDAY, send=send, bars_for=lambda t: bars.get(t.ticker)).run() == "sent"
-    assert sent == [("LEAK BILL · $320", "/proof")]
+    assert sent == [("LEAK BILL · $320", "/proof?week=2026-11-16")]  # the tap opens this week's breakdown
     assert leak_bill.LeakBill(engine, clock=lambda: SUNDAY, send=send, bars_for=lambda t: bars.get(t.ticker)).run().startswith("held")
     assert len(sent) == 1  # once a week, across restarts
 
@@ -218,7 +218,8 @@ def test_the_bill_says_whether_the_cut_pings_were_followed(engine):
         _, body = leak_bill.render(bill, "Nov 16")
     assert body.splitlines()[-3:] == [
         "Did you follow the guards?",
-        "Cut line: 2 pinged, 1 traded through it, you sold within 15 min on 0. Holding past it cost $70. 1 had incomplete minute prices.",
+        "Cut line: 2 pinged, 1 traded through it, you sold within 15 min on 0. Holding past it cost $70, separate from the $320"
+        " and not added to it. 1 had incomplete minute prices.",
         "Held an hour ping: acted on 0 of 1. Ignoring 1 cost $140.",
     ]
 
@@ -325,3 +326,28 @@ def test_size_guards_over_different_contracts_on_one_position_both_count(engine)
         guard = leak_bill.week_bill(db, date(2026, 11, 16), date(2026, 11, 22), lambda t: bars.get(t.ticker))["size_guard"]
         assert sorted(r["usd"] for r in guard["rows"]) == [1050.0, 1050.0]
         assert guard["ignored_cost"] == 2100.0
+
+
+def test_the_tap_destination_names_the_same_week_number_contributors_and_exclusions(engine, monkeypatch):
+    """The breakdown /proof opens from the ping: its own bill for the week holding the date asked, the ping's own text,
+    each rule-breaking trade with its dollars, each unpriced trade by name, and the ping it sent (if any)."""
+    with Session(engine) as db:
+        bars = week(db)
+    stub = lambda t: bars.get(t.ticker)  # noqa: E731
+    with Session(engine) as db:
+        before = leak_bill.breakdown(db, date(2026, 11, 19), stub)  # any day of the week reads that week
+    assert (before["week"], before["sunday"], before["title"], before["sent"]) == ("2026-11-16", "2026-11-22", "LEAK BILL · $320", None)
+    assert before["lines"][0] == "Week of Nov 16: breaking your leak rules cost $320."
+    bill = before["bill"]
+    assert sorted((b["contract"].split(" ")[0], b["pnl"], b["rules"]) for b in bill["breaks"]) == [
+        ("MU", -280.0, {"deep_red": 140.0}), ("NBIS", -300.0, {"deep_red": 80.0, "add": 100.0})]
+    assert sum(d for b in bill["breaks"] for d in b["rules"].values()) == bill["saved"] == 320.0  # the contributors add up to the number
+    assert sum(b["pnl"] for b in bill["breaks"]) == bill["broke_pnl"]
+    assert [r["contract"].split(" ")[0] for r in bill["unpriced_rows"]] == ["SNDK"]
+    monkeypatch.setattr(notification_policy, "enabled", lambda: False)
+    sent = []
+    leak_bill.LeakBill(engine, clock=lambda: SUNDAY, send=lambda title, body, path: sent.append((title, body, path)), bars_for=stub).run()
+    with Session(engine) as db:
+        after = leak_bill.breakdown(db, date(2026, 11, 16), stub)
+    assert after["sent"]["title"] == sent[0][0] == after["title"]
+    assert "\n".join(after["lines"]) == sent[0][1]  # the destination repeats the ping it was opened from

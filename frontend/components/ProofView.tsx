@@ -8,6 +8,7 @@ import { ALERT_FEEDBACK_LABELS } from "@/lib/alertFeedback";
 import { DashboardCard, dashboardLink, pnlTone } from "./dashboard/DashboardCard";
 import { ExitHabitsView, EXIT_HABIT_VERDICT, EXIT_HABIT_CAVEAT, RESPONSE, type ExitHabitsBody, type LeakBody } from "./dashboard/ExitHabits";
 import type { ProvingGround, ProvingGroundRow } from "./copilot/DeskProving";
+import { LeakBillWeek, type LeakBillWeekBody } from "./LeakBillWeek";
 
 // The two proofs from the October 22 end goal, read from /analytics/exit-habits and /radar/proof, and a secondary read
 // (not a third proof), planned against unplanned trades, from /analytics/plan-proof.
@@ -508,11 +509,18 @@ function ExpressionsCard() {
   </DashboardCard>;
 }
 
-export default function ProofView() {
+// The Sunday leak bill's tap opens /proof?week=<Monday>: that week's bill first, as the ping read it.
+function LeakBillWeekCard({ week }: { week: string }) {
+  const { body, error } = useJson<LeakBillWeekBody>(`/analytics/leak-bill?week=${week}`);
+  return body ? <LeakBillWeek body={body} /> : <Status error={error} what="This week's leak bill" />;
+}
+
+export default function ProofView({ week }: { week?: string | null }) {
   const habits = useJson<ExitHabitsBody>("/analytics/exit-habits");
   const pings = useJson<PingWeek>("/copilot/desk/ping-week");
   const paperCut = pings.body?.paper_cut;
-  return <div className="space-y-4">{habits.body?.leak && <LeakHeadline leak={habits.body.leak} />}
+  return <div className="space-y-4">{week && /^\d{4}-\d{2}-\d{2}$/.test(week) && <LeakBillWeekCard week={week} />}
+    {habits.body?.leak && <LeakHeadline leak={habits.body.leak} />}
     <PingWeekCard body={pings.body} error={pings.error} />
     <details>
       <summary className="cursor-pointer rounded-lg border bg-card p-4 text-sm font-semibold">Exit habits and other evidence</summary>
