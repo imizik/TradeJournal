@@ -14,6 +14,9 @@ LoadCredential=appkey:/etc/tradejournal/moomoo/appkey
 LoadCredential=phase1-ed25519.pem:/etc/tradejournal/moomoo/phase1-ed25519.pem
 StateDirectory=tradejournal-depth
 StateDirectoryMode=0750
+# The public heartbeat (state and two times) that the API's job health check reads; the state directory stays private.
+RuntimeDirectory=tradejournal-depth-status
+RuntimeDirectoryMode=0755
 ExecStartPre=/opt/tradejournal/current/backend/.venv/bin/python -c "from scripts.moomoo_lab_server import check_credentials; check_credentials()"
 ExecStart=/opt/tradejournal/current/backend/.venv/bin/python -m scripts.moomoo_depth_recorder
 Restart=on-failure

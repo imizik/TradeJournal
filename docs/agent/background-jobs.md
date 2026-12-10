@@ -14,7 +14,10 @@ and the desk value line saving nothing, all with green tests and switches on.
 `backend/app/engine/job_health.py` (`JOB_HEALTH_ENABLED=true`) looks at each
 job's output at 10:45 and 19:00 New York: outbox rows sent or skipped, dated
 files present and `ok`, Radar passes usable, timer jobs succeeded since their
-slot, the API's background loops still running, and CPU, memory and disk. New
+slot, the API's background loops still running, loops that are alive but have
+failed every pass for 15 minutes (`PASS_ERRORS` and the Robinhood fills
+poller), the Level 2 depth recorder's public heartbeat (it must have received a
+book or trade in the last 15 minutes), and CPU, memory and disk. New
 problems go to the phone in one `job_health` ping; a clean sweep is silent and
 Sunday evening adds a one-line weekly summary. `python -m app.engine.job_health`
 prints today's due checks without sending anything.
@@ -23,6 +26,16 @@ prints today's due checks without sending anything.
 module with the `Check` that proves its output (or a reason it has none);
 `backend/tests/test_job_health.py` fails for any `_maybe_start_*` starter or
 loop in `app/main.py`, or timer in `deploy/systemd`, that is not listed.
+
+A service that is "active" proves nothing: on December 10, 2026 the depth
+recorder had been refused by its provider for a month while systemd showed it
+running and each nightly upload succeeded with nothing to move. A long-running
+service outside the API needs an output check too; when its files are private
+to another user, it publishes a small heartbeat the API can read, as the
+recorder does (`/run/tradejournal-depth-status/heartbeat.json`). Jobs still
+covered only by the loop check are those that owe nothing on a given day and
+keep no record of a pass that found nothing (the Sunday leak bill and notes
+digest, the morning glance, the voice journal, thesis watch, market watch).
 
 ## Ownership and recovery
 

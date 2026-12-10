@@ -86,7 +86,9 @@ def test_every_started_loop_is_in_background_tasks_and_watched():
 
 def test_coverage_names_real_checks_and_every_check_is_used():
     used = {name for value in COVERAGE.values() if isinstance(value, tuple) for name in value}
-    assert used - {LOOPS} <= set(BY_NAME)
+    assert used - {LOOPS, job_health.PASSES} <= set(BY_NAME)
+    watched = {name for name, value in COVERAGE.items() if isinstance(value, tuple) and job_health.PASSES in value}
+    assert watched == set(job_health.PASS_ERRORS) | {"robinhood_fills"}
     assert set(BY_NAME) <= used
     for value in COVERAGE.values():
         assert value, "an empty coverage entry hides a job"
@@ -502,3 +504,74 @@ def test_a_later_configured_slot_is_not_owed_yet(engine, tmp_path, monkeypatch):
     assert job_health.run_checks(ctx(engine, WED, "19:00", tmp_path), "evening") == []
     monkeypatch.setenv("EVENING_REVIEW_PING_AT", "17:00")
     assert [n for n, _ in job_health.run_checks(ctx(engine, WED, "19:00", tmp_path), "evening")] == ["evening_review"]
+
+
+def _beat(path, now, state="recording", updated_ago=5, data_ago=5):
+    path.write_text(json.dumps({"state": state, "updated_ms": int((now - updated_ago) * 1000),
+                                "last_data_ms": None if data_ago is None else int((now - data_ago) * 1000)}))
+
+
+def test_depth_recorder_that_runs_but_records_nothing_is_a_problem(engine, tmp_path, monkeypatch):
+    """The Dec 10 bug: a month of refused connections, the service "active", every upload "succeeded" with nothing."""
+    monkeypatch.setattr(job_health, "_timer_on", lambda unit: lambda ctx: unit == "tradejournal-depth-recorder.service")
+    monkeypatch.setattr(job_health, "CHECKS", tuple(
+        job_health.Check(c.name, c.label, c.sweep, c.days, job_health._timer_on("tradejournal-depth-recorder.service"), c.verify)
+        for c in CHECKS if c.name == "depth_recorder"))
+    beat = tmp_path / "heartbeat.json"
+    monkeypatch.setattr(job_health, "DEPTH_HEARTBEAT", beat)
+    c = ctx(engine, WED, "10:45", tmp_path)
+    label = "Level 2 depth recorder: "
+
+    def problems():
+        return [line for _, line in job_health.run_checks(c, "morning")]
+
+    assert problems() == [label + "is switched on but publishes no heartbeat (it is stopped, or runs a build from before this check)."]
+    _beat(beat, c.now)
+    assert problems() == []
+    _beat(beat, c.now, state="reconnecting in 300s", data_ago=None)
+    assert problems() == [label + "has received no book or trade since it started (state: reconnecting in 300s)."]
+    _beat(beat, c.now, state="reconnecting in 300s", data_ago=3 * 3600)
+    assert problems() == [label + "has received no book or trade since Dec 2 07:45 ET (state: reconnecting in 300s)."]
+    _beat(beat, c.now, updated_ago=3600)
+    assert problems() == [label + "its heartbeat is stale (state: recording)."]
+    beat.write_text("not json")
+    assert problems()[0].startswith(label + "is switched on but publishes no heartbeat")
+    assert job_health.run_checks(ctx(engine, SAT, "10:45", tmp_path), "morning") == []  # no session, nothing owed
+
+
+def test_depth_recorder_check_is_off_while_the_unit_is_not_enabled(engine, tmp_path, monkeypatch):
+    monkeypatch.setattr(job_health, "DEPTH_HEARTBEAT", tmp_path / "missing.json")
+    monkeypatch.setattr(job_health, "CHECKS", tuple(c for c in CHECKS if c.name == "depth_recorder"))
+    assert job_health.run_checks(ctx(engine, WED, "10:45", tmp_path), "morning") == []
+
+
+def test_a_loop_that_is_alive_but_keeps_failing_is_reported_after_fifteen_minutes(engine, tmp_path):
+    from types import SimpleNamespace
+    clock = {"t": at(WED, "09:00")}
+    companion = SimpleNamespace(last_error=None)
+    fills = {"state": "ok", "at": clock["t"]}
+    app = SimpleNamespace(state=SimpleNamespace(position_companion=companion, paper_runner=SimpleNamespace(last_error=None),
+                                                robinhood_fills=SimpleNamespace(status=lambda: dict(fills)), background_tasks={}))
+    health = JobHealth(engine, Calendar(), app=app, clock=lambda: clock["t"], root=tmp_path / "h", data=tmp_path, send=lambda *a: None)
+    assert health.failing(clock["t"]) == []
+    companion.last_error = "Position companion pass failed"
+    health.note_failing(clock["t"])
+    clock["t"] += 10 * 60
+    assert health.failing(clock["t"]) == []  # one failed pass, or ten minutes of them, is not yet a dead job
+    clock["t"] += 5 * 60
+    assert health.failing(clock["t"]) == [("failing:position_companion",
+                                           "Position companion loop is running but has been failing since 09:00 ET (Position companion pass failed).")]
+    companion.last_error = None  # a good pass clears it, and a later failure starts the clock again
+    assert health.failing(clock["t"]) == []
+    companion.last_error = "Position companion pass failed"
+    assert health.failing(clock["t"] + 60) == []
+    companion.last_error = None
+    fills.update(state="read failed (timeout)")
+    health.note_failing(clock["t"])
+    assert health.failing(clock["t"] + 16 * 60) == [("failing:robinhood_fills",
+                                                     "Robinhood fills loop is running but has been failing since 09:15 ET (read failed (timeout)).")]
+    fills.update(state="ok", at=clock["t"])  # the poller hung: an old good pass and nothing since
+    health.note_failing(clock["t"] + 46 * 60)
+    assert [name for name, _ in health.failing(clock["t"] + 62 * 60)] == ["failing:robinhood_fills"]
+    fills.update(state="off")
+    assert health.failing(clock["t"] + 62 * 60) == []

@@ -240,3 +240,22 @@ def test_upload_that_does_not_verify_keeps_the_day(tmp_path):
         up.run(tmp_path, {"host": "a.r2.cloudflarestorage.com", "bucket": "trade-journal-depth", "key_id": "i", "secret": "s"},
                client, datetime(2026, 10, 12, 21, 0, tzinfo=NY))
     assert (tmp_path / "2026-10-01/NVDA.jsonl.gz").exists() and not (tmp_path / "2026-10-01/.uploaded").exists()
+
+
+def test_status_also_writes_a_public_heartbeat_with_state_and_times_only(tmp_path, monkeypatch):
+    public = tmp_path / "run"
+    public.mkdir()
+    status = {"state": "recording", "tickers": ["SPY"], "reconnects": 2, "last_book_ms": {"SPY": 5000}, "last_trade_ms": {"SPY": 7000}}
+    monkeypatch.delenv("RUNTIME_DIRECTORY", raising=False)
+    rec.write_status(tmp_path / "state", status, clock=lambda: 9.0)
+    assert not list(public.iterdir())  # a local run has no runtime directory: nothing public is written
+    monkeypatch.setenv("RUNTIME_DIRECTORY", str(public))
+    rec.write_status(tmp_path / "state", status, clock=lambda: 9.0)
+    beat = public / "heartbeat.json"
+    assert json.loads(beat.read_text()) == {"state": "recording", "updated_ms": 9000, "last_data_ms": 7000}
+    assert beat.stat().st_mode & 0o777 == 0o644
+    rec.write_status(tmp_path / "state", {"state": "reconnecting in 300s", "last_book_ms": {}, "last_trade_ms": {}}, clock=lambda: 10.0)
+    assert json.loads(beat.read_text()) == {"state": "reconnecting in 300s", "updated_ms": 10000, "last_data_ms": None}
+    monkeypatch.setenv("RUNTIME_DIRECTORY", str(tmp_path / "gone"))
+    rec.write_status(tmp_path / "state", status)  # an unwritable heartbeat never stops the recorder
+    assert json.loads((tmp_path / "state" / "status.json").read_text())["state"] == "recording"

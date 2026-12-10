@@ -152,6 +152,14 @@ with a back-off from 15 seconds to 5 minutes, starting over after a connection
 that recorded; provider and credential text is never logged. The phone alerts
 report a failed recorder or upload, and a disabled upload timer.
 
+A recorder the provider keeps refusing never fails: it stays active and
+reconnects. So each status write also puts a public heartbeat in the unit's
+runtime directory, `/run/tradejournal-depth-status/heartbeat.json`: the state
+and two times (`updated_ms`, `last_data_ms`), no tickers, books or credentials.
+The API's [output health check](agent/background-jobs.md#output-health-check)
+reads it at 10:45 and 19:00 New York on trading days and pings when the
+recorder is enabled and has received no book or trade for 15 minutes.
+
 `backend/scripts/depth_upload.py` (`tradejournal-depth-upload.timer`, 20:30 New
 York) PUTs each finished day to `depth/v1/<TICKER>/<YYYY>/<YYYY-MM-DD>.jsonl.gz`
 in a private R2 bucket of its own, signs with SigV4, confirms the stored size,

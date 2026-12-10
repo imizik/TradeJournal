@@ -54,6 +54,7 @@ MIN_FREE_BYTES = 2 * 1024 ** 3
 # uploader has run (it leaves UPLOADER_SEEN), only it deletes days, after R2 confirms them.
 LOCAL_DAYS = 14
 UPLOADER_SEEN = ".uploader"
+HEARTBEAT = "heartbeat.json"  # in the unit's RuntimeDirectory, world-readable: see write_heartbeat
 UPLOADED = ".uploaded"
 BACKOFF = (15, 300)
 STATE = Path(os.environ.get("STATE_DIRECTORY", "/var/lib/tradejournal-depth"))
@@ -194,11 +195,28 @@ class Store:
                     shutil.rmtree(folder)
 
 
-def write_status(root: Path, status: dict) -> None:
+def write_status(root: Path, status: dict, clock=time.time) -> None:
     root.mkdir(parents=True, exist_ok=True)
     temporary = root / ".status.json.tmp"
     temporary.write_text(json.dumps(status, separators=(",", ":")))
     temporary.replace(root / "status.json")
+    write_heartbeat(status, clock)
+
+
+def write_heartbeat(status: dict, clock=time.time) -> None:
+    """The public copy of the status for the API's job health check, which cannot read the private state directory:
+    the state and two times, nothing else (no tickers, books or credentials). systemd's RuntimeDirectory names the
+    folder; without one (a local run) nothing is written. A heartbeat that cannot be written never stops recording."""
+    folder = os.environ.get("RUNTIME_DIRECTORY", "").split(":")[0]
+    if not folder:
+        return
+    seen = [*status.get("last_book_ms", {}).values(), *status.get("last_trade_ms", {}).values()]
+    beat = {"state": status.get("state"), "updated_ms": int(clock() * 1000), "last_data_ms": max(seen) if seen else None}
+    with suppress(OSError):
+        temporary = Path(folder) / f".{HEARTBEAT}.tmp"
+        temporary.write_text(json.dumps(beat, separators=(",", ":")))
+        temporary.chmod(0o644)  # the unit's umask is 0027; the API runs as another user
+        temporary.replace(Path(folder) / HEARTBEAT)
 
 
 def correlated(message: dict, request_id: str) -> dict | None:
