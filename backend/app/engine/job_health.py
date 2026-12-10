@@ -63,7 +63,9 @@ DISK_USED_PCT = 85
 MIN_SAMPLES = 6  # half an hour of samples before an average means anything
 
 # A loop can stay alive while every pass fails (the depth recorder did for a month). The loops below keep their last
-# pass's error (``last_error``, cleared by the next good pass); one still failing after this long is reported.
+# pass's error (``last_error``, cleared by the next good pass). They are looked at with the resource samples, every
+# SAMPLE_SECONDS; a loop found failing at every look for this long is reported. That is sampled evidence: good passes
+# between two looks are not seen, and an API restart starts the count again.
 FAILING_SECONDS = 15 * 60
 PASS_ERRORS = ("position_companion", "telegram_replies", "research_queue", "proving_ground", "paper_runner", "shadow_book")
 FILLS_STALE_SECONDS = 45 * 60  # the Robinhood fills poller reads every minute in market hours, every fifteen outside
@@ -348,25 +350,55 @@ def _gmail_recent(ctx: Ctx) -> str | None:
 
 # The depth recorder's public heartbeat (scripts/moomoo_depth_recorder.write_heartbeat). Its state directory is private
 # to its own user, so this file in the unit's RuntimeDirectory is all the API can see of it.
+DEPTH_UNIT = "tradejournal-depth-recorder.service"
 DEPTH_HEARTBEAT = Path("/run/tradejournal-depth-status/heartbeat.json")
 DEPTH_STALE_SECONDS = 15 * 60  # the recorder flushes every five seconds while it records
 
 
+def _unit_age(unit: str) -> float | None:
+    """Seconds since the unit last became active, or None when systemd cannot say (not Linux, not active)."""
+    try:
+        out = subprocess.run(["systemctl", "show", unit, "--property=ActiveState,ActiveEnterTimestampMonotonic"],
+                             capture_output=True, text=True, timeout=10, check=True).stdout
+        fields = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        entered = int(fields.get("ActiveEnterTimestampMonotonic") or 0)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if fields.get("ActiveState") != "active" or entered <= 0:
+        return None
+    return max(0.0, time.clock_gettime(time.CLOCK_MONOTONIC) - entered / 1e6)
+
+
 def _depth_recorder(ctx: Ctx) -> str | None:
     """December 10, 2026: moomoo had refused the recorder for a month; the service stayed "active", reconnecting every
-    five minutes, and the nightly upload "succeeded" with nothing to move, so nothing reported it."""
+    five minutes, and the nightly upload "succeeded" with nothing to move, so nothing reported it.
+
+    Output is owed during the regular session only (the recorder runs 04:00 to 20:00, but thin hours can be silent):
+    lines must have reached a day file within DEPTH_STALE_SECONDS of now, or of the close for a sweep after it (the
+    19:00 sweep, an early close, a sweep caught up after a restart). A recorder that started under that long ago is
+    not judged yet: a deploy restarts it, and one alert a day must not be spent on a start-up."""
+    hours = ctx.calendar.hours(ctx.day) if ctx.calendar is not None else None
+    regular = next((w for w in session_windows(ctx.day, hours) if w[0] == "regular"), None)
+    if regular is None:
+        return None
+    midnight = datetime.combine(ctx.day, dtime(0), ET).timestamp()
+    opened, closed = midnight + regular[1] * 60, midnight + regular[2] * 60
+    if ctx.now < opened + DEPTH_STALE_SECONDS:
+        return None  # nothing owed yet
+    age = _unit_age(DEPTH_UNIT)
+    if age is not None and age < DEPTH_STALE_SECONDS:
+        return None
     beat = _json(DEPTH_HEARTBEAT)
     if beat is None:
         return "is switched on but publishes no heartbeat (it is stopped, or runs a build from before this check)."
     state = _short(str(beat.get("state") or "unknown"), 60)
-    updated, data = beat.get("updated_ms"), beat.get("last_data_ms")
+    updated, wrote = beat.get("updated_ms"), beat.get("last_write_ms")
     if not isinstance(updated, (int, float)) or ctx.now - updated / 1000 > DEPTH_STALE_SECONDS:
         return f"its heartbeat is stale (state: {state})."
-    if not isinstance(data, (int, float)):
-        return f"has received no book or trade since it started (state: {state})."
-    if ctx.now - data / 1000 > DEPTH_STALE_SECONDS:
-        last = datetime.fromtimestamp(data / 1000, ET)
-        return f"has received no book or trade since {last:%b %-d %H:%M} ET (state: {state})."
+    if not isinstance(wrote, (int, float)):
+        return f"has written nothing since it started (state: {state})."
+    if wrote / 1000 < min(ctx.now, closed) - DEPTH_STALE_SECONDS:
+        return f"has written nothing since {datetime.fromtimestamp(wrote / 1000, ET):%b %-d %H:%M} ET (state: {state})."
     return None
 
 
@@ -466,7 +498,7 @@ CHECKS: tuple[Check, ...] = (
     Check("gmail_sync", "Fill-email check (every 5 min)", "morning", "every", _timer_on("tradejournal-gmail-sync.timer"),
           _gmail_recent),
     Check("depth_recorder", "Level 2 depth recorder", "morning", "trading",
-          _timer_on("tradejournal-depth-recorder.service"), _depth_recorder),
+          lambda ctx: _timer_on(DEPTH_UNIT)(ctx), _depth_recorder),
 )
 BY_NAME = {c.name: c for c in CHECKS}
 
@@ -519,8 +551,8 @@ COVERAGE: dict[str, tuple[str, ...] | str] = {
     "tradejournal-offsite-backup.timer": "deploy/alerts.py alerts on a failed offsite service",
     "tradejournal-company-research.timer": "opt-in research run; its page shows each run",
     "tradejournal-plan-reviews.timer": "deploy/alerts.py alerts on a failed nightly review",
-    # An upload with nothing to move succeeds, so the recorder's own check is what proves there were days to upload.
-    "tradejournal-depth-upload.timer": ("depth_recorder",),
+    # An upload with nothing to move succeeds: whether there were days to upload is the recorder's check below.
+    "tradejournal-depth-upload.timer": "deploy/alerts.py alerts on a failed depth upload",
     # deploy/systemd services that run all day (no timer, no API loop)
     "tradejournal-depth-recorder.service": ("depth_recorder",),
     "tradejournal-practice.timer": "opt-in, disabled (PRACTICE_SCHEDULE_ENABLED)",
@@ -637,6 +669,27 @@ class Resources:
 # --------------------------------------------------------------------------- the runner
 
 
+def _fills_problem(seen: dict, now: float) -> str | None:
+    """What is wrong with the Robinhood fills poller's newest pass (``robinhood_fills.Poller.status``), or None. The
+    poller keeps its last status when a pass raises, so a pass that never completes shows as ``not run`` or as an old
+    ``ok``; ``feed off or signed out`` is a problem only while the read feed is switched on (then it is signed out)."""
+    what, at = str(seen.get("state") or ""), seen.get("at")
+    if what == "off":
+        return None
+    if what.startswith("read failed"):
+        return _short(what, 60)
+    if what == "feed off or signed out":
+        from app.engine import robinhood_book as rb
+        return "signed out of Robinhood" if rb.settings().enabled else None
+    if what == "not run":
+        return "no pass has completed"
+    if what == "ok":
+        if isinstance(at, (int, float)) and now - at > FILLS_STALE_SECONDS:
+            return f"no pass since {datetime.fromtimestamp(at, ET):%H:%M} ET"
+        return "the order history is read only in part" if seen.get("complete") is False else None
+    return _short(what, 60)
+
+
 def message(problems: list[tuple[str, str]]) -> tuple[str, str]:
     n = len(problems)
     title = f"⚠️ {n} background job{'s' * (n != 1)} need{'s' * (n == 1)} a look"
@@ -687,33 +740,32 @@ class JobHealth:
         return found
 
     def _pass_errors(self, now: float) -> dict[str, str]:
-        """Each watched loop whose newest pass failed, with its error; read from the running objects, no call."""
+        """Each watched loop whose newest pass failed, with its error; read from the running objects, no call. A loop
+        whose task ended is ``loops``' finding, not this one's."""
         state = getattr(self.app, "state", None)
+        ended = {name for name, task in self._tasks().items() if task is not None and task.done()}
         found = {}
         for name in PASS_ERRORS:
             error = getattr(getattr(state, name, None), "last_error", None)
-            if error:
+            if error and name not in ended:
                 found[name] = _short(str(error), 60)
         poller = getattr(state, "robinhood_fills", None)
-        if poller is not None:
-            seen = poller.status()
-            what, at = str(seen.get("state") or ""), seen.get("at")
-            if what.startswith("read failed"):
-                found["robinhood_fills"] = _short(what, 60)
-            elif what == "ok" and isinstance(at, (int, float)) and now - at > FILLS_STALE_SECONDS:
-                found["robinhood_fills"] = f"no pass since {datetime.fromtimestamp(at, ET):%H:%M} ET"
+        if poller is not None and "robinhood_fills" not in ended:
+            problem = _fills_problem(poller.status(), now)
+            if problem:
+                found["robinhood_fills"] = problem
         return found
 
     def note_failing(self, now: float) -> None:
-        """Remember when each failing loop was first seen failing; a loop whose pass succeeded since is forgotten."""
+        """Remember when each failing loop was first seen failing; a loop seen with a good pass since is forgotten."""
         errors = self._pass_errors(now)
         self._failing = {name: (self._failing.get(name, (now, ""))[0], error) for name, error in errors.items()}
 
     def failing(self, now: float) -> list[tuple[str, str]]:
-        """A loop that is running but has been failing its passes for FAILING_SECONDS: alive is not the same as working."""
+        """A loop that is running but was failing at every look for FAILING_SECONDS: alive is not the same as working."""
         self.note_failing(now)
-        return [(f"failing:{name}", f"{name.replace('_', ' ').capitalize()} loop is running but has been failing since "
-                 f"{datetime.fromtimestamp(since, ET):%H:%M} ET ({error}).")
+        return [(f"failing:{name}", f"{name.replace('_', ' ').capitalize()} loop is running but was failing at every "
+                 f"check since {datetime.fromtimestamp(since, ET):%H:%M} ET ({error}).")
                 for name, (since, error) in sorted(self._failing.items()) if now - since >= FAILING_SECONDS]
 
     def due_sweep(self, state: dict) -> str | None:

@@ -159,6 +159,7 @@ class Store:
         self.root = root
         self.pending: dict[tuple[str, str], list[dict]] = {}
         self.checked: set[Path] = set()
+        self.written_ms: int | None = None  # when lines last reached a day file (the heartbeat's proof of output)
 
     def add(self, day: str, ticker: str, line: dict) -> None:
         self.pending.setdefault((day, ticker), []).append(line)
@@ -182,6 +183,7 @@ class Store:
             member = gzip.compress("".join(json.dumps(line, separators=(",", ":"), allow_nan=False) + "\n" for line in lines).encode())
             with path.open("ab") as file:
                 file.write(member)
+        self.written_ms = int(time.time() * 1000)
         self.pending.clear()
         return True
 
@@ -205,13 +207,14 @@ def write_status(root: Path, status: dict, clock=time.time) -> None:
 
 def write_heartbeat(status: dict, clock=time.time) -> None:
     """The public copy of the status for the API's job health check, which cannot read the private state directory:
-    the state and two times, nothing else (no tickers, books or credentials). systemd's RuntimeDirectory names the
-    folder; without one (a local run) nothing is written. A heartbeat that cannot be written never stops recording."""
+    the state and two times, nothing else (no tickers, books or credentials). ``last_write_ms`` is when lines last
+    reached a day file, not when the provider last sent something: a recorder paused on a full disk, or receiving only
+    empty batches, has written nothing. systemd's RuntimeDirectory names the folder; without one (a local run) nothing
+    is written. A heartbeat that cannot be written never stops recording."""
     folder = os.environ.get("RUNTIME_DIRECTORY", "").split(":")[0]
     if not folder:
         return
-    seen = [*status.get("last_book_ms", {}).values(), *status.get("last_trade_ms", {}).values()]
-    beat = {"state": status.get("state"), "updated_ms": int(clock() * 1000), "last_data_ms": max(seen) if seen else None}
+    beat = {"state": status.get("state"), "updated_ms": int(clock() * 1000), "last_write_ms": status.get("last_write_ms")}
     with suppress(OSError):
         temporary = Path(folder) / f".{HEARTBEAT}.tmp"
         temporary.write_text(json.dumps(beat, separators=(",", ":")))
@@ -299,6 +302,7 @@ async def record_window(appkey, key, tickers: list[str], until: datetime, store:
                         status["state"] = "paused: disk space low"
                     elif status["state"].startswith("paused"):
                         status["state"] = "recording"
+                    status["last_write_ms"] = store.written_ms
                     write_status(store.root, status)
                     next_flush = now + FLUSH_SECONDS
                 if pending is None and now >= next_refresh:
