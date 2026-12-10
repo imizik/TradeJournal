@@ -361,14 +361,16 @@ async def run(tickers: list[str], loader=lab.credentials, connector=diagnostic.N
             delay = BACKOFF[0]
         except asyncio.CancelledError:
             raise
-        except (OSError, WebSocketException, asyncio.TimeoutError, ValueError, TypeError, KeyError, diagnostic.DiagnosticError):
-            # Fixed text only: provider and credential errors are never logged.
+        except (OSError, WebSocketException, asyncio.TimeoutError, ValueError, TypeError, KeyError, diagnostic.DiagnosticError) as error:
+            # Fixed text only: provider and credential errors are never logged. A DiagnosticError carries one of this
+            # code's own fixed sentences; anything else is named by its type alone, never its message.
+            why = str(error) if isinstance(error, diagnostic.DiagnosticError) else type(error).__name__
             if status["state"] == "recording":
                 delay = BACKOFF[0]  # a connection that recorded starts the back-off over
             status["reconnects"] += 1
-            status["state"] = f"reconnecting in {delay}s"
+            status["state"] = f"reconnecting in {delay}s ({why})"
             write_status(root, status)
-            LOG.warning("Depth connection ended; reconnecting in %ss.", delay)
+            LOG.warning("Depth connection ended (%s); reconnecting in %ss.", why, delay)
             await asyncio.sleep(delay + random.uniform(0, 5))
             delay = min(BACKOFF[1], delay * 2)
 

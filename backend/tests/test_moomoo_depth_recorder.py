@@ -131,6 +131,18 @@ def test_backoff_restarts_after_a_connection_that_recorded(tmp_path, monkeypatch
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(rec.run(["NVDA"], loader=lambda: ("fixture", KEY), root=tmp_path))
     assert waits == [15, 15, 30, 60, 15]  # doubles while failing, starts over after one that recorded
+    # the recorder's own fixed sentence says why the connection ended; another error is named by its type alone
+    assert json.loads((tmp_path / "status.json").read_text())["state"] == "reconnecting in 15s (dropped)"
+
+    async def secret_window(appkey, key, tickers, until, store, status, connector):
+        raise ValueError("provider said: SECRET-VALUE")
+
+    waits.clear()
+    monkeypatch.setattr(rec, "record_window", secret_window)
+    monkeypatch.setattr(rec.asyncio, "sleep", lambda seconds: (_ for _ in ()).throw(asyncio.CancelledError()))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(rec.run(["NVDA"], loader=lambda: ("fixture", KEY), root=tmp_path))
+    assert json.loads((tmp_path / "status.json").read_text())["state"] == "reconnecting in 15s (ValueError)"
 
 
 def test_record_window_snapshots_latest_book_per_kind_and_every_trade(tmp_path, monkeypatch):
