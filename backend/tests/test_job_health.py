@@ -583,8 +583,7 @@ def test_depth_recorder_check_is_off_while_the_unit_is_not_enabled(engine, tmp_p
 
 
 def test_fills_poller_states_that_mean_no_fills_are_being_read(monkeypatch):
-    from types import SimpleNamespace
-    from app.engine import robinhood_book
+    from app.engine import robinhood_fills
     now = at(WED, "11:00")
     problem = job_health._fills_problem
     assert problem({"state": "ok", "at": now - 60, "complete": True}, now) is None
@@ -593,9 +592,9 @@ def test_fills_poller_states_that_mean_no_fills_are_being_read(monkeypatch):
     assert problem({"state": "not run", "at": None}, now) == "no pass has completed"
     assert problem({"state": "ok", "at": now - 46 * 60, "complete": True}, now) == "no pass since 10:14 ET"
     assert problem({"state": "ok", "at": now - 60, "complete": False}, now) == "the order history is read only in part"
-    monkeypatch.setattr(robinhood_book, "settings", lambda: SimpleNamespace(enabled=True))
+    monkeypatch.setattr(robinhood_fills, "feed_on", lambda: True)
     assert problem({"state": "feed off or signed out", "at": now}, now) == "signed out of Robinhood"
-    monkeypatch.setattr(robinhood_book, "settings", lambda: SimpleNamespace(enabled=False))
+    monkeypatch.setattr(robinhood_fills, "feed_on", lambda: False)
     assert problem({"state": "feed off or signed out", "at": now}, now) is None  # the feed is switched off on purpose
 
 

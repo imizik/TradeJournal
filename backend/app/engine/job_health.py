@@ -679,8 +679,8 @@ def _fills_problem(seen: dict, now: float) -> str | None:
     if what.startswith("read failed"):
         return _short(what, 60)
     if what == "feed off or signed out":
-        from app.engine import robinhood_book as rb
-        return "signed out of Robinhood" if rb.settings().enabled else None
+        from app.engine import robinhood_fills
+        return "signed out of Robinhood" if robinhood_fills.feed_on() else None
     if what == "not run":
         return "no pass has completed"
     if what == "ok":
