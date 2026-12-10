@@ -14,10 +14,11 @@ and the desk value line saving nothing, all with green tests and switches on.
 `backend/app/engine/job_health.py` (`JOB_HEALTH_ENABLED=true`) looks at each
 job's output at 10:45 and 19:00 New York: outbox rows sent or skipped, dated
 files present and `ok`, Radar passes usable, timer jobs succeeded since their
-slot, the API's background loops still running, loops that are alive but have
-failed every pass for 15 minutes (`PASS_ERRORS` and the Robinhood fills
-poller), the Level 2 depth recorder's public heartbeat (it must have written a
-book or trade in the last 15 minutes), and CPU, memory and disk. New
+slot, the API's background loops still running, loops that are alive but were
+found failing at every five-minute look for 15 minutes (`PASS_ERRORS` and the Robinhood fills
+poller), the Level 2 depth recorder's public heartbeat (its newest written
+row must be within 15 minutes of the sweep, or of the regular close for a
+sweep after it), and CPU, memory and disk. New
 problems go to the phone in one `job_health` ping; a clean sweep is silent and
 Sunday evening adds a one-line weekly summary. `python -m app.engine.job_health`
 prints today's due checks without sending anything.

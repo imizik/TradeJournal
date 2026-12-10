@@ -159,7 +159,7 @@ class Store:
         self.root = root
         self.pending: dict[tuple[str, str], list[dict]] = {}
         self.checked: set[Path] = set()
-        self.written_ms: int | None = None  # when lines last reached a day file (the heartbeat's proof of output)
+        self.written_ms: int | None = None  # the newest line (its receive time) to reach a day file: the heartbeat's proof
 
     def add(self, day: str, ticker: str, line: dict) -> None:
         self.pending.setdefault((day, ticker), []).append(line)
@@ -183,7 +183,9 @@ class Store:
             member = gzip.compress("".join(json.dumps(line, separators=(",", ":"), allow_nan=False) + "\n" for line in lines).encode())
             with path.open("ab") as file:
                 file.write(member)
-        self.written_ms = int(time.time() * 1000)
+        newest = [line["rx"] for lines in self.pending.values() for line in lines if isinstance(line.get("rx"), (int, float))]
+        if newest:
+            self.written_ms = max(int(max(newest)), self.written_ms or 0)
         self.pending.clear()
         return True
 
@@ -330,6 +332,7 @@ async def record_window(appkey, key, tickers: list[str], until: datetime, store:
             for (ticker, _), line in latest.items():
                 store.add(datetime.fromtimestamp(line["rx"] / 1000, NEW_YORK).date().isoformat(), ticker, line)
             store.flush()
+            status["last_write_ms"] = store.written_ms  # the reconnect's status must not read as "wrote nothing"
             if subscribed:
                 with suppress(OSError, WebSocketException, asyncio.TimeoutError, ValueError, diagnostic.DiagnosticError):
                     await socket.send(json.dumps({"id": "unsub-1", "action": "unsubscribe", "order_book": symbols, "ticker": symbols}))

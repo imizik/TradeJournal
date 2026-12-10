@@ -158,7 +158,7 @@ runtime directory, `/run/tradejournal-depth-status/heartbeat.json`: the state
 and two times (`updated_ms`, `last_write_ms`), no tickers, books or credentials.
 The API's [output health check](agent/background-jobs.md#output-health-check)
 reads it at 10:45 and 19:00 New York on trading days and pings when the
-recorder is enabled and has written nothing to its day files for 15 minutes of the regular session.
+recorder is enabled and newest written row is more than 15 minutes older than the sweep (or than the regular close, for a sweep after it).
 
 `backend/scripts/depth_upload.py` (`tradejournal-depth-upload.timer`, 20:30 New
 York) PUTs each finished day to `depth/v1/<TICKER>/<YYYY>/<YYYY-MM-DD>.jsonl.gz`

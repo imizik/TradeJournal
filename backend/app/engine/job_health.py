@@ -364,6 +364,8 @@ def _unit_age(unit: str) -> float | None:
         entered = int(fields.get("ActiveEnterTimestampMonotonic") or 0)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
+    if fields.get("ActiveState") in ("activating", "reloading"):
+        return 0.0  # on its way up (a release starts the API first): too young to judge
     if fields.get("ActiveState") != "active" or entered <= 0:
         return None
     return max(0.0, time.clock_gettime(time.CLOCK_MONOTONIC) - entered / 1e6)
@@ -376,7 +378,8 @@ def _depth_recorder(ctx: Ctx) -> str | None:
     Output is owed during the regular session only (the recorder runs 04:00 to 20:00, but thin hours can be silent):
     lines must have reached a day file within DEPTH_STALE_SECONDS of now, or of the close for a sweep after it (the
     19:00 sweep, an early close, a sweep caught up after a restart). A recorder that started under that long ago is
-    not judged yet: a deploy restarts it, and one alert a day must not be spent on a start-up."""
+    not judged yet: a deploy restarts it, and one alert a day must not be spent on a start-up (the next sweep judges
+    it). The evening sweep cannot tell a recorder that wrote only after the close; the morning sweep is that check."""
     hours = ctx.calendar.hours(ctx.day) if ctx.calendar is not None else None
     regular = next((w for w in session_windows(ctx.day, hours) if w[0] == "regular"), None)
     if regular is None:
@@ -396,6 +399,8 @@ def _depth_recorder(ctx: Ctx) -> str | None:
     if not isinstance(updated, (int, float)) or ctx.now - updated / 1000 > DEPTH_STALE_SECONDS:
         return f"its heartbeat is stale (state: {state})."
     if not isinstance(wrote, (int, float)):
+        if state.startswith("idle"):
+            return None  # restarted after its 20:00 stop (a late deploy): today's writes are not in its memory
         return f"has written nothing since it started (state: {state})."
     if wrote / 1000 < min(ctx.now, closed) - DEPTH_STALE_SECONDS:
         return f"has written nothing since {datetime.fromtimestamp(wrote / 1000, ET):%b %-d %H:%M} ET (state: {state})."
@@ -686,7 +691,7 @@ def _fills_problem(seen: dict, now: float) -> str | None:
     if what == "ok":
         if isinstance(at, (int, float)) and now - at > FILLS_STALE_SECONDS:
             return f"no pass since {datetime.fromtimestamp(at, ET):%H:%M} ET"
-        return "the order history is read only in part" if seen.get("complete") is False else None
+        return None  # ``complete`` False is also the ordinary page limit on a long history, not a failure
     return _short(what, 60)
 
 

@@ -562,6 +562,8 @@ def test_depth_recorder_is_judged_against_the_session_not_the_clock(engine, tmp_
     early = Ctx(engine, at(FRI, "19:00"), Half(), None, tmp_path)
     _beat(depth, early.now, wrote_ago=6 * 3600 + 120)  # wrote until 12:58
     assert _depth_problems(early, "evening") == []
+    _beat(depth, late.now, state="idle until 2026-12-03T04:00:00-05:00", wrote_ago=None)  # restarted after 20:00
+    assert _depth_problems(late, "evening") == []
     before = ctx(engine, WED, "09:40", tmp_path)  # a sweep caught up before the open has owed nothing yet
     _beat(depth, before.now, wrote_ago=None)
     assert _depth_problems(before) == []
@@ -571,6 +573,8 @@ def test_depth_recorder_just_started_is_not_judged_yet(engine, tmp_path, depth, 
     c = ctx(engine, WED, "10:45", tmp_path)
     monkeypatch.setattr(job_health, "_unit_age", lambda unit: 120.0)  # a deploy restarted it two minutes ago
     assert _depth_problems(c) == []  # no file yet, or connecting: not an alert, and today's one alert is not spent
+    monkeypatch.setattr(job_health, "_unit_age", lambda unit: 0.0)  # still activating
+    assert _depth_problems(c) == []
     monkeypatch.setattr(job_health, "_unit_age", lambda unit: 16 * 60.0)
     assert _depth_problems(c)[0].startswith(LABEL + "is switched on but publishes no heartbeat")
     monkeypatch.setattr(job_health, "_unit_age", lambda unit: None)  # systemd cannot say: judged as usual
@@ -591,7 +595,7 @@ def test_fills_poller_states_that_mean_no_fills_are_being_read(monkeypatch):
     assert problem({"state": "read failed (timeout)", "at": now}, now) == "read failed (timeout)"
     assert problem({"state": "not run", "at": None}, now) == "no pass has completed"
     assert problem({"state": "ok", "at": now - 46 * 60, "complete": True}, now) == "no pass since 10:14 ET"
-    assert problem({"state": "ok", "at": now - 60, "complete": False}, now) == "the order history is read only in part"
+    assert problem({"state": "ok", "at": now - 60, "complete": False}, now) is None  # the page limit, not a failure
     monkeypatch.setattr(robinhood_fills, "feed_on", lambda: True)
     assert problem({"state": "feed off or signed out", "at": now}, now) == "signed out of Robinhood"
     monkeypatch.setattr(robinhood_fills, "feed_on", lambda: False)

@@ -266,8 +266,9 @@ def test_store_marks_a_write_only_when_lines_reach_a_file(tmp_path, monkeypatch)
     store = rec.Store(tmp_path)
     assert store.flush() and store.written_ms is None  # nothing pending: nothing written
     monkeypatch.setattr(rec.shutil, "disk_usage", lambda path: type("U", (), {"free": 0})())
-    store.add("2026-12-10", "SPY", {"t": "x"})
+    store.add("2026-12-10", "SPY", {"t": "x", "rx": 5000})
     assert store.flush() is False and store.written_ms is None  # low disk: the lines are dropped, not written
     monkeypatch.setattr(rec.shutil, "disk_usage", lambda path: type("U", (), {"free": rec.MIN_FREE_BYTES * 2})())
-    store.add("2026-12-10", "SPY", {"t": "x"})
-    assert store.flush() and store.written_ms is not None
+    store.add("2026-12-10", "SPY", {"t": "x", "rx": 6000})
+    store.add("2026-12-10", "SPY", {"t": "x", "rx": 5500})
+    assert store.flush() and store.written_ms == 6000  # the newest row's receive time, not the time of the flush
