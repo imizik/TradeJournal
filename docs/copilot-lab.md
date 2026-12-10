@@ -2171,6 +2171,12 @@ shared quote. Never Robinhood, nothing written; a ticker set to Not following an
 Unusual options** pick and as marks in the Chain tab. Read-only: no ping, no count on the strip, nothing to rate, never
 Robinhood.
 
+**A log for later testing.** Each flag (a contract, or a ticker's call or put side) is written the first time it is
+seen in a session to `backend/data/desk_unusual_log/<day>.jsonl`, one JSON line with the time of the read and the
+numbers shown, so whether unusual activity came before a move can be tested on flags as they appeared. It covers only
+the minutes the desk was asking (above), is not read back by the app, and adds no read, ping or screen.
+`UNUSUAL_LOG_ENABLED=false` stops the writing; it is on by default.
+
 - **Names:** the underlyings of his open journal trades (Webull out), then his Watching list, at most 12; never a
   ticker he set to Not following. When that setting cannot be read nothing is shown.
 - **Rules** (stated in the section's info tooltip): a contract whose volume today is at least 3× its open interest
