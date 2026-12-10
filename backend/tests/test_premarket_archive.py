@@ -230,6 +230,31 @@ def test_market_pages_keep_date_feed_and_credential_origin(monkeypatch):
     assert len(requests) == 8
 
 
+@pytest.mark.parametrize("name, out", [
+    ("Direxion Daily TSLA Bull 2X Shares", True), ("T-Rex 2X Inverse MSTR Daily Target ETF", True),
+    ("ProShares UltraPro Short QQQ", True), ("ProShares UltraShort Anthropic", True), ("2x Bitcoin ETF", True),
+    ("ProShares Short Bitcoin ETF", True), ("ProShares Trust Short MSCI EAFE", True), ("-1x Short VIX Futures ETF", True),
+    ("Defiance Daily Target 2X Long IONQ ETF", True), ("Direxion Daily Gold Miners Index Bear 2X ETF", True),
+    ("iShares Bitcoin Trust ETF", False), ("ProShares Bitcoin ETF", False), ("Vanguard Short-Term Bond ETF", False),
+    ("iShares MSCI Brazil ETF", False), ("Invesco BulletShares 2030 Corporate Bond ETF", False),
+    ("Convergence Long/Short Equity ETF", False), ("iShares 20+ Year Treasury Bond ETF", False), (None, False),
+])
+def test_leveraged_and_inverse_etfs_are_named_so(name, out):
+    assert arch.leveraged(name) is out
+
+
+def test_symbols_leave_out_leveraged_etfs_but_never_a_stock(monkeypatch):
+    def respond(request):
+        kind = request.url.params["type"]
+        rows = ([dict(ticker="TSLA", name="Tesla, Inc. Bull 2X"), dict(ticker="AAPL", name="Apple Inc.")] if kind == "CS"
+                else [dict(ticker="TSLL", name="Direxion Daily TSLA Bull 2X Shares"), dict(ticker="IBIT", name="iShares Bitcoin Trust ETF")])
+        return httpx.Response(200, json={"status": "OK", "results": [
+            {**r, "type": kind, "market": "stocks", "active": True, "locale": "us"} for r in rows]})
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        m = arch.Market(client, dict(POLYGON_API_KEY="p", ALPACA_API_KEY="a", ALPACA_API_SECRET="s"))
+        assert m.symbols(DAY) == ["AAPL", "IBIT", "TSLA"]
+
+
 def test_baseline_exports_scorecard_shape_and_rejects_short_sides():
     record = dict(feed="sip", source="reconstructed-sip", whole_market=True, as_of=CUT.isoformat(),
                   ranking_basis="pct_vs_prior_regular_close")
