@@ -1393,7 +1393,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
         {on && !phone && (
           <div className={styles.seatStrip}>
             <PositionStrip rows={booked.rows} selected={centreSymbol} selectedKey={pickedKey ?? cardRow?.key ?? null} day={today} read={rowsRead} live={booked.live} onSelect={select}
-              paper={<PaperStripChips positions={paper.book?.positions} selected={centreSymbol} onSelect={selectWatched} />} />
+              paper={paper.book?.positions?.some(p => p.status === "open") ? <PaperStripChips positions={paper.book?.positions} selected={centreSymbol} onSelect={selectWatched} /> : null} />
           </div>
         )}
         {on && (
