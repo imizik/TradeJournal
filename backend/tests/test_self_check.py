@@ -279,7 +279,7 @@ def test_the_budget_holds_a_second_line_and_never_spends_another_kinds(engine, k
     entry = asyncio.run(checker(engine, sent).run())
     assert sent == [] and entry["ping"].startswith("held:")
     with Session(engine) as db:
-        assert notification_policy.budget("paper") == 6
+        assert notification_policy.budget("paper") == 12
         assert {p.kind for p in db.exec(select(PhonePing)).all()} == {"self_check"}
 
 

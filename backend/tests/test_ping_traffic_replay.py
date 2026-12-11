@@ -55,7 +55,7 @@ def traffic():
         add(f"{10 + i:02d}:07", "radar_setup", f"radar-setup-{i}")
     for i, hhmm in enumerate(("10:00", "14:00", "15:00")):
         add(hhmm, "radar_digest", f"radar-digest-{i}")
-    for i in range(7):  # his paper book's pings spend only their own budget
+    for i in range(13):  # his paper book's pings spend only their own budget (12 a day)
         add(f"11:{i + 1:02d}", "paper", f"paper-{i}")
     for kind in ("giveback", "invalidation", "expiry_final"):
         add("15:30", kind, f"late-{kind}")
