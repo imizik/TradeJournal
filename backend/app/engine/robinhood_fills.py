@@ -68,6 +68,11 @@ def mode() -> str:
     return {"true": "on", "shadow": "shadow"}.get(value, "off")
 
 
+def feed_on() -> bool:
+    """Whether the read feed the poller needs is switched on (job health: signed out, or off on purpose?)."""
+    return bool(rb.settings().enabled)
+
+
 # --------------------------------------------------------------------------- parsing (defensive: odd = skipped)
 
 def _dec(value) -> Decimal | None:

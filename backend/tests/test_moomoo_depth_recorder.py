@@ -131,6 +131,18 @@ def test_backoff_restarts_after_a_connection_that_recorded(tmp_path, monkeypatch
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(rec.run(["NVDA"], loader=lambda: ("fixture", KEY), root=tmp_path))
     assert waits == [15, 15, 30, 60, 15]  # doubles while failing, starts over after one that recorded
+    # the recorder's own fixed sentence says why the connection ended; another error is named by its type alone
+    assert json.loads((tmp_path / "status.json").read_text())["state"] == "reconnecting in 15s (dropped)"
+
+    async def secret_window(appkey, key, tickers, until, store, status, connector):
+        raise ValueError("provider said: SECRET-VALUE")
+
+    waits.clear()
+    monkeypatch.setattr(rec, "record_window", secret_window)
+    monkeypatch.setattr(rec.asyncio, "sleep", lambda seconds: (_ for _ in ()).throw(asyncio.CancelledError()))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(rec.run(["NVDA"], loader=lambda: ("fixture", KEY), root=tmp_path))
+    assert json.loads((tmp_path / "status.json").read_text())["state"] == "reconnecting in 15s (ValueError)"
 
 
 def test_record_window_snapshots_latest_book_per_kind_and_every_trade(tmp_path, monkeypatch):
@@ -240,3 +252,35 @@ def test_upload_that_does_not_verify_keeps_the_day(tmp_path):
         up.run(tmp_path, {"host": "a.r2.cloudflarestorage.com", "bucket": "trade-journal-depth", "key_id": "i", "secret": "s"},
                client, datetime(2026, 10, 12, 21, 0, tzinfo=NY))
     assert (tmp_path / "2026-10-01/NVDA.jsonl.gz").exists() and not (tmp_path / "2026-10-01/.uploaded").exists()
+
+
+def test_status_also_writes_a_public_heartbeat_with_state_and_times_only(tmp_path, monkeypatch):
+    public = tmp_path / "run"
+    public.mkdir()
+    status = {"state": "recording", "tickers": ["SPY"], "reconnects": 2, "last_book_ms": {"SPY": 8000}, "last_trade_ms": {"SPY": 8500},
+              "last_write_ms": 7000}
+    monkeypatch.delenv("RUNTIME_DIRECTORY", raising=False)
+    rec.write_status(tmp_path / "state", status, clock=lambda: 9.0)
+    assert not list(public.iterdir())  # a local run has no runtime directory: nothing public is written
+    monkeypatch.setenv("RUNTIME_DIRECTORY", str(public))
+    rec.write_status(tmp_path / "state", status, clock=lambda: 9.0)
+    beat = public / "heartbeat.json"
+    assert json.loads(beat.read_text()) == {"state": "recording", "updated_ms": 9000, "last_write_ms": 7000}  # written, not received
+    assert beat.stat().st_mode & 0o777 == 0o644
+    rec.write_status(tmp_path / "state", {"state": "reconnecting in 300s", "last_book_ms": {}, "last_trade_ms": {}}, clock=lambda: 10.0)
+    assert json.loads(beat.read_text()) == {"state": "reconnecting in 300s", "updated_ms": 10000, "last_write_ms": None}
+    monkeypatch.setenv("RUNTIME_DIRECTORY", str(tmp_path / "gone"))
+    rec.write_status(tmp_path / "state", status)  # an unwritable heartbeat never stops the recorder
+    assert json.loads((tmp_path / "state" / "status.json").read_text())["state"] == "recording"
+
+
+def test_store_marks_a_write_only_when_lines_reach_a_file(tmp_path, monkeypatch):
+    store = rec.Store(tmp_path)
+    assert store.flush() and store.written_ms is None  # nothing pending: nothing written
+    monkeypatch.setattr(rec.shutil, "disk_usage", lambda path: type("U", (), {"free": 0})())
+    store.add("2026-12-10", "SPY", {"t": "x", "rx": 5000})
+    assert store.flush() is False and store.written_ms is None  # low disk: the lines are dropped, not written
+    monkeypatch.setattr(rec.shutil, "disk_usage", lambda path: type("U", (), {"free": rec.MIN_FREE_BYTES * 2})())
+    store.add("2026-12-10", "SPY", {"t": "x", "rx": 6000})
+    store.add("2026-12-10", "SPY", {"t": "x", "rx": 5500})
+    assert store.flush() and store.written_ms == 6000  # the newest row's receive time, not the time of the flush

@@ -62,6 +62,14 @@ MEM_FREE_PCT = 10  # memory available, the lowest sample
 DISK_USED_PCT = 85
 MIN_SAMPLES = 6  # half an hour of samples before an average means anything
 
+# A loop can stay alive while every pass fails (the depth recorder did for a month). The loops below keep their last
+# pass's error (``last_error``, cleared by the next good pass). They are looked at with the resource samples, every
+# SAMPLE_SECONDS; a loop found failing at every look for this long is reported. That is sampled evidence: good passes
+# between two looks are not seen, and an API restart starts the count again.
+FAILING_SECONDS = 15 * 60
+PASS_ERRORS = ("position_companion", "telegram_replies", "research_queue", "proving_ground", "paper_runner", "shadow_book")
+FILLS_STALE_SECONDS = 45 * 60  # the Robinhood fills poller reads every minute in market hours, every fifteen outside
+
 
 def enabled() -> bool:
     return os.environ.get("JOB_HEALTH_ENABLED", "").strip().lower() == "true"
@@ -172,7 +180,7 @@ def _job_ran(job_type: str, since: dtime) -> Callable[[Ctx], str | None]:
 
 
 def _timer_on(timer: str) -> Callable[[Ctx], bool]:
-    """The timer is installed and enabled on this machine; unreadable (no systemd, as in development) counts as off."""
+    """The timer (or any unit) is installed and enabled on this machine; unreadable (no systemd, as in development) counts as off."""
 
     def active(_ctx: Ctx) -> bool:
         try:
@@ -340,6 +348,68 @@ def _gmail_recent(ctx: Ctx) -> str | None:
     return None
 
 
+# The depth recorder's public heartbeat (scripts/moomoo_depth_recorder.write_heartbeat). Its state directory is private
+# to its own user, so this file in the unit's RuntimeDirectory is all the API can see of it.
+DEPTH_UNIT = "tradejournal-depth-recorder.service"
+DEPTH_HEARTBEAT = Path("/run/tradejournal-depth-status/heartbeat.json")
+DEPTH_STALE_SECONDS = 15 * 60  # the recorder flushes every five seconds while it records
+
+
+def _unit_age(unit: str) -> float | None:
+    """Seconds since the unit last became active, or None when systemd cannot say (not Linux, not active)."""
+    try:
+        out = subprocess.run(["systemctl", "show", unit, "--property=ActiveState,SubState,NRestarts,ActiveEnterTimestampMonotonic"],
+                             capture_output=True, text=True, timeout=10, check=True).stdout
+        fields = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        entered = int(fields.get("ActiveEnterTimestampMonotonic") or 0)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if fields.get("ActiveState") in ("activating", "reloading"):
+        # On its way up (a release starts the API first): too young to judge. A unit that systemd keeps restarting is
+        # also "activating" between tries; that one is not starting, it is failing, and is judged as usual.
+        looping = fields.get("SubState") == "auto-restart" or (fields.get("NRestarts") or "0") != "0"
+        return None if looping else 0.0
+    if fields.get("ActiveState") != "active" or entered <= 0:
+        return None
+    return max(0.0, time.clock_gettime(time.CLOCK_MONOTONIC) - entered / 1e6)
+
+
+def _depth_recorder(ctx: Ctx) -> str | None:
+    """December 10, 2026: moomoo had refused the recorder for a month; the service stayed "active", reconnecting every
+    five minutes, and the nightly upload "succeeded" with nothing to move, so nothing reported it.
+
+    Output is owed during the regular session only (the recorder runs 04:00 to 20:00, but thin hours can be silent):
+    lines must have reached a day file within DEPTH_STALE_SECONDS of now, or of the close for a sweep after it (the
+    19:00 sweep, an early close, a sweep caught up after a restart). A recorder that started under that long ago is
+    not judged yet: a deploy restarts it, and one alert a day must not be spent on a start-up (the next sweep judges
+    it). The evening sweep cannot tell a recorder that wrote only after the close; the morning sweep is that check."""
+    hours = ctx.calendar.hours(ctx.day) if ctx.calendar is not None else None
+    regular = next((w for w in session_windows(ctx.day, hours) if w[0] == "regular"), None)
+    if regular is None:
+        return None
+    midnight = datetime.combine(ctx.day, dtime(0), ET).timestamp()
+    opened, closed = midnight + regular[1] * 60, midnight + regular[2] * 60
+    if ctx.now < opened + DEPTH_STALE_SECONDS:
+        return None  # nothing owed yet
+    age = _unit_age(DEPTH_UNIT)
+    if age is not None and age < DEPTH_STALE_SECONDS:
+        return None
+    beat = _json(DEPTH_HEARTBEAT)
+    if beat is None:
+        return "is switched on but publishes no heartbeat (it is stopped, or runs a build from before this check)."
+    state = _short(str(beat.get("state") or "unknown"), 60)
+    updated, wrote = beat.get("updated_ms"), beat.get("last_write_ms")
+    if not isinstance(updated, (int, float)) or ctx.now - updated / 1000 > DEPTH_STALE_SECONDS:
+        return f"its heartbeat is stale (state: {state})."
+    if not isinstance(wrote, (int, float)):
+        if state.startswith("idle") and age is not None and ctx.now - age >= closed:
+            return None  # restarted after the close (a late deploy), now idle: today's writes are not in its memory
+        return f"has written nothing since it started (state: {state})."
+    if wrote / 1000 < min(ctx.now, closed) - DEPTH_STALE_SECONDS:
+        return f"has written nothing since {datetime.fromtimestamp(wrote / 1000, ET):%b %-d %H:%M} ET (state: {state})."
+    return None
+
+
 def _week_start(ctx: Ctx) -> date:
     return ctx.day - timedelta(days=ctx.day.weekday())
 
@@ -435,6 +505,8 @@ CHECKS: tuple[Check, ...] = (
           _job_ran("market_context", dtime(6, 0))),
     Check("gmail_sync", "Fill-email check (every 5 min)", "morning", "every", _timer_on("tradejournal-gmail-sync.timer"),
           _gmail_recent),
+    Check("depth_recorder", "Level 2 depth recorder", "morning", "trading",
+          lambda ctx: _timer_on(DEPTH_UNIT)(ctx), _depth_recorder),
 )
 BY_NAME = {c.name: c for c in CHECKS}
 
@@ -442,23 +514,26 @@ BY_NAME = {c.name: c for c in CHECKS}
 # sweep's own check that the job's asyncio loop is still running (``JobHealth.loops``). Enforced by
 # tests/test_job_health.py against app/main.py and deploy/systemd/*.timer.
 LOOPS = "loops"
+PASSES = "passes"  # ``JobHealth.failing``: the loop is alive but its passes have been failing (PASS_ERRORS, the fills poller)
 COVERAGE: dict[str, tuple[str, ...] | str] = {
     # app/main.py starters
     "level_alerts": ("premarket_prep", "day_replay", "evening_review", "week_review", "day_call", "day_call_score", LOOPS),
-    "telegram_replies": (LOOPS,),
+    "telegram_replies": (LOOPS, PASSES),
+    # Loop-only below this line means the job owes nothing on a given day (it speaks only when something happens, or
+    # sends nothing when there is nothing to say) and keeps no record of a pass that found nothing.
     "market_watch": (LOOPS,),
     "premarket_archive": ("premarket_archive", LOOPS),
     "radar_outside_scan": ("outside_scan_am", "outside_scan_pm", LOOPS),
     "radar": ("radar_passes", LOOPS),
-    "proving_ground": (LOOPS,),
+    "proving_ground": (LOOPS, PASSES),
     "jo_morning": "deploy/alerts.py watches the morning brief (JO_MORNING_ALERTS)",
     "thesis_watch": (LOOPS,),
-    "research_queue": (LOOPS,),
-    "shadow_book": ("shadow_book", LOOPS),
-    "position_companion": (LOOPS,),
+    "research_queue": (LOOPS, PASSES),
+    "shadow_book": ("shadow_book", LOOPS, PASSES),
+    "position_companion": (LOOPS, PASSES),
     "chatter": ("macro_news", "macro_digest_am", "macro_digest_pm", LOOPS),
-    "robinhood_fills": (LOOPS,),
-    "paper_runner": (LOOPS,),
+    "robinhood_fills": (LOOPS, PASSES),
+    "paper_runner": (LOOPS, PASSES),
     "self_check": ("self_check", LOOPS),
     "note_digest": (LOOPS,),
     "leak_bill": (LOOPS,),
@@ -484,7 +559,10 @@ COVERAGE: dict[str, tuple[str, ...] | str] = {
     "tradejournal-offsite-backup.timer": "deploy/alerts.py alerts on a failed offsite service",
     "tradejournal-company-research.timer": "opt-in research run; its page shows each run",
     "tradejournal-plan-reviews.timer": "deploy/alerts.py alerts on a failed nightly review",
+    # An upload with nothing to move succeeds: whether there were days to upload is the recorder's check below.
     "tradejournal-depth-upload.timer": "deploy/alerts.py alerts on a failed depth upload",
+    # deploy/systemd services that run all day (no timer, no API loop)
+    "tradejournal-depth-recorder.service": ("depth_recorder",),
     "tradejournal-practice.timer": "opt-in, disabled (PRACTICE_SCHEDULE_ENABLED)",
     "tradejournal-scalp-shortlist-live.timer": "a dated trial that ended Dec 2, 2026",
     "tradejournal-scalp-shortlist-recap.timer": "a dated trial that ended Dec 2, 2026",
@@ -599,6 +677,27 @@ class Resources:
 # --------------------------------------------------------------------------- the runner
 
 
+def _fills_problem(seen: dict, now: float) -> str | None:
+    """What is wrong with the Robinhood fills poller's newest pass (``robinhood_fills.Poller.status``), or None. The
+    poller keeps its last status when a pass raises, so a pass that never completes shows as ``not run`` or as an old
+    ``ok``; ``feed off or signed out`` is a problem only while the read feed is switched on (then it is signed out)."""
+    what, at = str(seen.get("state") or ""), seen.get("at")
+    if what == "off":
+        return None
+    if what.startswith("read failed"):
+        return _short(what, 60)
+    if what == "feed off or signed out":
+        from app.engine import robinhood_fills
+        return "signed out of Robinhood" if robinhood_fills.feed_on() else None
+    if what == "not run":
+        return "no pass has completed"
+    if what == "ok":
+        if isinstance(at, (int, float)) and now - at > FILLS_STALE_SECONDS:
+            return f"no pass since {datetime.fromtimestamp(at, ET):%H:%M} ET"
+        return None  # ``complete`` False is also the ordinary page limit on a long history, not a failure
+    return _short(what, 60)
+
+
 def message(problems: list[tuple[str, str]]) -> tuple[str, str]:
     n = len(problems)
     title = f"⚠️ {n} background job{'s' * (n != 1)} need{'s' * (n == 1)} a look"
@@ -616,6 +715,7 @@ class JobHealth:
         self._tasks = tasks or (lambda: dict(getattr(getattr(app, "state", None), "background_tasks", None) or {}))
         self.resources = Resources(clock)
         self._sampled = 0.0
+        self._failing: dict[str, tuple[float, str]] = {}  # loop -> (first seen failing, its error), while it keeps failing
 
     # state: which sweeps ran and what was reported, per New York day
     def _state(self) -> dict:
@@ -647,6 +747,35 @@ class JobHealth:
             found.append((f"loop:{name}", f"{name.replace('_', ' ').capitalize()} loop stopped ({why}); restart the API."))
         return found
 
+    def _pass_errors(self, now: float) -> dict[str, str]:
+        """Each watched loop whose newest pass failed, with its error; read from the running objects, no call. A loop
+        whose task ended is ``loops``' finding, not this one's."""
+        state = getattr(self.app, "state", None)
+        ended = {name for name, task in self._tasks().items() if task is not None and task.done()}
+        found = {}
+        for name in PASS_ERRORS:
+            error = getattr(getattr(state, name, None), "last_error", None)
+            if error and name not in ended:
+                found[name] = _short(str(error), 60)
+        poller = getattr(state, "robinhood_fills", None)
+        if poller is not None and "robinhood_fills" not in ended:
+            problem = _fills_problem(poller.status(), now)
+            if problem:
+                found["robinhood_fills"] = problem
+        return found
+
+    def note_failing(self, now: float) -> None:
+        """Remember when each failing loop was first seen failing; a loop seen with a good pass since is forgotten."""
+        errors = self._pass_errors(now)
+        self._failing = {name: (self._failing.get(name, (now, ""))[0], error) for name, error in errors.items()}
+
+    def failing(self, now: float) -> list[tuple[str, str]]:
+        """A loop that is running but was failing at every look for FAILING_SECONDS: alive is not the same as working."""
+        self.note_failing(now)
+        return [(f"failing:{name}", f"{name.replace('_', ' ').capitalize()} loop is running but was failing at every "
+                 f"check since {datetime.fromtimestamp(since, ET):%H:%M} ET ({error}).")
+                for name, (since, error) in sorted(self._failing.items()) if now - since >= FAILING_SECONDS]
+
     def due_sweep(self, state: dict) -> str | None:
         local = datetime.fromtimestamp(self.clock(), ET)
         for sweep, at in reversed(list(SWEEPS.items())):
@@ -659,7 +788,7 @@ class JobHealth:
         """Run one sweep: every due check, the loops and the resources; one ping for what is new today."""
         now = self.clock()
         ctx = Ctx(self.engine, now, self.calendar, self.app, self.data)
-        problems = run_checks(ctx, sweep) + self.loops() + self.resources.problems()
+        problems = run_checks(ctx, sweep) + self.loops() + self.failing(now) + self.resources.problems()
         day = ctx.day.isoformat()
         state = self._state()
         reported = set((state.get("reported") or {}).get(day) or [])
@@ -714,6 +843,7 @@ class JobHealth:
         now = self.clock()
         if now - self._sampled >= SAMPLE_SECONDS:
             self.resources.sample()
+            self.note_failing(now)
             self._sampled = now
         sweep = self.due_sweep(self._state())
         return self.sweep(sweep) if sweep else None
