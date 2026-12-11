@@ -7,8 +7,9 @@ unless ``CROWD_TAPE_ENABLED=true``; while off nothing is read.
   symbol's stream (at most ``MAX_SYMBOL_STREAMS``, held first). Its own Bullish/Bearish tag is kept as the author set it.
 - **/biz/** (``biz``): 4chan's official read-only JSON API: the live "/smg/" (Stock Market General) thread, its newest
   replies. Posts with slurs are dropped.
-- **Bluesky** (``bluesky``): its public AppView search (``api.bsky.app``; ``public.api.bsky.app`` refuses search) for
-  the cashtag of each held or planned symbol and $SPY, newest first. A post naming more than ``MAX_CASHTAGS`` cashtags
+- **Bluesky** (``bluesky``): the own posts (no replies, no reposts) of a curated list of markets accounts
+  (``BLUESKY_ACCOUNTS``), kept apart so a busy search never pushes them out, plus its public AppView search
+  (``api.bsky.app``; ``public.api.bsky.app`` refuses search) for the cashtag of each held or planned symbol and $SPY. A post naming more than ``MAX_CASHTAGS`` cashtags
   (a bot's list) is dropped.
 - **Telegram** (``telegram``): the public web preview (``t.me/s/<channel>``, no login) of each channel in
   ``CROWD_TELEGRAM_CHANNELS`` (comma-separated; ``financialjuice`` when unset).
@@ -59,6 +60,15 @@ SOURCES = ("stocktwits", "biz", "bluesky", "telegram")
 NAMES = {"stocktwits": "StockTwits", "biz": "/biz/", "bluesky": "Bluesky", "telegram": "Telegram"}
 
 BLUESKY = "https://api.bsky.app/xrpc/app.bsky.feed.searchPosts"
+BLUESKY_AUTHOR = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed"
+# Markets people who post through the session (December 8, 2026): Isaac's picks first (index breadth, rates, AI/tech),
+# then ones from Bluesky's own markets roundup. Override with CROWD_BLUESKY_ACCOUNTS (comma-separated handles).
+BLUESKY_ACCOUNTS = (
+    "michaelsantoli.bsky.social", "peark.es", "conorsen.bsky.social", "carlquintanilla.bsky.social",
+    "unusualwhales.bsky.social", "fullcarry.net", "edwardnh.bsky.social", "downtownjoshbrown.bsky.social",
+    "firstadopter.bsky.social", "josephpolitano.bsky.social", "jc-econ.bsky.social", "roryjohnston.bsky.social",
+)
+PER_ACCOUNT = 15
 STOCKTWITS = "https://api.stocktwits.com/api/2/streams"
 BIZ = "https://a.4cdn.org/biz"
 
@@ -82,6 +92,12 @@ def sources() -> tuple[str, ...]:
         return SOURCES
     wanted = {s.strip() for s in said.split(",")}
     return tuple(s for s in SOURCES if s in wanted)
+
+
+def bluesky_accounts() -> list[str]:
+    said = os.environ.get("CROWD_BLUESKY_ACCOUNTS")
+    handles = BLUESKY_ACCOUNTS if said is None else [h.strip().lstrip("@") for h in said.split(",")]
+    return [h for h in handles if re.fullmatch(r"[A-Za-z0-9.-]{3,253}", h)]
 
 
 def telegram_channels() -> list[str]:
@@ -159,7 +175,24 @@ def parse_bluesky(body: dict, known: frozenset[str]) -> list[dict]:
     return rows
 
 
+def parse_author_feed(body: dict, handle: str, known: frozenset[str]) -> list[dict]:
+    """``app.bsky.feed.getAuthorFeed``: the account's own posts only (reposts of others left out)."""
+    posts = [item["post"] for item in body.get("feed") or []
+             if isinstance(item, dict) and isinstance(item.get("post"), dict) and not item.get("reason")
+             and _dict(item["post"].get("author")).get("handle") == handle]
+    return parse_bluesky({"posts": posts}, known)
+
+
 def read_bluesky(client: httpx.Client, mine: list[str], known: frozenset[str]) -> dict:
+    """The curated accounts' own posts (kept apart, so a busy cashtag search never pushes them out), then the cashtag
+    searches."""
+    curated: list[dict] = []
+    for handle in bluesky_accounts():
+        try:
+            body = _get(client, BLUESKY_AUTHOR, actor=handle, filter="posts_no_replies", limit=PER_ACCOUNT)
+            curated += parse_author_feed(body, handle, known)
+        except Exception as error:  # noqa: BLE001 - one account failing leaves the rest
+            log.info("Crowd Bluesky account unavailable (%s)", type(error).__name__)
     rows: list[dict] = []
     for symbol in [*mine[:MAX_BLUESKY_QUERIES - 1], "SPY"][:MAX_BLUESKY_QUERIES]:
         try:
@@ -167,9 +200,10 @@ def read_bluesky(client: httpx.Client, mine: list[str], known: frozenset[str]) -
         except Exception as error:  # noqa: BLE001 - one search failing leaves the rest
             log.info("Crowd Bluesky %s unavailable (%s)", symbol, type(error).__name__)
     unique: dict[str, dict] = {}
-    for row in rows:
-        unique.setdefault(row["id"], row)
-    return {"rows": sorted(unique.values(), key=lambda r: -r["at"])[:PER_SOURCE]}
+    for row in curated:
+        unique.setdefault(row["id"], {**row, "curated": True})
+    searched = [r for r in sorted(rows, key=lambda r: -r["at"]) if r["id"] not in unique][:PER_SOURCE]
+    return {"rows": sorted([*unique.values(), *searched], key=lambda r: -r["at"])}
 
 
 _TG_POST = re.compile(r'data-post="([A-Za-z0-9_]+)/(\d+)"')

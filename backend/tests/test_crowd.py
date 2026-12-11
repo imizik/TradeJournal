@@ -24,6 +24,7 @@ def flags(monkeypatch, tmp_path):
     for name in ("CHATTER_WSB_SOURCE", "CHATTER_NYT_ENABLED", "MACRO_NEWS_ENABLED", "CROWD_TAPE_ENABLED",
                  "CROWD_SOURCES", "CROWD_TELEGRAM_CHANNELS", "TJ_DOT_TRIAL_ENABLED"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CROWD_BLUESKY_ACCOUNTS", "")  # no curated accounts unless a test names some
     monkeypatch.setattr(chatter, "ROOT", tmp_path)
 
     def on(sources: str | None = None):
@@ -148,6 +149,34 @@ def test_a_ticker_not_followed_stays_out_even_unknown_or_lowercase(flags, tmp_pa
                                            "bluesky": {"ok_at": NOW, "rows": rows[1:]}}}, tmp_path)
     shown = crowd.view(set(), {"ZZZQ", "NVDA", "ON"}, NOW, tmp_path)["items"]
     assert [i["text"] for i in shown] == ["turn it on now"]
+
+
+AUTHOR = {"feed": [
+    {"post": {"uri": "at://did:plc:s/app.bsky.feed.post/3ms1", "author": {"handle": "michaelsantoli.bsky.social"},
+              "record": {"text": "Breadth is narrowing under the index", "createdAt": iso(NOW - 3 * 3600)}}},
+    {"post": {"uri": "at://did:plc:o/app.bsky.feed.post/3mo1", "author": {"handle": "someone.else"},
+              "record": {"text": "a repost", "createdAt": iso(NOW - 60)}}, "reason": {"$type": "repost"}},
+]}
+
+
+def test_curated_accounts_own_posts_stay_even_when_search_is_busy(flags, monkeypatch, tmp_path):
+    flags("bluesky")
+    monkeypatch.setenv("CROWD_BLUESKY_ACCOUNTS", "@michaelsantoli.bsky.social, bad handle!")
+    assert crowd.bluesky_accounts() == ["michaelsantoli.bsky.social"]
+    busy = {"posts": [{"uri": f"at://d/app.bsky.feed.post/{n}", "author": {"handle": "h.bsky.social"},
+                       "record": {"text": f"$SPY {n}", "createdAt": iso(NOW - n)}} for n in range(200)]}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "getAuthorFeed" in url:
+            assert "actor=michaelsantoli.bsky.social" in url and "posts_no_replies" in url
+            return httpx.Response(200, json=AUTHOR)
+        return httpx.Response(200, json=busy)
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        crowd.read(client, set(), set(), KNOWN, NOW, tmp_path)
+    rows = chatter.load(crowd.STATE, tmp_path)["sources"]["bluesky"]["rows"]
+    assert [r["text"] for r in rows if r.get("curated")] == ["Breadth is narrowing under the index"]  # repost left out
+    assert len(rows) == crowd.PER_SOURCE + 1
 
 
 def test_a_failing_source_keeps_its_last_rows_and_is_named(flags, tmp_path):
