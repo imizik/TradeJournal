@@ -121,7 +121,7 @@ export function ChartHead({ symbol, reading, held, view, timeframe, onTimeframe,
   const infoBody = tools?.info ?? info;
   return (
     // One row on a computer (the held contract gives way first); on a phone the ticker and its price sit over the controls.
-    <div data-testid="desk-chart-head" className="flex flex-wrap items-center gap-x-1 gap-y-1 sm:flex-nowrap">
+    <div data-testid="desk-chart-head" className="flex flex-wrap items-center gap-x-1 gap-y-1 [container-type:inline-size] sm:flex-nowrap">
       {/* The ticker and its price never shrink; the held contract truncates, and nothing here ever paints over the
           timeframes (it overlapped them on 2026-11-16: "−7.56% today" under "2m"). */}
       <span data-testid="desk-chart-title" className="flex min-w-0 items-baseline gap-x-1.5 overflow-hidden max-sm:w-full">
@@ -143,7 +143,7 @@ export function ChartHead({ symbol, reading, held, view, timeframe, onTimeframe,
       <span className="ml-auto flex shrink-0 items-center gap-0.5">
         {onPaper && (
           <button type="button" onClick={onPaper} data-testid="chart-paper" title={`Paper trade ${symbol}: pick a contract, then fill it on paper (not real money)`}
-            className="inline-flex min-h-11 items-center rounded border border-dashed border-violet-400/60 px-2 text-xs font-medium text-violet-200 hover:bg-violet-400/10 sm:min-h-0 sm:py-0.5">
+            className="hidden min-h-11 items-center rounded border border-dashed border-violet-400/60 px-2 text-xs font-medium text-violet-200 hover:bg-violet-400/10 max-sm:inline-flex sm:min-h-0 sm:py-0.5 [@container(min-width:32rem)]:inline-flex">
             Paper
           </button>
         )}
@@ -170,7 +170,7 @@ export function ChartHead({ symbol, reading, held, view, timeframe, onTimeframe,
         )}
         {tools?.alerts}
         {tools && !narrow && tools.draw}
-        <ChartMenu label={<><MoreHorizontal size={14} aria-hidden /><span className="sr-only">More</span></>} title="More: Replay, Tape, Research, Open in Charts, Reset"
+        <ChartMenu label={<><MoreHorizontal size={14} aria-hidden /><span className="sr-only">More</span></>} title="More: Paper, Replay, Tape, Research, Open in Charts, Reset"
           testId="desk-chart-more" open={more} onOpen={setMore} chevron={false}>
           <div role="group" aria-label="More chart tools" className="flex flex-col">
             {tools && narrow && (
@@ -191,6 +191,8 @@ export function ChartHead({ symbol, reading, held, view, timeframe, onTimeframe,
                 aria-label={tools.drawing.on ? "Done drawing" : "Draw on the chart"} onClick={() => { close(); tools.drawing.toggle(); }}
                 className={cn(ITEM, "disabled:opacity-40")}>{tools.drawing.on ? "Done drawing" : "Draw a line"}</button>
             )}
+            {/* Paper also waits here, for a header too narrow to show its button (the Desk seat at 1280 px). */}
+            {onPaper && <button type="button" data-testid="chart-paper-more" onClick={() => { close(); onPaper(); }} className={cn(ITEM, "text-violet-200/90")}>Paper trade {symbol}</button>}
             {onReplay && (
               <FoldItem id="chart.replay" onOpen={() => { close(); onReplay(); }}>
                 <button type="button" data-testid="replay-open" data-use="chart.replay" onClick={() => { close(); onReplay(); }}
