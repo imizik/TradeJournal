@@ -47,8 +47,8 @@ The policy, in the order it is applied:
   until December 3, 2026, and the morning brief had spent that every Friday, so no week review ever reached the phone),
   ``radar_setup`` 4 (Radar single pings that carry a setup card), ``radar_event`` 4 (Radar's other single
   pings), ``radar_digest`` 2, ``thesis_watch``
-  2, ``research`` 1, ``paper`` 6 (his paper book's limit fills, automatic exits and stop or target touches,
-  only in the regular session), ``paper_review`` 1 (the Friday paper review), ``self_check`` 1 (the open
+  2, ``research`` 1, ``paper`` 12 (his paper book's limit fills, automatic exits, stop or target touches
+  and cut-line pings on short-dated paper options, only in the regular session), ``paper_review`` 1 (the Friday paper review), ``self_check`` 1 (the open
   self-check's line, ``engine/self_check.py``) ``note_digest`` 1 (the Sunday notes digest,
   ``engine/note_digest.py``), ``leak_bill`` 1 (the Sunday leak bill, ``engine/leak_bill.py``) and ``close_note`` 12 (the
   voice journal's ask for a note on each closed trade, ``engine/voice_journal.py``). One kind spending its budget never takes another's: on
@@ -125,7 +125,7 @@ NEVER_HELD = ("evening_review", "morning_glance", "size_guard")  # never held: t
 # the size guard is one message per qualifying buy (each add is its own decision), deduplicated per fill by its sender
 # Each kind's own daily budget (PING_BUDGET_<KIND>); before the open it also shares the
 # pre-open allowance. The noun names the budget in a held ping's reason.
-BUDGETS = {"interrupt": 4, "companion_update": 12, "nudge": 2, "prep": 1, "week_review": 1, "radar_setup": 4, "radar_event": 4, "radar_digest": 2, "thesis_watch": 2, "research": 1, "paper": 6,
+BUDGETS = {"interrupt": 4, "companion_update": 12, "nudge": 2, "prep": 1, "week_review": 1, "radar_setup": 4, "radar_event": 4, "radar_digest": 2, "thesis_watch": 2, "research": 1, "paper": 12,
            "paper_review": 1, "self_check": 1, "note_digest": 1, "leak_bill": 1, "close_note": 12}
 BUDGET_NAMES = {"interrupt": ("pattern interrupts'", "message"), "companion_update": ("the position companion's", "update"), "nudge": ("plan nudges'", "ping"), "prep": ("the prep and replay pings'", "ping"),
                 "week_review": ("the week review's", "ping"),

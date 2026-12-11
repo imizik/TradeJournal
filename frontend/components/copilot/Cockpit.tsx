@@ -626,9 +626,11 @@ export function useNowMs(every: number): number {
   return now;
 }
 
-export function PositionStrip({ rows, selected, selectedKey = null, day, read, live = null, onSelect }: {
+export function PositionStrip({ rows, selected, selectedKey = null, day, read, live = null, onSelect, paper = null }: {
   rows: DeskThread[]; selected: string | null; selectedKey?: string | null; day: string; read: boolean; live?: DeskLive | null;
   onSelect(row: DeskThread): void;
+  /** His open paper positions' chips (``PaperStripChips``), after the real ones. */
+  paper?: ReactNode;
 }) {
   const [extraOpen, setExtraOpen] = useState(false);
   const nowMs = useNowMs(30_000);
@@ -693,6 +695,7 @@ export function PositionStrip({ rows, selected, selectedKey = null, day, read, l
           {extraOpen ? "Hide nearly worthless" : `${dead.length} nearly worthless`}
         </button>
       )}
+      {paper}
       </div>
       {(() => {
         const pick = chips.find(r => r.key === marked);
@@ -864,7 +867,7 @@ function useDeskLayout(symbol: string) {
  * symbol: QQQ with the owner's fills and pings. ``dock`` places the Position content (the desk's dock under the chart,
  * its Position tab); without it the content follows the chart.
  */
-export function CentreChart({ symbol, thread, row, hideCut = false, sparks, actions, rows = [], earnings = null, guides, onReplay, paper = NO_PAPER, paperOrders, onPlan, ordersLive = false, dock, className, chartClassName, chartLater = false }: {
+export function CentreChart({ symbol, thread, row, hideCut = false, sparks, actions, rows = [], earnings = null, guides, onReplay, onPaper, paper = NO_PAPER, paperOrders, onPlan, ordersLive = false, dock, className, chartClassName, chartLater = false }: {
   /** The dock under the chart, given the Position content for its Position tab. */
   dock?(position: ReactNode): ReactNode;
   /** The whole (chart and dock) and the chart's own part: the desk's layout classes. */
@@ -874,6 +877,8 @@ export function CentreChart({ symbol, thread, row, hideCut = false, sparks, acti
   symbol: string | null; thread: DeskThreadRef | null; row: DeskThread | null; hideCut?: boolean; sparks: DeskSparks | null; actions?: DeskChartActions;
   /** Opens Replay: paper trading on a past day (``DeskReplay``). */
   onReplay?(): void;
+  /** Paper trade the shown ticker (the head's Paper button). */
+  onPaper?(): void;
   /** His open paper positions in this ticker, each with its own Position panel, and the paper book's working orders. */
   paper?: readonly PaperPosition[]; paperOrders?: PaperWorkingOrder[];
   /** The plan flow for a held position with no saved plan (the panel's Plan it). */
@@ -929,7 +934,7 @@ export function CentreChart({ symbol, thread, row, hideCut = false, sparks, acti
     <ChartHead symbol={name} reading={<ReadingLine part="head" symbol={name} data={reading} fallback={fallback} live={live} />}
       held={row ? (row.instrument && row.instrument !== row.symbol ? row.instrument : row.title) : null}
       view={contract.available ? <ChartViewToggle view={contract.view} onPick={contract.pick} /> : null}
-      timeframe={onContract ? null : timeframe} onTimeframe={pickTimeframe} tools={tools} info={info} onReplay={onReplay}
+      timeframe={onContract ? null : timeframe} onTimeframe={pickTimeframe} tools={tools} info={info} onReplay={onReplay} onPaper={onPaper}
       tape={tape} onTape={setTape} charts={charts} />
   );
   // The Position content: under the chart, or the dock's Position tab.

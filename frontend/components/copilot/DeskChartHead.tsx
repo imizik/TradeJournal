@@ -100,11 +100,13 @@ function FoldItem({ id, onOpen, children }: { id: string; onOpen(): void; childr
  * The header row. ``reading`` is the price and today's change; ``held`` the held contract; ``view`` the Stock / Contract
  * switch; ``tools`` null while a held option's own chart is shown (no studies, alerts or drawing there).
  */
-export function ChartHead({ symbol, reading, held, view, timeframe, onTimeframe, tools, info = null, onReplay, tape, onTape, charts }: {
+export function ChartHead({ symbol, reading, held, view, timeframe, onTimeframe, tools, info = null, onReplay, onPaper, tape, onTape, charts }: {
   symbol: string; reading: ReactNode; held: string | null; view: ReactNode; timeframe: DeskTimeframe | null; onTimeframe(next: DeskTimeframe): void;
   tools: ChartTools | null; onReplay?(): void; tape: boolean; onTape(next: boolean): void; charts: string;
   /** The ⓘ's facts when there are no chart tools (a held option's own chart). */
   info?: ReactNode;
+  /** Paper trade this ticker: the Chain opens with a tapped contract going straight to the paper confirm. */
+  onPaper?(): void;
 }) {
   const folds = useFolds();
   const { owner } = useAppAccess();
@@ -139,6 +141,12 @@ export function ChartHead({ symbol, reading, held, view, timeframe, onTimeframe,
         ))}
       </div>}
       <span className="ml-auto flex shrink-0 items-center gap-0.5">
+        {onPaper && (
+          <button type="button" onClick={onPaper} data-testid="chart-paper" title={`Paper trade ${symbol}: pick a contract, then fill it on paper (not real money)`}
+            className="inline-flex min-h-11 items-center rounded border border-dashed border-violet-400/60 px-2 text-xs font-medium text-violet-200 hover:bg-violet-400/10 sm:min-h-0 sm:py-0.5">
+            Paper
+          </button>
+        )}
         {split && (
           <ChartMenu label={<><Columns2 size={13} aria-hidden />{split.side ? <span className="tabular-nums">{split.side}</span> : <span className="sr-only">Split</span>}</>}
             title={split.side ? `Side chart: ${split.side}. Change or close it` : "Split: another timeframe of this ticker beside the chart"}

@@ -766,3 +766,86 @@ export default function DeskPaper({ book, failed, symbol, top = null, onPick }: 
     </div>,
   );
 }
+
+/** The cut line of a paper call or put bought with at most 3 calendar days to expiry: 30% under its own entry, rounded
+ *  to the cent as the server's cut-line ping rounds it (``paper_cut_line.cut_of``); null for anything else. */
+export function paperCut(p: PaperPosition): number | null {
+  if (p.instrument !== "option" || !p.expiry || p.legs[0]?.action !== "buy") return null;
+  const opened = new Date(p.opened_at * 1000).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const days = (Date.parse(`${p.expiry}T00:00:00Z`) - Date.parse(`${opened}T00:00:00Z`)) / 86_400_000;
+  if (!(days >= 0 && days <= 3)) return null;
+  const entry = Math.abs(p.per_share);
+  return entry > 0 ? Math.floor(entry * 100 * 0.7 + 0.5 + 1e-9) / 100 : null;
+}
+
+/**
+ * His open paper positions in the book, under the real ones (the phone's Positions and the laptop's Desk seat): one
+ * line each with its PAPER mark, P&L from the desk's live ticks and, for a short-dated option, its cut line (amber once
+ * the price is at or under it). A tap shows the ticker, whose panel under the chart has Close and Trim.
+ */
+export function PaperBookRows({ positions, selected, onSelect }: { positions: PaperPosition[] | undefined; selected: string | null; onSelect(symbol: string): void }) {
+  const open = (positions ?? []).filter(p => p.status === "open");
+  const ticks = useDeskTicks(paperSymbols(open));
+  if (!open.length) return null;
+  return (
+    <div data-testid="book-paper" className="border-t border-dashed border-violet-400/40">
+      <div className="flex items-center gap-2 px-3 pb-0.5 pt-1.5"><ModeMark mode="paper" /><span className="text-[11px] text-muted-foreground tabular-nums">{open.length} open</span></div>
+      <ul>
+        {open.map(p => {
+          const pnl = paperPnl(p, ticks);
+          const cut = paperCut(p);
+          const now = tickFor(ticks, p.legs[0]?.quote)?.last ?? p.mark?.per_share ?? null;
+          const under = cut != null && now != null && now <= cut + 1e-9;
+          const contract = p.label.startsWith(`${p.symbol} `) ? p.label.slice(p.symbol.length + 1) : p.label;
+          return (
+            <li key={p.id} data-selected={p.symbol === selected || undefined}>
+              <button type="button" data-testid="book-paper-row" onClick={() => onSelect(p.symbol)} aria-label={`Paper ${p.label}`}
+                className={cn("grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-1.5 pl-3 pr-3 text-left hover:bg-secondary", p.symbol === selected && "bg-secondary")}>
+                <span className="min-w-0">
+                  <span className="flex items-baseline gap-1.5">
+                    <span className="text-sm font-semibold">{p.symbol}</span>
+                    <span className="min-w-0 truncate text-xs tabular-nums text-muted-foreground">{contract} ×{p.remaining}</span>
+                  </span>
+                  {cut != null && <span data-testid="book-paper-cut" className={cn("block text-[11px] tabular-nums", under ? "font-semibold text-amber-300" : "text-muted-foreground")}>
+                    {under ? `Under your cut line ${cut.toFixed(2)}` : `Cut line ${cut.toFixed(2)}`}{now != null ? ` · now ${price(now)}` : ""}</span>}
+                </span>
+                <span data-testid="book-paper-pnl" className={cn("whitespace-nowrap text-right text-sm tabular-nums", toneOf(pnl?.pnl), pnl?.stale && "opacity-50")}>
+                  {pnl ? signed(pnl.pnl) : "No price yet"}
+                  {pnl?.pct != null && <span className="block text-[11px]">{`${pnl.pct > 0 ? "+" : pnl.pct < 0 ? "−" : ""}${Math.abs(pnl.pct).toFixed(1)}%`}</span>}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/** The Chart seat's strip: one dashed violet chip per open paper position after the real ones (P&L, and the cut line
+ *  once the price is under it). A tap shows the ticker. */
+export function PaperStripChips({ positions, selected, onSelect }: { positions: PaperPosition[] | undefined; selected: string | null; onSelect(symbol: string): void }) {
+  const open = (positions ?? []).filter(p => p.status === "open");
+  const ticks = useDeskTicks(paperSymbols(open));
+  return <>{open.map(p => {
+    const pnl = paperPnl(p, ticks);
+    const cut = paperCut(p);
+    const now = tickFor(ticks, p.legs[0]?.quote)?.last ?? p.mark?.per_share ?? null;
+    const under = cut != null && now != null && now <= cut + 1e-9;
+    const contract = p.label.startsWith(`${p.symbol} `) ? p.label.slice(p.symbol.length + 1) : p.label;
+    return (
+      <button key={p.id} type="button" onClick={() => onSelect(p.symbol)} aria-pressed={p.symbol === selected} data-testid="strip-paper-chip" aria-label={`Paper ${p.label}`}
+        className={cn("flex min-w-[168px] shrink-0 flex-col justify-center rounded-md border border-dashed border-violet-400/60 px-2.5 py-1 text-left hover:bg-secondary",
+          p.symbol === selected && "bg-secondary", under && "border-amber-400/70 bg-amber-400/10")}>
+        <span className="flex items-baseline gap-1.5 whitespace-nowrap">
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-200">Paper</span>
+          <span className="text-sm font-semibold">{p.symbol}</span>
+          <span className="text-xs tabular-nums text-muted-foreground">{contract.replace(/ (\d{1,2}\/\d{1,2})\/\d{2}$/, " $1")}</span>
+          <span className={cn("ml-auto text-sm tabular-nums", toneOf(pnl?.pnl), pnl?.stale && "opacity-50")}>{pnl ? signed(pnl.pnl) : "—"}</span>
+        </span>
+        {cut != null && <span className={cn("whitespace-nowrap text-[11px] tabular-nums", under ? "font-semibold text-amber-300" : "text-muted-foreground")}>
+          {under ? `Under cut line ${cut.toFixed(2)}` : `Cut line ${cut.toFixed(2)}`}</span>}
+      </button>
+    );
+  })}</>;
+}

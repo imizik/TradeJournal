@@ -366,7 +366,7 @@ def orders(events: list[PaperEvent]) -> list[dict]:
                                            "placed_at": _epoch(event.effective_at), "status": "working", "ended_at": None,
                                            "reason": None, "filled": None}
     for event in sorted(events, key=lambda e: (e.recorded_at, str(e.id))):
-        if event.kind in ("order", "auto", "touch", "trigger", "expire", "levels"):
+        if event.kind in ("order", "auto", "touch", "trigger", "expire", "levels", "cut"):
             continue
         data = json.loads(event.data_json)
         found = out.get(str(event.position_id) if event.kind in ("cancel", "lapse") else str(data.get("order_id") or ""))
@@ -1016,7 +1016,14 @@ def minute_pass(db: Session, now: float, minutes_for) -> list[dict]:
     if phase != "regular" or regular is None or not _market_open(now):
         from app.engine import paper_challenge
         return paper_challenge.pings(db, run, now)  # a lock the desk's read recorded at the close is still told
-    out = _watch(db, run, _events(db, run), now, minutes_for, regular[0])
+    events = _events(db, run)
+    out = _watch(db, run, events, now, minutes_for, regular[0])
+    from app.engine import paper_cut_line
+    try:
+        out += paper_cut_line.watch(db, run, events, now, regular[0])  # his cut-line ping on short-dated paper options
+    except Exception:  # noqa: BLE001 -- a cut ping never stops the minute's limits and exits
+        db.rollback()
+        log.exception("paper cut-line pass failed")
     from app.engine import paper_challenge
     out += paper_challenge.minute(db, run, now)  # before the limits: a lock this minute opens nothing
     from app.engine import paper_equity

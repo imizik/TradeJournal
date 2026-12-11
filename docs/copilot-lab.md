@@ -2718,6 +2718,16 @@ bottom starts with the mode (§ Data health). Proof: `frontend/e2e/copilot-desk-
 His own paper trading on the desk: trade the way he would on Robinhood, with no money, and see whether he is right. It
 is separate from the copilot's shadow book and the scanner's paper trades, and from every real book.
 
+- **Paper from the chart** (Dec 11, 2026: "how to easily do that for me"). The chart head's dashed **Paper** button (phone
+  and laptop; on the laptop's Chart seat it moves to the Desk seat) opens the Chain on that ticker in paper-first form:
+  a line says "Paper: tap a contract to buy it on paper", and a tapped contract opens its paper confirm at once, above
+  the real actions, scrolled into view. So a paper trade is Paper, a contract, Fill on paper. Paper mode does the same
+  whenever the Chain is open. Proof: `frontend/e2e/copilot-desk-paper-quick.spec.ts`.
+- **Paper in the book.** His open paper positions sit in the book under the real ones (the phone's Positions and the
+  Desk seat; `PaperBookRows`), behind a dashed PAPER divider, and as dashed violet chips after the real ones on the
+  Chart seat's strip (`PaperStripChips`): P&L from the desk's live ticks and, for a call or put bought with 3 calendar
+  days or less to expiry, its cut line (30% under its own entry), amber once the price is at or under it. A tap shows
+  the ticker, whose panel under the chart has Close and Trim. Never counted in the real book's figures.
 - **Paper buttons.** "Paper trade it" on a plan's Ticket (one contract or the vertical it builds; its quantity, and the
   plan's thesis, invalidation and target as the note, stop and target), "Paper" on the Chain tab's picked contract or
   spread, and "Paper buy SYMBOL shares" in the Paper section for the selected ticker. A tap reads one live quote and
@@ -2806,10 +2816,15 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
   entry (the stock's price at the fill), stop, target, break-even at expiry for a call or put (the strike plus the
   premium paid a share, less it for a put), days left, whether Close automatically is on and any working paper order;
   then **Stop / target**, **Trim**, **Close** (the Paper section's own close row) and **Note**. No Roll on paper.
-- **PAPER pings.** One Telegram message per paper event: a limit filled, an automatic exit, or a stop or target touched
-  with the switch off (a touch noticed more than 10 minutes after its bar is recorded without one). Each title starts
+- **PAPER pings.** One Telegram message per paper event: a limit filled, an automatic exit, a stop or target touched
+  with the switch off (a touch noticed more than 10 minutes after its bar is recorded without one), or a cut-line ping
+  (`backend/app/engine/paper_cut_line.py`, switch `PAPER_CUT_PINGS`, on unless `false`): the real book's deep-red rule
+  on his own paper options, a call or put bought with 3 calendar days or less to expiry, held an hour of the regular
+  session and at or under 30% below its entry, pinged then and every 15 minutes while it stays there (6 a day at most),
+  quiet for the day once he sells any of it. Its price is the desk's kept midpoint when under two minutes old, else one
+  quote read of those legs; each is a `cut` event (`cut:<position>:<day>:<n>`), so never twice. Each title starts
   "PAPER ·" and each text "Paper, not real money." They go through the notification policy as kind `paper`, with a
-  budget of 6 a day of its own (`PING_BUDGET_PAPER`), so they never spend Radar's or the position alerts'; a ticker he
+  budget of 12 a day of its own (`PING_BUDGET_PAPER`), so they never spend Radar's or the position alerts'; a ticker he
   does not follow stays silent; only in the regular session. A tap opens the desk on the ticker.
 - **Chart marks.** His paper entries and exits are marks on the desk chart for that ticker (`kind` `paper`, at the
   stock's price when each filled), told apart from his real fills by shape, not colour alone: his real fills are solid

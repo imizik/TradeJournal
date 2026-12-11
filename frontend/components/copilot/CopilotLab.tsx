@@ -12,7 +12,7 @@ import { openNavMenu, useDeskTabSlot, useFoldedNav } from "@/components/Nav";
 import ClosePass, { closeSteps } from "@/components/copilot/ClosePass";
 import CommandPalette, { KBD, useJumpKey, type PaletteCommand } from "@/components/copilot/CommandPalette";
 import DeskChain, { type ChainPick } from "@/components/copilot/DeskChain";
-import { usePaperBook } from "@/components/copilot/DeskPaper";
+import { PaperBookRows, PaperStripChips, usePaperBook } from "@/components/copilot/DeskPaper";
 import { PositionNotes } from "@/components/copilot/DeskNotes";
 import ReplayLiveLine from "@/components/copilot/ReplayLiveLine";
 import DeskTicket, { TICKET_EVENT, openTicket, useTicketPlans, type TicketPick } from "@/components/copilot/DeskTicket";
@@ -418,6 +418,10 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // ticket, a key, ⌘K) leaves it for the ticker's own view, so the chart comes back with the tab it opened.
   useEffect(() => { if (phoneView === "chain" && !chainOpen) setPhoneView("ticker"); }, [phoneView, chainOpen]); // eslint-disable-line react-hooks/set-state-in-effect -- follows the dock
   useEffect(() => { if (!chainOpen) setChainFocus(null); }, [chainOpen]); // eslint-disable-line react-hooks/set-state-in-effect -- the pick opens the Chain once, not on every later visit
+  // The chart's Paper button: the Chain opens on the ticker with a tapped contract going straight to the paper confirm,
+  // until the Chain closes. Paper mode does the same every time the Chain is open.
+  const [paperPick, setPaperPick] = useState(false);
+  useEffect(() => { if (!chainOpen) setPaperPick(false); }, [chainOpen]); // eslint-disable-line react-hooks/set-state-in-effect -- one pick per tap of Paper
   // The tickers opened today in this browser: opening one clears its strip items (``deskNeeds``); nothing is dismissed.
   const [opened, setOpened] = useState<Record<string, number>>({});
   useEffect(() => { setOpened(readOpened(nyDay())); }, []); // eslint-disable-line react-hooks/set-state-in-effect -- the store is read after hydration
@@ -1120,6 +1124,10 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const chainTicket = useCallback((id: string, pick: ChainPick) => openTicket(id, { expiry: pick.expiry, strike: pick.strike,
     ...(pick.short != null ? { short: pick.short, kind: pick.side } : {}) }), []);
   // An Unusual options row: its contract selected in the Chain tab, in place.
+  const openPaperPick = useCallback(() => {
+    setPaperPick(true); setGrid(false); setDockPick("chain");
+    if (narrow()) { setPhoneView("chain"); toView("chain"); } else { toolsSeat(); showCentre(); }
+  }, [showCentre, toolsSeat]);
   const openUnusual = useCallback((pick: ChainPick) => { setPicked(pick.symbol); setPickedKey(null); setChainFocus(f => ({ pick, n: (f?.n ?? 0) + 1 })); setGrid(false); setDockPick("chain"); toolsSeat(); showCentre(); }, [showCentre, toolsSeat]);
   // A TradingView alert row: its ticker on the desk chart, in place, where the alert's marker sits; the dock under it
   // opens on its default (the position, else the Chain).
@@ -1384,7 +1392,8 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
         {/* The Chart seat's slim strip: every open option on one line, the one that needs him first. */}
         {on && !phone && (
           <div className={styles.seatStrip}>
-            <PositionStrip rows={booked.rows} selected={centreSymbol} selectedKey={pickedKey ?? cardRow?.key ?? null} day={today} read={rowsRead} live={booked.live} onSelect={select} />
+            <PositionStrip rows={booked.rows} selected={centreSymbol} selectedKey={pickedKey ?? cardRow?.key ?? null} day={today} read={rowsRead} live={booked.live} onSelect={select}
+              paper={<PaperStripChips positions={paper.book?.positions} selected={centreSymbol} onSelect={selectWatched} />} />
           </div>
         )}
         {on && (
@@ -1420,7 +1429,9 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
               // The live account line (a phone has it in its value block): each account's figures, a tap narrows the book.
               accounts={!phone && <div className={cn("min-w-0 px-3 pb-1.5", styles.wideOnly)}><Fold id="accounts" compact><DeskAccounts live={rowsFresh && liveOn(live) ? live : null} rows={rows} active={account} onPick={setAccount} stacked /></Fold></div>}
               filter={account ? { label: live?.accounts?.find(a => a.masked === account)?.label ?? account, onShowAll: () => setAccount(null) } : null}
-              live={booked.live} onRefreshLive={() => { refreshRobinhood().catch(() => { /* the line says so on the next read */ }).finally(() => setRefresh(n => n + 1)); }} /></div>
+              live={booked.live} onRefreshLive={() => { refreshRobinhood().catch(() => { /* the line says so on the next read */ }).finally(() => setRefresh(n => n + 1)); }}>
+              <PaperBookRows positions={paper.book?.positions} selected={centreSymbol} onSelect={symbol => { selectWatched(symbol); setDockPick("position"); showCentre(); }} />
+            </Book></div>
             {!phone && watchShown && <div className={styles.moving}><Fold id="moving"><MovingStrip on={on} selected={centreSymbol} onSelect={selectWatched} /></Fold></div>}
             {/* After 14 days of desk use: one quiet card offering to fold what he never opens. Never folds unasked. */}
             {!phoneLean && <FoldSuggestion />}
@@ -1464,7 +1475,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
                 <div className="p-3"><DeskGrid held={gridHeld} watched={watched} hidden={gridHidden} sparks={sparks} earnings={events} selected={centreSymbol} onOpen={openFromGrid} /></div>
               </div>
             ) : (
-              <CentreChart symbol={centreSymbol} thread={centreThread} row={centreRow} hideCut={cardOwnsCut && centreRow?.key === cardRow?.key} sparks={sparks} actions={chartActions} rows={rows} earnings={events} onReplay={() => setReplay(true)}
+              <CentreChart symbol={centreSymbol} thread={centreThread} row={centreRow} hideCut={cardOwnsCut && centreRow?.key === cardRow?.key} sparks={sparks} actions={chartActions} rows={rows} earnings={events} onReplay={() => setReplay(true)} onPaper={centreSymbol ? openPaperPick : undefined}
                 guides={scanLines && scanLines.symbol === centreSymbol ? scanLines.lines : undefined}
                 paper={centrePaper} paperOrders={paper.book?.orders} onPlan={planWatched} ordersLive={liveOn(booked.live)}
                 className={styles.centreBody} chartClassName={styles.chartPart} chartLater={!chartNow && !chartShown} dock={position => (
@@ -1497,7 +1508,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
                     </div>
                     <div role="tabpanel" aria-label={DOCK_TABS.find(t => t.id === dockTab)!.label} data-testid="dock-panel" data-use={DOCK_TABS.find(t => t.id === dockTab)!.use} className={styles.dockPanel}>
                       {dockTab === "check" ? <CheckACall seed={checkSeed} />
-                        : dockTab === "chain" ? <DeskChain symbol={centreSymbol} plans={tickets.plans} onCheck={chainCheck} onPlan={chainPlan} onTicket={chainTicket} unusual={unusual?.rows} focus={chainFocus} />
+                        : dockTab === "chain" ? <DeskChain symbol={centreSymbol} plans={tickets.plans} onCheck={chainCheck} onPlan={chainPlan} onTicket={chainTicket} unusual={unusual?.rows} focus={chainFocus} paperFirst={paperPick || viewMode === "paper"} />
                         : dockTab === "ticket" && ticketRoll ? <div data-use="ticket.roll" className="contents"><DeskRoll key={`${ticketRoll.symbol}|${ticketRoll.expiry}|${ticketRoll.strike}|${ticketRoll.held}`} from={ticketRoll} onClose={() => setTicketRoll(null)}
                           onPlaced={symbol => { setTicketRoll(null); setPicked(symbol); setPickedKey(null); setDockPick(null); }} /></div>
                         : dockTab === "ticket" ? <DeskTicket plans={tickets.plans} failed={tickets.failed} open={ticketFor} pick={ticketPick} close={ticketClose} onOpen={id => { setTicketFor(id); setTicketPick(null); setTicketClose(null); }} onClose={() => { setTicketFor(null); setTicketPick(null); setTicketClose(null); }}

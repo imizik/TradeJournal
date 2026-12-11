@@ -143,7 +143,7 @@ def test_the_priority_order_and_what_the_cap_never_drops():
     assert {k: policy.budget(k) for k in policy.BUDGETS} == {"interrupt": 4, "companion_update": 12, "nudge": 2, "prep": 1, "week_review": 1,
                                                              "radar_setup": 4,
                                                              "radar_event": 4, "radar_digest": 2, "thesis_watch": 2, "research": 1,
-                                                             "paper": 6, "paper_review": 1, "self_check": 1, "note_digest": 1, "leak_bill": 1,
+                                                             "paper": 12, "paper_review": 1, "self_check": 1, "note_digest": 1, "leak_bill": 1,
                                                              "close_note": 12}
     assert policy.budget("companion_adopt") == 2
     assert (policy.budget("link"), policy.budget("week_review"), policy.budget("hold_hour"), policy.budget("evening_review")) == (2, 1, None, None)
