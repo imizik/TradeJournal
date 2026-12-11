@@ -546,7 +546,7 @@ def test_depth_recorder_that_runs_but_writes_nothing_is_a_problem(engine, tmp_pa
     assert _depth_problems(ctx(engine, SAT, "10:45", tmp_path)) == []  # no session, nothing owed
 
 
-def test_depth_recorder_is_judged_against_the_session_not_the_clock(engine, tmp_path, depth):
+def test_depth_recorder_is_judged_against_the_session_not_the_clock(engine, tmp_path, depth, monkeypatch):
     evening = ctx(engine, WED, "19:00", tmp_path)
     _beat(depth, evening.now, wrote_ago=3 * 3600 + 60)  # wrote until 15:59, quiet after the close: fine at 19:00
     assert _depth_problems(evening, "evening") == []
@@ -562,8 +562,11 @@ def test_depth_recorder_is_judged_against_the_session_not_the_clock(engine, tmp_
     early = Ctx(engine, at(FRI, "19:00"), Half(), None, tmp_path)
     _beat(depth, early.now, wrote_ago=6 * 3600 + 120)  # wrote until 12:58
     assert _depth_problems(early, "evening") == []
-    _beat(depth, late.now, state="idle until 2026-12-03T04:00:00-05:00", wrote_ago=None)  # restarted after 20:00
+    _beat(depth, late.now, state="idle until 2026-12-03T04:00:00-05:00", wrote_ago=None)
+    monkeypatch.setattr(job_health, "_unit_age", lambda unit: 40 * 60.0)  # restarted at 20:30, after the close
     assert _depth_problems(late, "evening") == []
+    monkeypatch.setattr(job_health, "_unit_age", lambda unit: 6 * 3600.0)  # up since 15:10 and never wrote: a real miss
+    assert _depth_problems(late, "evening")[0].startswith(LABEL + "has written nothing since it started")
     before = ctx(engine, WED, "09:40", tmp_path)  # a sweep caught up before the open has owed nothing yet
     _beat(depth, before.now, wrote_ago=None)
     assert _depth_problems(before) == []
@@ -644,3 +647,20 @@ def test_a_loop_whose_task_ended_is_the_loop_check_s_finding_not_a_failing_pass(
     health.note_failing(now)
     assert health.failing(now + 20 * 60) == []
     assert [name for name, _ in health.loops()] == ["loop:position_companion"]
+
+
+def test_unit_age_reads_a_starting_unit_as_young_but_not_one_systemd_keeps_restarting(monkeypatch):
+    from types import SimpleNamespace
+    shown = {}
+    monkeypatch.setattr(job_health.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="\n".join(f"{k}={v}" for k, v in shown.items())))
+    monkeypatch.setattr(job_health.time, "clock_gettime", lambda clock: 1000.0)
+    shown.update(ActiveState="active", SubState="running", NRestarts="0", ActiveEnterTimestampMonotonic=str(400 * 10**6))
+    assert job_health._unit_age("x.service") == 600.0
+    shown.update(ActiveState="activating", SubState="start-pre", ActiveEnterTimestampMonotonic="0")
+    assert job_health._unit_age("x.service") == 0.0  # a first start, on its way up
+    shown.update(SubState="auto-restart")
+    assert job_health._unit_age("x.service") is None  # a restart loop is not a start-up
+    shown.update(SubState="start-pre", NRestarts="7")
+    assert job_health._unit_age("x.service") is None
+    shown.update(ActiveState="failed", SubState="failed", NRestarts="0")
+    assert job_health._unit_age("x.service") is None

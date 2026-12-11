@@ -358,14 +358,17 @@ DEPTH_STALE_SECONDS = 15 * 60  # the recorder flushes every five seconds while i
 def _unit_age(unit: str) -> float | None:
     """Seconds since the unit last became active, or None when systemd cannot say (not Linux, not active)."""
     try:
-        out = subprocess.run(["systemctl", "show", unit, "--property=ActiveState,ActiveEnterTimestampMonotonic"],
+        out = subprocess.run(["systemctl", "show", unit, "--property=ActiveState,SubState,NRestarts,ActiveEnterTimestampMonotonic"],
                              capture_output=True, text=True, timeout=10, check=True).stdout
         fields = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
         entered = int(fields.get("ActiveEnterTimestampMonotonic") or 0)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     if fields.get("ActiveState") in ("activating", "reloading"):
-        return 0.0  # on its way up (a release starts the API first): too young to judge
+        # On its way up (a release starts the API first): too young to judge. A unit that systemd keeps restarting is
+        # also "activating" between tries; that one is not starting, it is failing, and is judged as usual.
+        looping = fields.get("SubState") == "auto-restart" or (fields.get("NRestarts") or "0") != "0"
+        return None if looping else 0.0
     if fields.get("ActiveState") != "active" or entered <= 0:
         return None
     return max(0.0, time.clock_gettime(time.CLOCK_MONOTONIC) - entered / 1e6)
@@ -399,8 +402,8 @@ def _depth_recorder(ctx: Ctx) -> str | None:
     if not isinstance(updated, (int, float)) or ctx.now - updated / 1000 > DEPTH_STALE_SECONDS:
         return f"its heartbeat is stale (state: {state})."
     if not isinstance(wrote, (int, float)):
-        if state.startswith("idle"):
-            return None  # restarted after its 20:00 stop (a late deploy): today's writes are not in its memory
+        if state.startswith("idle") and age is not None and ctx.now - age >= closed:
+            return None  # restarted after the close (a late deploy), now idle: today's writes are not in its memory
         return f"has written nothing since it started (state: {state})."
     if wrote / 1000 < min(ctx.now, closed) - DEPTH_STALE_SECONDS:
         return f"has written nothing since {datetime.fromtimestamp(wrote / 1000, ET):%b %-d %H:%M} ET (state: {state})."

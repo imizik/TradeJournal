@@ -209,8 +209,8 @@ def write_status(root: Path, status: dict, clock=time.time) -> None:
 
 def write_heartbeat(status: dict, clock=time.time) -> None:
     """The public copy of the status for the API's job health check, which cannot read the private state directory:
-    the state and two times, nothing else (no tickers, books or credentials). ``last_write_ms`` is when lines last
-    reached a day file, not when the provider last sent something: a recorder paused on a full disk, or receiving only
+    the state and two times, nothing else (no tickers, books or credentials). ``last_write_ms`` is the receive time
+    of the newest line that reached a day file, not of the newest thing the provider sent: a recorder paused on a full disk, or receiving only
     empty batches, has written nothing. systemd's RuntimeDirectory names the folder; without one (a local run) nothing
     is written. A heartbeat that cannot be written never stops recording."""
     folder = os.environ.get("RUNTIME_DIRECTORY", "").split(":")[0]
