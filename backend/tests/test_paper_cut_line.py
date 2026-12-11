@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from app.engine import paper_book, paper_cut_line
+from app.engine import paper_book
 from tests.test_paper_book import NOW, CLOSE, db, key, market, q  # noqa: F401 -- fixtures
 
 OPEN = datetime(2026, 11, 13, 14, 30, tzinfo=UTC).timestamp()  # 09:30 New York
