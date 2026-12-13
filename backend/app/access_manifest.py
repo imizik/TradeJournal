@@ -245,6 +245,7 @@ DOMAIN_ROUTES = frozenset({
     'GET /market-context/audit/{trade_id}',
     'GET /market-context/coverage',
     'GET /market-context/enrich/status',
+    'GET /market-context/lens',
     'GET /market-context/fill/{fill_id}',
     'GET /market-context/fills/bulk',
     'GET /market-context/trade-path/bulk',
