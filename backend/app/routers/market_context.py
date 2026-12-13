@@ -9,7 +9,8 @@ GET  /market-context/trade/{trade_id} TradePathMetrics for one trade
 """
 
 import uuid
-from fastapi import APIRouter, Depends, HTTPException
+from datetime import datetime
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlmodel import Session, select
 
 from app.database import get_session
@@ -37,6 +38,14 @@ def _start_job_thread(job_id: uuid.UUID) -> None:
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
+
+@router.get("/lens")
+def market_lens(response: Response):
+    """Owner's read-only morning checkpoint, driven by the visible page."""
+    from app.engine.market_lens import ET, lens
+    response.headers["Cache-Control"] = "private, no-store"
+    return lens.read(datetime.now(ET))
+
 
 @router.get("/enrich/status")
 async def enrich_status(session: Session = Depends(get_session)):
