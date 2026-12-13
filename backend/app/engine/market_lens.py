@@ -198,6 +198,10 @@ class Lens:
             self.tape = {}
             self.delayed = False
             self.history = {d: h for d, h in self.history.items() if d in days[1:]}
+        # A weekend/holiday can reuse the previous session's partially loaded
+        # panels. Its wall clock must never delay an already completed morning.
+        if review:
+            self.delayed = False
         if not review and minute < OPEN:
             return
         missing = [d for d in days[1:] if d not in self.history]

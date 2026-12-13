@@ -99,6 +99,20 @@ def test_weekend_and_short_day_are_explicit_reviews(book):
     assert short["state"] == "review" and short["session"] == "2026-12-23"
 
 
+@pytest.mark.parametrize("hour, minute", [(9, 0), (10, 30)])
+def test_review_finishes_previous_delayed_session_immediately(book, hour, minute):
+    lens, calls = book
+    friday = at(10, 16, 11)
+    warm(lens, friday)
+    lens.delayed = True
+    assert set(lens.panels) == {3, 6}
+    review = lens.read(at(hour, minute, 12))
+    assert review["state"] == "review" and not review["delayed"]
+    assert review["session"] == "2026-12-11"
+    assert calls[-1] == (friday.date(), 12)
+    assert set(review["panels"]) == {3, 6, 12}
+
+
 def test_missing_calendar_and_network_fail_closed(book, monkeypatch):
     lens, _ = book
     warm(lens, at(9, 46))
