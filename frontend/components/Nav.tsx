@@ -78,6 +78,7 @@ const GROUPS: { name: string; items: NavItem[] }[] = [
   ] },
   { name: "More pages", items: [
     { href: "/market-lens", label: "Market Lens", icon: Activity },
+    { href: "/contract-lab", label: "Contract Lab", icon: Scale },
     { href: "/radar", label: "Radar", icon: Telescope },
     { href: "/scanner", label: "Scanner", icon: Radar },
     { href: "/theses", label: "Theses", icon: Lightbulb },

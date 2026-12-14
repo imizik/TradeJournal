@@ -1,0 +1,100 @@
+import type { ChainReply, ChainSide } from "@/components/copilot/DeskChain";
+
+export type Thesis = {
+  side: ChainSide; minutes: number; target: number; adverse: number; budget: number;
+  goal: number; loss: number; ivShift: number; spread: number; fee: number;
+};
+export const defaults: Thesis = {side:"call", minutes:15, target:0.75, adverse:0.35, budget:1000,
+  goal:20, loss:25, ivShift:0, spread:1, fee:0.40};
+const year = 365 * 86400;
+const hourET = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York",hour:"2-digit",hourCycle:"h23"});
+
+// Intraday exits only. Use the actual session end today and 4pm Eastern for future expiries.
+export function expirationAt(date: string, close: number) {
+  if (new Date(close * 1000).toISOString().slice(0,10) === date) return close;
+  const utc = Date.parse(date+"T20:00:00Z");
+  return utc/1000 + (16 - Number(hourET.format(utc))) * 3600;
+}
+
+export function levels(s: number, t: Thesis) {
+  const direction = t.side === "call" ? 1 : -1;
+  return {target:s*(1+direction*t.target/100), wrong:s*(1-direction*t.adverse/100)};
+}
+
+// Normal CDF, Abramowitz & Stegun 26.2.17. Zero carry, European vanilla, ACT/365.
+function normal(x: number) {
+  const a = Math.abs(x), k = 1/(1+0.2316419*a);
+  const tail = Math.exp(-a*a/2)/Math.sqrt(2*Math.PI)*k*
+    (0.319381530+k*(-0.356563782+k*(1.781477937+k*(-1.821255978+k*1.330274429))));
+  return x < 0 ? tail : 1-tail;
+}
+
+export function premium(spot: number, strike: number, years: number, iv: number, side: ChainSide) {
+  const sign = side === "call" ? 1 : -1;
+  const intrinsic = Math.max(0, sign*(spot-strike));
+  if (years <= 0 || iv <= 0 || spot <= 0) return intrinsic;
+  const width = iv*Math.sqrt(years), d1 = Math.log(spot/strike)/width + width/2;
+  return Math.max(intrinsic, sign*(spot*normal(sign*d1)-strike*normal(sign*(d1-width))));
+}
+
+// Invert an increasing function only inside a bracket. Never report the bound as a solution.
+function solve(lo: number, hi: number, fn: (x: number)=>number, value: number) {
+  if (fn(lo)>value || fn(hi)<value) return null;
+  for (let i=0;i<48;i++) {
+    const mid = (hi+lo)/2;
+    if (fn(mid)<value) lo=mid;
+    else hi=mid;
+  }
+  return (lo+hi)/2;
+}
+
+export const recent = (stamp:number|null|undefined, now:number, seconds=45) =>
+  stamp != null && Number.isFinite(stamp) && stamp<=now+3 && stamp>=now-seconds;
+
+export function quoteIssue(data:ChainReply, symbol:string, expiry:string|null, now:number) {
+  if (data.symbol!==symbol) return "Waiting for this ticker.";
+  if (data.simulated) return "Simulated chain. Live comparison unavailable.";
+  if (data.state!=="ok" || !data.expiration) return data.message || "No chain available.";
+  if (expiry && data.expiration!==expiry) return "Expiry unavailable. Choose a listed date.";
+  if (data.session!=="open" || !data.close_at || now>=data.close_at) return "Market closed. Live comparison resumes in the regular session.";
+  if (data.stale || data.message || !recent(data.fetched_at,now)) return data.message || "Stale chain. Waiting for fresh prices.";
+  if (data.spot_issue || data.spot==null || !Number.isFinite(data.spot) || data.spot<=0 || !recent(data.spot_at,now) || !recent(data.trade_at,now))
+    return "No recent stock trade. Waiting for a fresh print.";
+  if (!["stock","etf"].includes(data.spot_type??"") || data.root!==symbol || !/^[A-Z]+$/.test(symbol)) return "Only standard, unadjusted equity and ETF contracts are supported.";
+  return null;
+}
+
+export function modelRow(chain:ChainReply, row:ChainReply["rows"][number], spot:number, t:Thesis, now:number) {
+  const option=row[t.side], k=row.strike, expiry=chain.expiration;
+  if (!expiry || !chain.close_at || !option || option.state!=="ok" || option.reported_multiplier!==100 ||
+      option.multiplier!==100 || !recent(option.quoted_at,now,90) || !(k>0) || !(spot>0) ||
+      !Object.values(t).every(v=>typeof v==="string" || Number.isFinite(v)) ||
+      t.minutes<=0 || now+t.minutes*60>chain.close_at || t.fee<0 || t.spread<1 || t.budget<=0) return null;
+  const {bid,ask}=option;
+  if (bid==null || ask==null || !(bid>0 && ask>=bid) || !Number.isFinite(ask)) return null;
+  const years=(expirationAt(expiry,chain.close_at)-now)/year;
+  const left=years-t.minutes*60/year;
+  const mid=(bid+ask)/2, half=(ask-bid)/2;
+  const mark=(s:number,vol:number,time=left)=>premium(s,k,time,vol,t.side);
+  if (!Number.isFinite(left) || left<0 || mid<=mark(spot,0) || mid>=(t.side==="call"?spot:k)) return null;
+  const iv=solve(0,6,v=>mark(spot,v,years),mid);
+  if (iv===null || iv+t.ivShift/100<=0) return null;
+  const shifted=iv+t.ivShift/100;
+  const debit=ask*100+t.fee, lots=Math.floor((t.budget+1e-8)/debit);
+  // If the estimated bid vanishes, assume a total loss rather than a negative liquidation value.
+  const pnl=(price:number)=>Math.max(0,(mark(price,shifted)-half*t.spread)*100-t.fee)-debit;
+  const {target,wrong}=levels(spot,t);
+  const atTarget=pnl(target), flat=pnl(spot), atWrong=pnl(wrong);
+  const decay=(mark(spot,iv)-mid)*100;
+  const vol=(mark(spot,shifted)-mark(spot,iv))*100;
+  const friction=flat-decay-vol;
+  const needed=t.goal/100*debit;
+  const required=t.side==="call" ? solve(0,k+debit*(1+t.goal/100)/100+half*t.spread+t.fee/100+1,pnl,needed)
+    : solve(-k-debit-1,0,x=>pnl(-x),needed);
+  // A displayed threshold must still clear the hurdle at penny precision.
+  const priceForGoal=required==null?null:(t.side==="call"?Math.ceil(required*100):-Math.ceil(required*100))/100;
+  return {key:option.symbol, expiry, strike:k, bid, ask, quoted:option.quoted_at!, wide:option.wide,
+    iv, debit, lots, priceForGoal, atTarget, flat, atWrong, decay, vol, friction, pnl,
+    fits:lots>0 && atTarget>=needed && atWrong>=-t.loss/100*debit};
+}
+export type Scenario = NonNullable<ReturnType<typeof modelRow>>;

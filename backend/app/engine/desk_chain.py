@@ -122,7 +122,7 @@ def contract_row(contract, now: float, live_session: bool, simulated: bool) -> d
         "volume": contract.volume, "open_interest": contract.open_interest, "delta": contract.delta,
         "iv": round(contract.iv * 100, 1) if contract.iv is not None else None,
         "quoted_at": int(quoted) if quoted is not None else None, "state": state, "multiplier": multiplier,
-        "held": None, "planned": False,
+        "held": None, "planned": False, "reported_multiplier": contract.multiplier,
     }
 
 
@@ -195,7 +195,7 @@ def _session(now: float) -> tuple[str, tuple[int, int] | None]:
 
 def _live_read(symbol: str, expiration: date | None, ttl: int) -> dict:
     """The expiry list and one expiry's chain from the options feed, and the stock's price from the quote cache."""
-    from app.engine import copilot_plans
+    from app.engine.chart_feed import ChartFeedError, chart_feed
     from app.engine.options_chain import _symbol
     from app.engine.options_feed import options_feed
     try:
@@ -211,10 +211,16 @@ def _live_read(symbol: str, expiration: date | None, ttl: int) -> dict:
     with request_timing.timed("chain_read"):
         reads, issue = options_feed.chains(symbol, pick, ttl=ttl)
     with request_timing.timed("chain_spot"):
-        last, spot_at, spot_issue = copilot_plans._quotes([symbol])
+        # Keep the exchange print time separate from a fresh cache read of an old last trade.
+        try:
+            rows, spot_at, spot_issue = chart_feed.quote_rows([symbol])
+        except ChartFeedError as exc:
+            rows, spot_at, spot_issue = [], None, str(exc)
+        quote = next((row for row in rows if row["symbol"] == symbol), {})
     read = reads[0] if reads else None
     return {"live": seen.get("live"), "chain": read.value if read else None, "fetched": read.fetched if read else None,
-            "issue": issue, "spot": last.get(symbol), "spot_at": spot_at, "spot_issue": spot_issue, "simulated": False}
+            "issue": issue, "spot": quote.get("last"), "trade_at": quote.get("trade_time"),
+            "spot_at": spot_at, "spot_issue": spot_issue, "spot_type": quote.get("instrument_type"), "simulated": False}
 
 
 def _fixture_read(symbol: str, expiration: date | None, ttl: int) -> dict:
@@ -307,6 +313,8 @@ def view(db: Session, symbol: str, expiration: date | None = None, *, mode: str 
     if stale and not message:
         message = "The chain could not be read again just now; these quotes are from its last read."
     return {**out, "expiration": expiry.isoformat(), "spot": spot, "spot_at": got.get("spot_at"),
+            "trade_at": got.get("trade_at"), "spot_type": got.get("spot_type"),
+            "close_at": regular[1] if live_session else None,
             "atm_strike": strikes[at] if at is not None else None, "fetched_at": int(fetched) if fetched is not None else None,
             "age_s": int(age) if age is not None else None, "stale": stale, "message": message, "rows": rows,
             "levels": marked, "root": root, "centred_on": "price" if spot is not None else "parity"}

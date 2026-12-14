@@ -35,6 +35,7 @@ test("Market Lens distinguishes desk quotes from delayed checkpoints and drops f
   await page.getByRole("searchbox",{name:"Find a stock"}).fill("amd");
   await page.getByLabel("Select AMD").click();
   await expect(page.getByRole("link",{name:/Open chart/})).toHaveAttribute("href","/charts?symbol=AMD");
+  await expect(page.getByRole("link",{name:"Contract Lab →"})).toHaveAttribute("href","/contract-lab?symbol=AMD");
   await expect(page.getByText("$111.10")).toHaveCount(0);
   await page.setViewportSize({width:390,height:844});
   await expect(page.getByText("88%").first()).toBeVisible();
