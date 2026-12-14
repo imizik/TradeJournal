@@ -345,10 +345,11 @@ class ProvisionalAlerts:
 
     def _size(self, buy: Buy) -> dict | None:
         """The size guard for this first buy (``fill_interrupts.next_day_size``), or None; never in the cut line's way."""
-        if not fill_interrupts.size_guard_enabled():
-            return None
-        try:
-            return fill_interrupts.next_day_size({**buy.fill, "id": buy.order_id}, [], fill_interrupts.size_cap(),
+        if not fill_interrupts.size_guard_enabled() or self.clock() - buy.opened_at.replace(tzinfo=ET).timestamp() > fill_interrupts.SIZE_SECONDS:
+            return None  # as on the email path: a buy older than SIZE_SECONDS is not sized
+        try:  # priced at what is still held (adds included, first in first out), not the first order's price
+            return fill_interrupts.next_day_size({**buy.fill, "id": buy.order_id, "price": buy.avg_cost or buy.price}, [],
+                                                 fill_interrupts.size_cap(),
                                                  fill_interrupts.size_same_day(), self.calendar)
         except Exception:  # noqa: BLE001
             log.warning("Provisional size guard for %s not judged", buy.contract, exc_info=True)

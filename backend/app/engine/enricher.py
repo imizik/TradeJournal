@@ -84,6 +84,11 @@ def gap_repair_floor() -> datetime:
     return datetime.utcnow() - timedelta(days=_DAILY_HISTORY_DAYS - _HOURLY_WARMUP_DAYS)
 
 
+def price_floor() -> datetime:
+    """Earliest fill time whose missing price a re-enrich can still fill: the bars' own history window."""
+    return datetime.utcnow() - timedelta(days=_DAILY_HISTORY_DAYS)
+
+
 # ---------------------------------------------------------------------------
 # Rate limiter: observed, not configured
 #

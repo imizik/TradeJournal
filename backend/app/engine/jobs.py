@@ -196,16 +196,17 @@ def _fail_job(job_id: uuid.UUID, exc: Exception) -> None:
 # price with no implied volatility) are left out so they are not retried forever.
 
 def _polygon_fill_ids(session: Session, range_value: str, force: bool) -> list[uuid.UUID]:
-    from app.engine.enricher import gap_repair_floor
+    from app.engine.enricher import gap_repair_floor, price_floor
 
     query = select(Fill.id)
     if not force:
         # Every retry, the price included, stops at the history floor: Polygon answers 403 for older bars, so a 2020
         # fill with no price was asked again twice a day forever (Dec 14, 2026). ``force`` still asks.
-        query = query.where(
-            Fill.executed_at >= gap_repair_floor(),
-            or_(Fill.underlying_price_at_fill == None, Fill.ema_9h_at_fill == None, Fill.rsi_14_at_fill == None),  # noqa: E711
-        )
+        query = query.where(or_(
+            and_(Fill.underlying_price_at_fill == None, Fill.executed_at >= price_floor()),  # noqa: E711
+            and_(Fill.executed_at >= gap_repair_floor(),
+                 or_(Fill.ema_9h_at_fill == None, Fill.rsi_14_at_fill == None)),  # noqa: E711
+        ))
     cutoff = _cutoff(range_value)
     if cutoff is not None:
         query = query.where(Fill.executed_at >= cutoff)

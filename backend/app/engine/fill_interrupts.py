@@ -804,9 +804,8 @@ class FillInterrupts:
                 **base, kinds=said_kinds, title=early.title, body=early.body, late_reason=(early.cut_details or {}).get("late_reason"),
                 delivery="sent", delivered_at=early.delivered_at, last_error=provisional_alerts.early_note(early))
         if early is not None:
-            cut = None  # the pattern lines still go; the cut line was already said
-            if said_kinds != "cut_line" and "next_day_size" not in kinds:
-                kinds = ["next_day_size", *kinds]  # ...and so was the size guard: kept on the row for the leak bill
+            cut = None  # the pattern lines still go; the cut line (and any size guard on it) was already said. That
+            # early ping's row is the receipt; this one holds only the pattern lines it sends (a rare quick re-entry).
         if cut is not None and size is not None:  # the size guard keeps the title; the cut line follows its line
             body = "\n".join(size_body + cut_lines(fill, cut) + ([pattern_body] if pattern_body else []))
             kinds = ["next_day_size", "cut_line", *kinds[1:]]
