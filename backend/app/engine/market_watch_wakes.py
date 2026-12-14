@@ -494,10 +494,10 @@ def _default_mail(subject: str, body: str) -> str | None:
 
 
 def _default_push(title: str, body: str) -> str | None:
-    from app.engine import ntfy
-    if not ntfy.configured():
-        raise RuntimeError("ntfy_not_configured")
-    return ntfy.publish(title, body, priority=4, tags=("chart_with_downwards_trend",))
+    from app.engine import phone
+    if not phone.configured():
+        raise RuntimeError("phone_not_configured")
+    return phone.ntfy_style("market_watch")(title, body, priority=4, tags=("chart_with_downwards_trend",))
 
 
 def _default_setup_window(now: datetime) -> bool:

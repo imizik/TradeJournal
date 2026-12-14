@@ -1,5 +1,6 @@
 """The desk's open self-check (docs/copilot-lab.md § Open self-check): once each regular session, a minute after the open,
-try the desk's newest features on the first live data and send the owner one Telegram line.
+try the desk's newest features on the first live data and send the owner one line when something is wrong (a fully
+green run since December 14, 2026 is kept, shown on the health strip, and sends nothing).
 
 Six checks, each on its own thread with its own short timeout, so one failing or hanging never blocks the others or
 the API, and none writes anything into his books (no paper order, plan, rule record or goal):
@@ -123,6 +124,14 @@ def line(results: list[dict], at: float) -> str:
     if off:
         return f"{head} ✅ {len(results) - len(off)} of {len(results)} OK, off: {', '.join(r['name'] for r in off)}"
     return f"{head} ✅ all {len(results)} OK"
+
+
+QUIET = "quiet: all OK"  # a run with nothing to report sends no ping; job_health reads this as delivered
+
+
+def quiet(entry: dict) -> bool:
+    """Nothing failed, nothing off and every data source live: the phone hears only when something is wrong."""
+    return not entry.get("failed") and "✅ all" in entry.get("line", "") and entry.get("data") == "Data: all live"
 
 
 def data_line(health: dict | None) -> str:
@@ -355,6 +364,8 @@ class SelfCheck:
         from app.engine import notification_policy, phone
         if self._send is None and not phone.configured():
             return "off: phone pings are not set up"
+        if quiet(entry):
+            return QUIET  # all green: kept for the health strip, no ping (the Dec 14, 2026 flat-day review)
         now = self.clock()
         try:
             with Session(self.engine) as db:

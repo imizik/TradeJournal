@@ -14,7 +14,7 @@ from pathlib import Path
 
 from sqlmodel import Session
 
-from app.engine import ntfy, scanner_settings
+from app.engine import phone, scanner_settings
 from app.engine.market_watch_wakes import MarketWatchRunner, MarketWatchWakeStore
 from conditional_plan_common import (
     FRESH_SECONDS,
@@ -86,9 +86,11 @@ class PlanMonitor:
         outbox,
         *,
         clock=lambda: datetime.now(UTC),
-        push=ntfy.publish,
+        push=None,
     ):
         self.store, self.directory, self.outbox = store, Path(directory), Path(outbox)
+        # Through phone.send (Web Push carries the pings since Dec 11, 2026); a plan he set makes a sound.
+        push = push or phone.ntfy_style("conditional_plan", sound=True)
         self.clock, self.push = clock, push
         self.runner = MarketWatchRunner(store, directory, clock=clock, push=push)
         self._checked_at = {}

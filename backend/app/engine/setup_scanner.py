@@ -119,10 +119,10 @@ def push_path(candidate: ScannerCandidate) -> str:
 
 def _push(candidate: ScannerCandidate) -> str:
     """Best effort, sent once: a failed push never holds back the email record."""
-    if not ntfy.configured():
+    if not phone.configured():
         return "off"
     try:
-        ntfy.publish(*setup_push(candidate), path=push_path(candidate))
+        phone.ntfy_style("setup_scanner")(*setup_push(candidate), path=push_path(candidate))
     except ntfy.NtfyError as exc:
         log.warning("Setup push for %s not sent: %s", candidate.id, exc)
         return "failed"

@@ -496,6 +496,12 @@ def test_self_check_is_expected_only_on_live_evidence(engine, tmp_path, monkeypa
     assert job_health.run_checks(ctx(engine, WED, "10:45", tmp_path), "morning") == []
     monkeypatch.setattr(copilot, "settings", lambda: SimpleNamespace(enabled=True, evidence="live"))
     assert [n for n, _ in job_health.run_checks(ctx(engine, WED, "10:45", tmp_path), "morning")] == ["self_check"]
+    # A green run sends no ping since Dec 14, 2026 (self_check.QUIET): that counts as delivered.
+    c = ctx(engine, WED, "10:45", tmp_path)
+    (c.data / "self_check").mkdir(parents=True, exist_ok=True)
+    from app.engine import self_check
+    (c.data / "self_check" / f"{WED.isoformat()}.json").write_text(json.dumps({"day": WED.isoformat(), "ping": self_check.QUIET}))
+    assert job_health.run_checks(c, "morning") == []
 
 
 def test_a_later_configured_slot_is_not_owed_yet(engine, tmp_path, monkeypatch):
