@@ -90,8 +90,9 @@ def ntfy_style(kind: str, *, sound: bool | None = None):
     directly and, with Web Push alone carrying pings, never reached the phone."""
     def push(title: str, message: str, *, priority: int = 4, tags: tuple[str, ...] = ("bell",), path: str = "",
              direct_click: bool = False, more: tuple[tuple[str, str], ...] = ()) -> str | None:
-        receipt, _ = send(title, message, kind=kind, path=path, priority=priority, sound=sound, tags=tags,
-                          direct_click=direct_click, more=more)
+        extra = {k: v for k, v in (("tags", tags), ("direct_click", direct_click), ("more", more))
+                 if v != {"tags": ("bell",), "direct_click": False, "more": ()}[k]}  # ntfy's own defaults stay unsaid
+        receipt, _ = send(title, message, kind=kind, path=path, priority=priority, sound=sound, **extra)
         return receipt
     return push
 

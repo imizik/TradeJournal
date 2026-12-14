@@ -216,3 +216,11 @@ def test_a_review_week_without_paper_trades_is_just_the_strategy_lines_with_no_c
     assert lines[2] == "Strategy books (fixed rules, no money; judged after months):"
     assert lines[3].startswith("- QQQ overnight (paper, $10,000 a night): this week +20.00 bp")
     assert lines[4].startswith("- QQQ intraday momentum (paper, $10,000 a day): this week +50.00 bp")
+
+
+def test_a_late_close_as_the_newest_trade_reads_as_nothing_not_a_crash():
+    from app.engine import strategy_books
+    trade = {"id": 1, "day": "2026-11-16", "side": 1, "day_open": 100.0, "entry_at": 1795363200.0, "entry": 101.0,
+             "exit_at": 1795449600.0, "exit": 99.0, "how": "late close", "status": "closed"}
+    report = strategy_books.momentum_report([trade], [], 1795449700.0, enabled=True, recorded=True)
+    assert report["last"]["how"] == "late close" and report["last"]["bp"] is None and report["last"]["usd"] is None

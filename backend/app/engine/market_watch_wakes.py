@@ -470,7 +470,7 @@ def _classify(exc: BaseException) -> tuple[str, str]:
     """``failed`` when the request surely never reached the transport, else ``unknown`` (never resent)."""
     import httpx
     import smtplib
-    if str(exc) in ("mail_not_configured", "ntfy_not_configured"):
+    if str(exc) in ("mail_not_configured", "ntfy_not_configured", "phone_not_configured"):
         return "failed", str(exc)
     chain, seen = [], exc
     while seen is not None and len(chain) < 5:

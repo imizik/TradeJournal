@@ -219,7 +219,8 @@ class OvernightBook:
         that hold is not one night, so it is kept for the record but never counted. None for a normal next-open exit."""
         day = date.fromisoformat(entry_day) + timedelta(days=1)
         while day < today:
-            if self.hours(day) is not None:
+            hours = self.hours(day)
+            if hours is not None and hours[2]:  # a calendar-confirmed session: an unread calendar never voids a night
                 return f"Held through the {day:%b %-d} session (book off or process down): not a night, not counted"
             day += timedelta(days=1)
         return None

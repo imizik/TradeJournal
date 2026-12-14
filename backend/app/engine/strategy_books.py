@@ -152,8 +152,8 @@ def momentum_report(trades: list[dict], checks: list[dict], now: float, *, enabl
         t = closed[-1]
         b = momentum.bp(t)
         last = {"day": t["day"], "side": "long" if t["side"] > 0 else "short", "entry": t["entry"], "exit": t["exit"],
-                "in": _time(t["entry_at"]), "out": _time(t["exit_at"]), "how": t["how"], "bp": round(b, 2),
-                "usd": _usd(momentum.STAKE, b)}
+                "in": _time(t["entry_at"]), "out": _time(t["exit_at"]), "how": t["how"], "bp": None if b is None else round(b, 2),
+                "usd": None if b is None else _usd(momentum.STAKE, b)}  # a late close counts as nothing
     missed = [{"day": c["day"], "check": _hhmm(c["minute"]), "reason": c.get("note") or "no reason recorded"}
               for c in checks if c["status"] == "missed"]
     held = next((t for t in reversed(trades) if t["status"] == "open"), None)
