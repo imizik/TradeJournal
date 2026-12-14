@@ -2100,6 +2100,34 @@ that nothing in it places or sends anything.
     are per contract from the server and scaled by the count he types. A stale or missing quote is grey with its
     time, never a number. `backend/tests/test_play_check.py`, `frontend/e2e/copilot-desk-play-check.spec.ts`.
 
+### Contract Lab
+
+Open **More pages → Contract Lab**, bring the ticker from Market Lens, or select a single contract on the
+desk’s Chain tab. The owner-only page at `/contract-lab` uses the same enabled desk chain API, for up to
+two expiries. It polls visible pages at the Chain cadence. The session must be open, with a stock or ETF
+trade and chain reads within 45 seconds and a two-sided option quote within 90 seconds. Simulated quotes,
+unverified 100-share contract sizes, adjusted roots, zero bids and failed refreshes cannot qualify.
+The Stock trade time is the provider print, separate from the time the cache was read.
+
+Choose calls or puts and use moves relative to the current stock price, or pin dollar levels.
+The intraday horizon must fit inside today's regular session. The calculator fits volatility to the
+bid/ask midpoint using a European model with zero rates and dividends, calendar seconds over 365 days,
+today’s session close or 16:00 Eastern for later expiries. A missing solution up through 600% IV or a
+nonpositive stressed volatility excludes that quote. Future early closes, dividends and early exercise
+can affect results. See [Options Industry Council pricing factors](https://www.optionseducation.org/optionsoverview/options-pricing).
+
+Whole contracts are bought at ask plus the editable per-side fee. Model the exit at the horizon
+less a stressed half spread and the fee, with proceeds floored at zero. The entire debit can be lost.
+The summary shows whole-lot P/L and the table compares dollars per $100 of premium including entry fee.
+Among affordable rows clearing both limits, the first has the smallest modeled downside per $100
+at the adverse price. This is a scenario screen with no expected-return claim. The active Lens
+checkpoint retains its own reference price and clock. Neither probability estimates direction or
+the chance of hitting a custom target.
+
+**Challenge with Copilot** opens the existing in-page panel with an editable timestamped snapshot
+of the selected row and up to two affordable alternatives. It stays fixed through quote updates.
+Only Send submits the question. Opening the comparison creates no plan, order or model request.
+
 ### Chain
 
 **The Chain tab reads; it never sends.** One expiry of the selected ticker's option chain, to pick a contract without

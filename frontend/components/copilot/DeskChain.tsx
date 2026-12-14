@@ -33,12 +33,13 @@ type Cell = {
   symbol: string; bid: number | null; ask: number | null; mark: number | null; last: number | null; spread: number | null;
   spread_pct: number | null; wide: boolean; spread_note: string | null; volume: number | null; open_interest: number | null;
   delta: number | null; iv: number | null; quoted_at: number | null; state: "ok" | "stale" | "missing"; multiplier: number;
-  held: number | null; planned: boolean;
+  held: number | null; planned: boolean; reported_multiplier?: number | null;
 };
 type Row = { strike: number; atm: boolean; levels: string[]; call: Cell | null; put: Cell | null };
 /** ``earnings``: the expiry lives through the next report (on or after its date); absent from an older backend. */
 type Expiry = { date: string; days: number; kind: "0dte" | "weekly" | "monthly"; held: boolean; earnings?: boolean };
 export type ChainReply = {
+  root?: string | null; spot_type?: string | null; trade_at?: number | null; close_at?: number | null;
   symbol: string; state: "ok" | "none" | "unavailable"; session: "open" | "closed"; poll_seconds: number | null; expiries: Expiry[];
   expiration: string | null; spot: number | null; spot_at: number | null; spot_issue: string | null; atm_strike: number | null;
   fetched_at: number | null; age_s: number | null; stale: boolean; message: string | null; rows: Row[];
@@ -533,6 +534,7 @@ function Actions({ pick, cell, plans, onCheck, onPlan, onTicket, onClose, buildi
           <div role="group" aria-label="Real: copy to Robinhood" data-testid="chain-real-actions" className="flex flex-wrap items-center gap-2">
             <ModeMark mode="real" />
             <button type="button" className={button} onClick={() => onCheck(callText(pick))}>Check it</button>
+            <a className={button} href={`/contract-lab?${new URLSearchParams({symbol: pick.symbol, expiry: pick.expiry, side: pick.side, strike: String(pick.strike)})}`}>Contract Lab</a>
             <button type="button" className={button} onClick={() => onPlan(pick, line)}>Plan it</button>
             <button type="button" className={button} onClick={() => plan ? onTicket(plan.investigation_id, pick) : onPlan(pick, line)}>Put on ticket</button>
             <button type="button" className={button} onClick={onSpread}>Make it a spread</button>

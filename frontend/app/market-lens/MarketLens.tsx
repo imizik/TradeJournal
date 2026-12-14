@@ -27,7 +27,7 @@ const storageKey = "market-lens.pins.1";
 const initialPins = ["NVDA", "AMD", "AAPL", "MSFT", "MU", "TSLA"];
 const card = "rounded-xl border bg-card";
 
-function useMorning() {
+export function useMorning() {
   const [data, setData] = useState<Snapshot | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -226,7 +226,10 @@ export default function MarketLens() {
   return <div className="mx-auto max-w-[1440px] space-y-4 tabular-nums">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-2xl font-semibold tracking-tight">Market Lens</h1>
-      <Quote symbol={symbol}/>
+      <div className="flex flex-wrap items-center gap-3">
+        <Quote symbol={symbol}/>
+        <Link className="rounded-md border px-3 py-2 text-sm text-primary hover:bg-secondary" href={"/contract-lab?symbol="+encodeURIComponent(symbol)}>Contract Lab →</Link>
+      </div>
     </header>
     <section className={cn(card,"space-y-2 p-4")}>
       <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">

@@ -127,6 +127,7 @@ test("tap a contract: Check it fills Check a call, and nothing is checked until 
   await tab.getByRole("button", { name: "105 call" }).click();
   const actions = tab.getByTestId("chain-actions");
   await expect(actions).toContainText("NBIS $105 Call 11/13/26");
+  await expect(actions.getByRole("link", {name:"Contract Lab"})).toHaveAttribute("href","/contract-lab?symbol=NBIS&expiry=2026-11-13&side=call&strike=105");
   await expect(actions).toContainText("Wide spread: $20 a contract between bid and ask (50% of the mark)");
   await expect(actions).toContainText("No armed NBIS call plan yet, so Put on ticket starts one for this contract, as Plan it does.");
   await expect(actions.getByRole("button", { name: "Put on ticket" })).toBeEnabled();

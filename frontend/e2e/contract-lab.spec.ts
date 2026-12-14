@@ -1,0 +1,113 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { ChainReply } from "../components/copilot/DeskChain";
+import { defaults, expirationAt, modelRow, premium, quoteIssue } from "../lib/contractLab";
+
+const at=Date.parse("2026-12-14T15:17:00Z")/1000;
+const close=Date.parse("2026-12-14T21:00:00Z")/1000;
+const expiries=["2026-12-18","2026-12-24"];
+
+function chain(expiration:string,stamp=at) {
+  const rows=[95,97.5,100,102.5,105].map(strike=>{
+    function cell(side:"call"|"put") {
+      const mid=Number(premium(100,strike,(expirationAt(expiration,close)-stamp)/31536000,0.46,side).toFixed(2));
+      return {symbol:expiration+side+strike,bid:mid-0.03,ask:mid+0.03,state:"ok",multiplier:100,reported_multiplier:100,
+        quoted_at:stamp-4,wide:false};
+    }
+    return {strike,call:cell("call"),put:cell("put")};
+  });
+  return {symbol:"NVDA",root:"NVDA",spot_type:"stock",state:"ok",spot:100,spot_at:stamp,trade_at:stamp-1,session:"open",
+    fetched_at:stamp,close_at:close,poll_seconds:15,expiries:expiries.map(date=>({date})),expiration,rows} as ChainReply;
+}
+
+test("premium, IV inversion, expiry clock, debit sizing, stress, inverse goal and refusal boundaries",()=>{
+  expect(premium(100,100,1,0.2,"call")).toBeCloseTo(7.96557,4);
+  expect(premium(105,100,0,0.2,"put")).toBe(0);
+  expect(expirationAt("2026-12-14",close-10800)).toBe(close-10800);
+  expect(expirationAt("2027-03-19",close)).toBe(Date.parse("2027-03-19T20:00:00Z")/1000);
+  const c=chain(expiries[0]), row=c.rows[2];
+  for(const side of ["call","put"] as const){
+    const t={...defaults,side};
+    const r=modelRow(c,row,100,t,at)!;
+    expect(r.iv).toBeCloseTo(0.46,2);
+    expect(r.pnl(r.priceForGoal!)).toBeGreaterThanOrEqual(0.2*r.debit);
+    expect(r.pnl(r.priceForGoal!+(side==="call"?-0.01:0.01))).toBeLessThan(0.2*r.debit);
+    expect(r.atTarget).toBeGreaterThan(r.flat);
+    expect(r.flat).toBeGreaterThan(r.atWrong);
+    expect(r.friction).toBeCloseTo(-6.80,4);
+    expect(r.debit*r.lots).toBeLessThanOrEqual(t.budget);
+    expect(modelRow(c,row,100,{...t,budget:r.debit-0.01},at)!.lots).toBe(0);
+    expect(modelRow(c,row,100,{...t,budget:r.debit},at)!.lots).toBe(1);
+    const stress=modelRow(c,row,100,{...t,spread:2,ivShift:-5},at)!;
+    expect(stress.flat).toBeLessThan(r.flat);
+    expect(stress.vol+stress.decay+stress.friction).toBeCloseTo(stress.flat,6);
+    expect(stress.pnl(side==="put"?10000:0)).toBe(-r.debit);
+  }
+  expect(modelRow(c,row,100,defaults,close-60)).toBeNull();
+  expect(modelRow(c,row,100,defaults,at+91)).toBeNull();
+  for (const change of [{reported_multiplier:null},{reported_multiplier:10},{bid:0},{bid:999},{quoted_at:null}])
+    expect(modelRow(c,{...row,call:{...row.call!,...change}},100,defaults,at)).toBeNull();
+  for(const change of [{symbol:"AMD"},{root:"NVDA1"},{spot_type:"index"},{simulated:true},{trade_at:at-90},{session:"closed" as const},{stale:true}])
+    expect(quoteIssue({...c,...change},"NVDA",null,at)).toBeTruthy();
+  expect(quoteIssue(c,"NVDA",expiries[1],at)).toBeTruthy();
+});
+
+async function setup(page:Page){
+  await page.clock.install({time:new Date(at*1000)});
+  let failed=false, sent=0, polls=0;
+  await page.route("**/copilot/status",r=>r.fulfill({json:{enabled:true,backend:"fake",evidence:"fixture",model:"fake",
+    tools:[],capabilities:{},limits:{max_rounds:4,max_tool_calls:8,tool_timeout_s:10,turn_timeout_s:120,turn_budget_usd:0.25}}}));
+  await page.route("**/copilot/investigations?*",r=>r.fulfill({json:{investigations:[]}}));
+  await page.route("**/copilot/chat",r=>{sent++;return r.abort();});
+  await page.route("**/market-context/lens",r=>r.fulfill({json:{state:"active",now:"2026-12-14T10:17:00-05:00",session:"2026-12-14",
+    delayed:true,panels:{6:{NVDA:{move:.63,both:.14}}},bars:{NVDA:Array(6).fill([100,101,99,100,5000])}}}));
+  await page.route("**/copilot/chain?*",async r=>{
+    const url=new URL(r.request().url());
+    const stamp=at+Math.floor(polls++/2)*15;
+    if(failed) return r.fulfill({status:503,json:{detail:"Price feed interrupted"}});
+    return r.fulfill({json:chain(url.searchParams.get("expiration")||expiries[0],stamp)});
+  });
+  await page.goto("/contract-lab?symbol=NVDA");
+  return {fail:()=>{failed=true;},sent:()=>sent,polls:()=>polls};
+}
+
+test("compare two dates, change thesis, hold an unsent snapshot during refresh and fail closed",async({page},info)=>{
+  const errors:string[]=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  await page.setViewportSize({width:1440,height:960});
+  const lab=await setup(page);
+  await expect(page.getByText(/of 10 fit/)).toBeVisible();
+  await expect(page.getByText(/Delayed SIP/)).toBeVisible();
+  await page.screenshot({path:info.outputPath("contract-desktop.png"),fullPage:true});
+  await page.getByRole("button",{name:"Bearish · Puts"}).click();
+  await page.getByRole("button",{name:/^\$100 · 12-24/}).click();
+  await expect(page.getByRole("heading",{name:"NVDA $100 put · 2026-12-24"})).toBeVisible();
+  await page.getByText("Pin $ levels").click();
+  await expect(page.getByLabel("Target price $")).toHaveValue("99.25");
+  await page.getByLabel("Target price $").fill("98.5");
+  await page.getByLabel("Max debit $").fill("50");
+  await expect(page.getByText("Selected contract exceeds the debit cap.")).toBeVisible();
+  await page.getByLabel("Max debit $").fill("750");
+  await page.getByText("−5 IV pts · 2× spread").click();
+  await expect(page.getByLabel(/IV change/)).toHaveValue("-5");
+  await page.setViewportSize({width:390,height:844});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+  await page.screenshot({path:info.outputPath("contract-phone.png"),fullPage:true});
+  await page.getByRole("button",{name:"Challenge with Copilot"}).click();
+  const draft=page.getByRole("dialog").getByLabel("Message",{exact:true});
+  await expect(draft).toHaveValue(/Selected 2026-12-24 \$100 put/);
+  await expect(draft).toHaveValue(/Alternative/);
+  await expect(draft).toHaveValue(/Delayed SIP/);
+  await draft.fill("Keep my edited question");
+  await page.clock.fastForward(16000);
+  await expect.poll(lab.polls).toBeGreaterThanOrEqual(4);
+  await expect(draft).toHaveValue("Keep my edited question");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(lab.sent()).toBe(0);
+  lab.fail();
+  await page.clock.fastForward(16000);
+  await expect(page.getByText("Price feed interrupted")).toBeVisible();
+  await expect(page.getByRole("table")).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Challenge with Copilot"})).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

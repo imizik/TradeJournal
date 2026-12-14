@@ -330,3 +330,28 @@ def test_the_chain_never_sends_and_never_reads_robinhood():
                  "requests.post", "method: \"POST\"", "method: 'POST'", "ntfy", "telegram")
     for text in sources:
         assert not [word for word in forbidden if word.lower() in text.lower()]
+
+
+def test_contract_lab_separates_stock_print_from_fetch_and_multiplier_default(engine, session_open, monkeypatch):  # noqa: F811
+    from dataclasses import replace
+
+    from app.engine.chart_feed import chart_feed
+    from app.engine.options_feed import options_feed
+
+    chain = chain_of([95.0])
+    chain = replace(chain, contracts=(replace(chain.contracts[0], multiplier=None), chain.contracts[1]))
+
+    def chains(symbol, pick, ttl):
+        assert pick([EXPIRY]) == [EXPIRY]
+        return [SimpleNamespace(value=chain, fetched=NOW - 1)], None
+
+    monkeypatch.setattr(options_feed, "chains", chains)
+    monkeypatch.setattr(chart_feed, "quote_rows", lambda symbols: (
+        [{"symbol": "NBIS", "last": 95.0, "instrument_type": "stock", "trade_time": NOW - 240}], NOW - 1, None))
+    found = view(engine, desk_chain._live_read)
+    assert found["spot_type"] == "stock"
+    assert found["trade_at"] == NOW - 240 and found["spot_at"] == NOW - 1
+    assert found["close_at"] == int(NOW) + 3600
+    row = found["rows"][0]
+    assert row["call"]["reported_multiplier"] is None and row["call"]["multiplier"] == 100
+    assert row["put"]["reported_multiplier"] == 100
