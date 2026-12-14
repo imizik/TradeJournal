@@ -128,7 +128,9 @@ The fill email lands 1 to 15 minutes after the trade, and every position ping wa
 pass sees and the journal does not hold yet gets three of the owner's own pings a minute after the fill, each still
 under its own switch: the at-entry cut line (`FILL_INTERRUPTS_ENABLED` and `CUT_LINE_PINGS`), the cut-line cross
 (`POSITION_ALERTS_ENABLED` and `POSITION_CUT_LINE_ALERTS`) and the five-minute no-exit check (`POSITION_ALERTS_ENABLED`
-and `POSITION_NO_EXIT_ALERTS`). Each says "Seen on Robinhood; the fill email is not in yet." It writes no fill, trade or
+and `POSITION_NO_EXIT_ALERTS`). With `SIZE_GUARD_ENABLED`, a first buy over the cap on the next trading day's expiry
+leads and titles that early cut-line ping, as on the email path, and the email path records both as said (December 14,
+2026). Each says "Seen on Robinhood; the fill email is not in yet." It writes no fill, trade or
 P&L. The notification-policy row (sender `provisional_fills`) records the send. Missing midpoints and bar reads use the same coverage records as journal positions. When the email arrives,
 the regular sender pairs the position with that ping (same account and contract, first entry within five minutes of
 the order's executions) and records its own row as already sent, so one trade gets one ping and the scorecards, leak
