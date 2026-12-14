@@ -9,6 +9,7 @@ import { useCopilotOn } from "@/components/copilot/useCopilotOn";
 import { defaults, levels, modelRow, quoteIssue, recent, type Scenario, type Thesis } from "@/lib/contractLab";
 import { cn } from "@/lib/utils";
 import { useMorning } from "../market-lens/MarketLens";
+import { Journal, Track, type RecordView } from "./Decisions";
 import Challenge, { challenge } from "./Challenge";
 import Payoff, { dollars, signed, tag, tone } from "./Payoff";
 
@@ -34,7 +35,7 @@ function useLens(symbol:string,now:number) {
       !base || !point || data.session!==data.now.slice(0,10)) return null;
   const start=Date.parse(data.session+"T09:30:00"+data.now.slice(-6))/1000+k*300;
   if (!Number.isFinite(start) || now<start || now>=start+3600) return null;
-  return {base,point,from:clock(start).slice(0,5),to:clock(start+3600).slice(0,5),delayed:data.delayed};
+  return {start,base,point,from:clock(start).slice(0,5),to:clock(start+3600).slice(0,5),delayed:data.delayed};
 }
 
 export default function ContractLab(props:Props) {
@@ -64,6 +65,7 @@ export default function ContractLab(props:Props) {
 }
 
 function Workbench({symbol,side,expiry,strike}:Props) {
+  const [latest,saved]=useState<RecordView|null>(null);
   const [now,setNow]=useState(()=>Date.now()/1000);
   useEffect(()=>{
     const tick=()=>setNow(Date.now()/1000);
@@ -185,11 +187,14 @@ function Workbench({symbol,side,expiry,strike}:Props) {
         {!issue && !invalidText && pick && !selected && <p role="status">Selected {pick.date} ${pick.strike} is unavailable or excluded. Choose another strike below.</p>}
         {!issue && !invalidText && !rows.length && <p role="status">No fresh two-sided standard quotes could be priced. Waiting for the next update.</p>}
         {!issue && !invalidText && rows.length>0 && !rows.some(r=>r.lots) && <p role="status">No whole contract fits this debit cap.</p>}
-        {spot && selected && selected.lots>0?<Detail {...{symbol,spot,selected,others,wrong,target,fitCount}} thesis={draft}
-          ask={()=>open(challenge(symbol,spot,a!.trade_at!,draft,[selected,...others],lensLine))}/>:
+        {spot && selected && selected.lots>0?<><Detail {...{symbol,spot,selected,others,wrong,target,fitCount}} thesis={draft}
+          ask={()=>open(challenge(symbol,spot,a!.trade_at!,draft,[selected,...others],lensLine))}/>
+          <Track done={saved} draft={{symbol,spot,trade_at:a!.trade_at!,target,wrong,thesis:draft,contracts:[selected,...others],
+            lens:lens?{base:lens.base,start:lens.start,move:lens.point.move,both:lens.point.both,delayed:lens.delayed===true}:null}}/></>:
           <div className="py-8 text-center text-muted-foreground">{selected && !selected.lots?"Selected contract exceeds the debit cap.":"A priced contract is required to see modeled gains and losses."}</div>}
       </section>
     </div>
+    <Journal latest={latest}/>
     {!!rows.length && <Comparison {...{rows,selected,skipped,fitCount}} side={draft.side} select={r=>select({date:r.expiry,strike:r.strike})}/>}
     <p className={muted+" leading-5"}>Long options only. You can lose the full debit. The wrong-price scenario is neither a stop nor a loss cap.
       Model uses midpoint implied volatility, European exercise, zero interest and dividends, calendar time and 4 PM ET for future expiries.

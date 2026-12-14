@@ -62,7 +62,8 @@ async function setup(page:Page){
     delayed:true,panels:{6:{NVDA:{move:.63,both:.14}}},bars:{NVDA:Array(6).fill([100,101,99,100,5000])}}}));
   await page.route("**/copilot/chain?*",async r=>{
     const url=new URL(r.request().url());
-    const stamp=at+Math.floor(polls++/2)*15;
+    polls++;
+    const stamp=Math.floor((await page.evaluate(()=>Date.now()))/1000);
     if(failed) return r.fulfill({status:503,json:{detail:"Price feed interrupted"}});
     return r.fulfill({json:chain(url.searchParams.get("expiration")||expiries[0],stamp)});
   });
@@ -110,4 +111,54 @@ test("compare two dates, change thesis, hold an unsent snapshot during refresh a
   await expect(page.getByRole("table")).toHaveCount(0);
   await expect(page.getByRole("button",{name:"Challenge with Copilot"})).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test("save the chosen thesis exactly once, then compare the observed bid and missing marks after reload",async({page},info)=>{
+  const writes:Record<string,unknown>[]=[];
+  const history:unknown[]=[];
+  await page.route("**/copilot/contract-decisions",async route=>{
+    if(route.request().method()==="GET")return route.fulfill({json:{decisions:history}});
+    const p=route.request().postDataJSON();
+    writes.push(p);
+    const record={...p,saved:at,legs:p.legs.map((r:object)=>({...r,delta:-.4,gamma:.08,theta:-.15,vega:.1,greeks_at:null})),
+      marks:{5:{state:"partial",observed:at+314,spot:99,quotes:[{bid:3.5,net:100*((350-p.fee)/(p.legs[0].ask*100+p.fee)-1)},null,null]},
+        15:{state:"pending"},30:{state:"missed"},60:{state:"closed"}}};
+    if(!history.length){history.push(record);return route.abort();}
+    return route.fulfill({json:record});
+  });
+  const lab=await setup(page);
+  await page.getByRole("button",{name:"Tracked decisions",exact:true}).click();
+  await expect(page.getByText("No tracked decisions yet.")).toBeVisible();
+  await page.getByRole("button",{name:"Bearish · Puts"}).click();
+  await page.getByRole("button",{name:/^\$100 · 12-24/}).click();
+  await page.getByText("Pin $ levels").click();
+  await page.getByLabel("Target price $").fill("98.5");
+  await page.getByRole("button",{name:"Track decision",exact:true}).click();
+  await expect(page.getByText(/Save unconfirmed/)).toBeVisible();
+  await page.getByLabel("Target price $").fill("98");
+  await page.getByRole("button",{name:"Retry original snapshot"}).click();
+  await expect(page.getByText(/Saved NVDA/)).toBeVisible();
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
+  expect(writes[0]).toMatchObject({symbol:"NVDA",side:"put",target:98.5,fee:.4,minutes:15,lens:{move:.63,both:.14,delayed:true}});
+  expect(writes[0].legs).toHaveLength(3);
+  expect((writes[0].legs as object[])[0]).toMatchObject({strike:100,expiry:expiries[1]});
+  await page.reload();
+  await page.getByRole("button",{name:"Tracked decisions",exact:true}).click();
+  await page.locator("summary").filter({hasText:"15m pending"}).click();
+  await expect(page.getByText(/Target \$98.50/)).toBeVisible();
+  await page.getByRole("button",{name:"5m",exact:true}).click();
+  await expect(page.getByText(/Partial quotes/)).toBeVisible();
+  await expect(page.getByText(/12\.63 \/ \$100/)).toBeVisible();
+  await expect(page.getByText("No exit mark")).toHaveCount(2);
+  await page.screenshot({path:info.outputPath("tracker.png"),fullPage:true});
+  await page.setViewportSize({width:390,height:844});
+  await page.screenshot({path:info.outputPath("tracker-phone.png"),fullPage:true});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+  await page.getByRole("button",{name:"30m",exact:true}).click();
+  await expect(page.getByText("Missed window")).toBeVisible();
+  await page.getByRole("button",{name:"60m",exact:true}).click();
+  await expect(page.getByText("Outside session")).toBeVisible();
+  expect(lab.sent()).toBe(0);
+  expect(writes).toHaveLength(2);
 });
