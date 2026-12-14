@@ -1,6 +1,6 @@
 """Thesis watch (docs/copilot-lab.md § Thesis watch): watched set, schedule, each trigger, dedupe, caps, the reassess
 hand-off and the prepared deep link. Seeded journal, stubbed news, quotes, bars and earnings; nothing leaves the test."""
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
@@ -184,6 +184,19 @@ def test_the_watched_set_is_held_first_then_investigations_then_theses_capped_at
     assert nbis.investigation["as_of"] == datetime(2026, 10, 20, 15, 0, tzinfo=UTC)
     assert rows[3].memory_id == memory and rows[3].investigation is None and not rows[3].held
     assert "WBL" not in {r.symbol for r in rows} and "OLD" not in {r.symbol for r in rows}
+
+
+def test_an_investigation_untouched_for_two_weeks_drops_out_and_a_held_symbol_reads_from_the_close(engine):
+    hold(engine, "SPY")
+    old = investigate(engine, "SPY", as_of="2026-11-11T23:54:00Z")
+    investigate(engine, "DRAM")
+    now = datetime.now(UTC)
+    with Session(engine) as db:
+        assert {r.symbol for r in thesis_watch.watched_set(db, now=now)} == {"SPY", "DRAM"}
+        later = now + timedelta(days=thesis_watch.STALE_DAYS + 1)
+        rows = {r.symbol: r for r in thesis_watch.watched_set(db, now=later)}
+    assert set(rows) == {"SPY"} and rows["SPY"].held and rows["SPY"].investigation is None
+    assert old  # the record itself is untouched: only the watch stops measuring from its evidence
 
 
 # --------------------------------------------------------------------------- schedule
@@ -447,9 +460,12 @@ def test_the_owner_s_own_investigation_is_preferred_and_a_research_output_is_nev
         own = inv.create(inv.InvestigationFields(title="NBIS thesis", symbol="NBIS"), session=db)["id"]
         inv.save_research_result(title="Reassess: NBIS thesis", symbol="NBIS", findings={"summary": "holds"}, session=db)  # newer, but an output
         only_output = inv.save_research_result(title="CRWV deal", symbol="CRWV", findings={"summary": "terms"}, session=db)["id"]
+        inv.save_research_result(title="Reassess: MU", symbol="MU", findings={"summary": "x"}, session=db)
+    hold(engine, "CRWV")  # a research output stands in on a held name; alone it never adds a symbol (MU)
     with Session(engine) as db:
         rows = {r.symbol: r for r in thesis_watch.watched_set(db)}
     assert rows["NBIS"].investigation["id"] == own and rows["CRWV"].investigation["id"] == only_output
+    assert "MU" not in rows
     readers.articles = [article("NBIS", "Nebius news", "https://benzinga.com/n", at("09:50")), article("CRWV", "CoreWeave news", "https://benzinga.com/c", at("09:50"))]
     watch.run_once()
     with Session(engine) as db:

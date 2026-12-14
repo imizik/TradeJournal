@@ -248,7 +248,7 @@ def test_each_paper_event_is_sent_once_and_retried_on_failure(engine, monkeypatc
     w.run()
     sent, fail = [], [True]
 
-    def publish(title, body, path=""):
+    def publish(title, body, path="", **_):  # phone.send passes ntfy its priority (Dec 14, 2026)
         if fail[0]:
             raise ntfy.NtfyError("down")
         sent.append((title, body, path))
@@ -276,7 +276,7 @@ def test_a_stale_claim_is_recorded_unknown_and_never_resent(engine, monkeypatch)
     rid, feed, clock, w = lifecycle(engine)
     w.run()
     sent = []
-    monkeypatch.setattr(ntfy, "publish", lambda title, body, path="": sent.append(title))
+    monkeypatch.setattr(ntfy, "publish", lambda title, body, path="", **_: sent.append(title))
     with Session(engine) as db:
         event = trigger_event(engine)
         event = db.get(DecisionEvent, event.id)
@@ -321,7 +321,7 @@ def test_only_a_send_that_surely_never_left_is_retried(engine, monkeypatch, caus
     w.run()
     calls = []
 
-    def publish(title, body, path=""):
+    def publish(title, body, path="", **_):  # phone.send passes ntfy its priority (Dec 14, 2026)
         calls.append(title)
         if len(calls) == 1:
             raise ntfy.NtfyError("ntfy failed") from cause
@@ -359,7 +359,7 @@ def test_concurrent_delivery_passes_send_each_event_once(tmp_path, monkeypatch):
         rid, feed, clock, w = lifecycle(db_engine)
         w.run()
         sent, start = [], Barrier(2)
-        monkeypatch.setattr(ntfy, "publish", lambda title, body, path="": sent.append(title))
+        monkeypatch.setattr(ntfy, "publish", lambda title, body, path="", **_: sent.append(title))
 
         def run_pass(_):
             start.wait(timeout=5)

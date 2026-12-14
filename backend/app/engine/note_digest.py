@@ -15,7 +15,8 @@ ping, ``NOTES · week of <Monday>``, under its own budget (``note_digest``: one 
   newest.
 
 It is written here from the rows, with no model call, and is short (about a dozen lines). A week with no notes still sends the
-digest (zero notes, the ratings line, and how to save one). Off unless ``NOTE_DIGEST_ENABLED=true``: switching it on is
+digest (zero notes, the ratings line, and how to save one) when it had alert or Radar pings or scorecard lines; a week
+with none of those sends nothing (Dec 14, 2026: with Telegram off, an empty digest only repeated how to save a note). Off unless ``NOTE_DIGEST_ENABLED=true``: switching it on is
 the owner's call. At most once a week: the week is claimed through the notification policy (``new_only``), so a restart
 never sends it twice, and a send that fails is not retried.
 """
@@ -142,9 +143,9 @@ def window(now: float) -> tuple:
     return sunday, start.astimezone(UTC).replace(tzinfo=None), cut.astimezone(UTC).replace(tzinfo=None)
 
 
-def build(db: Session, now: float) -> tuple[str, str, str]:
+def build(db: Session, now: float) -> tuple[str, str, str] | None:
     """(week key, title, body) for the week ending at this Sunday's ``AT`` (the latest one at or before ``now``), so two
-    digests never count the same note and a late send counts the same week."""
+    digests never count the same note and a late send counts the same week; None for an empty week."""
     sunday, start, end = window(now)
     local = sunday
     monday = local - timedelta(days=local.weekday())
@@ -152,7 +153,10 @@ def build(db: Session, now: float) -> tuple[str, str, str]:
     from app.engine import alert_scorecard
     cost = alert_scorecard.cost_line(alert_scorecard.week_cost(db, start, end))
     kinds = alert_scorecard.kind_lines(alert_scorecard.week_by_kind(db, start, end))
-    title, body = render(found, *ratings(db, start, end), monday.strftime("%b %-d"), cost, kinds)
+    rated, got = ratings(db, start, end)
+    if not found and not got and not cost and not kinds:
+        return None  # nothing to tell: no note, no alert or Radar ping, no scorecard line
+    title, body = render(found, rated, got, monday.strftime("%b %-d"), cost, kinds)
     return local.isoformat(), title, body
 
 
@@ -174,7 +178,10 @@ class NoteDigest:
             return "off: phone pings are not set up"
         try:
             with Session(self.engine) as db:
-                week, title, body = build(db, now)
+                built = build(db, now)
+                if built is None:
+                    return "nothing: no notes and no alert or Radar pings this week"
+                week, title, body = built
                 ticket = notification_policy.decide(db, sender=KIND, source_id=week, kind=KIND, title=title, body=body,
                                                     now=now, new_only=True)
                 if ticket.held:

@@ -25,7 +25,7 @@ from sqlalchemy import func, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from app.engine import decisions, ntfy
+from app.engine import decisions, ntfy, phone
 from app.engine import paper_execution as px
 from app.engine.chart_feed import ChartFeedError
 from app.engine.chart_math import ET, chart_bars, normalize_bars, session_windows
@@ -421,7 +421,7 @@ class PaperWatcher:
             title, body = message(record, json.loads(event.data_json), now)
             event.attempts += 1
             try:
-                ntfy.publish(title, body, path=f"/?decision={record.id}")
+                phone.ntfy_style("decision")(title, body, path=f"/?decision={record.id}")  # Web Push too (Dec 14, 2026)
             except ntfy.NtfyError as exc:
                 if not _surely_unsent(exc):
                     event.delivery, event.last_error = "unknown", f"{exc} It may have reached the phone, so it was not resent."

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from fastapi import APIRouter
 
-from app.engine import ntfy
+from app.engine import phone
 from conditional_plan_common import HEARTBEAT_SECONDS, MAX_DAILY_PLANS, read_json, status, validate_plan, validate_refusal
 from market_watch_common import parse_time, verify
 from stock_watch_common import ET, stamp
@@ -73,7 +73,7 @@ def list_plans():
     configured = all(p and Path(p).is_absolute() for p in (store_path, snapshots, outbox))
     view = {"checked_at": stamp(now), "app_flag": enabled(), "stock_watch": stock_enabled(), "configured": configured,
             "readiness": {"heartbeat": "missing"}, "max_daily_plans": MAX_DAILY_PLANS, "limit": LIMIT,
-            "delivery": {"channel": "ntfy phone push", "configured": ntfy.configured()}, "plans": [], "refusals": []}
+            "delivery": {"channel": "phone push", "configured": phone.configured()}, "plans": [], "refusals": []}
     view["enabled"] = view["app_flag"] and view["stock_watch"]
     if not configured:
         return view

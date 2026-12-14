@@ -93,7 +93,7 @@ export default function DeskOvernight({ book, failed }: { book: OvernightBook | 
                 <li key={n.day} className="flex flex-wrap justify-between gap-x-2">
                   <span className="min-w-0 truncate text-muted-foreground">{date(n.day)}{n.exit_day ? ` → ${date(n.exit_day)}` : ""}{late(n.exit_at) ? " · late" : ""}</span>
                   {n.status === "missed"
-                    ? <span className="shrink-0 whitespace-nowrap text-muted-foreground">missed: no fresh quote</span>
+                    ? <span className="shrink-0 whitespace-nowrap text-muted-foreground">{n.exit_day ? "not counted: held past a session" : "missed: no fresh quote"}</span>
                     : <span className="shrink-0 whitespace-nowrap"><span className={cn(tone(n.bp))}>{bp(n.bp ?? 0)}</span> <span className={cn("ml-1", tone(n.dollars))}>{usd(n.dollars ?? 0)}</span></span>}
                   {backup(n) && <span data-testid="desk-overnight-backup" className="basis-full pl-2 text-[11px] text-sky-300/80">Alpaca backup: Tradier failed</span>}
                 </li>

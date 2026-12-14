@@ -2414,7 +2414,8 @@ holds the others or the API, and none writes into his books (no paper order, pla
 | deep links | a ping's tap (`phone.desk_link`) opens the desk route with only the parameters the desk reads |
 | health strip | § Data health reads every source; its amber rows ride the line ("Data: Robinhood down") |
 
-The line: "Self-check 09:31 ✅ all 6 OK" (sent silently), or "Self-check 09:31 ⚠️ 2 of 6 failed: paper pricing (no fresh
+The line: "Self-check 09:31 ✅ all 6 OK" (since December 14, 2026 a fully green run with every data source live
+sends nothing: it is kept and shown on the health strip, and job health reads it as delivered), or "Self-check 09:31 ⚠️ 2 of 6 failed: paper pricing (no fresh
 SPY quote since 09:28:40), replay (…)" (it buzzes), with the data-health result under it. It goes under its own ping kind,
 `self_check`, with a budget of one a day of its own (§ Phone ping policy), never spending another kind's, and only on a
 day the market calendar confirms as a session (never a weekend or holiday; with no calendar answer it does not run). The
@@ -2445,7 +2446,7 @@ position has closed (`alert_scorecard.week_cost`: each position measured once fr
 scorecard measures it, e.g. "Pings: 3 pinged positions closed. Selling at the first ping would have made $1,240 more
 (selling then was better on 2, worse on 1)."), the weekly ping scorecard (below), and one "Worth testing?" note quoted (the newest idea, else the newest
 naming a theme ticker, else the newest). Written from the rows with no model call, about a dozen lines; a week with no
-notes still sends it. Its own ping kind, `note_digest`, with a budget of one a day (§ Phone ping policy); the week is
+notes still sends it when it had alert or Radar pings or scorecard lines, and a week with none of those sends nothing. Its own ping kind, `note_digest`, with a budget of one a day (§ Phone ping policy); the week is
 claimed through the policy (`new_only`), so a restart never sends it twice. Its tap opens the day journal (`/daily`).
 
 **Weekly ping scorecard** (`alert_scorecard.week_by_kind`): per position-ping type, how many pinged positions he acted
@@ -3123,7 +3124,9 @@ ask of a fresh quote; the first pass at or after 09:30:00 in the next regular se
 bid and ask both updated within 60 seconds. A 15:59 it tried on a calendar-confirmed full session with no fresh quote
 before 16:00 records the night as missed; a 15:59 it never saw (switched on or restarted later) leaves no row. An exit
 that cannot fill asks again once a minute through that session, never sells after hours, and no new night starts until
-it is sold. Normally one to three quote requests at 15:59 and one at the open, its own SQLite file (`OVERNIGHT_BOOK_PATH`), no migration, no messages, nothing
+it is sold. A sale after a whole session passed (the book off or the process down that long) is recorded missed with a
+note and never counted (December 14, 2026: a Dec 4 night sold Dec 11 read as one -333 bp night); the QQQ intraday book
+likewise never counts a `late close`. Normally one to three quote requests at 15:59 and one at the open, its own SQLite file (`OVERNIGHT_BOOK_PATH`), no migration, no messages, nothing
 placed. Run by the level alert monitor when `OVERNIGHT_BOOK_ENABLED=true` (the owner's switch; off by default).
 
 The desk shows it as a line in Practice, opening in place (`frontend/components/copilot/DeskOvernight.tsx`, read through
@@ -3184,7 +3187,8 @@ only within 3 minutes of it: an idea not picked and entered by then is written d
 headline, on the usual contract. `radar_flag_far` takes every flag on `radar_setup.pick_far_contract`'s contract: the
 nearest expiration 21-45 days out, about 0.60 delta, spread at most 5% of the mid, open interest at least 500. Its
 note keeps the headline status (filled in afterwards when the trade was taken before the check), so the with and
-without halves can be compared later. The flags stay silent on the
+without halves can be compared later. `radar_flag_far` takes no new trades since December 14, 2026
+(`proving_ground.RETIRED`): 86 of its 89 rows were unresolved for want of a contract inside those limits. The flags stay silent on the
 phone and neither source sends a ping. They need Radar recording (`RADAR_ENABLED`, `RADAR_STORE`); the Radar file is
 read read-only.
 
@@ -6632,7 +6636,10 @@ day, and nothing runs when the flag is off.
   no investigation, `/copilot-lab?symbol=X&context=New since my thesis: "…".
   Does it still hold?`. The investigation is the owner's own latest open one
   for the symbol; a research job's output stands in only when he has none, and
-  is never reassessed itself.
+  is never reassessed itself. Since December 14, 2026 an investigation untouched
+  for `STALE_DAYS` (14) is left out (a held symbol is then measured from the
+  prior close), and a research job's output never adds a symbol to the watch
+  by itself (each reassessment's record would otherwise re-arm it).
 - **Research queue:** with `RESEARCH_QUEUE_ENABLED=true`, a fired trigger
   with an investigation also queues one `reassess` job through the queue
   (`reassess:<id>:<day>`, the same key as its stale-investigation trigger, so

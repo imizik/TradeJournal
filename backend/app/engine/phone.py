@@ -83,6 +83,20 @@ def transport() -> str | None:
     return "web_push" if web_push.enabled() else "ntfy" if ntfy.configured() else None
 
 
+def ntfy_style(kind: str, *, sound: bool | None = None):
+    """A drop-in for ``ntfy.publish`` (same arguments, returns the receipt, raises ``SendError``) that goes through
+    ``send`` as ``kind``, so senders written against ntfy (the setup scanner, stock watch, conditional plans, the market
+    watch's wakes and follow-ups) also reach the app's notifications. Before December 14, 2026 they called ntfy
+    directly and, with Web Push alone carrying pings, never reached the phone."""
+    def push(title: str, message: str, *, priority: int = 4, tags: tuple[str, ...] = ("bell",), path: str = "",
+             direct_click: bool = False, more: tuple[tuple[str, str], ...] = ()) -> str | None:
+        extra = {k: v for k, v in (("tags", tags), ("direct_click", direct_click), ("more", more))
+                 if v != {"tags": ("bell",), "direct_click": False, "more": ()}[k]}  # ntfy's own defaults stay unsaid
+        receipt, _ = send(title, message, kind=kind, path=path, priority=priority, sound=sound, **extra)
+        return receipt
+    return push
+
+
 def _web_push(title: str, message: str, kind: str, path: str, sound: bool) -> int | None:
     """The app-notification copy beside Telegram: never fails the ping, which Telegram still carries."""
     try:

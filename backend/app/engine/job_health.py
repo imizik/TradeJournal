@@ -292,7 +292,8 @@ def _self_check(ctx: Ctx) -> str | None:
     if entry is None:
         return "the open self-check did not run today."
     ping = str(entry.get("ping") or "")
-    return None if ping == "sent" else f"ran, but its line did not reach the phone ({_short(ping) or 'no send'})."
+    from app.engine.self_check import QUIET
+    return None if ping in ("sent", QUIET) else f"ran, but its line did not reach the phone ({_short(ping) or 'no send'})."
 
 
 def _day_call(ctx: Ctx) -> str | None:

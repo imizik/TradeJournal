@@ -52,7 +52,7 @@ def test_saved_plan_is_pending_until_monitor_accepts_it(setup, view):
     p = create(s)
     v = view()
     assert v["readiness"]["heartbeat"] == "fresh" and v["readiness"]["symbols"] == ["NBIS", "SPY"]
-    assert v["delivery"] == {"channel": "ntfy phone push", "configured": True}
+    assert v["delivery"] == {"channel": "phone push", "configured": True}
     plan = only(v)
     assert plan["plan_id"] == p["plan_id"] and plan["state"] == "pending_activation"
     assert not plan["accepted_by_monitor"] and not plan["monitoring"]

@@ -100,11 +100,16 @@ def test_a_spoken_note_is_saved_and_not_asked(case, monkeypatch, files, whisper)
 
 
 def test_the_digest_renders_with_zero_notes(engine):  # noqa: F811
-    with Session(engine) as db:
-        _, title, body = note_digest.build(db, datetime(2026, 11, 22, 18, 5, tzinfo=ET).timestamp())
+    with Session(engine) as db:  # a week with nothing to tell sends nothing (Dec 14, 2026)
+        assert note_digest.build(db, datetime(2026, 11, 22, 18, 5, tzinfo=ET).timestamp()) is None
+    title, body = note_digest.render([], 0, 2, "Nov 16")  # no notes, but pings to rate: still sent
     assert title == "NOTES · week of Nov 16"
     assert body.splitlines() == ["No notes this week. Start a message or voice note with note or idea to save one.",
-                                 "No alert or Radar pings this week."]
+                                 "Rated 0 of 2 alert and Radar pings."]
+    sent = []
+    digest = note_digest.NoteDigest(engine, clock=lambda: datetime(2026, 11, 22, 18, 5, tzinfo=ET).timestamp(),
+                                    send=lambda title, body, path: sent.append(title))
+    assert digest.run().startswith("nothing:") and sent == []
 
 
 def test_the_digest_counts_themes_ratings_and_quotes_an_idea_once_on_sunday(case, monkeypatch):  # noqa: F811

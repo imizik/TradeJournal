@@ -240,7 +240,9 @@ def previous_close(quote) -> float | None:
 
 
 def bp(t: dict) -> float | None:
-    if t.get("status") != "closed":
+    """A closed trade's result; a ``late close`` (left open by an outage and sold the next session) is not the rule's
+    trade, so it counts as nothing (Dec 14, 2026; the row still shows how it ended)."""
+    if t.get("status") != "closed" or t.get("how") == "late close":
         return None
     return t["side"] * (t["exit"] - t["entry"]) / t["day_open"] * 10_000
 
