@@ -745,7 +745,7 @@ class FillInterrupts:
             cut = None
             if not fill["patterns"] and size is None:
                 return FillInterrupt(**base, kinds="", title=label, body="", delivery="none")
-        early = None
+        early, said_kinds = None, "cut_line"
         if cut is not None:
             from app.engine import provisional_alerts
             early = provisional_alerts.adopt(self.engine, "cut_line", fill["account_id"], fill["key"], trade.id)
@@ -755,11 +755,13 @@ class FillInterrupts:
             cut_body = "\n".join(cut_lines(fill, cut) + ([late] if late else []))
             if early and provisional_alerts.waiting(early, now):
                 return None
+            if early and (early.cut_details or {}).get("size"):  # the early ping also said the size guard
+                said_kinds, size = "next_day_size,cut_line", None
             if early and provisional_alerts.unconfirmed(early) and size is None:
-                return FillInterrupt(**base, kinds="cut_line", title=early.title, body=early.body, delivery="unknown",
+                return FillInterrupt(**base, kinds=said_kinds, title=early.title, body=early.body, delivery="unknown",
                                      last_error=provisional_alerts.early_note(early))
             if early and (late or reason or not fill["patterns"]) and size is None:
-                return FillInterrupt(**base, kinds="cut_line", title=early.title, body=early.body, delivery="sent",
+                return FillInterrupt(**base, kinds=said_kinds, title=early.title, body=early.body, delivery="sent",
                                      delivered_at=early.delivered_at, late_reason=(early.cut_details or {}).get("late_reason"),
                                      last_error=provisional_alerts.early_note(early))
             if reason and size is None:
@@ -799,10 +801,11 @@ class FillInterrupts:
             kinds = ["next_day_size", *kinds]
         if early is not None and not kinds:  # recorded as sent then, never sent twice
             return FillInterrupt(
-                **base, kinds="cut_line", title=early.title, body=early.body, late_reason=(early.cut_details or {}).get("late_reason"),
+                **base, kinds=said_kinds, title=early.title, body=early.body, late_reason=(early.cut_details or {}).get("late_reason"),
                 delivery="sent", delivered_at=early.delivered_at, last_error=provisional_alerts.early_note(early))
         if early is not None:
-            cut = None  # the pattern lines still go; the cut line was already said
+            cut = None  # the pattern lines still go; the cut line (and any size guard on it) was already said. That
+            # early ping's row is the receipt; this one holds only the pattern lines it sends (a rare quick re-entry).
         if cut is not None and size is not None:  # the size guard keeps the title; the cut line follows its line
             body = "\n".join(size_body + cut_lines(fill, cut) + ([pattern_body] if pattern_body else []))
             kinds = ["next_day_size", "cut_line", *kinds[1:]]

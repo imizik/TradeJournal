@@ -122,17 +122,20 @@ def enrich_fills_alpaca(
         date_tickers = list({f.ticker for f in date_fills})
 
         # --- 4. Minute bars for this date (batched, cached per ticker/date) ---
+        minute_failed = False
         try:
             minute_bars = fetch_minute_bars_for_date(date_tickers, trade_date)
         except Exception as e:
             log.warning("Failed to fetch minute bars for %s: %s", trade_date, e)
-            minute_bars = {}
+            minute_bars, minute_failed = {}, True
 
         for fill in date_fills:
             try:
                 ctx = _build_context(fill, daily_bars, daily_indicators, minute_bars)
                 for key, value in sequence.compute(fill).items():
                     setattr(ctx, key, value)
+                if minute_failed:  # not the feed's answer: never a current row, so the next run asks again (jobs.FINAL_AFTER)
+                    ctx.calculation_version = None
                 session.merge(ctx)
                 enriched += 1
             except Exception as e:
