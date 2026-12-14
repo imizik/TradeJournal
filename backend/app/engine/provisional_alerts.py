@@ -7,7 +7,9 @@ minute and keeps it as a provisional fact that never becomes a fill. This module
 three of the owner's own rules early, for a long option's **first** buy that the journal does not hold yet:
 
 - ``cut_line``: the at-entry cut-line ping (``fill_interrupts.cut_line`` and ``cut_lines``: 30% under the buy, for an
-  option with 3 calendar days or less to expiry), when ``FILL_INTERRUPTS_ENABLED`` and ``CUT_LINE_PINGS`` are on.
+  option with 3 calendar days or less to expiry), when ``FILL_INTERRUPTS_ENABLED`` and ``CUT_LINE_PINGS`` are on. With
+  ``SIZE_GUARD_ENABLED`` a buy over the cap on the next trading day's expiry (``fill_interrupts.next_day_size``) leads and
+  titles it (``cut_details["size"]``), so the email path records the size guard as said too (Dec 14, 2026).
   A late same-day buy still held in regular hours names its original buy minute.
 - ``cut_cross``: a usable midpoint, dated last trade or minute-bar low at or under that line, when
   ``POSITION_ALERTS_ENABLED`` and ``POSITION_CUT_LINE_ALERTS`` are on.
@@ -305,9 +307,13 @@ class ProvisionalAlerts:
                 late = fill_interrupts.late_cut_note(buy.opened_at, now)
                 if late:
                     lines.append(late)
-                self._ping(buy, "cut_line", f"Cut line {fill_interrupts.quoted(cut)}: {label}",
-                           "\n".join([*lines, NOTE]), now, sound=True,
-                           details={"late_reason": fill_interrupts.LATE_REASON} if late else None)
+                title = f"Cut line {fill_interrupts.quoted(cut)}: {label}"
+                details = {"late_reason": fill_interrupts.LATE_REASON} if late else None
+                size = self._size(buy)
+                if size is not None:  # the size guard rides on it, as on the email path: it leads and titles the message
+                    head, size_body = fill_interrupts.size_lines(size)
+                    title, lines, details = f"{head}: {label}", [*size_body, *lines], {**(details or {}), "size": True}
+                self._ping(buy, "cut_line", title, "\n".join([*lines, NOTE]), now, sound=True, details=details)
             mark = marks.get(buy.occ)
             if cross and cut is not None:
                 with Session(self.engine) as db:
@@ -336,6 +342,17 @@ class ProvisionalAlerts:
                 trade = SimpleNamespace(ticker=buy.ticker, option_type=buy.option_type, strike=buy.strike, expiration=buy.expiration)
                 if read_at >= deadline and not position_alerts.exit_order_working(orders, buy.account.last4, trade):
                     self._alert_ping(buy, "no_exit", marks.get(buy.occ), now, None)
+
+    def _size(self, buy: Buy) -> dict | None:
+        """The size guard for this first buy (``fill_interrupts.next_day_size``), or None; never in the cut line's way."""
+        if not fill_interrupts.size_guard_enabled():
+            return None
+        try:
+            return fill_interrupts.next_day_size({**buy.fill, "id": buy.order_id}, [], fill_interrupts.size_cap(),
+                                                 fill_interrupts.size_same_day(), self.calendar)
+        except Exception:  # noqa: BLE001
+            log.warning("Provisional size guard for %s not judged", buy.contract, exc_info=True)
+            return None
 
     def _quotes(self, found: list[Buy]) -> dict:
         quotes = self.quotes or position_alerts.get_quotes_once
