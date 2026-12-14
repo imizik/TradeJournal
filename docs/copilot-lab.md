@@ -3338,8 +3338,12 @@ Sources, each read once a minute from 06:00 to 23:00 New York, every day (all fr
   first), with the author's own Bullish/Bearish tag.
 - **/biz/**: 4chan's official read-only JSON API, the newest replies in the live "/smg/" (Stock Market General) thread.
   Posts with racial, homophobic or antisemitic slurs are dropped.
-- **Bluesky**: the AppView search on `api.bsky.app` (`public.api.bsky.app` refuses search) for each held or planned
-  symbol's cashtag and $SPY, newest first; a post naming more than four cashtags (a bot's list) is dropped.
+- **Bluesky**: the own posts (no replies or reposts) of a curated list of markets accounts, kept apart so a busy
+  search never pushes them out: Isaac's picks (Michael Santoli, George Pearkes, Conor Sen) then Carl Quintanilla,
+  Unusual Whales, Ed Bradford, Edward Harrison, Josh Brown, Tae Kim, Joey Politano, Julia Coronado and Rory Johnston
+  (`BLUESKY_ACCOUNTS`; `CROWD_BLUESKY_ACCOUNTS` overrides with comma-separated handles). Plus the AppView search on
+  `api.bsky.app` (`public.api.bsky.app` refuses search) for each held or planned symbol's cashtag and $SPY, newest
+  first; a post naming more than four cashtags (a bot's list) is dropped.
 - **Telegram**: the public web preview (`t.me/s/<channel>`) of each channel in `CROWD_TELEGRAM_CHANNELS`
   (comma-separated; `financialjuice` when unset).
 
