@@ -81,6 +81,27 @@ def test_route_inventory_is_exhaustive():
         assert allowed <= DOMAIN_ROUTES
 
 
+def test_contract_decisions_are_owner_only(boundary, monkeypatch):
+    from app.engine import contract_decisions as tracker
+    from tests.test_contract_decisions import URL, idea
+
+    saves = []
+    monkeypatch.setattr(tracker, "allowed", lambda: True)
+    monkeypatch.setattr(tracker, "history", lambda: saves)
+    monkeypatch.setattr(tracker, "save", lambda decision: saves.append(decision.symbol) or {"saved": True})
+    monkeypatch.setattr(tracker, "resume", lambda: None)
+    data = idea()
+    assert boundary.public.get(URL).status_code == 401
+    assert boundary.public.post(URL, json=data).status_code == 401
+    assert signin(boundary).status_code == 200
+    assert boundary.public.get(URL).status_code == 403
+    assert boundary.public.post(URL, json=data).status_code == 403
+    assert boundary.owner.post(URL, json=data, headers={"x-tj-csrf": "invalid"}).status_code == 403
+    assert boundary.owner.get(URL).json() == {"decisions": []}
+    assert boundary.owner.post(URL, json=data).status_code == 200
+    assert boundary.owner.get(URL).json() == {"decisions": ["NBIS"]}
+
+
 def test_fake_headers_and_anonymous_requests_never_query_fills(boundary):
     queried = []
     event.listen(boundary.engine, "before_cursor_execute", lambda _, __, statement, *rest: queried.append(statement.lower()))

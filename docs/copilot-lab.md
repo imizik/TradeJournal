@@ -2140,7 +2140,9 @@ of the same operation are idempotent. The limit is 12 new saves per rolling hour
 **Tracked decisions** lists the last 50 saves, including after reload or outside trading hours. Each save requests
 server observations at 5, 15, 30 and 60 minutes and the planned minute, once per distinct time. Allow 12 seconds
 to collect a fresh quote before the regular close. Only a quote with both sides updated at or after the due
-time, received within 45 seconds, qualifies. Missing, partial, outside-session and missed readings stay visible.
+time, received within 45 seconds, qualifies. Both prices must be positive. A zero bid leaves the return
+unavailable, so summaries using only observed returns may omit losses. Missing, partial, outside-session
+and missed readings stay visible.
 These are snapshots. A crossing between readings is unknown. Return per $100 of debit uses the saved ask and
 later bid with the selected per-side contract fee, a verified 100 multiplier and liquidation proceeds floored
 at zero. Neither spread stress nor IV changes are applied to observations. Greeks can lag the quote.
