@@ -272,3 +272,18 @@ def test_two_openers_upgrading_an_old_file_at_once_both_succeed(tmp_path):
             db.executescript(ob.SCHEMA)  # as #819 shipped it
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(lambda _: ob.Store(path), range(4)))  # none raises
+
+
+def test_an_exit_after_a_whole_session_passed_is_kept_but_never_counted(tmp_path):
+    # Dec 4, 2026: the book was switched off for a week with a night open; it sold at the next open it saw.
+    clock = Clock(at("2026-12-04", 15, 59, 2))
+    b = book(tmp_path, clock, quote_feed(655.23, 655.24, clock))
+    b.run()
+    b.quote = quote_feed(633.42, 633.47, clock)
+    clock.t = at("2026-12-11", 9, 30, 4)
+    b.run()
+    n = b.store.night("2026-12-04")
+    assert (n["status"], n["exit_day"], n["exit_bid"]) == ("missed", "2026-12-11", 633.42)
+    assert "Dec 7 session" in n["note"] and ob.result_bp(n) is None
+    totals = ob.summary(b.store.nights(), clock.t, True, "flat")["totals"]
+    assert (totals["closed"], totals["missed"], totals["mean_bp"]) == (0, 1, None)

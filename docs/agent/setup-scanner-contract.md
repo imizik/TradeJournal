@@ -226,8 +226,11 @@ At most 15 a day; a setup past its 10-minute expiry is never sent; a failed
 send is retried each pass while fresh. Each send is a `ScannerEvent` with key
 `email` (`sent`, `expired` or `skipped_daily_cap`).
 Gmail's iPhone app cannot notify for one label, so each sent email is also
-pushed once to the phone through ntfy (`app/engine/ntfy.py`, the topic in
-`alerts.env`; tapping opens `/scanner`). The push is best effort and not
+pushed once to the phone through `phone.send` (kind `setup_scanner`: the
+app's own notifications when Web Push is on, else ntfy with the topic in
+`alerts.env`; tapping opens `/scanner`). Before December 14, 2026 it called
+ntfy directly and missed Web Push; stock watch, conditional plans and the
+market watch's wakes were moved the same way (`phone.ntfy_style`). The push is best effort and not
 retried: the `email` event records `push` as `sent`, `failed` or `off`, and a
 failed push never holds back the email.
 

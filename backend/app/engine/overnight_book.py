@@ -9,7 +9,9 @@ above the bid and both were updated within ``QUOTE_AGE_SECONDS`` of the pass. Wh
 session the calendar confirms but found no fresh quote before 16:00:00, the night is ``missed`` (counted, never filled);
 a 15:59 the process never saw (switched on or restarted later, the calendar unreadable) leaves no row. An exit keeps
 trying, at most once a minute, until it fills, and records its own time, so a late exit shows as late instead of being
-dropped; while it is unsold no new night starts and the skipped entry day leaves no row.
+dropped; while it is unsold no new night starts and the skipped entry day leaves no row. An exit after a whole session
+passed (the book switched off or the process down that long) is recorded ``missed`` with a note, never counted: the
+Dec 4, 2026 night sold Dec 11 after the book was off read as one -333 bp night.
 
 Tradier first: only when its quote call fails or gives no fresh quote does a pass ask Alpaca's latest IEX quote
 (``qqq_backup``), under the same freshness rule. Each leg records where its price came from (``entry_source``,
@@ -26,7 +28,7 @@ owner's switch); it runs on the level alert monitor's loop and never raises into
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import logging
 import os
 from pathlib import Path
@@ -122,10 +124,13 @@ class Store:
         with closing(self._connect()) as db, db:
             db.execute("INSERT OR IGNORE INTO night (day, status, note) VALUES (?, 'missed', ?)", (day, note))
 
-    def exit(self, day: str, exit_day: str, at: float, bid: float, ask: float, source: str = "tradier") -> None:
+    def exit(self, day: str, exit_day: str, at: float, bid: float, ask: float, source: str = "tradier",
+             note: str | None = None) -> None:
+        """Sell the night; with ``note`` it is recorded ``missed`` instead (held past a whole session: not a night)."""
         with closing(self._connect()) as db, db:
-            db.execute("UPDATE night SET status = 'closed', exit_day = ?, exit_at = ?, exit_bid = ?, exit_ask = ?, "
-                       "exit_source = ? WHERE day = ? AND status = 'open'", (exit_day, at, bid, ask, source, day))
+            db.execute("UPDATE night SET status = ?, exit_day = ?, exit_at = ?, exit_bid = ?, exit_ask = ?, "
+                       "exit_source = ?, note = COALESCE(?, note) WHERE day = ? AND status = 'open'",
+                       ("closed" if note is None else "missed", exit_day, at, bid, ask, source, note, day))
 
 
 def _sourced(night: dict) -> dict:
@@ -209,6 +214,16 @@ class OvernightBook:
             return None
         return int(found.get("open") or OPEN_MINUTE), int(found["close"]), True
 
+    def _late(self, entry_day: str, today: date) -> str | None:
+        """A note when a whole session passed between the entry and this exit (the book was off or the process down):
+        that hold is not one night, so it is kept for the record but never counted. None for a normal next-open exit."""
+        day = date.fromisoformat(entry_day) + timedelta(days=1)
+        while day < today:
+            if self.hours(day) is not None:
+                return f"Held through the {day:%b %-d} session (book off or process down): not a night, not counted"
+            day += timedelta(days=1)
+        return None
+
     def _quote(self, now: float) -> tuple[float, float, str] | None:
         """(bid, ask, source) from a fresh Tradier quote, else from a fresh Alpaca IEX quote, else None (the next pass
         tries again)."""
@@ -250,7 +265,7 @@ class OvernightBook:
                 self._last_exit_try = now
                 got = self._quote(now)
                 if got is not None:
-                    self.store.exit(held["day"], today.isoformat(), now, *got)
+                    self.store.exit(held["day"], today.isoformat(), now, *got, note=self._late(held["day"], today))
             return
         if hours[1] != FULL_CLOSE or self.store.night(today.isoformat()) is not None:
             return

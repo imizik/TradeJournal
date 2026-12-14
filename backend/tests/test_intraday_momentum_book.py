@@ -197,6 +197,7 @@ def test_a_position_left_open_by_an_outage_closes_at_the_next_pass(tmp_path):
     clock.t = at("2026-11-17", 9, 31, 30)
     b.run()
     assert b.store.trades()[0]["how"] == "late close"
+    assert ib.bp(b.store.trades()[0]) is None  # an outage's hold is not the rule's trade: never counted (Dec 14, 2026)
 
 
 def test_read_summarises_days_and_counts_checked_days_without_trades(tmp_path, monkeypatch):

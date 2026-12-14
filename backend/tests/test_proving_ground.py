@@ -2,6 +2,8 @@
 
 from datetime import UTC, date, datetime
 import json
+
+import pytest
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -13,6 +15,23 @@ from app.engine.chart_math import ET
 from app.models import MorningBriefingPacket, MorningBriefingRecord, RadarSetup
 
 DAY = date(2026, 11, 24)
+
+
+@pytest.fixture(autouse=True)
+def _far_source_live(monkeypatch):
+    """The flag mechanics below were written with both flag sources live; the far one is retired in production
+    (``RETIRED``, Dec 14, 2026) and ``test_the_retired_far_source_takes_no_new_trades`` covers that."""
+    monkeypatch.setattr(pg, "RETIRED", frozenset())
+
+
+def test_the_retired_far_source_takes_no_new_trades(tmp_path, monkeypatch):
+    monkeypatch.setattr(pg, "RETIRED", frozenset({"radar_flag_far"}))
+    w = World(tmp_path)
+    far = []
+    w.ground.flags = lambda day: [_flag("AMD", "10:30", "found")]
+    w.ground.pick_far = lambda symbol, direction, today: far.append(symbol) or contract(f"{symbol}261218C00090000")
+    rows = w.at("10:31")
+    assert far == [] and ("radar_flag_far", "AMD") not in rows and rows[("radar_flag_news", "AMD")]["state"] == "pending"
 HOURS = {"status": "open", "open": 570, "close": 960}
 
 
