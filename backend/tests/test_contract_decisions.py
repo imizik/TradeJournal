@@ -1,0 +1,142 @@
+"""Contract Lab on-demand snapshots. Isolated ledger, fixed clock, no external quote calls."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from types import SimpleNamespace
+from uuid import uuid4
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import pytest
+
+from app.engine import contract_decisions as tracker
+from app.routers import contract_decisions as routes
+from tests.test_desk_chain import EXPIRY, NOW, chain_of
+
+
+@pytest.fixture
+def desk(monkeypatch, tmp_path):
+    state = SimpleNamespace(at=NOW, close=NOW+8000, allowed=True, bid=2., ask=2.1, age=1,
+                            excluded=set(), reads=0, timers=[], day="regular", spot=100.)
+    monkeypatch.setattr(tracker, "PATH", tmp_path/"tracker.sqlite")
+    monkeypatch.setattr(tracker, "allowed", lambda: state.allowed)
+    monkeypatch.setattr(tracker, "time", SimpleNamespace(time=lambda: state.at))
+    monkeypatch.setattr(tracker, "_timers", {})
+    monkeypatch.setattr(tracker.desk_chain, "_session", lambda t: (state.day, (NOW-800, state.close)))
+
+    def read(s, e, ttl):
+        state.reads += 1
+        return {"spot": state.spot, "spot_at": state.at, "trade_at": state.at-1, "spot_type": "stock",
+                "chain": None if e in state.excluded else chain_of([95, 100, 105], expiry=e, bid=state.bid,
+                            ask=state.ask, quoted=state.at-state.age), "fetched": state.at, "simulated": False}
+
+    monkeypatch.setattr(tracker.desk_chain, "_live_read", read)
+
+    def timer(delay, call):
+        return SimpleNamespace(start=lambda: state.timers.append((delay, call)))
+    monkeypatch.setattr(tracker, "threading", SimpleNamespace(Timer=timer))
+    return state
+
+
+def idea():
+    def leg(e, k):
+        return dict(key=f"NBIS{e:%y%m%d}C{k*1000:08d}", strike=k, expiry=e.isoformat(), iv=.55, bid=2.,
+                    ask=2.1, quoted=NOW-1)
+    return dict(operation=str(uuid4()), symbol="NBIS", side="call", spot=100., trade_at=NOW-1, target=102,
+                wrong=99, minutes=15, budget=500, fee=.4, spread=1, ivShift=-5, goal=20, loss=25,
+                lens=dict(start=NOW-900, base=99, move=.42, both=.2, delayed=True),
+                legs=[leg(EXPIRY, 100), leg(EXPIRY, 105), leg(date(2026, 11, 20), 100)])
+
+
+def client():
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/copilot")
+    return TestClient(app)
+
+
+URL = "/copilot/contract-decisions"
+
+
+def test_save_refresh_read_retry_and_refusal(desk):
+    c = client()
+    data = idea()
+    assert c.get(URL).json() == {"decisions": []}
+    assert not tracker.PATH.exists()
+    desk.allowed = False
+    assert c.get(URL).status_code == c.post(URL, json=data).status_code == 503
+    assert not tracker.PATH.exists()
+    desk.allowed = True
+    res = c.post(URL, json=data)
+    assert res.status_code == 200, res.text
+    saved = res.json()
+    assert saved["legs"][0]["gamma"] is None and saved["legs"][1]["delta"] == .5
+    assert saved["legs"][2]["spread"] == .1 and saved["lens"] == data["lens"]
+    assert list(saved["marks"]) == ["5", "15", "30", "60"]
+    assert len(desk.timers) == 4 and desk.reads == 2
+    desk.at += 312
+    desk.bid, desk.ask, desk.spot = 2.55, 2.6, 101.
+    desk.timers[0][1]()
+    updated = c.post(URL, json=data).json()
+    assert updated == c.get(URL).json()["decisions"][0]
+    assert updated["saved"] == saved["saved"] and updated["legs"] == saved["legs"]
+    mark = updated["marks"]["5"]
+    assert mark["state"] == "observed" and mark["spot"] == 101.
+    assert mark["quotes"][0]["net"] == pytest.approx(100*(254.6/210.4-1))
+    assert len(desk.timers) == 4 and desk.reads == 4
+    assert c.post(URL, json={**data,"goal":30}).status_code == 409
+
+
+@pytest.mark.parametrize("reason", ["stale", "moved", "expired", "simulated", "side", "duplicate", "over", "lens"])
+def test_reject_unusable_decisions(desk, reason):
+    data = idea()
+    if reason == "stale":
+        desk.age = 91
+    if reason == "moved":
+        desk.spot = 101
+    if reason == "expired":
+        desk.close = NOW+900
+    if reason == "simulated":
+        desk.allowed = False
+    if reason == "side":
+        data["legs"][0]["key"] = "NBIS261113P00100000"
+    if reason == "duplicate":
+        data["legs"][1] = data["legs"][0]
+    if reason == "over":
+        data["budget"] = 200
+    if reason == "lens":
+        data["lens"]["start"] = NOW-3601
+    assert client().post(URL, json=data).status_code == (503 if reason=="simulated" else 409)
+    assert tracker.history() == [] and not desk.timers
+
+
+def test_no_backfill_on_restart_no_pre_checkpoint_marks_or_silent_substitution(desk):
+    desk.close = NOW+2400
+    body = tracker.Decision(**{**idea(),"minutes":10})
+    tracker.save(body)
+    desk.at = NOW+400
+    tracker.resume()
+    assert len(desk.timers) == 3
+    assert desk.timers[0][0] == 212
+    desk.at = NOW+612
+    desk.excluded = {EXPIRY}
+    desk.timers[0][1]()
+    desk.at = NOW+912
+    desk.age = 13  # still before the intended exit
+    desk.timers[1][1]()
+    desk.at = NOW+1846
+    desk.timers[2][1]()
+    m = tracker.history()[0]["marks"]
+    assert m[5]["state"] == "missed" and m[60]["state"] == "closed"
+    assert m[10]["state"] == "partial" and m[10]["quotes"][:2] == [None, None]
+    assert m[15]["state"] == "unavailable" and m[30]["state"] == "missed"
+    assert desk.reads == 6
+
+
+def test_racing_saves_and_timers_do_not_duplicate(desk):
+    d = tracker.Decision(**idea())
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(tracker.save,[d]*3))
+        assert len(tracker.history()) == 1
+        desk.at = NOW+312
+        before = desk.reads
+        list(pool.map(lambda _:tracker._run(str(d.operation),5,NOW+300),range(3)))
+    assert desk.reads-before == 2 and tracker.history()[0]["marks"][5]["state"] == "observed"

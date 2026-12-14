@@ -2128,6 +2128,29 @@ the chance of hitting a custom target.
 of the selected row and up to two affordable alternatives. It stays fixed through quote updates.
 Only Send submits the question. Opening the comparison creates no plan, order or model request.
 
+#### Tracked decisions
+
+**Track decision** freezes the selected contract and up to two affordable alternatives shown in the comparison,
+including their expirations, strikes, bid/ask, modeled IV, available provider Greeks, stock reference, targets,
+wrong price, debit and fee assumptions, horizon and active Lens reading as displayed. The latter is client
+context with its own clock. The server validates the live stock print and each displayed option quote against
+its paced Tradier feed. Changed prices, fixtures and stale marks cannot start tracking. Repeated submissions
+of the same operation are idempotent. The limit is 12 new saves per rolling hour.
+
+**Tracked decisions** lists the last 50 saves, including after reload or outside trading hours. Each save requests
+server observations at 5, 15, 30 and 60 minutes and the planned minute, once per distinct time. Allow 12 seconds
+to collect a fresh quote before the regular close. Only a quote with both sides updated at or after the due
+time, received within 45 seconds, qualifies. Missing, partial, outside-session and missed readings stay visible.
+These are snapshots. A crossing between readings is unknown. Return per $100 of debit uses the saved ask and
+later bid with the selected per-side contract fee, a verified 100 multiplier and liquidation proceeds floored
+at zero. Neither spread stress nor IV changes are applied to observations. Greeks can lag the quote.
+
+The private on-demand ledger lives in `backend/data/contract_decisions.sqlite3` on the single server's persistent
+data volume. Saving schedules bounded timers. A restart restores outstanding checks without backfilling missed
+ones. No active decisions means no market polling by the tracker. The owner-only `GET` and `POST` routes at
+`/copilot/contract-decisions` require live Copilot. They never submit orders, write fills, contact a model,
+or activate paper trading. The original Lab simulator and unsent Copilot draft work independently.
+
 ### Chain
 
 **The Chain tab reads; it never sends.** One expiry of the selected ticker's option chain, to pick a contract without

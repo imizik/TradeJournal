@@ -5,6 +5,7 @@ import asyncio
 from datetime import date, datetime, time as dtime
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import re
 
 import pytest
@@ -50,6 +51,15 @@ def switches(monkeypatch):
                   "SELF_CHECK_ENABLED", "JOB_HEALTH_ENABLED"):
         monkeypatch.delenv(check, raising=False)
     monkeypatch.setattr(job_health, "_timer_on", lambda timer: lambda ctx: False)
+    # A full developer disk must not add an unrelated warning to a simulated sweep.
+    monkeypatch.setattr(job_health, "shutil", SimpleNamespace(
+        disk_usage=lambda path: SimpleNamespace(total=100, used=50, free=50)))
+
+
+def test_disk_warning_at_the_configured_limit(monkeypatch):
+    monkeypatch.setattr(job_health.shutil, "disk_usage", lambda path: SimpleNamespace(
+        total=100, used=job_health.DISK_USED_PCT, free=100-job_health.DISK_USED_PCT))
+    assert any(kind == "disk" for kind, _ in Resources(clock=Clock(1000.)).problems())
 
 
 # --------------------------------------------------------------------------- every job is registered

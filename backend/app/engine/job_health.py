@@ -545,6 +545,7 @@ COVERAGE: dict[str, tuple[str, ...] | str] = {
     "webull_listener": "dormant; deploy/alerts.py watches job runs",
     "gmail_watch": "deploy/alerts.py watches GET /gmail/health",
     "gmail_listener": "deploy/alerts.py watches GET /gmail/health",
+    "contract_decisions": "owner-requested timers only; each checkpoint reports missing or stale quotes in Contract Lab",
     # the desk's on-demand reads (no loop of their own)
     "futures_line": ("futures_line",),
     "desk_value_line": ("desk_value",),
