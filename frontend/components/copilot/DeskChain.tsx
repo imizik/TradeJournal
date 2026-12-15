@@ -535,6 +535,7 @@ function Actions({ pick, cell, plans, onCheck, onPlan, onTicket, onClose, buildi
             <ModeMark mode="real" />
             <button type="button" className={button} onClick={() => onCheck(callText(pick))}>Check it</button>
             <a className={button} href={`/contract-lab?${new URLSearchParams({symbol: pick.symbol, expiry: pick.expiry, side: pick.side, strike: String(pick.strike)})}`}>Contract Lab</a>
+            <a className={button} href={`/contract-lab?${new URLSearchParams({symbol: pick.symbol, expiry: pick.expiry, side: pick.side, strike: String(pick.strike), mode:"first"})}`}>Track first pick</a>
             <button type="button" className={button} onClick={() => onPlan(pick, line)}>Plan it</button>
             <button type="button" className={button} onClick={() => plan ? onTicket(plan.investigation_id, pick) : onPlan(pick, line)}>Put on ticket</button>
             <button type="button" className={button} onClick={onSpread}>Make it a spread</button>

@@ -56,6 +56,16 @@ class LensView(Input):
     delayed: bool
 
 
+class Intent(Input):
+    prior_help: bool
+    match: Literal["same", "alternative", "none"]
+
+
+class Choice(Input):
+    operation: UUID
+    choice: Literal["keep", "switch", "pass", "undecided"]
+
+
 class Decision(Input):
     operation: UUID
     symbol: str = Field(pattern=r"^[A-Z]{1,6}$")
@@ -72,6 +82,7 @@ class Decision(Input):
     spread: float = Field(ge=1, le=10)
     ivShift: float = Field(ge=-100, le=100)
     lens: LensView | None
+    intent: Intent | None = None
     legs: list[Leg] = Field(min_length=1, max_length=3)
 
 
@@ -137,6 +148,8 @@ def _freeze(d: Decision):
     req = d.model_dump(mode="json")
     expiries = {x["expiry"] for x in req["legs"]}
     sign = 1 if d.side == "call" else -1
+    if d.intent and (d.minutes < 2 or len(d.legs) != (2 if d.intent.match == "alternative" else 1)):
+        raise Invalid("Check the original contract, alternative and horizon.")
     if (len(expiries) > 2 or len({x.key for x in d.legs}) != len(d.legs)
             or not 0 < sign*(d.target/d.spot-1) <= .300001 or not 0 < sign*(1-d.wrong/d.spot) <= .300001):
         raise Invalid("Check your levels and selected contracts.")
@@ -170,8 +183,15 @@ def _one(db, row, now):
     record = json.loads(row[0])
     marks = {}
     for m, due, value in db.execute("SELECT minutes,due,result FROM checks WHERE id=?", (record["operation"],)):
+        if m == 0:
+            if value:
+                record.update(json.loads(value))
+            continue
         marks[m] = json.loads(value) if value else {"state": "missed" if now > due+GRACE else "pending"}
-    record["marks"] = {m: marks.get(m, {"state": "closed"}) for m in sorted({5, 15, 30, 60, record["minutes"]})}
+    minutes = {5, 15, 30, 60, record["minutes"]}
+    if record.get("intent"):
+        minutes.add(1)
+    record["marks"] = {m: marks.get(m, {"state": "closed"}) for m in sorted(minutes)}
     return record
 
 
@@ -183,7 +203,7 @@ def history():
 
 
 def save(d: Decision):
-    key, text = str(d.operation), d.model_dump_json()
+    key, text = str(d.operation), d.model_dump_json(exclude={"intent"} if d.intent is None else set())
     with closing(_connect()) as db:
         def existing():
             row = db.execute("SELECT body,request FROM decisions WHERE id=?", (key,)).fetchone()
@@ -204,11 +224,40 @@ def save(d: Decision):
                 raise Invalid("Tracking limit reached (12 decisions per hour).")
             db.execute("INSERT INTO decisions VALUES (?,?,?,?)",
                        (key, record["saved"], text, json.dumps(record, allow_nan=False)))
-            for m in sorted({5, 15, 30, 60, d.minutes}):
+            minutes = {5, 15, 30, 60, d.minutes}
+            if d.intent:
+                minutes.add(1)
+            for m in sorted(minutes):
                 due = record["saved"] + m*60
                 if due + DELAY < record["close"]:
                     db.execute("INSERT INTO checks VALUES (?,?,?,NULL)", (key, m, due))
         return existing()
+
+
+def choose(d: Choice):
+    """Minute zero is a non-timer receipt for the owner's final choice."""
+    key = str(d.operation)
+    with closing(_connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT body FROM decisions WHERE id=?", (key,)).fetchone()
+        if not row:
+            raise Invalid("Decision not found.")
+        record = json.loads(row[0])
+        if not record.get("intent"):
+            raise Invalid("This decision has no recorded intent.")
+        prior = db.execute("SELECT result FROM checks WHERE id=? AND minutes=0", (key,)).fetchone()
+        if prior:
+            if json.loads(prior[0])["choice"] != d.choice:
+                raise Invalid("The final choice was already recorded.")
+            return _one(db, row, time.time())
+        now = time.time()
+        if not record["saved"] <= now < record["saved"]+60:
+            raise Invalid("The choice window has closed.")
+        if d.choice == "switch" and record["intent"]["match"] != "alternative":
+            raise Invalid("No alternative was recorded.")
+        db.execute("INSERT INTO checks VALUES (?,?,?,?)",
+                   (key, 0, now, json.dumps({"choice": d.choice, "chosen_at": now})))
+        return _one(db, row, now)
 
 
 def observe(record, due):

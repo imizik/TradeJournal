@@ -961,6 +961,16 @@ per API process; the supported deployment runs one API process. The stream is
 demand-driven; each tab may request up to five chart symbols and 30 watchlist
 symbols over that connection.
 
+For manual volume diagnostics only, add `sample_volume=true` to the existing SSE request
+with up to three symbols. One diagnostic client per process can request this at a time.
+Only that response carries `provisional_size` on ticks. It is an absolute snapshot of
+the prior clock minute at send time, never a delta. It can change with late prints.
+Discard partial minutes, busy or fallback states, resets, missing values and resyncs.
+The sample excludes uncertain sequences and resets on invalidated data or subscription
+changes. A healthy connection cannot establish complete or eligible volume. Compare
+the final snapshot against the matching REST candle before interpreting any differences.
+No chart, alert or forecast uses these samples. Closing the request releases the sampler.
+
 `backend/app/engine/chart_feed.py` loads today's candles (15-second TTL), a
 ten-day daily tail (60-second TTL) joined to the whole daily series that
 `chart_daily.py` reads once per symbol per New York date, and a single batch of

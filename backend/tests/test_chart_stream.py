@@ -150,6 +150,7 @@ def test_stream_route_accepts_chart_symbols_and_full_watchlist(monkeypatch):
         # Five chart symbols plus all 30 watchlist symbols share this route.
         assert client.get("/charts/stream?symbols=" + ",".join(f"S{i}" for i in range(35))).status_code == 503
         assert client.get("/charts/stream?symbols=MRVL,SPY,QQQ").status_code == 503
+        assert client.get("/charts/stream?symbols=MRVL,SPY,QQQ,NVDA&sample_volume=true").status_code == 422
         assert client.get("/charts/stream?symbols=VIX,US10Y").status_code == 422
         assert client.get("/charts/stream?symbol=MRVL").status_code == 503
 
@@ -251,3 +252,93 @@ def test_quarter_second_relay_flushes_without_another_trade_and_alerts_see_every
         assert "_received_mono" not in item
         await market.stop()
     asyncio.run(scenario())
+
+
+def test_opt_in_sizes_are_private_provisional_and_not_coalesced(monkeypatch):
+    now = [MARKET_TIME]
+    market = chart_stream.ChartMarketStream(clock=lambda: now[0])
+    ordinary, probe = asyncio.Queue(), asyncio.Queue()
+    market._clients = {1: (frozenset({"MRVL"}), ordinary), 2: (frozenset({"MRVL", "QQQ"}), probe)}
+    original = chart_stream.trade_event
+    monkeypatch.setattr(chart_stream, "trade_event", lambda row, **kw: original(row, now=now[0], **kw))
+    market._cover({"MRVL", "QQQ"})
+    sample = market.sample_sizes(2)
+    assert sample and not market.sample_sizes(1)
+    market._receive("\n".join(json.dumps(row) for row in [
+        event(seq=7, size="25"), event(seq=8, size=15), event(symbol="QQQ", seq=7), event(symbol="SPY", seq=9)
+    ]))
+    market._flush()
+    assert not sample.previous("MRVL", MARKET_TIME + 59)
+    now[0] += 63
+    assert sample.previous("MRVL", now[0]) == dict(minute=MARKET_TIME, shares=40, prints=2, as_of=now[0])
+    assert sample.previous("QQQ", now[0])["shares"] == 100
+    assert sample.previous("SPY", now[0]) is None
+    assert ordinary.qsize() == 1 and "provisional_size" not in ordinary.get_nowait()
+    market._receive(json.dumps(event(seq=8)))
+    assert not sample.previous("MRVL", now[0])
+    market._cover(set())
+    assert not sample.previous("QQQ", now[0])
+    market.unsubscribe(2)
+    assert market.sample_sizes(1)
+    market.unsubscribe(1)
+    assert market._sample is None
+
+
+def test_size_sample_excludes_partial_minutes_bad_sequence_and_corrections():
+    symbol = "MRVL"
+    t = MARKET_TIME
+    sample = chart_stream.SizeSample(1, frozenset([symbol]), t + .1)
+    def send(row, now):
+        sample.observe(row, chart_stream.trade_event(row, now=now), now)
+    send(event(seq=1), t+1)
+    assert not sample.previous(symbol, t+62)
+    for i, bad in enumerate(({"correction": True}, {"cancel": True}, {"seq": None}, {"seq": 0}, {"size": 1.5})):
+        minute = t + (i+1)*60
+        send(event(at=minute, seq=2), minute)
+        send(event(at=minute+1, **bad), minute+1)
+        assert not sample.previous(symbol, minute+62)
+    for i in range(7, 110):
+        minute = t + i*60
+        send(event(at=minute, seq=10), minute)
+        assert sample.previous(symbol, minute+62)["shares"] == 100
+        assert len(sample.buckets) <= 2
+
+
+def test_diagnostic_route_adds_previous_size_only_on_request(monkeypatch):
+    from types import SimpleNamespace
+    from app.routers import charts
+
+    async def scenario(enabled):
+        market = chart_stream.ChartMarketStream(clock=lambda: MARKET_TIME)
+        q = asyncio.Queue()
+        market._clients[1] = (frozenset({"MRVL"}), q)
+        monkeypatch.setattr(market, "subscribe", lambda wanted: (1, q))
+        monkeypatch.setattr(charts.tradier, "tradier_configured", lambda: True)
+        monkeypatch.setattr(charts.access, "enabled", lambda: False)
+        monkeypatch.setattr(charts.owner_lock, "mode", lambda: "off")
+        monkeypatch.setattr(charts, "time", SimpleNamespace(time=lambda: MARKET_TIME + 66, monotonic=lambda: 0))
+        checks = 0
+
+        async def disconnected():
+            nonlocal checks
+            checks += 1
+            if checks > 1:
+                return True
+            if market._sample:
+                row = event(seq=1)
+                market._sample.observe(row, chart_stream.trade_event(row, now=MARKET_TIME), MARKET_TIME)
+            q.put_nowait({"symbol": "MRVL", "type": "tick"})
+            return False
+
+        req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(chart_market_stream=market)), is_disconnected=disconnected)
+        response = await charts.stream(req, "MRVL", "", enabled)
+        events = [json.loads(item.split("data: ")[1]) async for item in response.body_iterator]
+        assert len(events) == 1
+        if enabled:
+            assert events[0]["provisional_size"]["shares"] == 100
+        else:
+            assert "provisional_size" not in events[0]
+        assert market._sample is None and not market._clients
+
+    asyncio.run(scenario(False))
+    asyncio.run(scenario(True))

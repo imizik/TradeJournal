@@ -51,7 +51,7 @@ test("premium, IV inversion, expiry clock, debit sizing, stress, inverse goal an
   expect(quoteIssue(c,"NVDA",expiries[1],at)).toBeTruthy();
 });
 
-async function setup(page:Page){
+async function setup(page:Page,path="/contract-lab?symbol=NVDA"){
   await page.clock.install({time:new Date(at*1000)});
   let failed=false, sent=0, polls=0;
   await page.route("**/copilot/status",r=>r.fulfill({json:{enabled:true,backend:"fake",evidence:"fixture",model:"fake",
@@ -67,7 +67,7 @@ async function setup(page:Page){
     if(failed) return r.fulfill({status:503,json:{detail:"Price feed interrupted"}});
     return r.fulfill({json:chain(url.searchParams.get("expiration")||expiries[0],stamp)});
   });
-  await page.goto("/contract-lab?symbol=NVDA");
+  await page.goto(path);
   return {fail:()=>{failed=true;},sent:()=>sent,polls:()=>polls};
 }
 
@@ -161,4 +161,64 @@ test("save the chosen thesis exactly once, then compare the observed bid and mis
   await expect(page.getByText("Outside session")).toBeVisible();
   expect(lab.sent()).toBe(0);
   expect(writes).toHaveLength(2);
+});
+
+test("first pick stays blind until saved, then a switch uses the one-minute ask, with missing quotes explicit",async({page},info)=>{
+  const requests:Record<string,unknown>[]=[];
+  let history:Record<string,unknown>[]=[];
+  await page.route("**/copilot/contract-decisions",async route=>{
+    if(route.request().method()==="GET")return route.fulfill({json:{decisions:history}});
+    const p=route.request().postDataJSON();
+    requests.push(p);
+    if(p.choice){
+      const record={...history[0],choice:p.choice,chosen_at:at+25};
+      history=[record];
+      return route.fulfill({json:record});
+    }
+    const quote=(price:number)=>({bid:price,ask:price+.05,net:999});
+    const record={...p,saved:at,marks:{1:{state:"observed",quotes:[quote(1.95),quote(2.95)]},
+      5:{state:"partial",quotes:[null,quote(3.5)]},15:{state:"observed",quotes:[quote(1.5),quote(3.5)]},
+      30:{state:"missed"},60:{state:"closed"}}};
+    history=[record];
+    return route.fulfill({json:record});
+  });
+  const lab=await setup(page,"/contract-lab?symbol=NVDA&mode=first&side=call&expiry=2026-12-18&strike=95");
+  const button=page.getByRole("button",{name:"Lock pick & compare"});
+  await expect(page.getByLabel("Original contract")).toHaveValue("2026-12-18call95");
+  await expect(button).toBeDisabled();
+  await expect(page.getByRole("table")).toHaveCount(0);
+  await expect(page.getByText(/Delayed SIP|Lab alternative|Fits/)).toHaveCount(0);
+  await expect(page.getByRole("button",{name:/Challenge with Copilot/})).toHaveCount(0);
+  await page.getByRole("button",{name:"No",exact:true}).click();
+  await page.getByLabel("Minutes",{exact:true}).fill("1");
+  await expect(button).toBeDisabled();
+  await page.getByLabel("Minutes",{exact:true}).fill("15");
+  await page.getByLabel("Loss limit %").fill("95");
+  await page.getByLabel("Gain goal %").fill("2");
+  await page.getByLabel("Target move %").fill("3");
+  await page.getByLabel("Original contract").selectOption("2026-12-18call105");
+  await expect(button).toBeEnabled();
+  await page.screenshot({path:info.outputPath("first-pick.png"),fullPage:true});
+  await button.click();
+  await expect(page.getByText("Locked comparison · NVDA call")).toBeVisible();
+  expect(requests[0]).toMatchObject({intent:{match:"alternative",prior_help:false},lens:null,minutes:15});
+  expect((requests[0].legs as object[])[0]).toMatchObject({strike:105});
+  await page.setViewportSize({width:390,height:844});
+  await page.screenshot({path:info.outputPath("choose-phone.png"),fullPage:true});
+  await page.getByRole("button",{name:"Switch",exact:true}).click();
+  await expect(page.getByText("Recorded · Switch")).toBeVisible();
+  expect(requests[1]).toEqual({operation:requests[0].operation,choice:"switch"});
+  await page.reload();
+  await page.getByRole("button",{name:"Tracked decisions",exact:true}).click();
+  await page.locator("summary").filter({hasText:"First pick"}).click();
+  // 4 original lots at -50.80 vs 3 at +49.20.
+  await expect(page.getByText(/Switch vs original/)).toContainText("+$350.80");
+  await expect(page.getByText(/999.00/)).toHaveCount(0);
+  await page.screenshot({path:info.outputPath("first-result.png"),fullPage:true});
+  await page.getByRole("button",{name:"5m",exact:true}).click();
+  await expect(page.getByText(/Switch vs original/)).toHaveCount(0);
+  await expect(page.getByText(/No exit mark/)).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+  expect(lab.sent()).toBe(0);
+  expect(requests).toHaveLength(2);
 });
