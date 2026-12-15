@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { ChainReply } from "../components/copilot/DeskChain";
-import { defaults, expirationAt, modelRow, premium, quoteIssue } from "../lib/contractLab";
+import { defaults, expirationAt, levels, maxEntry, modelRow, premium, quoteIssue } from "../lib/contractLab";
 
 const at=Date.parse("2026-12-14T15:17:00Z")/1000;
 const close=Date.parse("2026-12-14T21:00:00Z")/1000;
@@ -71,6 +71,94 @@ async function setup(page:Page,path="/contract-lab?symbol=NVDA"){
   return {fail:()=>{failed=true;},sent:()=>sent,polls:()=>polls};
 }
 
+test("entry ceilings include both fees and each stress changes just one input",()=>{
+  expect(maxEntry(240.48,20,.4)).toBe(2);
+  expect(maxEntry(240.4799,20,.4)).toBe(1.99);
+  expect(maxEntry(1,20,.4)).toBeNull();
+  const c=chain(expiries[0]), row=c.rows[2];
+  for(const side of ["call","put"] as const){
+    const t={...defaults,side,fee:.73,spread:1.5,ivShift:2,goal:10,loss:90,budget:202};
+    const r=modelRow(c,row,100,t,at)!;
+    const {target,wrong}=levels(100,t);
+    const best=r.simulate({entry:r.ceiling!})!, above=r.simulate({entry:r.ceiling!+.01})!;
+    expect(best.pnl(target)/best.debit).toBeGreaterThanOrEqual(.1);
+    expect(above.pnl(target)/above.debit).toBeLessThan(.1);
+    expect(r.simulate()!.pnl(target)).toBeCloseTo(r.atTarget,9);
+    expect(best.pnl(target)+best.debit).toBeCloseTo(r.atTarget+r.debit,9);
+    expect(r.simulate({entry:0})).toBeNull();
+    expect(r.simulate({shift:-100})).toBeNull();
+    expect(r.lots).toBe(1);
+    const [late,partial,iv,spread,worse]=r.stresses.map(s=>s.result!);
+    const later=modelRow(c,row,100,{...t,minutes:30},at)!;
+    expect(late.gain).toBeCloseTo(later.atTarget*100/r.debit,7);
+    expect(late.adverse).toBeCloseTo(later.atWrong*100/r.debit,7);
+    expect(partial.gain).toBeCloseTo(100*r.pnl(100+(target-100)*.7)/r.debit,7);
+    expect(partial.adverse).toBeCloseTo(100*r.pnl(wrong)/r.debit,7);
+    expect(iv.gain).toBeCloseTo(100*modelRow(c,row,100,{...t,ivShift:-3},at)!.atTarget/r.debit,7);
+    expect(spread.gain).toBeCloseTo(100*(r.atTarget-4.5)/r.debit,7);
+    expect(worse.gain).toBeCloseTo(100*(r.atTarget-3)/(r.debit+3),7);
+    expect(worse.lots).toBe(0);
+    expect(worse.failures).toContain("Budget");
+    expect(r.missing).toBe(0);
+  }
+  const near=chain("2026-12-14",close-900);
+  const end=modelRow(near,near.rows[2],100,defaults,close-900)!;
+  expect(end.simulate({minutes:15})!.pnl(100)).toBe(-end.debit);
+  expect(end.simulate({minutes:16})).toBeNull();
+  expect(end.stresses[0].result).toBeNull();
+  expect(end.missing).toBe(1);
+  const low=modelRow(c,row,100,{...defaults,ivShift:-45},at)!;
+  expect(low.stresses[2].result).toBeNull();
+  expect(low.missing).toBe(1);
+});
+
+test("explore entry, price and time without changing the thesis or the selected contract",async({page},info)=>{
+  await setup(page);
+  const map=page.getByRole("table",{name:/Modeled return/});
+  await expect(map).toBeVisible();
+  await expect(page.getByText("Need 6¢ better")).toBeVisible();
+  await expect(map.getByRole("row",{name:/Lens \+/})).toContainText("$100.50");
+  await expect(map.getByRole("button",{name:/Target .* in 15 min/})).toHaveText("+16.6%");
+  await page.getByRole("button",{name:"Try $1.95"}).click();
+  await expect(map.getByRole("button",{name:/Target .* in 15 min/})).toHaveText("+20.2%");
+  await page.getByLabel("Minutes",{exact:true}).fill("23");
+  const other=map.getByRole("button",{name:/Flat .* in 23 min/});
+  await other.click();
+  await expect(other).toHaveAttribute("aria-pressed","true");
+  await page.getByRole("slider",{name:"Map spread"}).press("End");
+  await page.getByRole("slider",{name:"Map IV shift"}).press("ArrowLeft");
+  await page.getByRole("slider",{name:"Map entry"}).press("ArrowRight");
+  await expect(page.getByRole("slider",{name:"Map entry"})).toHaveValue("1.96");
+  await expect(page.getByLabel(/IV change/)).toHaveValue("0");
+  await expect(page.getByLabel(/Exit spread/)).toHaveValue("1");
+  await page.setViewportSize({width:390,height:844});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+  const last=map.getByRole("button",{name:/Wrong .* in 60 min/});
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport();
+  await last.click();
+  await expect(page.getByText("Wrong · $99.65 in 60m")).toBeVisible();
+  await page.getByRole("button",{name:"Reset map"}).click();
+  await expect(page.getByRole("slider",{name:"Map entry"})).toHaveValue("2.01");
+  await page.getByLabel("Gain goal %").fill("10");
+  await page.getByRole("button",{name:/^Stress /}).click();
+  const stress=page.getByRole("table",{name:"Stress tests"});
+  await expect(stress.getByRole("row")).toHaveCount(6);
+  await expect(stress.getByRole("row",{name:/IV −5 pts/})).toContainText("Gain");
+  const scenarios=page.getByRole("group",{name:"Contract scenarios"});
+  await scenarios.evaluate(el=>el.scrollIntoView({block:"center"}));
+  await scenarios.screenshot({path:info.outputPath("stress-phone.png")});
+  const heading=page.getByRole("heading",{name:/NVDA \$/});
+  const selected=await heading.innerText();
+  await page.getByRole("button",{name:"Sort by stress passes"}).click();
+  const scores=(await page.locator("table:has(th:text('Max entry')) tbody td:nth-child(4)").allTextContents()).map(v=>Number(v[0]));
+  expect(scores).toHaveLength(10);
+  expect(scores).toEqual([...scores].sort((a,b)=>b-a));
+  await expect(heading).toHaveText(selected);
+  await page.getByRole("button",{name:"Payoff",exact:true}).click();
+  await expect(page.getByRole("img",{name:/Modeled profit/})).toBeVisible();
+});
+
 test("compare two dates, change thesis, hold an unsent snapshot during refresh and fail closed",async({page},info)=>{
   const errors:string[]=[];
   page.on("pageerror",e=>errors.push(e.message));
@@ -93,10 +181,12 @@ test("compare two dates, change thesis, hold an unsent snapshot during refresh a
   await page.setViewportSize({width:390,height:844});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
   await page.screenshot({path:info.outputPath("contract-phone.png"),fullPage:true});
+  await page.getByRole("slider",{name:"Map entry"}).press("Home");
   await page.getByRole("button",{name:"Challenge with Copilot"}).click();
   const draft=page.getByRole("dialog").getByLabel("Message",{exact:true});
   await expect(draft).toHaveValue(/Selected 2026-12-24 \$100 put/);
   await expect(draft).toHaveValue(/Alternative/);
+  await expect(draft).toHaveValue(/2 contracts, debit \$620\.80/);
   await expect(draft).toHaveValue(/Delayed SIP/);
   await draft.fill("Keep my edited question");
   await page.clock.fastForward(16000);
@@ -133,6 +223,8 @@ test("save the chosen thesis exactly once, then compare the observed bid and mis
   await page.getByRole("button",{name:/^\$100 · 12-24/}).click();
   await page.getByText("Pin $ levels").click();
   await page.getByLabel("Target price $").fill("98.5");
+  await page.getByRole("slider",{name:"Map entry"}).press("Home");
+  await page.getByRole("slider",{name:"Map spread"}).press("End");
   await page.getByRole("button",{name:"Track decision",exact:true}).click();
   await expect(page.getByText(/Save unconfirmed/)).toBeVisible();
   await page.getByLabel("Target price $").fill("98");
@@ -141,6 +233,8 @@ test("save the chosen thesis exactly once, then compare the observed bid and mis
   expect(writes).toHaveLength(2);
   expect(writes[1]).toEqual(writes[0]);
   expect(writes[0]).toMatchObject({symbol:"NVDA",side:"put",target:98.5,fee:.4,minutes:15,lens:{move:.63,both:.14,delayed:true}});
+  expect(writes[0]).toMatchObject({spread:1,ivShift:0});
+  expect((writes[0].legs as {ask:number}[])[0].ask).toBeCloseTo(3.10,5);
   expect(writes[0].legs).toHaveLength(3);
   expect((writes[0].legs as object[])[0]).toMatchObject({strike:100,expiry:expiries[1]});
   await page.reload();
@@ -187,6 +281,7 @@ test("first pick stays blind until saved, then a switch uses the one-minute ask,
   await expect(page.getByLabel("Original contract")).toHaveValue("2026-12-18call95");
   await expect(button).toBeDisabled();
   await expect(page.getByRole("table")).toHaveCount(0);
+  await expect(page.getByText(/Heatmap|Max entry|Sort by stress/)).toHaveCount(0);
   await expect(page.getByText(/Delayed SIP|Lab alternative|Fits/)).toHaveCount(0);
   await expect(page.getByRole("button",{name:/Challenge with Copilot/})).toHaveCount(0);
   await page.getByRole("button",{name:"No",exact:true}).click();

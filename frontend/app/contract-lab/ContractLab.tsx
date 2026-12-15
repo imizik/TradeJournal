@@ -12,6 +12,7 @@ import { useMorning } from "../market-lens/MarketLens";
 import { Journal, Track, type RecordView } from "./Decisions";
 import FirstPick from "./FirstPick";
 import Challenge, { challenge } from "./Challenge";
+import ScenarioExplorer, { EntryLimit, stressCount } from "./ScenarioExplorer";
 import Payoff, { dollars, signed, tag, tone } from "./Payoff";
 
 type Props={firstPick:boolean; assisted:boolean; symbol:string; side:ChainSide; expiry:string|null; strike:number|null};
@@ -193,7 +194,7 @@ function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
         {!issue && !invalidText && pick && !selected && <p role="status">Selected {pick.date} ${pick.strike} is unavailable or excluded. Choose another strike below.</p>}
         {!issue && !invalidText && !rows.length && <p role="status">No fresh two-sided standard quotes could be priced. Waiting for the next update.</p>}
         {!issue && !invalidText && rows.length>0 && !rows.some(r=>r.lots) && <p role="status">No whole contract fits this debit cap.</p>}
-        {spot && selected && selected.lots>0?<><Detail {...{symbol,spot,selected,others,wrong,target,fitCount}} thesis={draft}
+        {spot && selected && selected.lots>0?<><Detail {...{symbol,spot,selected,others,wrong,target,fitCount,lens}} thesis={draft}
           ask={()=>open(challenge(symbol,spot,a!.trade_at!,draft,[selected,...others],lensLine))}/>
           <Track done={saved} draft={{symbol,spot,trade_at:a!.trade_at!,target,wrong,thesis:draft,contracts:[selected,...others],
             lens:lens?{base:lens.base,start:lens.start,move:lens.point.move,both:lens.point.both,delayed:lens.delayed===true}:null}}/></>:
@@ -211,8 +212,8 @@ function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
   </>;
 }
 
-function Detail({symbol,spot,selected:r,others,wrong,target,fitCount,thesis:t,ask}:{
-  symbol:string;spot:number;selected:Scenario;others:Scenario[];wrong:number;target:number;fitCount:number;thesis:Thesis;ask:()=>void;
+function Detail({symbol,spot,selected:r,others,wrong,target,fitCount,lens,thesis:t,ask}:{
+  symbol:string;spot:number;selected:Scenario;others:Scenario[];wrong:number;target:number;fitCount:number;lens:ReturnType<typeof useLens>;thesis:Thesis;ask:()=>void;
 }) {
   const need=r.priceForGoal;
   return <>
@@ -229,6 +230,7 @@ function Detail({symbol,spot,selected:r,others,wrong,target,fitCount,thesis:t,as
       {r.atWrong < -t.loss*r.debit/100 && " Exceeds your loss limit at the wrong price."}
       {r.wide && " Wide spread."}
     </div>
+    <EntryLimit r={r} t={t}/>
     <div className="grid grid-cols-3 gap-2">
       {([["Target",target,r.atTarget],["Flat",spot,r.flat],["Wrong",wrong,r.atWrong]] as const).map(([name,price,value])=>
         <div key={name} className="rounded-md bg-background p-2 sm:p-3">
@@ -237,11 +239,13 @@ function Detail({symbol,spot,selected:r,others,wrong,target,fitCount,thesis:t,as
           <div className={muted}>{pct(100*value/r.debit)}</div>
         </div>)}
     </div>
+    <ScenarioExplorer {...{r,t,spot,target,wrong,lens}}>
     <div className="mx-auto max-w-[650px]">
       <Payoff row={r} {...{others,spot,wrong,target}}/>
       <p className={muted+" text-center"}>Return on debit in {t.minutes} min · <span className="text-primary">{tag(r)}</span>
         {others.length>0 && " · Gray "+others.map(tag).join(" and ")}</p>
     </div>
+    </ScenarioExplorer>
     <div className="flex flex-wrap gap-x-4 gap-y-1 border-t pt-3 text-xs">
       <b>Flat P/L</b><span>Time {signed(r.decay*r.lots)}</span><span>IV {signed(r.vol*r.lots)}</span>
       <span>Spread & fees {signed(r.friction*r.lots)}</span>
@@ -253,20 +257,25 @@ function Detail({symbol,spot,selected:r,others,wrong,target,fitCount,thesis:t,as
 function Comparison({rows,selected,skipped,fitCount,side,select}:{
   rows:Scenario[];selected?:Scenario;skipped:number;fitCount:number;side:ChainSide;select:(r:Scenario)=>void;
 }) {
+  const [byStress,toggle]=useState(false);
+  const displayed=byStress?[...rows].sort((x,y)=>y.passed-x.passed):rows;
   return <section className={card}>
     <div className="flex flex-wrap items-baseline justify-between gap-1">
       <h2 className="font-semibold">Compare {side}s · {fitCount} of {rows.length} fit</h2>
+      <button aria-pressed={byStress} className="min-h-11 rounded-md border px-3 text-xs text-primary sm:min-h-9"
+        onClick={()=>toggle(!byStress)}>{byStress?"Restore default sort":"Sort by stress passes"}</button>
       <span className={muted}>P/L per $100 of debit · {skipped} excluded</span>
     </div>
-    <p className={muted+" mt-1 leading-5"}>Select a strike to inspect. Fits sort by smallest modeled loss at your wrong price per $100.
+    <p className={muted+" mt-1 leading-5"}>Select a strike to inspect. Max entry covers the gain goal only. Stress counts independent checks passed out of five.
+      {byStress?" Display order only. Tracking and Copilot keep the default alternatives.":" Fits sort by smallest modeled loss at your wrong price per $100."}
       Gray rows exceed the budget. Missing, nonstandard, stale (over 90s), zero-bid or unpriceable quotes are excluded.</p>
     <div className="mt-3 max-h-96 overflow-auto">
       <table className="w-full whitespace-nowrap text-right text-xs">
         <thead className="sticky top-0 z-10 bg-card text-muted-foreground"><tr>
-          {["Strike · Expiry","Bid / Ask","Qty","Total debit","Stock for goal","Target","Flat","Wrong","Quote ET"].map((label,i)=>
+          {["Strike · Expiry","Bid / Ask","Max entry","Stress","Qty","Total debit","Stock for goal","Target","Flat","Wrong","Quote ET"].map((label,i)=>
             <th key={label} className={cn("p-2 font-medium",!i && "sticky left-0 bg-card text-left")}>{label}</th>)}
         </tr></thead>
-        <tbody>{rows.map(r=><tr key={r.key} className={cn("border-t",selected===r?"bg-secondary":!r.lots?"text-muted-foreground":"")}>
+        <tbody>{displayed.map(r=><tr key={r.key} className={cn("border-t",selected===r?"bg-secondary":!r.lots?"text-muted-foreground":"")}>
           <td className={cn("sticky left-0 text-left",selected===r?"bg-secondary":"bg-card")}>
             <button aria-pressed={selected===r} onClick={()=>select(r)}
               className={cn("min-h-11 px-2 font-medium hover:underline sm:min-h-9",selected===r && "text-primary")}>
@@ -274,6 +283,8 @@ function Comparison({rows,selected,skipped,fitCount,side,select}:{
             </button>
           </td>
           <td className={cn("px-2",r.wide && "text-amber-300")}>{r.bid.toFixed(2)} / {r.ask.toFixed(2)}{r.wide && " wide"}</td>
+          <td className="px-2">{r.ceiling===null?"None":dollars(r.ceiling)}</td>
+          <td className="px-2">{stressCount(r)}</td>
           <td className="px-2">{r.lots}</td><td className="px-2">{r.lots?dollars(r.lots*r.debit):dollars(r.debit)+" each"}</td>
           <td className="px-2">{r.priceForGoal==null?"—":dollars(r.priceForGoal)}</td>
           {[r.atTarget,r.flat,r.atWrong].map((v,i)=><td className={cn("px-2",r.lots>0 && tone(v))} key={i}>{signed(v*100/r.debit)}</td>)}

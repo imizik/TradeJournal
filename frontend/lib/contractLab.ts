@@ -64,6 +64,17 @@ export function quoteIssue(data:ChainReply, symbol:string, expiry:string|null, n
   return null;
 }
 
+// Net per contract. A penny of quoted premium costs one dollar on a standard contract.
+export function maxEntry(proceeds:number, goal:number, fee:number) {
+  const cents=Math.floor(proceeds/(1+goal/100)-fee+1e-9);
+  return cents>0?cents/100:null;
+}
+
+function position(entry:number, t:Thesis) {
+  const debit=entry*100+t.fee;
+  return {debit,lots:Math.floor((t.budget+1e-8)/debit)};
+}
+
 export function modelRow(chain:ChainReply, row:ChainReply["rows"][number], spot:number, t:Thesis, now:number) {
   const option=row[t.side], k=row.strike, expiry=chain.expiration;
   if (!expiry || !chain.close_at || !option || option.state!=="ok" || option.reported_multiplier!==100 ||
@@ -72,17 +83,21 @@ export function modelRow(chain:ChainReply, row:ChainReply["rows"][number], spot:
       t.minutes<=0 || now+t.minutes*60>chain.close_at || t.fee<0 || t.spread<1 || t.budget<=0) return null;
   const {bid,ask}=option;
   if (bid==null || ask==null || !(bid>0 && ask>=bid) || !Number.isFinite(ask)) return null;
-  const years=(expirationAt(expiry,chain.close_at)-now)/year;
-  const left=years-t.minutes*60/year;
+  const seconds=expirationAt(expiry,chain.close_at)-now;
+  const years=seconds/year;
+  const remaining=Math.min(seconds,chain.close_at-now);
+  const left=(seconds-t.minutes*60)/year;
   const mid=(bid+ask)/2, half=(ask-bid)/2;
   const mark=(s:number,vol:number,time=left)=>premium(s,k,time,vol,t.side);
   if (!Number.isFinite(left) || left<0 || mid<=mark(spot,0) || mid>=(t.side==="call"?spot:k)) return null;
   const iv=solve(0,6,v=>mark(spot,v,years),mid);
   if (iv===null || iv+t.ivShift/100<=0) return null;
   const shifted=iv+t.ivShift/100;
-  const debit=ask*100+t.fee, lots=Math.floor((t.budget+1e-8)/debit);
+  const {debit,lots}=position(ask,t);
   // If the estimated bid vanishes, assume a total loss rather than a negative liquidation value.
-  const pnl=(price:number)=>Math.max(0,(mark(price,shifted)-half*t.spread)*100-t.fee)-debit;
+  const proceeds=(price:number,minutes:number,vol:number,spread:number)=>
+    Math.max(0,(mark(price,vol,(seconds-minutes*60)/year)-half*spread)*100-t.fee);
+  const pnl=(price:number)=>proceeds(price,t.minutes,shifted,t.spread)-debit;
   const {target,wrong}=levels(spot,t);
   const atTarget=pnl(target), flat=pnl(spot), atWrong=pnl(wrong);
   const decay=(mark(spot,iv)-mid)*100;
@@ -93,8 +108,36 @@ export function modelRow(chain:ChainReply, row:ChainReply["rows"][number], spot:
     : solve(-k-debit-1,0,x=>pnl(-x),needed);
   // A displayed threshold must still clear the hurdle at penny precision.
   const priceForGoal=required==null?null:(t.side==="call"?Math.ceil(required*100):-Math.ceil(required*100))/100;
+  // Entry assumptions change dollars and whole lots, never the IV fitted to the live midpoint.
+  function simulate({entry=ask!,minutes=t.minutes,shift=t.ivShift,spread=t.spread}={}) {
+    const vol=iv!+shift/100;
+    if (!(minutes>0 && minutes*60<=remaining && vol>0 && entry>0 && spread>=1) ||
+        ![minutes,vol,entry,spread].every(Number.isFinite)) return null;
+    const size=position(entry,t);
+    return {...size,pnl:(price:number)=>proceeds(price,minutes,vol,spread)-size.debit};
+  }
+  function stress(label:string, overrides:Parameters<typeof simulate>[0], price=target) {
+    const sim=simulate(overrides);
+    if (!sim) return {label,result:null};
+    const gain=sim.pnl(price)/sim.debit*100, adverse=sim.pnl(wrong)/sim.debit*100;
+    const failures=[];
+    if (!sim.lots) failures.push("Budget");
+    if (gain<t.goal-1e-9) failures.push("Gain");
+    if (adverse < -t.loss-1e-9) failures.push("Loss");
+    return {label,result:{gain,adverse,lots:sim.lots,failures}};
+  }
+  const stresses=[
+    stress("15 min later",{minutes:t.minutes+15}),
+    stress("70% of move",{},spot+(target-spot)*.7),
+    stress("IV −5 pts",{shift:t.ivShift-5}),
+    stress("2× exit spread",{spread:t.spread*2}),
+    stress("Entry +3¢",{entry:ask+.03}),
+  ];
   return {key:option.symbol, expiry, strike:k, bid, ask, quoted:option.quoted_at!, wide:option.wide,
-    iv, debit, lots, priceForGoal, atTarget, flat, atWrong, decay, vol, friction, pnl,
+    iv, debit, lots, priceForGoal, atTarget, flat, atWrong, decay, vol, friction, pnl,simulate,
+    ceiling:maxEntry(atTarget+debit,t.goal,t.fee),stresses,
+    passed:stresses.filter(s=>s.result?.failures.length===0).length,
+    missing:stresses.filter(s=>!s.result).length,
     fits:lots>0 && atTarget>=needed && atWrong>=-t.loss/100*debit};
 }
 export type Scenario = NonNullable<ReturnType<typeof modelRow>>;
