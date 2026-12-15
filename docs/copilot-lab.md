@@ -2124,6 +2124,23 @@ at the adverse price. This is a scenario screen with no expected-return claim. T
 checkpoint retains its own reference price and clock. Neither probability estimates direction or
 the chance of hitting a custom target.
 
+**Max entry** is the highest penny premium per share that would meet the gain goal at the target
+and horizon. Divide modeled net exit proceeds per contract by one plus the desired return, subtract
+the entry fee and round down to whole dollars per 100-share contract. A result under one cent per
+share has no positive entry. Budget, modeled downside, tick rules and actual fills are separate.
+
+**Heatmap** shows modeled net return on debit across stock prices and elapsed minutes. Select a cell
+for per-contract and whole-lot dollars. The map can try a different entry, IV shift or spread without
+changing midpoint IV, the live comparison, saved decision or Copilot snapshot. Overrides clear when
+leaving the map or changing contracts. A dash means the exit is outside the session or IV is invalid.
+Lens levels come from the active checkpoint's own base and hour. They are reference prices only.
+
+**Stress** changes one input at a time from the live comparison. Exit 15 minutes later, reach 70%
+of the target move, subtract five IV points, double the modeled exit spread or pay three cents more
+per share. The count includes only scenarios meeting the gain, wrong-price loss and whole-lot budget
+tests. Unavailable checks stay explicit. The count carries no probability estimate. Sorting by passes
+changes table order only and preserves the original alternative selection rule.
+
 **Challenge with Copilot** opens the existing in-page panel with an editable timestamped snapshot
 of the selected row and up to two affordable alternatives. It stays fixed through quote updates.
 Only Send submits the question. Opening the comparison creates no plan, order or model request.

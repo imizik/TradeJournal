@@ -1,0 +1,133 @@
+import { useState, type ReactNode } from "react";
+import type { Scenario, Thesis } from "@/lib/contractLab";
+import { cn } from "@/lib/utils";
+import { dollars, signed, tone } from "./Payoff";
+
+const muted="text-xs leading-5 text-muted-foreground";
+const percent=(v:number)=>(v>0?"+":"")+v.toFixed(1)+"%";
+type Lens={base:number;from:string;to:string;delayed?:boolean|null};
+type Props={r:Scenario;t:Thesis;spot:number;target:number;wrong:number;lens:Lens|null};
+
+export function EntryLimit({r,t}:{r:Scenario;t:Thesis}) {
+  const limit=r.ceiling;
+  const gap=limit==null?null:Math.ceil((r.ask-limit)*100-1e-8);
+  return <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
+    <span>Ask <b>{dollars(r.ask)}</b></span>
+    <span>Max entry for +{t.goal}% <b className="text-base">{limit===null?"None":dollars(limit)}</b></span>
+    <span className={gap!==null && gap<=0?"text-emerald-400":"text-amber-300"}>
+      {gap===null?"No positive cent price":gap>0?`Need ${gap}¢ better`:"Ask clears gain goal"}
+      {limit!==null && limit<r.bid-1e-9 && " · Below bid"}
+    </span>
+    <span className={muted}>Per share at your target · Budget and loss checked separately</span>
+  </div>;
+}
+
+export function stressCount(r:Scenario) {
+  return `${r.passed}/5${r.missing?" · "+r.missing+" N/A":""}`;
+}
+
+function StressTests({r}:{r:Scenario}) {
+  return <div className="space-y-2">
+    <p className={muted}>Each row changes one assumption from your thesis. A pass needs the gain goal, the wrong-price loss limit and at least one whole contract. The count does not estimate odds.</p>
+    <div className="overflow-auto">
+      <table aria-label="Stress tests" className="w-full whitespace-nowrap text-right text-xs">
+        <thead className="text-muted-foreground"><tr>
+          {["Change","Qty","Target","Wrong","Result"].map((h,i)=><th key={h} className={cn("py-2 pr-2 font-medium",!i && "text-left")}>{h}</th>)}
+        </tr></thead>
+        <tbody>{r.stresses.map(({label,result})=><tr key={label} className="border-t">
+          <th className="py-3 pr-2 text-left font-medium">{label}</th>
+          {result?<><td className="pr-2">{result.lots}</td>
+            <td className={cn("pr-2",tone(result.gain))}>{percent(result.gain)}</td>
+            <td className={cn("pr-2",tone(result.adverse))}>{percent(result.adverse)}</td>
+            <td className={cn("pr-1 whitespace-normal",result.failures.length?"text-amber-300":"text-emerald-400")}>{result.failures.length?"Miss · "+result.failures.join(" + "):"Pass"}</td></>
+            :<td colSpan={4} className={muted}>N/A · Outside session or invalid IV</td>}
+        </tr>)}</tbody>
+      </table>
+    </div>
+    <p className={muted}>Returns on debit after fees. The 70% case moves only the target toward spot. A later exit also delays the wrong-price check. N/A cases are untested.</p>
+  </div>;
+}
+
+function Heatmap({r,t,spot,target,wrong,lens}:Props) {
+  const [changes,set]=useState<{entry?:number;shift?:number;spread?:number}>({});
+  const [cell,pick]=useState<{name:string;minutes:number}|null>(null);
+  const {entry=r.ask,shift=t.ivShift,spread=t.spread}=changes;
+  const times=[...new Set([5,15,30,60,t.minutes])].sort((a,b)=>a-b);
+  const levels=[
+    {name:"Target",price:target},{name:"70% move",price:spot+(target-spot)*.7},
+    {name:"Flat",price:spot},{name:"Wrong",price:wrong},
+    ...(lens?[{name:"Lens +",price:lens.base*1.005},{name:"Lens −",price:lens.base*.995}]:[]),
+  ].sort((a,b)=>b.price-a.price);
+  const columns=times.map(minutes=>({minutes,sim:r.simulate({entry,shift,spread,minutes})}));
+  const row=levels.find(x=>x.name===cell?.name) ?? levels.find(x=>x.name==="Target")!;
+  const focused=columns.find(c=>c.minutes===cell?.minutes && c.sim) ?? columns.find(c=>c.minutes===t.minutes)!;
+  const {minutes,sim}=focused;
+  const shiftRange=Math.max(20,Math.ceil(Math.abs(t.ivShift)),Math.ceil(Math.abs(shift)));
+  function slider(key:keyof typeof changes,label:string,value:number,display:string,min:number,max:number,step:number) {
+    return <label className="min-w-0 text-xs">
+      <span className="flex justify-between gap-1 text-muted-foreground">{label}<b className="text-foreground">{display}</b></span>
+      <input type="range" aria-label={label} aria-valuetext={display} className="h-9 w-full accent-primary sm:h-6"
+        {...{min,max,step,value}} onChange={e=>set({...changes,[key]:e.target.valueAsNumber})}/>
+    </label>;
+  }
+  return <div className="space-y-2">
+    <div className="grid grid-cols-2 gap-x-5 sm:grid-cols-3">
+      <div className="col-span-2 sm:col-span-1">
+        {slider("entry","Map entry",entry,dollars(entry),.01,Math.max(.02,Math.ceil(Math.max(entry,r.ask*1.25)*100)/100),.01)}
+      </div>
+      {slider("shift","Map IV shift",shift,shift+" pts",-shiftRange,shiftRange,1)}
+      {slider("spread","Map spread",spread,spread+"×",1,10,.5)}
+    </div>
+    <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+      <span className={muted}>{Object.keys(changes).length?"Map overrides only":"Using thesis"} · Tracking and Copilot use ask</span>
+      <div className="flex gap-3 text-primary">
+        {r.ceiling!==null && <button className="min-h-9 sm:min-h-6" onClick={()=>set({...changes,entry:r.ceiling!})}>Try {dollars(r.ceiling)} ceiling from thesis</button>}
+        <button className="min-h-9 sm:min-h-6" onClick={()=>{set({});pick(null);}}>Reset map</button>
+      </div>
+    </div>
+    <div className="overflow-auto">
+      <table aria-label="Modeled return by stock price and elapsed minutes" className="w-full border-separate border-spacing-0.5 text-center text-xs">
+        <thead><tr className="text-muted-foreground"><th className="w-16 text-left font-normal sm:w-36">Stock</th>
+          {times.map(m=><th key={m} className={cn("pb-1 font-medium",m===t.minutes && "text-primary")}>{m}m</th>)}</tr></thead>
+        <tbody>{levels.map(level=><tr key={level.name}>
+          <th className="sticky left-0 whitespace-nowrap bg-card pr-1 text-left font-medium">
+            <span className="block text-[10px] text-muted-foreground sm:inline-block sm:w-16 sm:text-xs">{level.name}</span>{dollars(level.price)}
+          </th>
+          {columns.map(c=>{
+            if (!c.sim) return <td key={c.minutes} className="text-muted-foreground">—</td>;
+            const v=100*c.sim.pnl(level.price)/c.sim.debit;
+            const active=row===level && focused===c;
+            return <td key={c.minutes}><button aria-pressed={active}
+              aria-label={`${level.name} ${dollars(level.price)} in ${c.minutes} min, ${percent(v)}`}
+              className={cn("min-h-11 w-full whitespace-nowrap rounded px-1 text-[11px] hover:ring-1 hover:ring-inset sm:min-h-8 sm:text-xs",
+                v>=t.goal?"bg-emerald-400/25":v>0?"bg-emerald-400/10":v< -t.loss?"bg-rose-400/25":v<0?"bg-rose-400/10":"bg-secondary",
+                active && "ring-2 ring-inset ring-primary")}
+              onClick={()=>pick({name:level.name,minutes:c.minutes})}>{percent(v)}</button></td>;
+          })}
+        </tr>)}</tbody>
+      </table>
+    </div>
+    {sim?<p className="flex flex-wrap gap-x-3 gap-y-1 text-xs" aria-live="polite">
+      <b>{row.name} · {dollars(row.price)} in {minutes}m</b>
+      <span>{signed(sim.pnl(row.price))} each</span>
+      {sim.lots?<b className={tone(sim.pnl(row.price))}>{signed(sim.lots*sim.pnl(row.price))} on {sim.lots} × {dollars(sim.debit)}</b>
+        :<span className="text-amber-300">Over budget · 0 contracts</span>}
+      {entry<r.bid-1e-9 && <span className="text-amber-300">Entry below bid</span>}
+    </p>:<p role="status" className="text-amber-300">Map IV must stay positive. Raise the shift or reset the map.</p>}
+    <p className={muted}>Net return on debit · Stronger colors mark goal met or loss limit exceeded.
+      {columns.some(c=>!c.sim) && sim && " Dashes are outside the session."}
+      {lens && ` Lens ±0.5% from ${dollars(lens.base)}, ${lens.from}–${lens.to} ET${lens.delayed?" (delayed)":""}. Reference levels only. No cell probabilities.`}</p>
+  </div>;
+}
+
+export default function ScenarioExplorer({children,...props}:Props & {children:ReactNode}) {
+  const [view,show]=useState("Heatmap");
+  return <div role="group" aria-label="Contract scenarios" className="space-y-3">
+    <div className="flex rounded-lg bg-background p-1">
+      {["Heatmap","Stress","Payoff"].map(name=><button key={name} aria-pressed={view===name} onClick={()=>show(name)}
+        className={cn("min-h-11 flex-1 rounded-md px-1 text-xs font-medium sm:min-h-9",view===name?"bg-secondary text-primary":"text-muted-foreground")}>
+        {name}{name==="Stress" && " "+stressCount(props.r)}</button>)}
+    </div>
+    {view==="Heatmap"?<Heatmap key={props.r.key} {...props}/>:view==="Stress"?<StressTests r={props.r}/>:children}
+  </div>;
+}
