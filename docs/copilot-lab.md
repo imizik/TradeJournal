@@ -2130,6 +2130,21 @@ Only Send submits the question. Opening the comparison creates no plan, order or
 
 #### Tracked decisions
 
+**Track first pick** from the Desk Chain carries your strike and expiry into a blind comparison.
+You can change the contract and levels before locking. Indicate whether you already consulted Lens, Lab
+or Copilot. Starting from the ordinary Lab comparison is automatically labeled assisted. The first-pick
+screen hides the ranking and Lens until you lock the idea. The app saves the original and the highest
+ranked qualifying contract under the existing downside rule. Agreement and no qualifying match stay
+distinct. Prior assistance and the ranking are client context. The server checks identities and quotes.
+
+Record Keep, Switch, Pass or Undecided once within 60 seconds of saving. Switch requires an alternative.
+The response is a separate receipt. The same response can be retried idempotently. No response remains
+missing. A minimum two-minute horizon leaves room for a new ask at one minute. Compare that ask with
+each subsequent bid after fees, using the same budget and the affordable number of whole contracts at
+entry. Report the difference for the final choice versus the original, with pass keeping cash. Missing
+marks or an unaffordable entry cannot produce a simulated return. The actual observation times can lag
+the scheduled checkpoints. Quotes cannot establish achievable fills or a causal benefit.
+
 **Track decision** freezes the selected contract and up to two affordable alternatives shown in the comparison,
 including their expirations, strikes, bid/ask, modeled IV, available provider Greeks, stock reference, targets,
 wrong price, debit and fee assumptions, horizon and active Lens reading as displayed. The latter is client
@@ -2137,13 +2152,13 @@ context with its own clock. The server validates the live stock print and each d
 its paced Tradier feed. Changed prices, fixtures and stale marks cannot start tracking. Repeated submissions
 of the same operation are idempotent. The limit is 12 new saves per rolling hour.
 
-**Tracked decisions** lists the last 50 saves, including after reload or outside trading hours. Each save requests
+**Tracked decisions** lists the last 50 saves, including after reload or outside trading hours. Each save also requests
 server observations at 5, 15, 30 and 60 minutes and the planned minute, once per distinct time. Allow 12 seconds
 to collect a fresh quote before the regular close. Only a quote with both sides updated at or after the due
 time, received within 45 seconds, qualifies. Both prices must be positive. A zero bid leaves the return
 unavailable, so summaries using only observed returns may omit losses. Missing, partial, outside-session
 and missed readings stay visible.
-These are snapshots. A crossing between readings is unknown. Return per $100 of debit uses the saved ask and
+These are snapshots. A crossing between readings is unknown. For ordinary explorations, return per $100 of debit uses the saved ask and
 later bid with the selected per-side contract fee, a verified 100 multiplier and liquidation proceeds floored
 at zero. Neither spread stress nor IV changes are applied to observations. Greeks can lag the quote.
 

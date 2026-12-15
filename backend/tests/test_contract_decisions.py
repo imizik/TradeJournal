@@ -56,6 +56,42 @@ def client():
 URL = "/copilot/contract-decisions"
 
 
+@pytest.mark.parametrize("match", ["same", "none", "alternative"])
+def test_intent_choice_is_once_and_deadline_is_strict(desk, match):
+    c = client()
+    data = idea()
+    data["legs"] = data["legs"][:2 if match == "alternative" else 1]
+    data["intent"] = dict(prior_help=False, match=match)
+    res = c.post(URL, json=data)
+    assert res.status_code == 200, res.text
+    assert "1" in res.json()["marks"]
+    choice = dict(operation=data["operation"], choice="switch")
+    if match != "alternative":
+        assert c.post(URL, json=choice).status_code == 409
+        choice["choice"] = "keep"
+    desk.at += 59
+    saved = c.post(URL, json=choice)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["choice"] == choice["choice"]
+    assert saved.json()["chosen_at"] == desk.at
+    desk.at += 2
+    assert c.post(URL, json=choice).json()["chosen_at"] == saved.json()["chosen_at"]
+    assert c.post(URL, json={**choice, "choice": "pass"}).status_code == 409
+    assert c.post(URL, json=data).json()["choice"] == choice["choice"]
+
+
+def test_intent_invalid_shape_and_late_choice(desk):
+    c = client()
+    data = idea()
+    data.update(intent=dict(prior_help=True, match="none"))
+    assert c.post(URL, json=data).status_code == 409
+    data["legs"] = data["legs"][:1]
+    assert c.post(URL, json={**data, "minutes": 1}).status_code == 409
+    assert c.post(URL, json=data).status_code == 200
+    desk.at += 60
+    assert c.post(URL, json=dict(operation=data["operation"], choice="pass")).status_code == 409
+
+
 def test_save_refresh_read_retry_and_refusal(desk):
     c = client()
     data = idea()
@@ -140,3 +176,23 @@ def test_racing_saves_and_timers_do_not_duplicate(desk):
         before = desk.reads
         list(pool.map(lambda _:tracker._run(str(d.operation),5,NOW+300),range(3)))
     assert desk.reads-before == 2 and tracker.history()[0]["marks"][5]["state"] == "observed"
+
+
+def test_first_pick_entry_recovered_after_restart_and_choice_is_not_a_timer(desk):
+    c = client()
+    data = idea()
+    data.update(legs=data["legs"][:2], intent=dict(prior_help=False, match="alternative"), lens=None)
+    assert c.post(URL, json=data).status_code == 200
+    assert c.post(URL, json=dict(operation=data["operation"], choice="pass")).status_code == 200
+    assert len(desk.timers) == 5
+    assert desk.timers[0][0] == 72
+    tracker._timers.clear()
+    desk.timers.clear()
+    tracker.resume()
+    assert len(desk.timers) == 5
+    desk.at += 72
+    desk.ask = 2.35
+    desk.timers[0][1]()
+    saved = c.get(URL).json()["decisions"][0]
+    assert saved["choice"] == "pass" and saved["marks"]["1"]["quotes"][0]["ask"] == 2.35
+    assert saved["legs"][0]["ask"] == 2.1 and "0" not in saved["marks"]

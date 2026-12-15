@@ -146,7 +146,8 @@ def history(
         return data
 
 @router.get("/stream")
-async def stream(request: Request, symbol: str = Query("", max_length=15), symbols: str = Query("", max_length=600)):
+async def stream(request: Request, symbol: str = Query("", max_length=15), symbols: str = Query("", max_length=600),
+                 sample_volume: bool = False):
     """Relay one private market stream to each visible chart tab as SSE, for
     up to five chart symbols and its 30-symbol watchlist."""
     wanted = list(dict.fromkeys(s.strip().upper() for s in f"{symbol},{symbols}".split(",") if s.strip()))
@@ -154,6 +155,8 @@ async def stream(request: Request, symbol: str = Query("", max_length=15), symbo
         raise HTTPException(422, "VIX and US10Y use the chart polling feed, not the stock stream.")
     if not wanted or len(wanted) > MAX_STREAM_SYMBOLS or any(not SYMBOL.fullmatch(s) for s in wanted):
         raise HTTPException(422, f"Stream one to {MAX_STREAM_SYMBOLS} US stock or ETF tickers.")
+    if sample_volume and len(wanted) > 3:
+        raise HTTPException(422, "Volume diagnostics support up to three tickers.")
     if not tradier.tradier_configured():
         raise HTTPException(503, "Tradier market streaming is not configured.")
     market = request.app.state.chart_market_stream
@@ -161,6 +164,10 @@ async def stream(request: Request, symbol: str = Query("", max_length=15), symbo
     async def events():
         client_id, queue = market.subscribe(wanted)
         try:
+            sample = market.sample_sizes(client_id) if sample_volume else None
+            if sample_volume and sample is None:
+                yield 'event: status\ndata: {"type":"status","state":"sample_busy"}\n\n'
+                return
             next_check = stream_clock()
             while True:
                 if (access.enabled() or owner_lock.mode() == "on") and stream_clock() >= next_check:
@@ -175,7 +182,13 @@ async def stream(request: Request, symbol: str = Query("", max_length=15), symbo
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
                     continue
-                payload = json.dumps({**event, "sent_at": time.time()}, separators=(",", ":"))
+                sent = time.time()
+                if sample is not None:
+                    if event.get("resync"):
+                        sample.reset(sent)
+                    if event["type"] == "tick":
+                        event = {**event, "provisional_size": sample.previous(event["symbol"], sent)}
+                payload = json.dumps({**event, "sent_at": sent}, separators=(",", ":"))
                 yield f"event: {event['type']}\ndata: {payload}\n\n"
         finally:
             market.unsubscribe(client_id)

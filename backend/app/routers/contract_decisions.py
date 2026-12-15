@@ -15,11 +15,11 @@ def history(response: Response):
 
 
 @router.post("/contract-decisions")
-def save(decision: tracker.Decision):
+def save(decision: tracker.Decision | tracker.Choice):
     if not tracker.allowed():
         raise HTTPException(503, "Tracking requires the live Copilot desk.")
     try:
-        record = tracker.save(decision)
+        record = tracker.choose(decision) if isinstance(decision, tracker.Choice) else tracker.save(decision)
     except tracker.Invalid as exc:
         raise HTTPException(409, str(exc)) from None
     tracker.resume()

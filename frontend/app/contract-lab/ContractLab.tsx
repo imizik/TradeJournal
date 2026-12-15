@@ -10,10 +10,11 @@ import { defaults, levels, modelRow, quoteIssue, recent, type Scenario, type The
 import { cn } from "@/lib/utils";
 import { useMorning } from "../market-lens/MarketLens";
 import { Journal, Track, type RecordView } from "./Decisions";
+import FirstPick from "./FirstPick";
 import Challenge, { challenge } from "./Challenge";
 import Payoff, { dollars, signed, tag, tone } from "./Payoff";
 
-type Props={symbol:string; side:ChainSide; expiry:string|null; strike:number|null};
+type Props={firstPick:boolean; assisted:boolean; symbol:string; side:ChainSide; expiry:string|null; strike:number|null};
 const card="min-w-0 rounded-xl border bg-card p-4";
 const field="min-h-11 min-w-0 rounded-md border bg-background px-2 text-sm text-foreground sm:min-h-9";
 const muted="text-xs text-muted-foreground";
@@ -47,11 +48,13 @@ export default function ContractLab(props:Props) {
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <h1 className="text-2xl font-semibold tracking-tight">Contract Lab</h1>
+        <Link className="rounded-md border px-3 py-2 text-xs font-medium text-primary hover:bg-secondary"
+          href={`/contract-lab?symbol=${props.symbol}${props.firstPick?"":"&mode=assisted"}`}>{props.firstPick?"Explore contracts":"Track first pick"}</Link>
         <Link className="text-xs text-primary hover:underline" href="/market-lens">Market Lens ↗</Link>
       </div>
       <form className="flex items-center gap-2" onSubmit={e=>{
         e.preventDefault();
-        if(valid) router.push("/contract-lab?symbol="+ticker);
+        if(valid) router.push("/contract-lab?symbol="+ticker+(props.firstPick?"&mode="+(props.assisted?"assisted":"first"):""));
       }}>
         <input className={cn(field,"w-28 font-semibold")} value={ticker} aria-label="Ticker" maxLength={6}
           onChange={e=>type(e.target.value.toUpperCase().trim())}/>
@@ -64,7 +67,7 @@ export default function ContractLab(props:Props) {
   </div>;
 }
 
-function Workbench({symbol,side,expiry,strike}:Props) {
+function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
   const [latest,saved]=useState<RecordView|null>(null);
   const [now,setNow]=useState(()=>Date.now()/1000);
   useEffect(()=>{
@@ -139,7 +142,7 @@ function Workbench({symbol,side,expiry,strike}:Props) {
       {issue?<p role="status" className="text-amber-300">{issue}</p>:<span className={muted}>
         <span className="text-emerald-400">● Tradier</span> · Stock trade {clock(a!.trade_at!)} ET · Chain {clock(a!.fetched_at!)} ET · Refreshes every 15s
       </span>}
-      <div className="w-full border-t pt-2 text-xs leading-5"><b className="mr-2 text-primary">Lens</b>{lensLine}</div>
+      {!firstPick && <div className="w-full border-t pt-2 text-xs leading-5"><b className="mr-2 text-primary">Lens</b>{lensLine}</div>}
     </section>
     <div className="grid gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
       <section className={cn(card,"space-y-3")}>
@@ -182,6 +185,9 @@ function Workbench({symbol,side,expiry,strike}:Props) {
       <section className={cn(card,"space-y-3")} aria-label="Scenario">
         {a?.earnings && chains.some(c=>c.expiration && c.expiration>=a.earnings!.date) && <p className="text-xs text-amber-300">
           Earnings {a.earnings.date} · At least one expiry spans this date. A change in IV can dominate the modeled result.</p>}
+        {firstPick?<FirstPick {...{symbol,assisted,spot,target,wrong,rows}} tradeAt={a?.trade_at}
+          draft={draft} pick={pick} select={select} done={saved} issue={issue||invalidText||problem||null}/>
+        :<>
         {problem && !issue && <p className="text-xs text-amber-300">{other} · {problem} Showing the first expiry only.</p>}
         {invalidText && <p role="alert" className="text-amber-300">{invalidText}</p>}
         {!issue && !invalidText && pick && !selected && <p role="status">Selected {pick.date} ${pick.strike} is unavailable or excluded. Choose another strike below.</p>}
@@ -192,10 +198,11 @@ function Workbench({symbol,side,expiry,strike}:Props) {
           <Track done={saved} draft={{symbol,spot,trade_at:a!.trade_at!,target,wrong,thesis:draft,contracts:[selected,...others],
             lens:lens?{base:lens.base,start:lens.start,move:lens.point.move,both:lens.point.both,delayed:lens.delayed===true}:null}}/></>:
           <div className="py-8 text-center text-muted-foreground">{selected && !selected.lots?"Selected contract exceeds the debit cap.":"A priced contract is required to see modeled gains and losses."}</div>}
+        </>}
       </section>
     </div>
-    <Journal latest={latest}/>
-    {!!rows.length && <Comparison {...{rows,selected,skipped,fitCount}} side={draft.side} select={r=>select({date:r.expiry,strike:r.strike})}/>}
+    <Journal latest={latest} done={saved}/>
+    {!firstPick && !!rows.length && <Comparison {...{rows,selected,skipped,fitCount}} side={draft.side} select={r=>select({date:r.expiry,strike:r.strike})}/>}
     <p className={muted+" leading-5"}>Long options only. You can lose the full debit. The wrong-price scenario is neither a stop nor a loss cap.
       Model uses midpoint implied volatility, European exercise, zero interest and dividends, calendar time and 4 PM ET for future expiries.
       Entry at ask, exit at modeled value less the adjusted half spread, with fees each way. Quotes can move or fail to fill.
