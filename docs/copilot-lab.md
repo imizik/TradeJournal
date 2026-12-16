@@ -2131,7 +2131,7 @@ share has no positive entry. Budget, modeled downside, tick rules and actual fil
 
 **Heatmap** shows modeled net return on debit across stock prices and elapsed minutes. Select a cell
 for per-contract and whole-lot dollars. The map can try a different entry, IV shift or spread without
-changing midpoint IV, the live comparison, saved decision or Copilot snapshot. Overrides clear when
+changing midpoint IV, the live comparison, saved decision or base Copilot challenge. Overrides clear when
 leaving the map or changing contracts. A dash means the exit is outside the session or IV is invalid.
 Lens levels come from the active checkpoint's own base and hour. They are reference prices only.
 
@@ -2141,9 +2141,27 @@ per share. The count includes only scenarios meeting the gain, wrong-price loss 
 tests. Unavailable checks stay explicit. The count carries no probability estimate. Sorting by passes
 changes table order only and preserves the original alternative selection rule.
 
-**Challenge with Copilot** opens the existing in-page panel with an editable timestamped snapshot
-of the selected row and up to two affordable alternatives. It stays fixed through quote updates.
-Only Send submits the question. Opening the comparison creates no plan, order or model request.
+**Challenge with Copilot** opens the in-page panel with an editable snapshot of the selected row and
+up to two affordable alternatives at the quoted asks. It includes gain ceilings, stress counts, the
+selected contract's failed checks and available Lens context. **Ask about this cell** adds a separate
+hypothetical entry, stock level, elapsed time, IV shift and spread. Compare its per-contract result
+with paying the ask under the same exit assumptions. Quotes refreshing never rewrite an open question.
+
+**Build with Copilot** accepts an idea in your own words for the loaded ticker. Review the draft
+and send it to ask for suggested inputs. Opening any of these drafts makes no model request.
+The latest complete answer can include one plain bullet such as
+`LAB NVDA call target 145 wrong 139 minutes 45 budget 500 goal 20`. The two prices are fixed stock
+levels. The preview keeps your loss limit, IV shift, exit spread and fee. Lab checks the proposal
+against the current stock price and session, then calculates contract choices locally on fresh chains.
+The answer can suggest assumptions only. The calculator supplies prices, lots and modeled returns.
+An incomplete, ambiguous or wrong-ticker line offers a draft to request a valid preview. A stale feed
+suspends application. **Draft a challenge for these strikes** puts the locally priced choices into
+the same conversation for review before you send. Both shortcuts leave an existing draft alone.
+
+Choose **Apply inputs** on a preview row to pin the proposed prices and select that contract.
+**Restore previous inputs** restores the prior thesis and selection at current quotes. Temporary map
+overrides clear on application. Neither action saves a decision or places an order. The blind first-pick
+flow stays separate.
 
 #### Tracked decisions
 
