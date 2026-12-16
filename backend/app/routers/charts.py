@@ -188,6 +188,8 @@ async def stream(request: Request, symbol: str = Query("", max_length=15), symbo
                         sample.reset(sent)
                     if event["type"] == "tick":
                         event = {**event, "provisional_size": sample.previous(event["symbol"], sent)}
+                        if event["provisional_size"] is None:
+                            event["provisional_size_issue"] = sample.issue(event["symbol"], sent)
                 payload = json.dumps({**event, "sent_at": sent}, separators=(",", ":"))
                 yield f"event: {event['type']}\ndata: {payload}\n\n"
         finally:

@@ -304,11 +304,52 @@ def test_size_sample_excludes_partial_minutes_bad_sequence_and_corrections():
         assert len(sample.buckets) <= 2
 
 
+def test_correction_invalidates_only_its_symbol_until_a_full_new_minute():
+    t = MARKET_TIME
+    sample = chart_stream.SizeSample(1, frozenset(["MRVL", "QQQ"]), t)
+
+    def send(row, now):
+        sample.observe(row, chart_stream.trade_event(row, now=now), now)
+
+    send(event(seq=1), t)
+    send(event(symbol="QQQ", seq=1), t)
+    send(event(correction=True), t + 61)
+    assert sample.previous("MRVL", t + 66) is None
+    assert sample.previous("QQQ", t + 66)["shares"] == 100
+    assert sample.issue("MRVL", t + 66) == "correction"
+    send(event(at=t + 67, seq=2), t + 67)
+    assert sample.previous("MRVL", t + 126) is None
+    send(event(at=t + 127, seq=3), t + 127)
+    assert sample.previous("MRVL", t + 186)["shares"] == 100
+    assert sample.issue("MRVL", t + 186) is None
+    sample.reset(t + 187)
+    for name in sample.symbols:
+        assert sample.previous(name, t + 188) is None
+        assert sample.issue(name, t + 188) == "stream_reset"
+
+
+def test_size_issues_retain_first_rejection_and_never_publish_partial_counts():
+    t = MARKET_TIME
+    for overrides, reason in [
+        ({"seq": None}, "missing_sequence"), ({"seq": "3"}, "invalid_sequence_type"),
+        ({"seq": 2}, "repeated_sequence"), ({"seq": 1}, "decreasing_sequence"),
+        ({"seq": 3, "size": 2.5}, "invalid_size"), ({"cancel": True}, "cancel"),
+        ({"size": 0}, "invalid_trade"),
+    ]:
+        sample = chart_stream.SizeSample(1, frozenset(["MRVL"]), t)
+        assert sample.issue("MRVL", t + 5) == "partial_minute"
+        assert sample.issue("MRVL", t + 60) == "no_prints"
+        for row in (event(seq=2), event(**overrides), event(seq=4)):
+            sample.observe(row, chart_stream.trade_event(row, now=t), t)
+        assert sample.issue("MRVL", t + 65) == reason
+        assert sample.previous("MRVL", t + 65) is None
+
+
 def test_diagnostic_route_adds_previous_size_only_on_request(monkeypatch):
     from types import SimpleNamespace
     from app.routers import charts
 
-    async def scenario(enabled):
+    async def scenario(enabled, seq=1):
         market = chart_stream.ChartMarketStream(clock=lambda: MARKET_TIME)
         q = asyncio.Queue()
         market._clients[1] = (frozenset({"MRVL"}), q)
@@ -325,7 +366,7 @@ def test_diagnostic_route_adds_previous_size_only_on_request(monkeypatch):
             if checks > 1:
                 return True
             if market._sample:
-                row = event(seq=1)
+                row = event(seq=seq)
                 market._sample.observe(row, chart_stream.trade_event(row, now=MARKET_TIME), MARKET_TIME)
             q.put_nowait({"symbol": "MRVL", "type": "tick"})
             return False
@@ -334,11 +375,17 @@ def test_diagnostic_route_adds_previous_size_only_on_request(monkeypatch):
         response = await charts.stream(req, "MRVL", "", enabled)
         events = [json.loads(item.split("data: ")[1]) async for item in response.body_iterator]
         assert len(events) == 1
-        if enabled:
+        if enabled and seq is None:
+            assert events[0]["provisional_size"] is None
+            assert events[0]["provisional_size_issue"] == "missing_sequence"
+        elif enabled:
             assert events[0]["provisional_size"]["shares"] == 100
+            assert "provisional_size_issue" not in events[0]
         else:
             assert "provisional_size" not in events[0]
+            assert "provisional_size_issue" not in events[0]
         assert market._sample is None and not market._clients
 
     asyncio.run(scenario(False))
     asyncio.run(scenario(True))
+    asyncio.run(scenario(True, None))

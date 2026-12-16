@@ -777,6 +777,13 @@ cd backend
   indicators, fill markers, and recovery after missed stream events. Live prices
   move the selected intraday candles between refreshes; volume and studies may
   lag by up to one refresh. Daily and weekly candles stay on REST history.
+- The optional `sample_volume=true` diagnostic on the private stream supports
+  one reader with up to three symbols. Its ticks include `provisional_size`
+  for the previous minute. A null value carries a `provisional_size_issue`
+  code for missing prints, invalid trades, size or sequence problems, partial
+  coverage or a reset. A cancelled, corrected or invalid trade clears only its
+  symbol until a fresh full minute. Subscription changes and malformed messages
+  invalidate the whole sample. These diagnostics never supply chart or alert volume.
 - Streamed trades and the one-second clock stay out of the workspace's React
   state. `frontend/lib/chartStore.ts` holds per-symbol minute buckets across
   symbol switches and batches notifications to one browser frame. Watchlist

@@ -86,48 +86,71 @@ class SizeSample:
     def __init__(self, client_id: int, symbols: frozenset[str], start: float):
         self.client_id = client_id
         self.symbols = symbols
-        self.start = start
         self.buckets: dict[tuple[str, int], dict] = {}
+        self.reset(start, "partial_minute")
 
-    def reset(self, now: float):
-        self.start = now
+    def reset(self, now: float, reason: str = "stream_reset"):
+        self.starts = dict.fromkeys(self.symbols, (now, reason))
         self.buckets.clear()
+
+    def _invalidate(self, symbol: str, now: float, reason: str):
+        # Discard both the previous and current buckets for this symbol. A
+        # correction may refer to an earlier trade, even across a boundary.
+        self.starts[symbol] = ((int(now // 60) + 1) * 60, reason)
+        self.buckets = {k: v for k, v in self.buckets.items() if k[0] != symbol}
 
     def observe(self, row: dict, tick: dict | None, now: float):
         symbol = row.get("symbol")
         if row.get("type") != "timesale" or not isinstance(symbol, str) or symbol not in self.symbols:
             return
         if tick is None:
-            # Includes cancelled, corrected and stale trades. We cannot establish
-            # which original bucket was affected. Start over with a full minute.
-            self.reset(now)
+            reason = next((key for key in ("cancel", "correction")
+                           if str(row.get(key)).lower() == "true"), "invalid_trade")
+            self._invalidate(symbol, now, reason)
             return
         minute = tick["minute"]
-        if minute < self.start:
+        if minute < self.starts[symbol][0]:
             return
         if (symbol, minute) not in self.buckets:
             current = int(now // 60) * 60
             self.buckets = {k: v for k, v in self.buckets.items() if current-60 <= k[1] <= current}
             if not current-60 <= minute <= current:
-                self.reset(now)
+                self._invalidate(symbol, now, "minute_outside_window")
                 return
-            self.buckets[symbol, minute] = {"shares": 0, "prints": 0, "last": -1, "suspect": False}
+            self.buckets[symbol, minute] = {"shares": 0, "prints": 0, "last": -1, "issue": None}
         bucket = self.buckets[symbol, minute]
+        if bucket["issue"]:
+            return
         seq = row.get("seq")
         size = float(row["size"])  # already checked by trade_event
-        if (type(seq) is not int or seq <= bucket["last"] or not size.is_integer()
-                or isinstance(row["size"], bool) or size > 1_000_000_000):
-            bucket["suspect"] = True
+        if type(seq) is not int:
+            bucket["issue"] = "missing_sequence" if seq is None else "invalid_sequence_type"
+            return
+        if seq <= bucket["last"]:
+            bucket["issue"] = "repeated_sequence" if seq == bucket["last"] else "decreasing_sequence"
+            return
+        if not size.is_integer() or isinstance(row["size"], bool) or size > 1_000_000_000:
+            bucket["issue"] = "invalid_size"
             return
         bucket["last"] = seq
         bucket["shares"] += int(size)
         bucket["prints"] += 1
 
-    def previous(self, symbol: str, now: float) -> dict | None:
+    def issue(self, symbol: str, now: float) -> str | None:
         minute = int(now // 60) * 60 - 60
+        if symbol not in self.starts:
+            return "not_sampled"
+        start, reason = self.starts[symbol]
+        if minute < start:
+            return reason
         bucket = self.buckets.get((symbol, minute))
-        if not bucket or bucket["suspect"] or minute < self.start:
+        return bucket["issue"] if bucket else "no_prints"
+
+    def previous(self, symbol: str, now: float) -> dict | None:
+        if self.issue(symbol, now):
             return None
+        minute = int(now // 60) * 60 - 60
+        bucket = self.buckets[symbol, minute]
         return {"minute": minute, "shares": bucket["shares"], "prints": bucket["prints"], "as_of": now}
 
 
@@ -257,7 +280,7 @@ class ChartMarketStream:
                 row = None
             if not isinstance(row, dict):
                 if self._sample is not None:
-                    self._sample.reset(self._clock())
+                    self._sample.reset(self._clock(), "malformed_message")
                 continue
             if row.get("error"):
                 raise ValueError("Tradier rejected the market-stream subscription")
