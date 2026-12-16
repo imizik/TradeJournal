@@ -6,13 +6,14 @@ import { useRouter } from "next/navigation";
 import { ArrowRight, MessageCircle } from "lucide-react";
 import { useDeskChain, type ChainSide } from "@/components/copilot/DeskChain";
 import { useCopilotOn } from "@/components/copilot/useCopilotOn";
-import { defaults, levels, modelRow, quoteIssue, recent, type Scenario, type Thesis } from "@/lib/contractLab";
+import { fields, evaluate, type Input, type Prices } from "./ideas";
+import { defaults, levels, quoteIssue, recent, type Scenario, type Thesis } from "@/lib/contractLab";
 import { cn } from "@/lib/utils";
 import { useMorning } from "../market-lens/MarketLens";
 import { Journal, Track, type RecordView } from "./Decisions";
 import FirstPick from "./FirstPick";
-import Challenge, { challenge } from "./Challenge";
-import ScenarioExplorer, { EntryLimit, stressCount } from "./ScenarioExplorer";
+import Challenge, { challenge, IdeaBox } from "./Challenge";
+import ScenarioExplorer, { EntryLimit, stressCount, type MapPoint } from "./ScenarioExplorer";
 import Payoff, { dollars, signed, tag, tone } from "./Payoff";
 
 type Props={firstPick:boolean; assisted:boolean; symbol:string; side:ChainSide; expiry:string|null; strike:number|null};
@@ -21,14 +22,6 @@ const field="min-h-11 min-w-0 rounded-md border bg-background px-2 text-sm text-
 const muted="text-xs text-muted-foreground";
 const clock=(at:number)=>new Date(at*1000).toLocaleTimeString("en-US",{timeZone:"America/New_York",hourCycle:"h23",hour:"2-digit",minute:"2-digit",second:"2-digit"});
 const pct=(v:number)=>v.toFixed(1)+"%";
-type Input=Exclude<keyof Thesis,"side">;
-const fields: Record<Input,[string,number,number,number]>={
-  target:["Target move %",0.01,30,0.01],adverse:["Wrong move %",0.01,30,0.01],
-  minutes:["Minutes",1,390,1],budget:["Max debit $",1,1000000,1],
-  goal:["Gain goal %",0.1,1000,0.1],loss:["Loss limit %",0,100,0.1],
-  ivShift:["IV change · pts",-100,100,1],spread:["Exit spread ×",1,10,0.5],fee:["Fee $ / side",0,20,0.01],
-};
-
 function useLens(symbol:string,now:number) {
   const {data,error}=useMorning();
   const k=Math.max(0,...Object.keys(data?.panels??{}).map(Number));
@@ -78,7 +71,7 @@ function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
     return ()=>{clearInterval(id);document.removeEventListener("visibilitychange",tick);};
   },[]);
   const [inputs,edit]=useState({...defaults,side});
-  const [prices,pin]=useState<{target:number;wrong:number}|null>(null);
+  const [prices,pin]=useState<Prices|null>(null);
   const [first,choose]=useState(expiry);
   const [second,compare]=useState("auto");
   const [pick,select]=useState<{date:string;strike:number}|null>(strike && expiry?{date:expiry,strike}:null);
@@ -97,25 +90,10 @@ function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
   const b=extra.data;
   const problem=other && (extra.error||(!b?"Loading comparison…":quoteIssue(b,symbol,other,now)));
   const spot=issue?null:a?.spot;
-  const sign=inputs.side==="call"?1:-1;
-  const draft=prices && spot?{...inputs,target:sign*100*(prices.target/spot-1),adverse:sign*100*(1-prices.wrong/spot)}:inputs;
-  const invalid=(Object.keys(fields) as Input[]).find(key=>{
-    const [,lo,hi]=fields[key], v=draft[key];
-    return !Number.isFinite(v)||v<lo||v>hi||(key==="minutes"&&!Number.isInteger(v));
-  });
-  const invalidText=prices && invalid && (invalid==="target"||invalid==="adverse")?
-    "Set fixed levels on opposite sides of the current stock price in the chosen direction (0.01–30% away).":invalid?`${fields[invalid][0]} must be between ${fields[invalid][1]} and ${fields[invalid][2]}${invalid==="minutes"?" in whole minutes":""}.`
-    :a?.close_at && now+draft.minutes*60>a.close_at?"Choose a shorter horizon within today’s regular session.":null;
   const chains=a && !issue?[a,...(other && !problem && b && b.expiration!==date?[b]:[])]:[];
-  const rows:Scenario[]=[];
-  if (spot && !invalidText) for(const chain of chains) for(const row of chain.rows) {
-    const modeled=modelRow(chain,row,spot,draft,now);
-    if(modeled) rows.push(modeled);
-  }
-  // Least modeled downside per equal debit among qualifying contracts. No expected-return ranking.
-  rows.sort((x,y)=>Number(y.fits)-Number(x.fits)||Number(y.lots>0)-Number(x.lots>0)||
-    (x.fits?y.atWrong/y.debit-x.atWrong/x.debit:Math.abs(x.strike-spot!)-Math.abs(y.strike-spot!))||
-    x.expiry.localeCompare(y.expiry)||x.strike-y.strike);
+  const {draft,rows,invalidText}=evaluate(chains,spot,now,inputs,prices);
+  const [undo,remember]=useState<{inputs:Thesis;prices:Prices|null;pick:typeof pick;first:typeof first;second:string}|null>(null);
+  const [revision,resetMap]=useState(0);
   const selected=pick?rows.find(r=>r.expiry===pick.date && r.strike===pick.strike):rows.find(r=>r.lots);
   const others=rows.filter(r=>r!==selected && r.lots).slice(0,2);
   const skipped=chains.reduce((sum,c)=>sum+c.rows.length,0)-rows.length;
@@ -149,6 +127,14 @@ function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
       <section className={cn(card,"space-y-3")}>
         <div className="flex items-center justify-between"><h2 className="font-semibold">Your thesis</h2>
           <button className={muted+" hover:underline"} onClick={()=>{edit({...defaults,side:draft.side});pin(null);select(null);}}>Reset inputs</button></div>
+        {!firstPick && <IdeaBox symbol={symbol} disabled={!spot || !!invalidText}
+          build={idea=>open(challenge(symbol,spot!,a!.trade_at!,draft,[],lensLine,idea))}/>}
+        {undo && <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+          <span>Copilot inputs applied</span>
+          <button className="min-h-9 text-primary" onClick={()=>{
+            edit(undo.inputs);pin(undo.prices);select(undo.pick);choose(undo.first);compare(undo.second);
+            remember(null);resetMap(n=>n+1);
+          }}>Restore previous inputs</button></div>}
         <div className="grid grid-cols-2 rounded-lg bg-background p-1">{(["call","put"] as const).map(s=>
           <button key={s} aria-pressed={draft.side===s} onClick={()=>{edit({...inputs,side:s});pin(null);select(null);}}
             className={cn("min-h-11 rounded-md text-sm font-medium sm:min-h-9",draft.side===s?"bg-secondary text-primary":"text-muted-foreground")}>
@@ -194,8 +180,8 @@ function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
         {!issue && !invalidText && pick && !selected && <p role="status">Selected {pick.date} ${pick.strike} is unavailable or excluded. Choose another strike below.</p>}
         {!issue && !invalidText && !rows.length && <p role="status">No fresh two-sided standard quotes could be priced. Waiting for the next update.</p>}
         {!issue && !invalidText && rows.length>0 && !rows.some(r=>r.lots) && <p role="status">No whole contract fits this debit cap.</p>}
-        {spot && selected && selected.lots>0?<><Detail {...{symbol,spot,selected,others,wrong,target,fitCount,lens}} thesis={draft}
-          ask={()=>open(challenge(symbol,spot,a!.trade_at!,draft,[selected,...others],lensLine))}/>
+        {spot && selected && selected.lots>0?<><Detail key={revision} {...{symbol,spot,selected,others,wrong,target,fitCount,lens}} thesis={draft}
+          ask={point=>open(challenge(symbol,spot,a!.trade_at!,draft,[selected,...others],lensLine,point))}/>
           <Track done={saved} draft={{symbol,spot,trade_at:a!.trade_at!,target,wrong,thesis:draft,contracts:[selected,...others],
             lens:lens?{base:lens.base,start:lens.start,move:lens.point.move,both:lens.point.both,delayed:lens.delayed===true}:null}}/></>:
           <div className="py-8 text-center text-muted-foreground">{selected && !selected.lots?"Selected contract exceeds the debit cap.":"A priced contract is required to see modeled gains and losses."}</div>}
@@ -208,12 +194,18 @@ function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
       Model uses midpoint implied volatility, European exercise, zero interest and dividends, calendar time and 4 PM ET for future expiries.
       Entry at ask, exit at modeled value less the adjusted half spread, with fees each way. Quotes can move or fail to fill.
       Early exercise, price impact and changes in volatility skew are excluded.</p>
-    {link && <Challenge link={link} close={()=>open(null)}/>}
+    {link && !firstPick && <Challenge link={link} close={()=>open(null)}
+      {...{chains,spot,now,inputs,lensLine}} issue={issue || problem || null}
+      apply={(next,levels,row)=>{
+        remember({inputs,prices,pick,first,second});
+        edit(next);pin(levels);select({date:row.expiry,strike:row.strike});
+        resetMap(n=>n+1);open(null);
+      }}/>}
   </>;
 }
 
 function Detail({symbol,spot,selected:r,others,wrong,target,fitCount,lens,thesis:t,ask}:{
-  symbol:string;spot:number;selected:Scenario;others:Scenario[];wrong:number;target:number;fitCount:number;lens:ReturnType<typeof useLens>;thesis:Thesis;ask:()=>void;
+  symbol:string;spot:number;selected:Scenario;others:Scenario[];wrong:number;target:number;fitCount:number;lens:ReturnType<typeof useLens>;thesis:Thesis;ask:(point?:MapPoint)=>void;
 }) {
   const need=r.priceForGoal;
   return <>
@@ -221,7 +213,7 @@ function Detail({symbol,spot,selected:r,others,wrong,target,fitCount,lens,thesis
       <div><h2 className="text-lg font-semibold">{symbol} ${r.strike} {t.side} · {r.expiry}</h2>
         <div className={muted+" mt-1"}>{r.lots} × {dollars(r.debit)} · <b className="text-foreground">{dollars(r.debit*r.lots)} at risk</b> · IV {pct(r.iv*100)}</div>
       </div>
-      <button onClick={ask} className="inline-flex min-h-11 items-center gap-2 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 sm:min-h-9">
+      <button onClick={()=>ask()} className="inline-flex min-h-11 items-center gap-2 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 sm:min-h-9">
         <MessageCircle size={15}/>Challenge with Copilot</button>
     </div>
     <div className={cn("rounded-md border px-3 py-2 text-xs leading-5",r.fits?"border-emerald-400/30 text-emerald-400":"border-amber-400/30 text-amber-300")}>
@@ -239,7 +231,7 @@ function Detail({symbol,spot,selected:r,others,wrong,target,fitCount,lens,thesis
           <div className={muted}>{pct(100*value/r.debit)}</div>
         </div>)}
     </div>
-    <ScenarioExplorer {...{r,t,spot,target,wrong,lens}}>
+    <ScenarioExplorer askCell={ask} {...{r,t,spot,target,wrong,lens}}>
     <div className="mx-auto max-w-[650px]">
       <Payoff row={r} {...{others,spot,wrong,target}}/>
       <p className={muted+" text-center"}>Return on debit in {t.minutes} min · <span className="text-primary">{tag(r)}</span>

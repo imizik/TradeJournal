@@ -488,12 +488,14 @@ function savedFields(messages: LabMessage[], current: Current | null, symbol: st
  * ``desk`` (page only) is the Copilot desk's hand-off: its thread list opens investigations or asks through
  * ``command``, the open investigation goes up through ``onThread``, and its activity shows in the desk's inspector.
  */
-function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, onClose, home, strip, look, desk, daily = false, rightNow = null }: {
+function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, onClose, home, strip, look, desk, daily = false, rightNow = null, replyPreview }: {
   link?: PanelLink | null; variant?: "page" | "panel"; pageSymbol?: string; pageContext?: string; onClose?(): void;
   home?: (actions: HomeActions) => ReactNode; strip?: (actions: PanelActions) => ReactNode; look?: () => Promise<ChartLook>;
   desk?: DeskHooks; daily?: boolean;
   /** The desk's Right now (``DeskRightNow``): in place of the hint while the conversation has no word in it. */
   rightNow?: ReactNode;
+  /** Local, opt-in preview for the latest completed reply in the originating panel. */
+  replyPreview?: (text: string, offerDraft: ((text: string) => void) | null) => ReactNode;
 }) {
   const panel = variant === "panel";
   const [openingMain, setOpeningMain] = useState(daily || !!link?.investigation);
@@ -1572,6 +1574,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
                 ))}
               </>
             )}
+            {replyPreview && !busy && !message.error && message.metrics && i === messages.length - 1 &&
+              symbol === link?.symbol && replyPreview(message.content, draft || attached.length || attaching || voice.listening ? null : fill)}
             {cutOff(message, i) ? (
               // Cut off before it finished (a restart, a dropped connection, a sleeping tab): a quiet line and the question again.
               <p data-testid="copilot-interrupted" className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">

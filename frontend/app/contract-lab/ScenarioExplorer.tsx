@@ -6,7 +6,8 @@ import { dollars, signed, tone } from "./Payoff";
 const muted="text-xs leading-5 text-muted-foreground";
 const percent=(v:number)=>(v>0?"+":"")+v.toFixed(1)+"%";
 type Lens={base:number;from:string;to:string;delayed?:boolean|null};
-type Props={r:Scenario;t:Thesis;spot:number;target:number;wrong:number;lens:Lens|null};
+export type MapPoint={name:string;price:number;minutes:number;entry:number;shift:number;spread:number};
+type Props={askCell:(point:MapPoint)=>void;r:Scenario;t:Thesis;spot:number;target:number;wrong:number;lens:Lens|null};
 
 export function EntryLimit({r,t}:{r:Scenario;t:Thesis}) {
   const limit=r.ceiling;
@@ -48,7 +49,7 @@ function StressTests({r}:{r:Scenario}) {
   </div>;
 }
 
-function Heatmap({r,t,spot,target,wrong,lens}:Props) {
+function Heatmap({r,t,spot,target,wrong,lens,askCell}:Props) {
   const [changes,set]=useState<{entry?:number;shift?:number;spread?:number}>({});
   const [cell,pick]=useState<{name:string;minutes:number}|null>(null);
   const {entry=r.ask,shift=t.ivShift,spread=t.spread}=changes;
@@ -79,7 +80,7 @@ function Heatmap({r,t,spot,target,wrong,lens}:Props) {
       {slider("spread","Map spread",spread,spread+"×",1,10,.5)}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
-      <span className={muted}>{Object.keys(changes).length?"Map overrides only":"Using thesis"} · Tracking and Copilot use ask</span>
+      <span className={muted}>{Object.keys(changes).length?"Map overrides only":"Using thesis"} · Tracking uses ask</span>
       <div className="flex gap-3 text-primary">
         {r.ceiling!==null && <button className="min-h-9 sm:min-h-6" onClick={()=>set({...changes,entry:r.ceiling!})}>Try {dollars(r.ceiling)} ceiling from thesis</button>}
         <button className="min-h-9 sm:min-h-6" onClick={()=>{set({});pick(null);}}>Reset map</button>
@@ -107,11 +108,13 @@ function Heatmap({r,t,spot,target,wrong,lens}:Props) {
         </tr>)}</tbody>
       </table>
     </div>
-    {sim?<p className="flex flex-wrap gap-x-3 gap-y-1 text-xs" aria-live="polite">
+    {sim?<p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-live="polite">
       <b>{row.name} · {dollars(row.price)} in {minutes}m</b>
       <span>{signed(sim.pnl(row.price))} each</span>
       {sim.lots?<b className={tone(sim.pnl(row.price))}>{signed(sim.lots*sim.pnl(row.price))} on {sim.lots} × {dollars(sim.debit)}</b>
         :<span className="text-amber-300">Over budget · 0 contracts</span>}
+      <button type="button" onClick={()=>askCell({name:row.name,price:row.price,minutes,entry,shift,spread})}
+        className="min-h-9 rounded-md border px-2 font-medium text-primary hover:bg-secondary sm:min-h-7">Ask about this cell</button>
       {entry<r.bid-1e-9 && <span className="text-amber-300">Entry below bid</span>}
     </p>:<p role="status" className="text-amber-300">Map IV must stay positive. Raise the shift or reset the map.</p>}
     <p className={muted}>Net return on debit · Stronger colors mark goal met or loss limit exceeded.

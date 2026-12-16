@@ -1,3 +1,4 @@
+import { evaluate, readIdea } from "../app/contract-lab/ideas";
 import { expect, test, type Page } from "@playwright/test";
 import type { ChainReply } from "../components/copilot/DeskChain";
 import { defaults, expirationAt, levels, maxEntry, modelRow, premium, quoteIssue } from "../lib/contractLab";
@@ -280,6 +281,7 @@ test("first pick stays blind until saved, then a switch uses the one-minute ask,
   const button=page.getByRole("button",{name:"Lock pick & compare"});
   await expect(page.getByLabel("Original contract")).toHaveValue("2026-12-18call95");
   await expect(button).toBeDisabled();
+  await expect(page.getByText("Build with Copilot")).toHaveCount(0);
   await expect(page.getByRole("table")).toHaveCount(0);
   await expect(page.getByText(/Heatmap|Max entry|Sort by stress/)).toHaveCount(0);
   await expect(page.getByText(/Delayed SIP|Lab alternative|Fits/)).toHaveCount(0);
@@ -316,4 +318,141 @@ test("first pick stays blind until saved, then a switch uses the one-minute ask,
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
   expect(lab.sent()).toBe(0);
   expect(requests).toHaveLength(2);
+});
+
+const ideaLine="- LAB NVDA put target 98.50 wrong 100.40 minutes 45 budget 500 goal 20";
+
+test("only one bounded proposal on the loaded ticker can be priced",()=>{
+  const c=chain(expiries[0]);
+  const proposal=readIdea("Verdict: Wait — Check the debit.\n"+ideaLine+"\nAgainst: IV may fall.","NVDA")!;
+  expect(proposal.settings).toEqual({side:"put",minutes:45,budget:500,goal:20});
+  const preview=evaluate([c],100,at,{...defaults,...proposal.settings},proposal.prices);
+  expect(preview.rows).toHaveLength(5);
+  expect(preview.rows[0].debit*preview.rows[0].lots).toBeLessThanOrEqual(500);
+  for(const line of [ideaLine+" fee 0",ideaLine.replace("NVDA","AMD"),ideaLine+"\n"+ideaLine,
+    ideaLine.replace("put","sell"),ideaLine.replace("500","0"),ideaLine.replace("45","2.5"),ideaLine.replace("98.50","NaN")]){
+    expect(readIdea(line,"NVDA")).toBeNull();
+  }
+  for(const bad of [{minutes:350},{budget:1000001},{goal:2000},{side:"call" as const}]){
+    const result=evaluate([c],100,at,{...defaults,...proposal.settings,...bad},proposal.prices);
+    expect(result.invalidText).toBeTruthy();
+    expect(result.rows).toEqual([]);
+  }
+});
+
+async function replies(page:Page,answers:string[]){
+  const questions:string[]=[];
+  await page.route("**/copilot/investigations",r=>{
+    const body=r.request().postDataJSON();
+    return r.fulfill({status:201,json:{...body,id:"66666666-6666-4666-8666-666666666666",source:"copilot",status:"open",
+      revision:1,evidence:[],message_count:body.transcript.length,created_at:"2026-12-14T15:17:00Z",updated_at:"2026-12-14T15:17:00Z"}});
+  });
+  await page.route("**/copilot/chat",r=>{
+    questions.push(r.request().postDataJSON().messages.at(-1).content);
+    const delta=answers.shift();
+    const stream=[{type:"text",delta},{type:"done",metrics:{backend:"fake",evidence:"fixture",model:"fake",first_text_ms:1,total_ms:2,
+      rounds:1,tool_calls:[],usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0},cost_usd:0}}];
+    return r.fulfill({contentType:"text/event-stream",body:stream.map(e=>"event: "+e.type+"\ndata: "+JSON.stringify(e)+"\n\n").join("")});
+  });
+  return questions;
+}
+
+test("ask about a hypothetical cell separately from the live strike and stress breakdown",async({page})=>{
+  const lab=await setup(page);
+  await expect(page.getByText(/of 10 fit/)).toBeVisible();
+  await page.getByRole("button",{name:/Try \$1.95/}).click();
+  await page.getByLabel("Map IV shift").press("ArrowLeft");
+  await page.getByLabel("Map spread").press("ArrowRight");
+  await page.getByRole("button",{name:/Flat .* in 30 min/}).click();
+  await page.getByRole("button",{name:"Ask about this cell"}).click();
+  const message=page.getByRole("dialog").getByLabel("Message",{exact:true});
+  await expect(message).toHaveValue(/Flat at \$100.00 in 30 min. Entry \$1.95, IV shift -1 pts, exit spread 1.5×/);
+  const snapshot=await message.inputValue();
+  expect(snapshot).toContain("Same cell at quoted ask");
+  expect(snapshot).toContain("Max entry for gain only $1.95, need 6¢ better");
+  expect(snapshot).toContain("IV −5 pts missed");
+  expect(snapshot).toContain("4 contracts, debit $805.60");
+  expect(snapshot.length).toBeLessThan(4000);
+  await page.clock.fastForward(16000);
+  await expect(message).toHaveValue(snapshot);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"Challenge with Copilot"}).click();
+  await expect(message).not.toHaveValue(/Hypothetical cell/);
+  expect(lab.sent()).toBe(0);
+});
+
+test("describe, preview, apply and restore a fixed-price idea with explicit consent",async({page},info)=>{
+  await page.setViewportSize({width:1440,height:960});
+  await setup(page);
+  const requests=await replies(page,["Verdict: Wait — Check the downside.\nRead: Thesis conditional · Timing open · Contract mixed\n"+ideaLine+"\nAgainst: A smaller move can miss."]);
+  let tracked=0;
+  await page.route("**/copilot/contract-decisions",r=>{if(r.request().method()==="POST") tracked++;return r.fulfill({json:{decisions:[]}});});
+  await page.getByText("Build with Copilot").click();
+  await page.getByLabel("Your NVDA idea").fill("Down to $98.50 by 45 minutes. Wrong at $100.40. $500 for 20%.");
+  await page.getByRole("button",{name:"Review with Copilot"}).click();
+  const dialog=page.getByRole("dialog");
+  await expect(dialog.getByLabel("Message",{exact:true})).toHaveValue(/Down to \$98.50/);
+  expect(requests).toHaveLength(0);
+  await dialog.getByRole("button",{name:"Send",exact:true}).click();
+  const preview=dialog.getByRole("region",{name:"Live Lab preview"});
+  await expect(preview).toContainText("Pin target $98.50");
+  await expect(preview).toContainText("Budget $500.00");
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toContain("LAB NVDA");
+  await expect(page.getByLabel("Max debit $")).toHaveValue("1000");
+  const apply=preview.getByRole("button",{name:/Apply inputs/}).first();
+  await preview.evaluate(el=>el.scrollIntoView({block:"center"}));
+  await page.screenshot({path:info.outputPath("idea-desktop.png")});
+  await page.setViewportSize({width:390,height:844});
+  await preview.evaluate(el=>el.scrollIntoView({block:"center"}));
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
+  await page.screenshot({path:info.outputPath("idea-phone.png")});
+  const question=dialog.getByLabel("Message",{exact:true});
+  const followup=preview.getByRole("button",{name:"Draft a challenge for these strikes"});
+  await question.fill("Keep my question");
+  await expect(followup).toBeDisabled();
+  await question.fill("");
+  await followup.click();
+  await expect(question).toHaveValue(/Selected 2026-12-24 \$100 put/);
+  await expect(question).toHaveValue(/Max debit \$500.00/);
+  await expect(question).toHaveValue(/Alternative/);
+  expect(requests).toHaveLength(1);
+  await question.fill("");
+  await apply.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByLabel("Target price $")).toHaveValue("98.5");
+  await expect(page.getByLabel("Minutes",{exact:true})).toHaveValue("45");
+  await expect(page.getByLabel("Max debit $")).toHaveValue("500");
+  await expect(page.getByRole("button",{name:"Bearish · Puts"})).toHaveAttribute("aria-pressed","true");
+  await page.getByRole("button",{name:"Restore previous inputs"}).click();
+  await expect(page.getByLabel("Max debit $")).toHaveValue("1000");
+  await expect(page.getByLabel("Target move %")).toHaveValue("0.75");
+  expect(tracked).toBe(0);
+  expect(requests).toHaveLength(1);
+});
+
+test("a price failure withdraws the current preview without changing the question",async({page})=>{
+  const lab=await setup(page);
+  const requests=await replies(page,[ideaLine]);
+  await page.getByRole("button",{name:"Challenge with Copilot"}).click();
+  const dialog=page.getByRole("dialog");
+  await dialog.getByRole("button",{name:"Send",exact:true}).click();
+  await expect(dialog.getByRole("button",{name:/Apply inputs/}).first()).toBeVisible();
+  lab.fail();
+  await page.clock.fastForward(16000);
+  await expect(dialog.getByText(/Preview paused/)).toBeVisible();
+  await expect(dialog.getByRole("button",{name:/Apply inputs/})).toHaveCount(0);
+  expect(requests).toHaveLength(1);
+});
+
+test("a mismatched reply offers an unsent formatting request and never an apply action",async({page})=>{
+  await setup(page);
+  const questions=await replies(page,[ideaLine.replace("NVDA","AMD")]);
+  await page.getByRole("button",{name:"Challenge with Copilot"}).click();
+  const dialog=page.getByRole("dialog");
+  await dialog.getByRole("button",{name:"Send",exact:true}).click();
+  await dialog.getByRole("button",{name:"Draft a preview request"}).click();
+  await expect(dialog.getByLabel("Message",{exact:true})).toHaveValue(/LAB NVDA/);
+  await expect(dialog.getByRole("button",{name:/Apply inputs/})).toHaveCount(0);
+  expect(questions).toHaveLength(1);
 });
