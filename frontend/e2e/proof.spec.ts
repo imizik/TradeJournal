@@ -253,6 +253,31 @@ test("no pings, none scored, and a failed scorecard are distinct", async ({ page
   await expect(page.getByText("No position pings.")).toHaveCount(0);
 });
 
+test("the live cut pings (hour guard, deep red) lead Proof while the line-cross ping is off", async ({ page }) => {
+  const kind = (k: string, label: string, pings: number, acted: number, closed: number, open: number, usd: number) => ({
+    kind: k, kind_label: label, pings, acted, ignored: pings - acted, unscored: 0, ignored_closed: closed, ignored_open: open,
+    ignored_better: usd > 0 ? 1 : 0, ignored_worse: usd < 0 ? 1 : 0, ignored_vs_alert_usd: usd });
+  await page.route("**/copilot/desk/ping-week", route => route.fulfill({ json: { act_minutes: 15,
+    last_week: { ended: "2026-11-22", kinds: [kind("giveback", "Give-back", 2, 1, 1, 0, 40), kind("deep_red", "Deep red past the hour", 3, 1, 2, 0, -310),
+      kind("hold_hour", "Held an hour", 4, 3, 1, 0, -120)] },
+    this_week: { since: "2026-11-22", kinds: [kind("giveback", "Give-back", 1, 0, 1, 0, 20)] } } }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/proof");
+  const last = page.getByTestId("ping-week-last");
+  const readouts = last.getByTestId("cut-readout");
+  await expect(readouts).toHaveCount(2);
+  await expect(readouts.nth(0)).toContainText("Held an hour · acted on");
+  await expect(readouts.nth(0)).toContainText("3 of 4");
+  await expect(readouts.nth(1)).toContainText("Deep red past the hour · acted on");
+  await expect(readouts.nth(1)).toContainText("1 of 3");
+  await expect(readouts.nth(1)).toContainText("-$310");
+  await expect(last.getByTestId("ping-week-kind")).toHaveCount(1);
+  await expect(last.getByTestId("ping-week-kind")).toContainText("Give-back");
+  await expect(readouts.nth(0)).toBeInViewport();
+  await expect(page.getByTestId("ping-week-this")).toContainText("No cut pings.");
+  await page.getByTestId("ping-week-last").screenshot({ path: test.info().outputPath("proof-live-cut-pings-phone.png") });
+});
+
 test("the ping scorecard says per ping type what he acted on and what ignoring cost", async ({ page }) => {
   const kind = (k: string, label: string, pings: number, acted: number, closed: number, open: number, usd: number) => ({
     kind: k, kind_label: label, pings, acted, ignored: pings - acted, ignored_closed: closed, ignored_open: open,

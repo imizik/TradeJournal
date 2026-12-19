@@ -419,7 +419,7 @@ function CutReadout({ cut }: { cut: PingKind }) {
   return <div data-testid="cut-readout" className="space-y-3">
     <dl className="grid grid-cols-2 gap-3">
       <div className="min-w-0">
-        <dt className="journal-caption">Cut-line pings acted on</dt>
+        <dt className="journal-caption">{cut.kind_label ?? "Cut ping"} · acted on</dt>
         <dd className="my-1 break-words text-2xl font-medium tabular-nums sm:text-3xl">{scored ? `${cut.acted} of ${scored}` : "Unscored"}</dd>
         <dd className="text-xs text-muted-foreground">{scored} scored · {cut.unscored ?? 0} unscored</dd>
       </div>
@@ -442,16 +442,20 @@ function CutReadout({ cut }: { cut: PingKind }) {
   </div>;
 }
 
+// The pings that say sell (position_alerts.CUT_KINDS), in the order they fire. The line-cross ping has been off since
+// December 8, 2026, so the hour guard and deep red carry the headline; each gets its own readout.
+const CUT_KINDS = ["hold_hour", "deep_red", "cut_cross", "same_day_1pm"];
+
 function PingWeekList({ title, kinds, coverage, testId }: { title: string; kinds: PingKind[]; coverage?: CutCoverage | null; testId: string }) {
-  const cut = kinds.find(k => k.kind === "cut_cross");
-  const other = kinds.filter(k => k !== cut);
+  const cuts = CUT_KINDS.flatMap(kind => kinds.filter(k => k.kind === kind));
+  const other = kinds.filter(k => !CUT_KINDS.includes(k.kind));
   const activity = coverage && (coverage.late || coverage.last_trade || coverage.minute_bar);
   return <div className="min-w-0 space-y-3" data-testid={testId}>
     <h3 className="flex items-center gap-2 text-base font-semibold tracking-tight">
       <span aria-hidden className={`h-2 w-2 rounded-full ${testId === "ping-week-last" ? "bg-primary" : "border border-muted-foreground"}`} />{title}
     </h3>
-    {cut ? <CutReadout cut={cut} /> : <p className="text-base font-medium">
-      {other.length ? (activity ? "No scored cut-line pings." : "No cut-line pings.") : (activity ? "No scored position pings." : "No position pings.")}
+    {cuts.length ? cuts.map(cut => <CutReadout key={cut.kind} cut={cut} />) : <p className="text-base font-medium">
+      {other.length ? (activity ? "No scored cut pings." : "No cut pings.") : (activity ? "No scored position pings." : "No position pings.")}
     </p>}
     {coverage === null && <p className="text-xs text-muted-foreground">Cut-line coverage unavailable.</p>}
     {coverage && (activity || coverage.unpriced_minutes > 0) ? <div className="border-l-2 pl-3 text-xs leading-5 text-muted-foreground">

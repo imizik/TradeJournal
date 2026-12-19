@@ -65,7 +65,8 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
   const back = from && from.startsWith("/") && !from.startsWith("//") ? { href: from, label: requestedLabel || (from.startsWith("/daily") ? "Back to Daily Review" : "Back") } : { href: "/trades", label: "Back to Trades" };
   const [tradeError, setTradeError] = useState(false);
   const [trade, setTrade] = useState<Trade | null>(null);
-  const [accounts, setAccounts] = useState<Account[]>([]);
+  // null while loading; false when the accounts could not be read (the label then says so instead of "Unknown account").
+  const [accounts, setAccounts] = useState<Account[] | false | null>(null);
   const [fills, setFills] = useState<Fill[] | null>(null);
   const [alpacaContexts, setAlpacaContexts] = useState<Record<string, FillMarketContext>>({});
   const [pathMetrics, setPathMetrics] = useState<TradePathMetrics | null>(null);
@@ -77,7 +78,7 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
   const copilotOn = useCopilotOn();
 
   useEffect(() => {
-    api.accounts().then(setAccounts).catch(() => setAccounts([]));
+    api.accounts().then(setAccounts).catch(() => setAccounts(false));
     Promise.all([api.trade(id), api.tradeFills(id).catch(() => [])])
       .then(([t, f]) => {
         setTrade(t);
@@ -130,7 +131,7 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
 
   const stock = trade.instrument_type === "stock";
   const size = recordedSize(trade, fills);
-  const account = accountLabel(accounts.find(a => a.id === trade.account_id), accounts);
+  const account = accounts ? accountLabel(accounts.find(a => a.id === trade.account_id), accounts) : accounts === false ? "Account unavailable" : null;
   const returnTo = `/trades?ticker=${encodeURIComponent(trade.ticker)}`;
   const planSection = plans && plans.length > 0 && <DashboardCard title="Pre-trade plan">
     <div className="space-y-3">{plans.map((capture) => <PlanSummary key={capture.id} capture={capture} />)}</div>
@@ -150,7 +151,7 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
             {trade.status}
           </span>
         </div>
-        <p className="flex min-w-0 items-center gap-1.5 break-words text-sm text-muted-foreground" data-testid="trade-account"><Wallet size={15} aria-hidden />{account}</p>
+        {account && <p className="flex min-w-0 items-center gap-1.5 break-words text-sm text-muted-foreground" data-testid="trade-account"><Wallet size={15} aria-hidden />{account}</p>}
         {newYorkSeconds(trade.opened_at) !== null && <Link href={chartLink({ symbol: trade.ticker, from: newYorkSeconds(trade.opened_at)!, to: newYorkSeconds(trade.closed_at) ?? newYorkSeconds(trade.opened_at), trade: trade.id })}
           className="journal-action ml-auto"><ChartCandlestick aria-hidden size={16} className="text-primary" />Open on chart</Link>}
         {trade.opened_at && <WatchDayLink from={trade.opened_at.slice(0, 10)} to={trade.closed_at?.slice(0, 10) ?? new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })}

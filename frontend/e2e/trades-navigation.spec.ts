@@ -180,3 +180,20 @@ for (const width of [390, 1440]) {
     await expect(page.getByRole("table").getByRole("link", { name: "AAPL", exact: true })).toBeVisible();
   });
 }
+
+test("the trade page names no account until the accounts load, and says so when they cannot", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route(url => url.pathname.endsWith("/accounts"), async route => { await held; await route.fallback(); });
+  await page.goto("/trades/00000000-0000-0000-0000-5eedf111000a");
+  await expect(page.getByRole("heading", { level: 1, name: /RCAT/ })).toBeVisible();
+  await expect(page.getByTestId("trade-account")).toHaveCount(0);
+  await expect(page.getByText("Unknown account")).toHaveCount(0);
+  release();
+  await expect(page.getByTestId("trade-account")).toHaveText("Roth IRA");
+  await page.unroute(url => url.pathname.endsWith("/accounts"));
+  await page.route(url => url.pathname.endsWith("/accounts"), route => route.fulfill({ status: 503 }));
+  await page.reload();
+  await expect(page.getByTestId("trade-account")).toHaveText("Account unavailable");
+  await expect(page.getByText("Unknown account")).toHaveCount(0);
+});
