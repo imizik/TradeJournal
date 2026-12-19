@@ -1,7 +1,7 @@
 import { evaluate, readIdea } from "../app/contract-lab/ideas";
 import { expect, test, type Page } from "@playwright/test";
 import type { ChainReply } from "../components/copilot/DeskChain";
-import { defaults, expirationAt, levels, maxEntry, modelRow, premium, quoteIssue } from "../lib/contractLab";
+import { defaults, expirationAt, levels, maxEntry, modelRow, premium, quoteBreakdown, quoteIssue, salePrices } from "../lib/contractLab";
 
 const at=Date.parse("2026-12-14T15:17:00Z")/1000;
 const close=Date.parse("2026-12-14T21:00:00Z")/1000;
@@ -149,6 +149,48 @@ test("the Lens clock and exact levels reach the heatmap and editable challenge",
   expect(lab.sent()).toBe(0);
 });
 
+test("sale thresholds clear the chosen net return and a penny less fails",()=>{
+  expect(salePrices(2.01,defaults)).toEqual({loss:1.52,even:2.02,goal:2.43});
+  expect(salePrices(1.95,defaults)).toEqual({loss:1.47,even:1.96,goal:2.35});
+  expect(salePrices(1.05,{fee:0,goal:20,loss:0})).toEqual({loss:1.05,even:1.05,goal:1.26});
+  expect(salePrices(.01,{fee:0,goal:.1,loss:100})).toEqual({loss:null,even:.01,goal:.02});
+  for(const entry of [.01,.09,.70,2.03,41.5,340.25]){
+    for(const fee of [0,.4,.5,.65,20])for(const pct of [0.1,15,25,99.9,100]){
+      const s=salePrices(entry,{fee,goal:pct,loss:pct})!;
+      const debit=entry*100+fee;
+      for(const [price,rate] of [[s.goal,pct],[s.even,0],[s.loss,-pct]] as const){
+        if(price===null){expect(rate).toBe(-100);continue;}
+        const net=(v:number)=>Math.max(0,100*v-fee)-debit;
+        expect(net(price)).toBeGreaterThanOrEqual(rate*debit/100-1e-8);
+        expect(net(price-.01)).toBeLessThan(rate*debit/100-1e-8);
+      }
+    }
+  }
+  expect(salePrices(0,defaults)).toBeNull();
+  expect(salePrices(Infinity,defaults)).toBeNull();
+  for(const invalid of [{goal:NaN},{loss:101},{loss:-1},{fee:-1}])
+    expect(salePrices(2,{...defaults,...invalid})).toBeNull();
+});
+
+test("a rising option midpoint can lose at the bid and the history costs reconcile",()=>{
+  const q={bid:1.90,ask:2.10},next={bid:2,ask:2.2};
+  const parts=quoteBreakdown(q,next,.4)!;
+  expect(parts.midpoint).toBeCloseTo(10);
+  expect(parts.cost).toBeCloseTo(20.8);
+  expect(parts.net).toBeCloseTo(-10.8);
+  expect(quoteBreakdown(q,{bid:2,ask:1.99},.4)).toBeNull();
+  expect(quoteBreakdown(q,{bid:2,ask:NaN},.4)).toBeNull();
+  expect(quoteBreakdown({...q,bid:0},next,.4)).toBeNull();
+  expect(quoteBreakdown(q,next,-1)).toBeNull();
+  for(const fee of [0,.40,2,20]){
+    for(const bid of [.01,.10,2,3.18])for(const ask of [bid,bid+.02,bid+1]){
+      const r=quoteBreakdown(q,{bid,ask},fee)!;
+      expect(r.net).toBeCloseTo(Math.max(0,100*bid-fee)-210-fee,8);
+      expect(r.midpoint-r.cost).toBeCloseTo(r.net,8);
+    }
+  }
+});
+
 test("entry ceilings include both fees and each stress changes just one input",()=>{
   expect(maxEntry(240.48,20,.4)).toBe(2);
   expect(maxEntry(240.4799,20,.4)).toBe(1.99);
@@ -241,6 +283,9 @@ test("loss and quantity limits reach the map, strike comparison and unsent Copil
   await expect(page.getByRole("row").filter({has:strike})).toContainText("$1.85");
   await page.getByRole("button",{name:"Try $1.85 base limit"}).click();
   await expect(page.getByRole("slider",{name:"Map entry"})).toHaveValue("1.85");
+  const sale=page.getByRole("group",{name:"Option sale prices"});
+  await expect(sale).toContainText("Hypothetical entry below bid $1.95");
+  await expect(sale).toContainText("$2.05");
   await expect(limits).toContainText("Ask $2.01");
   await page.getByRole("button",{name:"Challenge with Copilot"}).click();
   const message=page.getByRole("dialog").getByLabel("Message",{exact:true});
@@ -249,6 +294,7 @@ test("loss and quantity limits reach the map, strike comparison and unsent Copil
   expect((await message.inputValue()).length).toBeLessThan(4000);
   await page.keyboard.press("Escape");
   await page.getByLabel("Loss limit %").fill("100");
+  await expect(sale).toContainText("No floor");
   await page.getByLabel("Max debit $").fill("805.60");
   await expect(limits).toContainText("Max $2.01 to keep 4 contracts");
   await expect(limits).toContainText("12¢ to limit");
@@ -262,6 +308,8 @@ test("loss and quantity limits reach the map, strike comparison and unsent Copil
   await expect(limits).not.toContainText("Below modeled qty");
   await expect(limits).toContainText("Ask at limit");
   await expect(limits).toContainText("Set by budget");
+  await page.getByRole("slider",{name:"Map entry"}).press("End");
+  await expect(sale).toContainText("Over budget for one contract");
   await page.getByLabel("Loss limit %").fill("0");
   await page.getByLabel(/IV change/).fill("-45");
   await expect(limits).toContainText("No positive cent price");
@@ -273,10 +321,17 @@ test("explore entry, price and time without changing the thesis or the selected 
   await setup(page);
   const map=page.getByRole("table",{name:/Modeled return/});
   await expect(map).toBeVisible();
+  const exits=page.getByRole("group",{name:"Option sale prices"});
+  await expect(exits).toContainText("Entry $2.01");
+  await expect(exits).toContainText("Current bid $1.95");
+  await expect(exits.locator("b")).toHaveText(["Option exit · Entry $2.01","$1.52","$2.02","$2.43"]);
+  await exits.evaluate(el=>el.scrollIntoView({block:"center"}));
+  await page.screenshot({path:info.outputPath("exit-desktop.png")});
   await expect(page.getByText("Need 6¢ better")).toBeVisible();
   await expect(map.getByRole("row",{name:/Lens \+/})).toContainText("$100.50");
   await expect(map.getByRole("button",{name:/Target .* in 15 min/})).toHaveText("+16.6%");
   await page.getByRole("button",{name:"Try $1.95"}).click();
+  await expect(exits.locator("b")).toHaveText(["Option exit · Entry $1.95","$1.47","$1.96","$2.35"]);
   await expect(map.getByRole("button",{name:/Target .* in 15 min/})).toHaveText("+20.2%");
   await page.getByLabel("Minutes",{exact:true}).fill("23");
   const other=map.getByRole("button",{name:/Flat .* in 23 min/});
@@ -284,6 +339,7 @@ test("explore entry, price and time without changing the thesis or the selected 
   await expect(other).toHaveAttribute("aria-pressed","true");
   await page.getByRole("slider",{name:"Map spread"}).press("End");
   await page.getByRole("slider",{name:"Map IV shift"}).press("ArrowLeft");
+  await expect(exits.locator("b")).toHaveText(["Option exit · Entry $1.95","$1.47","$1.96","$2.35"]);
   await page.getByRole("slider",{name:"Map entry"}).press("ArrowRight");
   await expect(page.getByRole("slider",{name:"Map entry"})).toHaveValue("1.96");
   await expect(page.getByLabel(/IV change/)).toHaveValue("0");
@@ -296,8 +352,20 @@ test("explore entry, price and time without changing the thesis or the selected 
   await last.click();
   await expect(page.getByText("Wrong · $99.65 in 60m")).toBeVisible();
   await page.getByRole("button",{name:"Reset map"}).click();
+  await expect(exits).toContainText("$2.43");
+  await exits.evaluate(el=>el.scrollIntoView({block:"center"}));
+  await page.screenshot({path:info.outputPath("exit-phone.png")});
   await expect(page.getByRole("slider",{name:"Map entry"})).toHaveValue("2.01");
+  await page.getByRole("button",{name:"Pin contract"}).click();
+  await expect(page.getByText("Pinned $100 · 2026-12-18 · Quotes still update")).toBeVisible();
   await page.getByLabel("Gain goal %").fill("10");
+  await expect(exits).toContainText("$2.22");
+  await page.clock.fastForward(16000);
+  await expect(exits).toContainText("Entry $2.01");
+  await page.getByRole("button",{name:"Follow ranking"}).click();
+  await expect(page.getByText("Auto · The top affordable contract can change")).toBeVisible();
+  await expect(exits).toContainText("Entry $5.41");
+  await expect(exits).toContainText("$5.96");
   await page.getByRole("button",{name:/^Stress /}).click();
   const stress=page.getByRole("table",{name:"Stress tests"});
   await expect(stress.getByRole("row")).toHaveCount(6);
@@ -357,6 +425,7 @@ test("compare two dates, change thesis, hold an unsent snapshot during refresh a
   await expect(page.getByText("Price feed interrupted")).toBeVisible();
   await expect(page.getByRole("table")).toHaveCount(0);
   await expect(page.getByRole("button",{name:"Challenge with Copilot"})).toHaveCount(0);
+  await expect(page.getByRole("group",{name:"Option sale prices"})).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -402,6 +471,7 @@ test("save the chosen thesis exactly once, then compare the observed bid and mis
   await page.getByRole("button",{name:"5m",exact:true}).click();
   await expect(page.getByText(/Partial quotes/)).toBeVisible();
   await expect(page.getByText(/12\.63 \/ \$100/)).toBeVisible();
+  await expect(page.getByText(/Sale needed from saved ask/).first()).toBeVisible();
   await expect(page.getByText("No exit mark")).toHaveCount(2);
   await page.screenshot({path:info.outputPath("tracker.png"),fullPage:true});
   await page.setViewportSize({width:390,height:844});
@@ -442,6 +512,8 @@ test("first pick stays blind until saved, then a switch uses the one-minute ask,
   await expect(page.getByText("Build with Copilot")).toHaveCount(0);
   await expect(page.getByRole("table")).toHaveCount(0);
   await expect(page.getByText(/Heatmap|Max entry|Sort by stress/)).toHaveCount(0);
+  await expect(page.getByRole("button",{name:/Pin contract|Follow ranking/})).toHaveCount(0);
+  await expect(page.getByRole("group",{name:"Option sale prices"})).toHaveCount(0);
   await expect(page.getByText(/Delayed SIP|Lab alternative|Fits/)).toHaveCount(0);
   await expect(page.getByRole("button",{name:/Challenge with Copilot/})).toHaveCount(0);
   await page.getByRole("button",{name:"No",exact:true}).click();
@@ -481,20 +553,46 @@ test("first pick stays blind until saved, then a switch uses the one-minute ask,
   await expect(page.getByText("Original max for 1 · $1.15 · Above limit")).toBeVisible();
   await expect(page.getByText(/Original max for 1 .*Within limit/)).toBeVisible();
   await expect(page.getByText("Affordable qty · 21 → 4")).toBeVisible();
+  await expect(page.getByText(/Sale needed from 1m ask · \$2.01 to break even · \$2.05 for \+2% \(was/)).toBeVisible();
+  await expect(page.getByText(/Sale needed from 1m ask · \$3.01 to break even · \$3.07 for \+2%/)).toBeVisible();
+  await expect(page.getByText("Per contract · Midpoint move −$45.00 · Spread and fees $5.80 · Net −$50.80")).toBeVisible();
+  await expect(page.getByText("Per contract · Midpoint move +$55.00 · Spread and fees $5.80 · Net +$49.20")).toBeVisible();
   await expect(page.getByText("Ask size 2 · Exit bid size 4 · Entry below modeled qty of 4")).toBeVisible();
   await expect(page.getByText("Ask size 4 · Exit bid size 1 · Exit below modeled qty of 3")).toBeVisible();
   await expect(page.getByText(/999.00/)).toHaveCount(0);
   await page.screenshot({path:info.outputPath("first-result.png"),fullPage:true});
   await page.getByRole("button",{name:"1m · entry"}).click();
   await expect(page.getByText(/Switch vs original|Exit bid|\+\$350.80/)).toHaveCount(0);
+  await expect(page.getByText(/Per contract · Midpoint move/)).toHaveCount(0);
   await expect(page.getByText("Ask size 2 · Entry below modeled qty of 4")).toBeVisible();
   await page.getByRole("button",{name:"5m",exact:true}).click();
   await expect(page.getByText(/Switch vs original/)).toHaveCount(0);
   await expect(page.getByText("Ask size 4 · Exit bid size unknown")).toBeVisible();
+  await expect(page.getByText(/Per contract · Midpoint move/)).toHaveCount(1);
   await expect(page.getByText(/No exit mark/)).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
   expect(lab.sent()).toBe(0);
   expect(requests).toHaveLength(2);
+});
+
+test("history separates a profitable midpoint move from a loss against the displayed bid",async({page},info)=>{
+  const leg={strike:100,expiry:expiries[0],quoted:at,bid:1.9,ask:2.1,iv:.5,key:"test"};
+  const record={operation:"demo",symbol:"NVDA",side:"call",saved:at,minutes:15,goal:20,
+    spot:100,target:102,wrong:99,fee:.4,budget:1000,loss:25,spread:1,ivShift:0,legs:[leg],
+    marks:{1:{state:"observed",quotes:[{bid:1.85,ask:1.88,net:100*(184.6/210.4-1)}]},
+      15:{state:"observed",quotes:[{bid:2,ask:2.2,net:100*(199.6/210.4-1)}]}}};
+  await page.route("**/copilot/contract-decisions",r=>r.fulfill({json:{decisions:[record]}}));
+  await page.setViewportSize({width:390,height:844});
+  await setup(page);
+  await page.getByRole("button",{name:"Tracked decisions",exact:true}).click();
+  const history=page.getByRole("region",{name:"Tracked decisions"});
+  await history.locator("summary").click();
+  await expect(history.getByText("Sale needed from saved ask · $2.11 to break even · $2.53 for +20%")).toBeVisible();
+  const costs=history.getByText("Per contract · Midpoint move +$10.00 · Spread and fees $20.80 · Net −$10.80");
+  await expect(costs).toBeVisible();
+  await costs.evaluate(el=>el.scrollIntoView({block:"center"}));
+  await page.screenshot({path:info.outputPath("exit-review-phone.png")});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
 });
 
 test("first-pick review keeps missing entries, missing limits, zero prices and unaffordable asks distinct",async({page})=>{
@@ -519,6 +617,9 @@ test("first-pick review keeps missing entries, missing limits, zero prices and u
   await expect(history.getByText("1m ask · Unavailable")).toBeVisible();
   await expect(history.getByText("Over budget at entry")).toBeVisible();
   await expect(history.getByText(/Keep vs original/)).toHaveCount(3);
+  await expect(history.getByText(/Sale needed from 1m ask · \$2.01 to break even · \$2.41 for \+20%/)).toHaveCount(3);
+  await expect(history.getByText(/Sale needed/)).toHaveCount(3);
+  await expect(history.getByText(/Per contract · Midpoint move/)).toHaveCount(0);
   await expect(history.getByText(/size shortfall/)).toHaveCount(0);
 });
 
@@ -571,6 +672,7 @@ test("ask about a hypothetical cell separately from the live strike and stress b
   await expect(message).toHaveValue(/Flat at \$100.00 in 30 min. Entry \$1.95, IV shift -1 pts, exit spread 1.5×/);
   const snapshot=await message.inputValue();
   expect(snapshot).toContain("Same cell at quoted ask");
+  expect(snapshot).toContain("Selected cell at $1.95 entry. Minimum whole-cent sale after fees $1.96 to break even, $2.35 for +20%.");
   expect(snapshot).toContain("Max entry for gain only $1.95, need 6¢ better");
   expect(snapshot).toContain("IV −5 pts missed");
   expect(snapshot).toContain("4 contracts, debit $805.60");
@@ -580,6 +682,7 @@ test("ask about a hypothetical cell separately from the live strike and stress b
   await page.keyboard.press("Escape");
   await page.getByRole("button",{name:"Challenge with Copilot"}).click();
   await expect(message).not.toHaveValue(/Hypothetical cell/);
+  await expect(message).toHaveValue(/Selected contract at \$2.01 entry.*\$2.02 to break even, \$2.43 for \+20%/);
   expect(lab.sent()).toBe(0);
 });
 

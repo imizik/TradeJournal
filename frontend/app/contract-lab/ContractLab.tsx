@@ -180,6 +180,12 @@ function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
         :<>
         {problem && !issue && <p className="text-xs text-amber-300">{other} · {problem} Showing the first expiry only.</p>}
         {invalidText && <p role="alert" className="text-amber-300">{invalidText}</p>}
+        {(pick || selected) && <div className="flex flex-wrap items-center justify-between gap-x-3 text-xs">
+          <span className="text-muted-foreground">{pick?`Pinned $${pick.strike} · ${pick.date} · Quotes still update`:
+            "Auto · The top affordable contract can change"}</span>
+          <button type="button" className="min-h-11 text-primary hover:underline sm:min-h-7" onClick={()=>
+            select(!pick && selected?{date:selected.expiry,strike:selected.strike}:null)}>{pick?"Follow ranking":"Pin contract"}</button>
+        </div>}
         {!issue && !invalidText && pick && !selected && <p role="status">Selected {pick.date} ${pick.strike} is unavailable or excluded. Choose another strike below.</p>}
         {!issue && !invalidText && !rows.length && <p role="status">No fresh two-sided standard quotes could be priced. Waiting for the next update.</p>}
         {!issue && !invalidText && rows.length>0 && !rows.some(r=>r.lots) && <p role="status">No whole contract fits this debit cap.</p>}

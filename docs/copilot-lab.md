@@ -2126,6 +2126,10 @@ unverified 100-share contract sizes, adjusted roots, zero bids and failed refres
 The Stock trade time is the provider print, separate from the time the cache was read.
 
 Choose calls or puts and use moves relative to the current stock price, or pin dollar levels.
+Exploration starts on the top affordable contract unless a specific strike was supplied.
+**Pin contract** or select a row to keep that strike and expiry through changes to the goal
+or quotes. The prices still update. **Follow ranking** returns to the automatic selection.
+The blind first pick never follows the ranking.
 The intraday horizon must fit inside today's regular session. The calculator fits volatility to the
 bid/ask midpoint using a European model with zero rates and dividends, calendar seconds over 365 days,
 today’s session close or 16:00 Eastern for later expiries. A midpoint at intrinsic value cannot
@@ -2171,6 +2175,23 @@ for per-contract and whole-lot dollars. The map can try a different entry, IV sh
 changing midpoint IV, the live comparison, saved decision or base Copilot challenge. Overrides clear when
 leaving the map or changing contracts. A dash means the exit is outside the session or IV is invalid.
 Lens levels come from the active checkpoint's own base and hour. They are reference prices only.
+
+**Option exit** uses the map entry, independent of the modeled stock path, elapsed time, IV or
+spread. For a standard long option, multiply the entry premium by 100 and add the entry fee.
+Multiply that debit by one plus the return required and add the exit fee. Round up to whole
+dollars per contract to get cents per share. The three prices correspond to staying within the
+loss limit, breaking even and meeting the gain goal. At 100% loss tolerance the modeled zero
+proceeds need no floor. These are arithmetic thresholds. A contract's tick size or available
+liquidity may prevent a sale at that price.
+
+The editable question uses the selected contract's ask or the chosen map cell's hypothetical
+entry, when the sale note fits the question. The history uses the saved ask for explorations
+and recomputes from the one-minute ask for first picks. A missing or unaffordable entry has
+no history threshold. When both quotes are complete, history also shows the midpoint change
+per contract, less both half spreads and fees, reconciling to buying at the ask and selling
+at the bid. The exit fee is capped by gross sale proceeds, consistent with the zero floor.
+An improving midpoint with a negative net result is highlighted. This changes neither what
+is saved nor the quote-based outcome.
 
 **Stress** changes one input at a time from the live comparison. Exit 15 minutes later, reach 70%
 of the target move, subtract five IV points, double the modeled exit spread or pay three cents more
