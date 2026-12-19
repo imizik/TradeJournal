@@ -8,7 +8,7 @@ import { dollars, signed } from "./Payoff";
 import { stressCount, type MapPoint } from "./ScenarioExplorer";
 
 const stamp=(epoch:number)=>new Date(epoch*1000).toISOString();
-const limit=(r:Scenario)=>r.ceiling==null?"none":dollars(r.ceiling);
+const limit=(price:number|null)=>price===null?"none":dollars(price);
 const format=(symbol:string)=>`LAB ${symbol} call target <price> wrong <price> minutes <integer> budget <dollars> goal <percent>`;
 
 export function IdeaBox({symbol,disabled,build}:{symbol:string;disabled:boolean;build:(idea:string)=>void}) {
@@ -27,12 +27,14 @@ export function IdeaBox({symbol,disabled,build}:{symbol:string;disabled:boolean;
 }
 
 function contract(r:Scenario, index:number, t:Thesis) {
+  const plan=r.plan;
   const gap=r.ceiling===null?"":r.ask>r.ceiling+1e-8?`, need ${Math.ceil((r.ask-r.ceiling)*100-1e-8)}¢ better`:"";
   const failures=r.stresses.map(({label,result})=>!result?label+" unavailable":
     result.failures.length?label+" missed "+result.failures.join("/"):null).filter(Boolean);
   return [
     `${index?"Alternative":"Selected"} ${r.expiry} $${r.strike} ${t.side} at ${stamp(r.quoted)} bid/ask ${dollars(r.bid)}/${dollars(r.ask)}${r.wide?" wide":""}, IV ${(100*r.iv).toFixed(1)}%, ${r.lots} contracts, debit ${dollars(r.debit*r.lots)}, target/flat/wrong ${[r.atTarget,r.flat,r.atWrong].map(v=>signed(v*r.lots)).join("/")}, goal stock ${r.priceForGoal==null?"unreachable":dollars(r.priceForGoal)}. ${r.fits?"Fits":"Outside limits"}.`,
-    `Max entry for gain only ${limit(r)}${gap}${r.ceiling!==null && r.ceiling<r.bid-1e-8?", below bid":""}. Stress ${stressCount(r)}.`,
+    `Max entry for gain only ${limit(r.ceiling)}${gap}${r.ceiling!==null && r.ceiling<r.bid-1e-8?", below bid":""}.`,
+    `All limits for 1 contract ${limit(plan.limit)} (${plan.binding.toLowerCase()}${plan.limit!==null && plan.limit<r.bid-1e-8?", below bid":""})${plan.forSize!==null?`, max ${dollars(plan.forSize)} for ${r.lots} contracts`:""}. Stress ${stressCount(r)}.`,
     !index && failures.length?failures.join(", ")+".":"",
   ].filter(Boolean).join(" ");
 }
@@ -101,7 +103,8 @@ function Preview({text,symbol,chains,spot,now,inputs,issue,apply,lensLine,offerD
       {choices.map(r=><div key={r.key} className="border-t pt-2">
         <div className="flex flex-wrap justify-between gap-1"><b>${r.strike} · {r.expiry}</b>
           <span className={r.fits?"text-emerald-400":"text-amber-300"}>{r.fits?"Fits":"Outside limits"}{r.wide?" · Wide":""}</span></div>
-        <div>{r.lots} × ask {dollars(r.ask)} · Debit {dollars(r.lots*r.debit)} · <span className="inline-block">Max entry {limit(r)}</span></div>
+        <div>{r.lots} × ask {dollars(r.ask)} · Debit {dollars(r.lots*r.debit)}</div>
+        <div>Max entry {limit(r.plan.limit)} for 1 · {r.plan.binding}</div>
         <div>Target {signed(r.lots*r.atTarget)} · Wrong {signed(r.lots*r.atWrong)} · Stress {stressCount(r)}</div>
         <button type="button" className="mt-1 min-h-11 w-full rounded-md border font-medium text-primary hover:bg-secondary sm:min-h-9"
           onClick={()=>apply(draft,prices,r)}>Apply inputs · ${r.strike} {draft.side} · {r.expiry.slice(5)}</button>

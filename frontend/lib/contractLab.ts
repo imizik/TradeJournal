@@ -70,6 +70,20 @@ export function maxEntry(proceeds:number, goal:number, fee:number) {
   return cents>0?cents/100:null;
 }
 
+// A loss limit of L% requires at least (1-L/100) of the debit back at the
+// wrong price. A 100% limit imposes no constraint, even with zero proceeds.
+function entryPlan(gain:number|null, wrongProceeds:number, t:Thesis, lots:number) {
+  const caps:[string,number|null][]=[
+    ["Gain goal",gain],
+    ["Budget",maxEntry(t.budget,0,t.fee)],
+  ];
+  if (t.loss<100) caps.push(["Loss limit",maxEntry(wrongProceeds,-t.loss,t.fee)]);
+  const limit=Math.min(...caps.map(([,v])=>v??0)) || null;
+  const binding=caps.filter(([,v])=>v===limit).map(([name])=>name).join(" + ");
+  const sizeCap=lots>1?maxEntry(t.budget/lots,0,t.fee):null;
+  return {limit,binding,forSize:sizeCap!==null && limit!==null && sizeCap<limit?sizeCap:null};
+}
+
 function position(entry:number, t:Thesis) {
   const debit=entry*100+t.fee;
   return {debit,lots:Math.floor((t.budget+1e-8)/debit)};
@@ -133,9 +147,10 @@ export function modelRow(chain:ChainReply, row:ChainReply["rows"][number], spot:
     stress("2× exit spread",{spread:t.spread*2}),
     stress("Entry +3¢",{entry:ask+.03}),
   ];
+  const ceiling=maxEntry(atTarget+debit,t.goal,t.fee);
   return {key:option.symbol, expiry, strike:k, bid, ask, quoted:option.quoted_at!, wide:option.wide,
     iv, debit, lots, priceForGoal, atTarget, flat, atWrong, decay, vol, friction, pnl,simulate,
-    ceiling:maxEntry(atTarget+debit,t.goal,t.fee),stresses,
+    ceiling,plan:entryPlan(ceiling,atWrong+debit,t,lots),stresses,
     passed:stresses.filter(s=>s.result?.failures.length===0).length,
     missing:stresses.filter(s=>!s.result).length,
     fits:lots>0 && atTarget>=needed && atWrong>=-t.loss/100*debit};

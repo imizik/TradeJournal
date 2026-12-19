@@ -2124,10 +2124,19 @@ at the adverse price. This is a scenario screen with no expected-return claim. T
 checkpoint retains its own reference price and clock. Neither probability estimates direction or
 the chance of hitting a custom target.
 
-**Max entry** is the highest penny premium per share that would meet the gain goal at the target
-and horizon. Divide modeled net exit proceeds per contract by one plus the desired return, subtract
-the entry fee and round down to whole dollars per 100-share contract. A result under one cent per
-share has no positive entry. Budget, modeled downside, tick rules and actual fills are separate.
+**Max entry** is the highest premium per share that meets the gain goal at the target, the loss
+limit at the wrong price and the budget for one contract at the chosen horizon. Divide modeled net
+proceeds at the target by one plus the desired return. Divide net proceeds at the wrong price by
+one minus the allowed loss fraction, omitting that test at 100% loss tolerance. Take the smallest
+of these debit limits and the budget, subtract the entry fee, then round down to whole dollars per
+100-share contract. A result under one cent per share has no positive entry.
+
+The detail names the tightest constraint, shows the gain-only price when it differs and flags
+limits below the bid. When paying the one-contract maximum would shrink the displayed quantity,
+the smaller price to keep that quantity uses the budget divided by those lots before the entry fee.
+The comparison and tracking still use the quoted ask. The heatmap can try the base plan limit as
+a hypothetical price while retaining its other overrides. Prices can move, the tick size may differ,
+and a modeled limit guarantees neither execution nor a maximum loss.
 
 **Heatmap** shows modeled net return on debit across stock prices and elapsed minutes. Select a cell
 for per-contract and whole-lot dollars. The map can try a different entry, IV shift or spread without
@@ -2142,7 +2151,7 @@ tests. Unavailable checks stay explicit. The count carries no probability estima
 changes table order only and preserves the original alternative selection rule.
 
 **Challenge with Copilot** opens the in-page panel with an editable snapshot of the selected row and
-up to two affordable alternatives at the quoted asks. It includes gain ceilings, stress counts, the
+up to two affordable alternatives at the quoted asks. It includes gain-only and joint entry limits, stress counts, the
 selected contract's failed checks and available Lens context. **Ask about this cell** adds a separate
 hypothetical entry, stock level, elapsed time, IV shift and spread. Compare its per-contract result
 with paying the ask under the same exit assumptions. Quotes refreshing never rewrite an open question.
