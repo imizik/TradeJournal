@@ -1,11 +1,13 @@
 import { useState, type ReactNode } from "react";
 import type { Scenario, Thesis } from "@/lib/contractLab";
+import { lensPrice } from "@/lib/lensWindow";
 import { cn } from "@/lib/utils";
 import { AskSize, dollars, signed, tone } from "./Payoff";
 
 const muted="text-xs leading-5 text-muted-foreground";
 const percent=(v:number)=>(v>0?"+":"")+v.toFixed(1)+"%";
-type Lens={base:number;from:string;to:string;delayed?:boolean|null};
+type Lens={base:number;lower:number;upper:number;from:string;to:string;delayed?:boolean|null};
+export const levelPrice=(name:string,price:number)=>name.startsWith("Lens ")||name==="Flat"?lensPrice(price):dollars(price);
 export type MapPoint={name:string;price:number;minutes:number;entry:number;shift:number;spread:number};
 type Props={askCell:(point:MapPoint)=>void;r:Scenario;t:Thesis;spot:number;target:number;wrong:number;lens:Lens|null};
 
@@ -63,7 +65,7 @@ function Heatmap({r,t,spot,target,wrong,lens,askCell}:Props) {
   const levels=[
     {name:"Target",price:target},{name:"70% move",price:spot+(target-spot)*.7},
     {name:"Flat",price:spot},{name:"Wrong",price:wrong},
-    ...(lens?[{name:"Lens +",price:lens.base*1.005},{name:"Lens −",price:lens.base*.995}]:[]),
+    ...(lens?[{name:"Lens +",price:lens.upper},{name:"Lens −",price:lens.lower}]:[]),
   ].sort((a,b)=>b.price-a.price);
   const columns=times.map(minutes=>({minutes,sim:r.simulate({entry,shift,spread,minutes})}));
   const row=levels.find(x=>x.name===cell?.name) ?? levels.find(x=>x.name==="Target")!;
@@ -98,14 +100,14 @@ function Heatmap({r,t,spot,target,wrong,lens,askCell}:Props) {
           {times.map(m=><th key={m} className={cn("pb-1 font-medium",m===t.minutes && "text-primary")}>{m}m</th>)}</tr></thead>
         <tbody>{levels.map(level=><tr key={level.name}>
           <th className="sticky left-0 whitespace-nowrap bg-card pr-1 text-left font-medium">
-            <span className="block text-[10px] text-muted-foreground sm:inline-block sm:w-16 sm:text-xs">{level.name}</span>{dollars(level.price)}
+            <span className="block text-[10px] text-muted-foreground sm:inline-block sm:w-16 sm:text-xs">{level.name}</span>{levelPrice(level.name,level.price)}
           </th>
           {columns.map(c=>{
             if (!c.sim) return <td key={c.minutes} className="text-muted-foreground">—</td>;
             const v=100*c.sim.pnl(level.price)/c.sim.debit;
             const active=row===level && focused===c;
             return <td key={c.minutes}><button aria-pressed={active}
-              aria-label={`${level.name} ${dollars(level.price)} in ${c.minutes} min, ${percent(v)}`}
+              aria-label={`${level.name} ${levelPrice(level.name,level.price)} in ${c.minutes} min, ${percent(v)}`}
               className={cn("min-h-11 w-full whitespace-nowrap rounded px-1 text-[11px] hover:ring-1 hover:ring-inset sm:min-h-8 sm:text-xs",
                 v>=t.goal?"bg-emerald-400/25":v>0?"bg-emerald-400/10":v< -t.loss?"bg-rose-400/25":v<0?"bg-rose-400/10":"bg-secondary",
                 active && "ring-2 ring-inset ring-primary")}
@@ -115,7 +117,7 @@ function Heatmap({r,t,spot,target,wrong,lens,askCell}:Props) {
       </table>
     </div>
     {sim?<p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-live="polite">
-      <b>{row.name} · {dollars(row.price)} in {minutes}m</b>
+      <b>{row.name} · {levelPrice(row.name,row.price)} in {minutes}m</b>
       <span>{signed(sim.pnl(row.price))} each</span>
       {sim.lots?<b className={tone(sim.pnl(row.price))}>{signed(sim.lots*sim.pnl(row.price))} on {sim.lots} × {dollars(sim.debit)}</b>
         :<span className="text-amber-300">Over budget · 0 contracts</span>}
@@ -125,7 +127,7 @@ function Heatmap({r,t,spot,target,wrong,lens,askCell}:Props) {
     </p>:<p role="status" className="text-amber-300">Map IV must stay positive. Raise the shift or reset the map.</p>}
     <p className={muted}>Net return on debit · Stronger colors mark goal met or loss limit exceeded.
       {columns.some(c=>!c.sim) && sim && " Dashes are outside the session."}
-      {lens && ` Lens ±0.5% from ${dollars(lens.base)}, ${lens.from}–${lens.to} ET${lens.delayed?" (delayed)":""}. Reference levels only. No cell probabilities.`}</p>
+      {lens && ` Lens ±0.5% from ${lensPrice(lens.base)}, ${lens.from}–${lens.to} ET${lens.delayed?" (delayed)":""}. Reference levels only. No cell probabilities.`}</p>
   </div>;
 }
 
