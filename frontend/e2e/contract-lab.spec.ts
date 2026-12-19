@@ -93,7 +93,7 @@ test("IV precision preserves the cent boundary and refuses an exactly intrinsic 
   expect(next.pnl(target)).toBeLessThan(.2*next.debit);
 });
 
-async function setup(page:Page,path="/contract-lab?symbol=NVDA"){
+async function setup(page:Page,path="/contract-lab?symbol=NVDA",checkpoint=100){
   await page.clock.install({time:new Date(at*1000)});
   let failed=false, sent=0, polls=0;
   await page.route("**/copilot/status",r=>r.fulfill({json:{enabled:true,backend:"fake",evidence:"fixture",model:"fake",
@@ -101,7 +101,7 @@ async function setup(page:Page,path="/contract-lab?symbol=NVDA"){
   await page.route("**/copilot/investigations?*",r=>r.fulfill({json:{investigations:[]}}));
   await page.route("**/copilot/chat",r=>{sent++;return r.abort();});
   await page.route("**/market-context/lens",r=>r.fulfill({json:{state:"active",now:"2026-12-14T10:17:00-05:00",session:"2026-12-14",
-    delayed:true,panels:{6:{NVDA:{move:.63,both:.14}}},bars:{NVDA:Array(6).fill([100,101,99,100,5000])}}}));
+    delayed:true,panels:{6:{NVDA:{move:.63,both:.14}}},bars:{NVDA:Array(6).fill([100,checkpoint+1,99,checkpoint,5000])}}}));
   await page.route("**/copilot/chain?*",async r=>{
     const url=new URL(r.request().url());
     polls++;
@@ -125,6 +125,27 @@ test("a reachable put goal agrees across detail, strike table and unsent Copilot
   await page.screenshot({path:info.outputPath("reachable-put.png")});
   await page.getByRole("button",{name:"Challenge with Copilot"}).click();
   await expect(page.getByRole("dialog").getByLabel("Message",{exact:true})).toHaveValue(/goal stock \$246\.48/);
+  expect(lab.sent()).toBe(0);
+});
+
+test("the Lens clock and exact levels reach the heatmap and editable challenge",async({page},info)=>{
+  const lab=await setup(page,undefined,105);
+  const context=page.getByRole("region",{name:"Market data"});
+  await expect(context).toContainText("43 min left");
+  await expect(context).toContainText("$104.475 / $105.525");
+  await expect(context).toContainText("$4.475 past lower");
+  await page.screenshot({path:info.outputPath("lab-reference.png")});
+  await page.getByRole("button",{name:/Lens \+ \$105\.525 in 15 min/}).click();
+  await page.getByRole("button",{name:"Ask about this cell"}).click();
+  const message=page.getByRole("dialog").getByLabel("Message",{exact:true});
+  await expect(message).toHaveValue(/Lens \+ at \$105\.525 in 15 min/);
+  await expect(message).toHaveValue(/43 min left. Original hour/);
+  expect((await message.inputValue()).length).toBeLessThan(4000);
+  await page.keyboard.press("Escape");
+  lab.fail();
+  await page.clock.fastForward(16000);
+  await expect(context).toContainText("Price feed interrupted");
+  await expect(context).not.toContainText("past lower");
   expect(lab.sent()).toBe(0);
 });
 

@@ -3,9 +3,10 @@ import { Sparkles } from "lucide-react";
 import CopilotPanel, { type PanelLink } from "@/components/copilot/CopilotPanel";
 import type { ChainReply } from "@/components/copilot/DeskChain";
 import { levels, type Scenario, type Thesis } from "@/lib/contractLab";
+import { lensPrice } from "@/lib/lensWindow";
 import { evaluate, readIdea, type Prices } from "./ideas";
 import { AskSize, dollars, signed } from "./Payoff";
-import { stressCount, type MapPoint } from "./ScenarioExplorer";
+import { levelPrice, stressCount, type MapPoint } from "./ScenarioExplorer";
 
 const stamp=(epoch:number)=>new Date(epoch*1000).toISOString();
 const limit=(price:number|null)=>price===null?"none":dollars(price);
@@ -44,7 +45,7 @@ function cellText(r:Scenario,point:MapPoint) {
   const sim=r.simulate({entry,minutes,shift,spread})!;
   const atAsk=r.simulate({minutes,shift,spread})!;
   return [
-    `Hypothetical cell for selected contract only. ${name} at ${dollars(price)} in ${minutes} min. Entry ${dollars(entry)}${entry<r.bid-1e-8?" below bid":""}, IV shift ${shift} pts, exit spread ${spread}×.`,
+    `Hypothetical cell for selected contract only. ${name} at ${levelPrice(name,price)} in ${minutes} min. Entry ${dollars(entry)}${entry<r.bid-1e-8?" below bid":""}, IV shift ${shift} pts, exit spread ${spread}×.`,
     `Net ${signed(sim.pnl(price))} each (${(100*sim.pnl(price)/sim.debit).toFixed(1)}%), ${sim.lots} contracts${sim.lots?", "+signed(sim.pnl(price)*sim.lots)+" total":", over budget"}. Same cell at quoted ask ${signed(atAsk.pnl(price))} each. Keep separate from the base thesis below.`,
   ].join(" ");
 }
@@ -56,7 +57,7 @@ export function challenge(symbol:string,spot:number,at:number,t:Thesis,rows:Scen
     build?`Build a ${symbol} scenario from my idea. Explain what could break it. My idea is “${query}”`:
       query?`Challenge this heatmap cell. Explain how much depends on entry, timing, volatility and exit spread. ${cellText(rows[0],query)}`:
       `Challenge my long ${symbol} ${t.side} idea. Review the selected strike, alternatives, waiting for a better entry and passing. Which assumption breaks first?`,
-    `Snapshot only. Stock ${dollars(spot)} at ${stamp(at)}. ${build?"Current defaults":"Base thesis"} · ${t.side}, target ${dollars(target)}, wrong at ${dollars(wrong)} in ${t.minutes} min. Max debit ${dollars(t.budget)}, goal +${t.goal}%, wrong-price loss limit ${t.loss}%.`,
+    `Snapshot only. Stock ${lensPrice(spot)} at ${stamp(at)}. ${build?"Current defaults":"Base thesis"} · ${t.side}, target ${dollars(target)}, wrong at ${dollars(wrong)} in ${t.minutes} min. Max debit ${dollars(t.budget)}, goal +${t.goal}%, wrong-price loss limit ${t.loss}%.`,
     lens,
     `Model uses zero carry, midpoint IV shifted ${t.ivShift} pts, entry at ask, exit less ${t.spread}× half spread, fee ${dollars(t.fee)} per side per contract. Entire debit at risk. No assumed fill or direction. Lens gives no custom target odds.`,
     ...(rows.length?["Whole-lot P/L at base horizon. Each stress independently checks gain, loss and budget. Counts are not probabilities.",...rows.map((r,i)=>contract(r,i,t))]:[]),
@@ -88,7 +89,7 @@ function Preview({text,symbol,chains,spot,now,inputs,issue,apply,lensLine,offerD
   const earnings=chains[0]?.earnings?.date;
   return <section aria-label="Live Lab preview" className="mt-3 space-y-2 rounded-lg border border-primary/40 bg-background p-3 text-xs leading-5 tabular-nums">
     <div className="flex flex-wrap items-center justify-between gap-1">
-      <b className="text-sm text-primary">Lab preview · {symbol} {dollars(spot)}</b><span>Long {draft.side} · {draft.minutes} min</span>
+      <b className="text-sm text-primary">Lab preview · {symbol} {lensPrice(spot)}</b><span>Long {draft.side} · {draft.minutes} min</span>
     </div>
     <div>Pin target <b>{dollars(prices.target)}</b> · Wrong <b>{dollars(prices.wrong)}</b><br/>
       <span className={draft.budget>inputs.budget?"text-amber-300":""}>Budget {dollars(draft.budget)}{draft.budget>inputs.budget?" (increased)":""}</span> · Gain +{draft.goal}% · Loss limit {draft.loss}%</div>

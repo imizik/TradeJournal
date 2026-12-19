@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Star } from "lucide-react";
 import { apiUrl } from "@/lib/api";
-import { tickFor, useDeskTicks } from "@/lib/deskTicks";
+import { tickFor, useDeskTicks, useHeldTicks } from "@/lib/deskTicks";
+import { lensDistance, lensLevels, lensPrice, lensWindow } from "@/lib/lensWindow";
 import { cn } from "@/lib/utils";
 
 type Forecast = { move: number; both: number; volume: number };
@@ -16,7 +17,6 @@ type Snapshot = {
   bars?: Record<string, Candle[]>;
 };
 const percent = (n: number) => Math.round(n * 100) + "%";
-const price = (n: number) => "$" + n.toFixed(2);
 const hour = (k: number) => {
   const minute = 570 + k * 5;
   return String(Math.floor(minute / 60)).padStart(2, "0") + ":" + String(minute % 60).padStart(2, "0");
@@ -92,7 +92,7 @@ function Quote({ symbol }: { symbol: string }) {
   return <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
     <span className="font-semibold">{symbol}</span>
     {tick ? <>
-      <span className={tick.stale ? "text-muted-foreground" : "font-semibold"}>{price(tick.last)}</span>
+      <span className={tick.stale ? "text-muted-foreground" : "font-semibold"}>{lensPrice(tick.last)}</span>
       <span className={tick.stale ? "text-primary" : "text-muted-foreground"}>
         {tick.stale ? "Stale · " : ""}Tradier read {eastern(tick.at)} ET
       </span>
@@ -112,7 +112,7 @@ function Candles({ rows }: { rows: Candle[] }) {
     {[1.005, 1, .995].map(f => <g key={f} className={f === 1 ? "text-primary" : "text-blue-400"}>
       <line x1="0" x2="360" y1={y(base*f)} y2={y(base*f)} stroke="currentColor" strokeDasharray="4 4"/>
       {(f === 1 || Math.abs(y(base*f)-y(base)) > 14) &&
-        <text x="431" y={y(base*f)+4} textAnchor="end" fontSize="12" fill="currentColor">{(base*f).toFixed(2)}</text>}
+        <text x="431" y={y(base*f)+4} textAnchor="end" fontSize="12" fill="currentColor">{lensPrice(base*f).slice(1)}</text>}
     </g>)}
     {rows.map(([o,h,l,c,v], i) => {
       const x = (i + .5)*dx;
@@ -140,16 +140,47 @@ function Gauge({ label, value, text, blue }: { label: string; value: number; tex
   </div>;
 }
 
+function CheckpointPosition({symbol,data,k,base}:{symbol:string;data:Snapshot;k:number;base:number}) {
+  // The header owns the only ticker subscription for this symbol.
+  const ticks=useHeldTicks();
+  const [now,setNow]=useState(()=>Date.now()/1000);
+  useEffect(()=>{
+    if(data.state!=="active")return;
+    const id=setInterval(()=>setNow(Date.now()/1000),1000);
+    return ()=>clearInterval(id);
+  },[data.state]);
+  const active=lensWindow(data,k,now);
+  const tick=tickFor(ticks,symbol,now);
+  if(!active)return <p className="text-xs text-muted-foreground">Original window only · No current comparison</p>;
+  const live=tick && !tick.stale && tick.at>=active.start && tick.at<=now+2 && ticks.latestSymbols?.includes(symbol)
+    ?lensDistance(base,active.start,tick.last,tick.trade_at,now):null;
+  return <div role="group" aria-label="From the checkpoint" className="space-y-2 rounded-lg bg-secondary/40 p-3 text-xs">
+    <div className="flex flex-wrap items-baseline justify-between gap-1">
+      <b>{active.left} min left</b>
+      {live && tick && <span>{lensPrice(tick.last)} · {live.change} since {hour(k)}</span>}
+    </div>
+    {live?<><div aria-hidden className="relative mx-1 h-1.5 rounded-full bg-blue-400/25">
+      <div className="absolute -top-0.5 left-1/2 h-2.5 w-px bg-muted-foreground"/>
+      <div className="absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-400 ring-2 ring-card"
+        style={{left:live.position+"%"}}/>
+    </div>
+    <div className="flex flex-wrap justify-between gap-1"><span>{live.lowerGap}</span><span>{live.upperGap}</span></div>
+    <p className="text-muted-foreground">Tradier trade {eastern(live.trade)} ET · Earlier touches unknown</p></>:
+      <p className="text-muted-foreground">Waiting for a recent stock trade</p>}
+  </div>;
+}
+
 function Outlook({ symbol, data, k }: { symbol: string; data: Snapshot; k: number }) {
   const point = data.panels?.[k]?.[symbol];
   const rows = data.bars?.[symbol]?.slice(0,k);
-  if (!point || !rows) return <div className={cn(card,"p-5")}>No qualifying forecast for {symbol} at {hour(k)} ET. Choose another stock.</div>;
+  if (!point || !rows?.[k-1]) return <div className={cn(card,"p-5")}>No qualifying forecast for {symbol} at {hour(k)} ET. Choose another stock.</div>;
   const base = rows[k-1][3];
+  const {lower,upper}=lensLevels(base);
   return <div className="min-w-0 space-y-3">
     <section className={card}>
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b p-4">
         <h2 className="text-xl font-semibold">{symbol}</h2>
-        <span className="text-lg">{price(base)}</span>
+        <span className="text-lg">{lensPrice(base)}</span>
         <Change value={base/rows[0][0]-1}/><span className="text-xs text-muted-foreground">vs open at {hour(k)} ET</span>
         <Link className="ml-auto text-sm text-primary hover:underline" href={"/charts?symbol="+encodeURIComponent(symbol)}>Open chart →</Link>
       </div>
@@ -158,16 +189,17 @@ function Outlook({ symbol, data, k }: { symbol: string; data: Snapshot; k: numbe
           <div className="mb-2 flex justify-between text-xs text-muted-foreground"><span>5 min · 09:30–{hour(k)} ET</span><span className="text-blue-400">┄ ±0.5% levels</span></div>
           <Candles rows={rows}/>
           <div className="mt-2 flex flex-wrap justify-between gap-1 border-t pt-3 text-xs text-muted-foreground">
-            <span>Low {price(Math.min(...rows.map(r=>r[2])))}</span>
-            <span>High {price(Math.max(...rows.map(r=>r[1])))}</span>
+            <span>Low {lensPrice(Math.min(...rows.map(r=>r[2])))}</span>
+            <span>High {lensPrice(Math.max(...rows.map(r=>r[1])))}</span>
             <span>Volume {point.volume.toFixed(2)}× usual</span>
           </div>
         </div>
         <div className="order-first space-y-4 border-b p-4 xl:order-last xl:border-b-0 xl:border-l">
           <h3 className="font-semibold">Forecast · {hour(k)}–{hour(k+12)} ET</h3>
-          <Gauge label="Move of 0.5%+" value={point.move} text={`Finish at or below ${price(base*.995)} or at or above ${price(base*1.005)}.`}/>
+          <CheckpointPosition symbol={symbol} data={data} k={k} base={base}/>
+          <Gauge label="Move of 0.5%+" value={point.move} text={`Finish at or below ${lensPrice(lower)} or at or above ${lensPrice(upper)}.`}/>
           <Gauge label="Touch both sides" value={point.both} blue text="Visit both levels during that hour, in either order."/>
-          <p className="border-t pt-3 text-xs text-muted-foreground">These events can overlap. Neither predicts direction or profitability.</p>
+          <p className="border-t pt-3 text-xs text-muted-foreground">Odds cover the original hour and stay fixed as price moves. These events can overlap. Neither predicts direction or profitability.</p>
         </div>
       </div>
     </section>
@@ -178,7 +210,7 @@ function Outlook({ symbol, data, k }: { symbol: string; data: Snapshot; k: numbe
         <tbody>{[3,6,12].map(n=>{
           const row=data.panels?.[n]?.[symbol];
           return row && n<=k && <tr key={n} className={cn("border-t", n===k && "text-primary")}>
-            <td className="py-2 text-left">{hour(n)}</td><td>{price(rows[n-1][3])}</td>
+            <td className="py-2 text-left">{hour(n)}</td><td>{lensPrice(rows[n-1][3])}</td>
             <td>{percent(row.move)}</td><td>{percent(row.both)}</td><td>{row.volume.toFixed(2)}×</td>
           </tr>;
         })}</tbody>

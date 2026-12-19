@@ -7,7 +7,8 @@ import { ArrowRight, MessageCircle } from "lucide-react";
 import { useDeskChain, type ChainSide } from "@/components/copilot/DeskChain";
 import { useCopilotOn } from "@/components/copilot/useCopilotOn";
 import { fields, evaluate, type Input, type Prices } from "./ideas";
-import { defaults, levels, quoteIssue, recent, type Scenario, type Thesis } from "@/lib/contractLab";
+import { defaults, levels, quoteIssue, type Scenario, type Thesis } from "@/lib/contractLab";
+import { lensDistance, lensLevels, lensPrice, lensWindow } from "@/lib/lensWindow";
 import { cn } from "@/lib/utils";
 import { useMorning } from "../market-lens/MarketLens";
 import { Journal, Track, type RecordView } from "./Decisions";
@@ -26,11 +27,11 @@ function useLens(symbol:string,now:number) {
   const {data,error}=useMorning();
   const k=Math.max(0,...Object.keys(data?.panels??{}).map(Number));
   const base=data?.bars?.[symbol]?.[k-1]?.[3], point=data?.panels?.[k]?.[symbol];
-  if (!data || error || !recent(Date.parse(data.now)/1000,now,60) || data.state!=="active" ||
-      !base || !point || data.session!==data.now.slice(0,10)) return null;
-  const start=Date.parse(data.session+"T09:30:00"+data.now.slice(-6))/1000+k*300;
-  if (!Number.isFinite(start) || now<start || now>=start+3600) return null;
-  return {start,base,point,from:clock(start).slice(0,5),to:clock(start+3600).slice(0,5),delayed:data.delayed};
+  if (!data || error || !base || !point) return null;
+  const active=lensWindow(data,k,now);
+  if(!active)return null;
+  return {...active,...lensLevels(base),base,point,from:clock(active.start).slice(0,5),
+    to:clock(active.end).slice(0,5),delayed:data.delayed};
 }
 
 export default function ContractLab(props:Props) {
@@ -84,12 +85,14 @@ function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
   const extra=useDeskChain(symbol,other||null,!!other && other!==date && !!a && a.state==="ok" && a.session==="open",
     expiry===other?strike:null);
   const lens=useLens(symbol,now);
-  const lensLine=lens?`${symbol} · ${lens.from}–${lens.to} ET from ${dollars(lens.base)} · ${lens.delayed?"Delayed ":""}SIP · ${pct(lens.point.move*100)} finish at or beyond ${dollars(lens.base*.995)} / ${dollars(lens.base*1.005)} (±0.5%) · ${pct(lens.point.both*100)} touch both levels. Neither predicts direction or a target hit.`
-    :"No active Lens forecast for this ticker. No directional signal.";
   const issue=main.error||(!a?"Loading the option chain…":quoteIssue(a,symbol,first,now));
   const b=extra.data;
   const problem=other && (extra.error||(!b?"Loading comparison…":quoteIssue(b,symbol,other,now)));
   const spot=issue?null:a?.spot;
+  const gap=lens && spot?lensDistance(lens.base,lens.start,spot,a?.trade_at,now):null;
+  const lensLine=lens?`${symbol} · ${lens.from}–${lens.to} ET from ${lensPrice(lens.base)} · ${lens.delayed?"Delayed ":""}SIP · ${lens.left} min left. Original hour · ${pct(lens.point.move*100)} finish at or beyond ${lensPrice(lens.lower)} / ${lensPrice(lens.upper)} (±0.5%) · ${pct(lens.point.both*100)} touch both levels. Neither predicts direction or a target hit.`+
+    (gap?` Trade ${clock(gap.trade)} ET · ${gap.lowerGap} · ${gap.upperGap}.`:"")
+    :"No active Lens forecast for this ticker. No directional signal.";
   const chains=a && !issue?[a,...(other && !problem && b && b.expiration!==date?[b]:[])]:[];
   const {draft,rows,invalidText}=evaluate(chains,spot,now,inputs,prices);
   const [undo,remember]=useState<{inputs:Thesis;prices:Prices|null;pick:typeof pick;first:typeof first;second:string}|null>(null);
@@ -117,7 +120,7 @@ function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
   const fitCount=rows.filter(r=>r.fits).length;
   return <>
     <section className={cn(card,"flex flex-wrap items-center gap-x-4 gap-y-2")} aria-label="Market data">
-      <b className="text-lg">{symbol} {spot?dollars(spot):"—"}</b>
+      <b className="text-lg">{symbol} {spot?lensPrice(spot):"—"}</b>
       {issue?<p role="status" className="text-amber-300">{issue}</p>:<span className={muted}>
         <span className="text-emerald-400">● Tradier</span> · Stock trade {clock(a!.trade_at!)} ET · Chain {clock(a!.fetched_at!)} ET · Refreshes every 15s
       </span>}
@@ -226,7 +229,7 @@ function Detail({symbol,spot,selected:r,others,wrong,target,fitCount,lens,thesis
     <div className="grid grid-cols-3 gap-2">
       {([["Target",target,r.atTarget],["Flat",spot,r.flat],["Wrong",wrong,r.atWrong]] as const).map(([name,price,value])=>
         <div key={name} className="rounded-md bg-background p-2 sm:p-3">
-          <div className={muted}>{name} <span className="inline-block">{dollars(price)}</span></div>
+          <div className={muted}>{name} <span className="inline-block">{name==="Flat"?lensPrice(price):dollars(price)}</span></div>
           <div className={cn("my-1 break-words text-sm font-semibold sm:text-xl",tone(value))}>{signed(value*r.lots)}</div>
           <div className={muted}>{pct(100*value/r.debit)}</div>
         </div>)}

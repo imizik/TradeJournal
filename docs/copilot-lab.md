@@ -1821,7 +1821,8 @@ and forming candle. Nothing else on the desk is read again for it, and no row is
 
 - **One read for the whole desk.** `GET /copilot/desk/ticks?symbols=…` (`backend/app/engine/desk_ticks.py`) takes the
   book's underlyings, the held contracts (OCC symbols), the Watching names and the chart's symbol, and answers each one's
-  last price, change today and the time it was read. Every symbol any open desk asked for in the last 30 s goes into one
+  last price, change today and the time it was read. Stock and ETF rows also carry the provider's
+  last trade time when available. A recent read can contain an older trade. Every symbol any open desk asked for in the last 30 s goes into one
   batched Tradier quote call through the chart feed (its single-flight, its four places, low priority), kept 4 s, so
   several tabs and the phone share it. The ticks stop asking once the chart feed has made 45 of its 60 calls in the last
   minute, so a chart or the copilot never runs short because of them. Robinhood is never read here.
@@ -2099,6 +2100,21 @@ that nothing in it places or sends anything.
     expiry's chain is read in the ticket's own options-feed pass (one more chain at most, under its pacing). Dollars
     are per contract from the server and scaled by the count he types. A stale or missing quote is grey with its
     time, never a number. `backend/tests/test_play_check.py`, `frontend/e2e/copilot-desk-play-check.spec.ts`.
+
+### Market Lens
+
+Market Lens keeps the original 09:45, 10:00 or 10:30 ET stock reference and forecast hour.
+The two percentages describe that whole hour, even when SIP arrives late. The page displays
+the remaining minutes and the signed relationship to the original ±0.5% levels as distance
+to or past each one. It preserves fractional cents at those boundaries. A new trade moves
+the marker only. It cannot reveal any earlier touch, reset the hour or refresh the odds.
+
+The marker requires a current active panel, a desk read within 20 seconds on the latest
+successful response, and a stock trade within 45 seconds during the same forecast hour.
+Missing or stale times, failed reads, review windows and expired forecasts suppress the marker.
+Contract Lab uses the stock print already checked with its own fresh chain for these distances.
+The heatmap and an editable Copilot question use the same fractional-cent reference levels.
+The blind first-pick screen still hides Lens.
 
 ### Contract Lab
 

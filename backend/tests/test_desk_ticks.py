@@ -105,6 +105,19 @@ def test_a_failed_read_is_unavailable_and_a_missing_price_is_never_a_zero(rig):
     assert ticks(rig, "NBIS", "MU").json()["state"] == "ok"
 
 
+def test_trade_time_belongs_to_the_underlying_last_not_the_read_or_an_option_mark(rig):
+    now = rig["clock"]["t"]
+    rig["rows"]["NBIS"].update(instrument_type="stock", trade_time=now-120.25)
+    rig["rows"]["MU"].update(instrument_type="etf", trade_time=now-2)
+    rig["rows"][CALL].update(instrument_type="option", trade_time=now-1)
+    rows = ticks(rig, "NBIS", "MU", CALL).json()["rows"]
+    assert rows["NBIS"]["trade_at"] == now-120.25 and rows["NBIS"]["at"] == int(now)
+    assert rows["MU"]["trade_at"] == now-2 and "trade_at" not in rows[CALL]
+    assert len(rig["calls"]) == 1
+    for stamp in (None, 0, True, "bad", float("nan"), float("inf")):
+        assert "trade_at" not in desk_ticks._row({**rig["rows"]["NBIS"], "trade_time": stamp}, now)
+
+
 def test_the_ticks_stop_asking_before_the_chart_feed_runs_out(rig):
     rig["patch"].setattr(chart_feed, "calls_last_minute", lambda: desk_ticks.BUDGET_HEADROOM)
     body = ticks(rig, "NBIS").json()
