@@ -52,6 +52,47 @@ test("premium, IV inversion, expiry clock, debit sizing, stress, inverse goal an
   expect(quoteIssue(c,"NVDA",expiries[1],at)).toBeTruthy();
 });
 
+test("the stock goal is the last passing penny even for cheap puts, shifted IV and exact intrinsic exits",()=>{
+  const c=chain(expiries[0]);
+  function put(spot:number,strike:number,bid:number,ask:number,ivShift=0,goal=20) {
+    return modelRow(c,{...c.rows[0],strike,put:{...c.rows[0].put!,bid,ask}},spot,
+      {...defaults,side:"put",ivShift,goal},at)!;
+  }
+  for(const [r,level,rate] of [[put(250,225,.02,.05),246.48,20],[put(250,240,.02,.05,100,1),329.68,1]] as const){
+    expect(r.priceForGoal).toBe(level);
+    expect(r.pnl(level)).toBeGreaterThanOrEqual(r.debit*rate/100);
+    expect(r.pnl(level+.01)).toBeLessThan(r.debit*rate/100);
+  }
+  const impossible=put(50,100,50,51,0,100);
+  expect(impossible.pnl(0)).toBeLessThan(impossible.debit);
+  expect(impossible.priceForGoal).toBeNull();
+  const stamp=close-15*60, sameDay=chain("2026-12-14",stamp);
+  for(const side of ["call","put"] as const) {
+    const row=sameDay.rows[2];
+    const r=modelRow(sameDay,{...row,[side]:{...row[side]!,bid:.49,ask:.51}},100,
+      {...defaults,side,fee:0,goal:100},stamp)!;
+    expect(r.priceForGoal).toBe(side==="call"?101.03:98.97);
+    expect(r.pnl(r.priceForGoal!)).toBeCloseTo(r.debit,8);
+  }
+});
+
+test("IV precision preserves the cent boundary and refuses an exactly intrinsic midpoint",()=>{
+  expect(premium(100,100,1,.2,"call")).toBeCloseTo(7.965567455405804,10);
+  const c=chain(expiries[0]);
+  const intrinsic={...c.rows[0],strike:1.6,call:{...c.rows[0].call!,bid:.39,ask:.41}};
+  expect(modelRow(c,intrinsic,2,defaults,at)).toBeNull();
+  const now=Date.parse("2026-03-12T14:15:00Z")/1000;
+  const chain8={...c,expiration:"2026-03-20",close_at:Date.parse("2026-03-12T20:00:00Z")/1000};
+  const row={...c.rows[0],strike:405,call:{...c.rows[0].call!,bid:6.70,ask:6.83,quoted_at:now}};
+  const r=modelRow(chain8,row,404.4,defaults,now)!;
+  expect(r.iv).toBeCloseTo(.29110384836,9);
+  expect(r.plan.limit).toBe(6.91);
+  const target=levels(404.4,defaults).target;
+  const last=r.simulate({entry:6.91})!, next=r.simulate({entry:6.92})!;
+  expect(last.pnl(target)).toBeGreaterThanOrEqual(.2*last.debit);
+  expect(next.pnl(target)).toBeLessThan(.2*next.debit);
+});
+
 async function setup(page:Page,path="/contract-lab?symbol=NVDA"){
   await page.clock.install({time:new Date(at*1000)});
   let failed=false, sent=0, polls=0;
@@ -71,6 +112,21 @@ async function setup(page:Page,path="/contract-lab?symbol=NVDA"){
   await page.goto(path);
   return {fail:()=>{failed=true;},sent:()=>sent,polls:()=>polls};
 }
+
+test("a reachable put goal agrees across detail, strike table and unsent Copilot draft",async({page},info)=>{
+  const lab=await setup(page,"/contract-lab?symbol=NVDA&side=put");
+  const c=chain(expiries[0]), row=c.rows[2];
+  const put={...row.put!,symbol:"NVDA261218P00225000",bid:.02,ask:.05,wide:true};
+  await page.route("**/copilot/chain?*",r=>r.fulfill({json:{...c,spot:250,expiries:c.expiries.slice(0,1),
+    rows:[{...row,strike:225,call:null,put}]}}));
+  await page.reload();
+  await expect(page.getByText(/NVDA needs ≤ \$246\.48/)).toBeVisible();
+  await expect(page.getByRole("row").filter({hasText:"$225 · 12-18"})).toContainText("$246.48");
+  await page.screenshot({path:info.outputPath("reachable-put.png")});
+  await page.getByRole("button",{name:"Challenge with Copilot"}).click();
+  await expect(page.getByRole("dialog").getByLabel("Message",{exact:true})).toHaveValue(/goal stock \$246\.48/);
+  expect(lab.sent()).toBe(0);
+});
 
 test("entry ceilings include both fees and each stress changes just one input",()=>{
   expect(maxEntry(240.48,20,.4)).toBe(2);

@@ -2112,13 +2112,18 @@ The Stock trade time is the provider print, separate from the time the cache was
 Choose calls or puts and use moves relative to the current stock price, or pin dollar levels.
 The intraday horizon must fit inside today's regular session. The calculator fits volatility to the
 bid/ask midpoint using a European model with zero rates and dividends, calendar seconds over 365 days,
-today’s session close or 16:00 Eastern for later expiries. A missing solution up through 600% IV or a
-nonpositive stressed volatility excludes that quote. Future early closes, dividends and early exercise
+today’s session close or 16:00 Eastern for later expiries. A midpoint at intrinsic value cannot
+identify volatility. A missing solution up through 600% IV or a nonpositive stressed volatility
+also excludes that quote. Future early closes, dividends and early exercise
 can affect results. See [Options Industry Council pricing factors](https://www.optionseducation.org/optionsoverview/options-pricing).
 
 Whole contracts are bought at ask plus the editable per-side fee. Model the exit at the horizon
 less a stressed half spread and the fee, with proceeds floored at zero. The entire debit can be lost.
 The summary shows whole-lot P/L and the table compares dollars per $100 of premium including entry fee.
+The required stock price is the first cent that meets the goal for calls or the last such cent
+for puts. The search expands past spot and strike when necessary. A sufficiently large IV change
+can move that boundary across spot. A put goal above the modeled proceeds even at zero stock price
+is unreachable.
 Among affordable rows clearing both limits, the first has the smallest modeled downside per $100
 at the adverse price. This is a scenario screen with no expected-return claim. The active Lens
 checkpoint retains its own reference price and clock. Neither probability estimates direction or

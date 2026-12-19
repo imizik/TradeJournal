@@ -21,12 +21,20 @@ export function levels(s: number, t: Thesis) {
   return {target:s*(1+direction*t.target/100), wrong:s*(1-direction*t.adverse/100)};
 }
 
-// Normal CDF, Abramowitz & Stegun 26.2.17. Zero carry, European vanilla, ACT/365.
+// Normal CDF. Integrate the density with the positive-term expansion of
+// (Phi(x) - 1/2) / phi(x). Stop when adding another term cannot change the sum.
+// A short polynomial approximation can flip a price right at a cent boundary.
 function normal(x: number) {
-  const a = Math.abs(x), k = 1/(1+0.2316419*a);
-  const tail = Math.exp(-a*a/2)/Math.sqrt(2*Math.PI)*k*
-    (0.319381530+k*(-0.356563782+k*(1.781477937+k*(-1.821255978+k*1.330274429))));
-  return x < 0 ? tail : 1-tail;
+  if (x>=8) return 1;
+  if (x<=-8) return 0;
+  let sum=x, term=x;
+  for (let n=3;n<=255;n+=2) {
+    term*=x*x/n;
+    const next=sum+term;
+    if (next===sum) break;
+    sum=next;
+  }
+  return Math.min(1,Math.max(0,.5+Math.exp(-x*x/2)*sum/Math.sqrt(2*Math.PI)));
 }
 
 export function premium(spot: number, strike: number, years: number, iv: number, side: ChainSide) {
@@ -46,6 +54,24 @@ function solve(lo: number, hi: number, fn: (x: number)=>number, value: number) {
     else hi=mid;
   }
   return (lo+hi)/2;
+}
+
+// Search stock cents directly. A put's target can lie well above the strike
+// or above spot after a volatility shift. Bound it with the modeled proceeds.
+function stockForGoal(spot:number, strike:number, side:ChainSide, pnl:(price:number)=>number, goal:number) {
+  const call=side==="call";
+  const clears=(cents:number)=>pnl(cents/100)>=goal-1e-9;
+  if (!call && !clears(0)) return null; // even the maximum put payoff falls short
+  let lo=0, hi=Math.max(1,Math.ceil(Math.max(spot,strike)*100));
+  // For calls find a passing price. For puts find a failing one.
+  while (Number.isSafeInteger(hi) && clears(hi)!==call) hi*=2;
+  if (!Number.isSafeInteger(hi)) return null;
+  while (hi-lo>1) {
+    const mid=lo+Math.floor((hi-lo)/2);
+    if (clears(mid)===call) hi=mid;
+    else lo=mid;
+  }
+  return (call?hi:lo)/100;
 }
 
 export const recent = (stamp:number|null|undefined, now:number, seconds=45) =>
@@ -103,7 +129,9 @@ export function modelRow(chain:ChainReply, row:ChainReply["rows"][number], spot:
   const left=(seconds-t.minutes*60)/year;
   const mid=(bid+ask)/2, half=(ask-bid)/2;
   const mark=(s:number,vol:number,time=left)=>premium(s,k,time,vol,t.side);
-  if (!Number.isFinite(left) || left<0 || mid<=mark(spot,0) || mid>=(t.side==="call"?spot:k)) return null;
+  // An exact intrinsic midpoint can differ by a few floating-point bits.
+  // A zero time premium cannot identify IV.
+  if (!Number.isFinite(left) || left<0 || mid<=mark(spot,0)+1e-9 || mid>=(t.side==="call"?spot:k)-1e-9) return null;
   const iv=solve(0,6,v=>mark(spot,v,years),mid);
   if (iv===null || iv+t.ivShift/100<=0) return null;
   const shifted=iv+t.ivShift/100;
@@ -118,10 +146,7 @@ export function modelRow(chain:ChainReply, row:ChainReply["rows"][number], spot:
   const vol=(mark(spot,shifted)-mark(spot,iv))*100;
   const friction=flat-decay-vol;
   const needed=t.goal/100*debit;
-  const required=t.side==="call" ? solve(0,k+debit*(1+t.goal/100)/100+half*t.spread+t.fee/100+1,pnl,needed)
-    : solve(-k-debit-1,0,x=>pnl(-x),needed);
-  // A displayed threshold must still clear the hurdle at penny precision.
-  const priceForGoal=required==null?null:(t.side==="call"?Math.ceil(required*100):-Math.ceil(required*100))/100;
+  const priceForGoal=stockForGoal(spot,k,t.side,pnl,needed);
   // Entry assumptions change dollars and whole lots, never the IV fitted to the live midpoint.
   function simulate({entry=ask!,minutes=t.minutes,shift=t.ivShift,spread=t.spread}={}) {
     const vol=iv!+shift/100;
