@@ -1,15 +1,17 @@
 "use client";
 
 import { use, useEffect, useState } from "react";
-import { api, Fill, FillMarketContext, Trade, TradePathMetrics } from "@/lib/api";
+import { api, type Account, Fill, FillMarketContext, Trade, TradePathMetrics } from "@/lib/api";
 import AlpacaContextSection from "@/components/AlpacaContextSection";
 import TradePathSection from "@/components/TradePathSection";
 import AuditPanel from "@/components/AuditPanel";
 import { DashboardCard } from "@/components/dashboard/DashboardCard";
 import Link from "next/link";
-import { ChartCandlestick } from "lucide-react";
+import { ArrowLeft, ArrowDown, ChartCandlestick, Wallet } from "lucide-react";
 import { chartLink, newYorkSeconds } from "@/lib/chartJournal";
-import { formatHoldDuration } from "@/lib/dashboard";
+import { formatHoldDuration, isEntryFill, recordedSize } from "@/lib/dashboard";
+import { wallClockET } from "@/lib/format";
+import { accountLabel } from "@/lib/tradeFilters";
 import { fetchTradePlans, type Capture } from "@/lib/captures";
 import PlanSummary from "@/components/charts/PlanSummary";
 import TradeAdvice from "@/components/TradeAdvice";
@@ -38,15 +40,11 @@ function fmtPct(val: number | null | undefined) {
 
 function Row({ label, value, valueClass, words }: { label: string; value: string; valueClass?: string; words?: boolean }) {
   return (
-    <div className="flex justify-between gap-3 border-b border-border py-2 text-sm last:border-0">
+    <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 border-b py-2 text-[13px] last:border-0">
       <span className="text-muted-foreground">{label}</span>
-      <span className={`text-right font-medium ${words ? "" : "tabular-nums"} ${valueClass ?? "text-foreground"}`}>{value}</span>
+      <span className={`ml-auto min-w-0 break-words text-right font-medium ${words ? "" : "tabular-nums"} ${valueClass ?? "text-foreground"}`}>{value}</span>
     </div>
   );
-}
-
-function isEntryFill(fill: Fill) {
-  return fill.side === "buy_to_open" || fill.side === "sell_to_open" || fill.side === "buy";
 }
 
 function tradeTitle(trade: Trade) {
@@ -57,7 +55,7 @@ function tradeTitle(trade: Trade) {
 }
 
 /** Trade times in New York time, labelled, whatever the viewing device's zone. */
-const etTime = (value: string) => `${new Date(value).toLocaleString("en-US", { timeZone: "America/New_York", month: "numeric", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" })} ET`;
+const etTime = (value: string) => wallClockET(value, { year: true, seconds: true });
 
 export default function TradeDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ returnTo?: string; alert?: string; answer?: string; interrupt?: string; noted?: string }> }) {
   const { id } = use(params);
@@ -67,6 +65,7 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
   const back = from && from.startsWith("/") && !from.startsWith("//") ? { href: from, label: requestedLabel || (from.startsWith("/daily") ? "Back to Daily Review" : "Back") } : { href: "/trades", label: "Back to Trades" };
   const [tradeError, setTradeError] = useState(false);
   const [trade, setTrade] = useState<Trade | null>(null);
+  const [accounts, setAccounts] = useState<Account[]>([]);
   const [fills, setFills] = useState<Fill[] | null>(null);
   const [alpacaContexts, setAlpacaContexts] = useState<Record<string, FillMarketContext>>({});
   const [pathMetrics, setPathMetrics] = useState<TradePathMetrics | null>(null);
@@ -78,7 +77,8 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
   const copilotOn = useCopilotOn();
 
   useEffect(() => {
-    Promise.all([api.trade(id), api.tradeFills(id)])
+    api.accounts().then(setAccounts).catch(() => setAccounts([]));
+    Promise.all([api.trade(id), api.tradeFills(id).catch(() => [])])
       .then(([t, f]) => {
         setTrade(t);
         setFills(f);
@@ -128,7 +128,9 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
     }
   };
 
-  const sizeLabel = trade.instrument_type === "stock" ? "Shares" : "Contracts";
+  const stock = trade.instrument_type === "stock";
+  const size = recordedSize(trade, fills);
+  const account = accountLabel(accounts.find(a => a.id === trade.account_id), accounts);
   const returnTo = `/trades?ticker=${encodeURIComponent(trade.ticker)}`;
   const planSection = plans && plans.length > 0 && <DashboardCard title="Pre-trade plan">
     <div className="space-y-3">{plans.map((capture) => <PlanSummary key={capture.id} capture={capture} />)}</div>
@@ -137,17 +139,20 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
   return (
     <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
     {/* Left column — main content */}
-    <div className="flex-1 min-w-0 space-y-6">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <a href={back.href} className="text-sm text-muted-foreground hover:text-foreground">
-          {back.label}
-        </a>
-        <h1 className="text-xl font-semibold text-foreground">{tradeTitle(trade)}</h1>
-        <span className={`inline-flex h-[22px] items-center rounded-md bg-secondary px-2 text-[11.5px] font-medium ${trade.status === "open" ? "text-foreground" : "text-muted-foreground"}`}>
-          {trade.status}
-        </span>
+    <div className="flex-1 min-w-0 space-y-4">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-1">
+          <a href={back.href} className="-mt-1 inline-flex min-h-9 w-full items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
+            <ArrowLeft size={15} aria-hidden />{back.label}
+          </a>
+          <h1 className="journal-title min-w-0 break-words max-sm:text-[22px]">{tradeTitle(trade)}</h1>
+          <span className={`inline-flex h-[22px] items-center rounded-md bg-secondary px-2 text-[11.5px] font-medium ${trade.status === "open" ? "text-primary" : "text-muted-foreground"}`}>
+            {trade.status}
+          </span>
+        </div>
+        <p className="flex min-w-0 items-center gap-1.5 break-words text-sm text-muted-foreground" data-testid="trade-account"><Wallet size={15} aria-hidden />{account}</p>
         {newYorkSeconds(trade.opened_at) !== null && <Link href={chartLink({ symbol: trade.ticker, from: newYorkSeconds(trade.opened_at)!, to: newYorkSeconds(trade.closed_at) ?? newYorkSeconds(trade.opened_at), trade: trade.id })}
-          className="ml-auto inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs text-foreground hover:bg-muted"><ChartCandlestick size={13} />Open on chart</Link>}
+          className="journal-action ml-auto"><ChartCandlestick aria-hidden size={16} className="text-primary" />Open on chart</Link>}
         {trade.opened_at && <WatchDayLink from={trade.opened_at.slice(0, 10)} to={trade.closed_at?.slice(0, 10) ?? new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })}
           symbol={trade.ticker} label="Watch the day" />}
         {copilotOn && trade.status !== "open" && <Link href={copilotLabHref(trade.ticker, `Review this trade: ${trade.id}`)}
@@ -165,25 +170,46 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
       {/* An alert asks you to review your exit plan, so the plan follows it rather than the summary. */}
       {alert && planSection}
 
-      <DashboardCard title="Trade Summary">
-        <div className="grid grid-cols-1 gap-x-8 sm:grid-cols-2">
-          <div>
-            <Row label={sizeLabel} value={String(trade.contracts)} />
-            <Row label="Avg Entry" value={`$${trade.avg_entry_premium}`} />
-            <Row label="Avg Exit" value={trade.avg_exit_premium != null ? `$${trade.avg_exit_premium}` : "-"} />
-            <Row label="Premium Paid" value={`$${trade.total_premium_paid}`} />
-            <Row label="Realized P&L" value={fmt$(trade.realized_pnl)} valueClass={pnlColor(trade.realized_pnl)} />
-            <Row label="P&L %" value={fmtPct(trade.pnl_pct)} valueClass={pnlColor(trade.pnl_pct)} />
+      <DashboardCard title="Trade Summary" action={<a className="inline-flex min-h-11 items-center gap-1 text-xs font-medium text-primary hover:underline md:min-h-8" href="#fills">Fill timeline <ArrowDown size={14} aria-hidden /></a>}>
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1.16fr)] gap-x-3 gap-y-2 border-b pb-4">
+          <div className="min-w-0">
+            <p className="journal-caption">Realized P&amp;L</p>
+            <p className={`mt-1 break-words text-xl font-medium tabular-nums sm:text-3xl ${pnlColor(trade.realized_pnl)}`}>{fmt$(trade.realized_pnl)}</p>
+            <p className="mt-1 text-xs text-muted-foreground"><span className="sr-only">P&amp;L % </span><span className={`font-medium tabular-nums ${pnlColor(trade.pnl_pct)}`}>{fmtPct(trade.pnl_pct)}</span></p>
           </div>
+          {trade.status === "open" ? <div className="min-w-0 break-words border-l pl-3 sm:pl-6" data-testid="trade-size">
+            <p className="journal-caption">Position size</p>
+            <p className="mt-1 text-lg font-semibold leading-tight tracking-tight sm:text-2xl">{size ? `${size.left} ${stock ? "share" : "contract"}${size.left === 1 ? "" : "s"} left` : "Remaining size unavailable"}</p>
+            {size && size.opened > 0 && <div aria-hidden className="mt-2 h-1.5 max-w-xs overflow-hidden rounded-full bg-foreground/15">
+              <div className="h-full rounded-full bg-primary" style={{ width: `${size.left / size.opened * 100}%` }} />
+            </div>}
+            <p className="mt-1 text-xs text-muted-foreground">{size ? `${size.opened} opened · ${size.trimmed} trimmed` : `Peak size ${trade.contracts}`}</p>
+          </div> : <div className="min-w-0 border-l pl-3 sm:pl-6">
+            <p className="journal-caption">{stock ? "Peak shares" : "Peak contracts"}</p>
+            <p className="mt-1 break-words text-xl font-medium tabular-nums sm:text-3xl">{trade.contracts}</p>
+          </div>}
+          {trade.status === "open" && <p className="col-span-full text-xs text-muted-foreground">Journal fills may lag the broker.</p>}
+        </div>
+        <dl className="grid grid-cols-3 gap-x-3 border-b py-4">
+          {[
+            ["Avg Entry", `$${trade.avg_entry_premium}`],
+            ["Avg Exit", trade.avg_exit_premium != null ? `$${trade.avg_exit_premium}` : "—"],
+            [stock ? "Entry cost" : "Entry premium", `$${trade.total_premium_paid}`],
+          ].map(([label, value]) =>
+            <div key={label} className="min-w-0"><dt className="journal-caption">{label}</dt><dd className="mt-1 break-words text-sm font-medium tabular-nums sm:text-base">{value}</dd></div>)}
+        </dl>
+        <div className="mt-2 grid grid-cols-1 gap-x-8 xl:grid-cols-2">
           <div>
             <Row
               label="Hold Duration"
               value={trade.hold_duration_mins != null ? formatHoldDuration(trade.hold_duration_mins) : "-"}
             />
             <Row label="Entry Bucket" value={trade.entry_time_bucket ?? "-"} words />
+          </div>
+          <div>
             <Row label="Opened" value={etTime(trade.opened_at)} />
             <Row label="Closed" value={trade.closed_at ? etTime(trade.closed_at) : "-"} />
-            <Row label="Expired Worthless" value={trade.expired_worthless ? "Yes" : "No"} words />
+            {!stock && <Row label="Expired Worthless" value={trade.expired_worthless ? "Yes" : "No"} words />}
           </div>
         </div>
       </DashboardCard>
@@ -200,6 +226,7 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
             Edit a fill to correct the position history. Saving rebuilds trades and returns you to the ticker view.
           </p>}>
         <div className="space-y-2">
+          {!fills.length && <p role="status" className="text-sm text-muted-foreground">Fill history unavailable. Reload to try again.</p>}
           {fills.map((fill) => {
             const chips: { label: string; value: string }[] = [];
             if (fill.underlying_price_at_fill != null) chips.push({ label: "Underlying", value: `$${fill.underlying_price_at_fill.toFixed(2)}` });
@@ -221,7 +248,7 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
               <a
                 key={fill.id}
                 href={`/fills/${fill.id}?returnTo=${encodeURIComponent(returnTo)}`}
-                className="block rounded-md bg-secondary px-4 py-3 text-sm transition-colors hover:bg-secondary/70"
+                className="block rounded-r-lg border-l-2 border-primary/50 bg-secondary/60 px-3 py-3 text-sm transition-colors hover:bg-secondary"
               >
                 {/* Wraps on a phone: five fixed cells clipped the Edit fill link. */}
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1">

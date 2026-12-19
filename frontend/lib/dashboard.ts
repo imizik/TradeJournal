@@ -18,6 +18,16 @@ export type OpenPositionRow = {
   meta: OpenPositionMeta;
 };
 
+/** The stored trade quantity is peak size. Only describe what is left from recorded lots. */
+export function recordedSize(trade: Trade, fills: Fill[]) {
+  if (trade.status !== "open" || !fills.length || fills.some(f => f.account_id !== trade.account_id)) return null;
+  const { openedQty, exitedQty, qtyLeft, avgCostLeft } = buildOpenPositionMeta(trade, fills);
+  if (avgCostLeft == null || openedQty + 1e-9 < trade.contracts || qtyLeft > trade.contracts + 1e-9 ||
+      (trade.avg_exit_premium != null && !exitedQty)) return null;
+  // Trade quantities are stored to six decimals, including fractional shares.
+  return { opened: Number(openedQty.toFixed(6)), trimmed: Number(exitedQty.toFixed(6)), left: Number(qtyLeft.toFixed(6)) };
+}
+
 export function isEntryFill(fill: Fill) {
   return fill.side === "buy_to_open" || fill.side === "sell_to_open" || fill.side === "buy";
 }

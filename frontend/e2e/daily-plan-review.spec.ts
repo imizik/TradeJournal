@@ -71,6 +71,18 @@ const monthly = {
   generated_by: "claude-sonnet-5 through claude -p on the Claude plan",
 };
 
+test.describe("Monthly Review before the browser loads the app", () => {
+  test.use({ javaScriptEnabled: false });
+
+  test("the server keeps the run button disabled until it can handle a click", async ({ page }) => {
+    await page.goto("/daily");
+    const month = await page.locator('a[href^="/daily/month/"]').first().getAttribute("href");
+    expect(month).toBeTruthy();
+    await page.goto(month!);
+    await expect(page.locator('section[aria-label="Monthly review"] button')).toBeDisabled();
+  });
+});
+
 test("each calendar month links to its monthly review, which shows the edge, leaks, rules and one commitment", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/daily");

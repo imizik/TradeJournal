@@ -2627,7 +2627,12 @@ measures it. No-exit-order pings are left out (they ask for an order, not a sale
 digest ("Expires today: acted on 1 of 2. Ignoring 1 cost $450.") and the "Which pings you acted on" card on /proof
 (`GET /copilot/desk/ping-week`: the last full digest week and the week so far; read-only, served while the lab is off).
 
-Each week on `/proof` also shows late cut-line deliveries and their reasons, crosses caught by last trade or
+The scorecard leads `/proof` unless a Sunday bill link requests a specific week. Each period shows cut-line actions
+out of scored pings (acted plus ignored), with unscored pings separate. The dollar difference is actual proceeds
+minus selling at the ping on measured, closed positions that ignored the ping. A dash means no comparison.
+The expiry and give-back trend below it covers a different population.
+
+When any coverage count is nonzero, the week also shows late cut-line deliveries and their reasons, crosses caught by last trade or
 minute bar, and observed minutes without a usable midpoint summed across armed positions. The response window for
 a recorded cross starts at delivery. Historical trade prices and bar lows identify the cross minute. The dollar
 comparison uses the available bid or mark at the ping, and stays unpriced when delivery was more than two minutes from detection.
@@ -5135,6 +5140,9 @@ all hit one position within minutes. Jo's senders (Codex) are not gated.
 - Tests: `backend/tests/test_notification_policy.py`.
 
 ### Where a ping opens
+
+On the Chart seat a position ping opens beneath the position strip, filling the centre until Ask or Feed opens.
+When the centre is at least 900 px wide, the actions sit beside the explanation and figures so the chart stays visible below.
 
 While the copilot is on (the desk is the owner's home), every ping's tap opens the desk on what it is about;
 with the copilot off, `phone.desk_link` falls back to the page the ping opened before, so a tap always lands.

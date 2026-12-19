@@ -45,14 +45,14 @@ export default async function AttentionPanel({ accounts, rows, quotes, quoteErro
 function AttentionRow({ item, index }: { item: AttentionItem; index: number }) {
   return <li>
     <Link href={item.href} className="flex min-h-11 items-start gap-3 rounded-md px-2 py-2 hover:bg-secondary" data-attention-id={item.id}>
-      <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border text-[11px] tabular-nums text-muted-foreground">{index + 1}</span>
+      <span className="sr-only">{index + 1}</span>
       <span aria-hidden className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${DOT[item.priority]}`} />
       <span className="min-w-0 flex-1">
-        <span className="block text-xs font-medium text-foreground">{item.title}</span>
-        <span className="mt-0.5 block text-xs text-muted-foreground">{item.position && <>{item.position}. </>}{item.detail}</span>
+        <span className="block text-sm font-semibold text-foreground">{item.title}</span>
+        <span className="mt-1 block text-xs text-muted-foreground">{item.position && <>{item.position}. </>}{item.detail}</span>
       </span>
       <span className={`shrink-0 text-[11px] tabular-nums ${CUE[item.priority]}`}>{item.when}</span>
-      <span aria-hidden className="shrink-0 text-xs text-muted-foreground">›</span>
+      <span aria-hidden className="shrink-0 text-sm text-muted-foreground">›</span>
     </Link>
   </li>;
 }
@@ -60,7 +60,7 @@ function AttentionRow({ item, index }: { item: AttentionItem; index: number }) {
 export function AttentionCard({ items, unavailable, scope = null }: { items: AttentionItem[]; unavailable: string[]; scope?: string | null }) {
   const count = <span className={`inline-grid min-w-5 place-items-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${items.length ? "bg-primary/15 text-primary" : "bg-secondary text-muted-foreground"}`}
     aria-label={`${items.length} item${items.length === 1 ? "" : "s"}`}>{items.length}</span>;
-  return <DashboardCard title="Attention" action={count}>
+  return <DashboardCard title="Attention" action={count} className={items.length ? "border-primary/30 [&>div:last-child]:py-2.5" : ""}>
     {items.length === 0
       ? <p className="text-sm text-muted-foreground">Nothing needs a look right now.</p>
       : <ol className="-mx-2 space-y-0.5">{items.slice(0, SHOWN).map((item, index) => <AttentionRow key={item.id} item={item} index={index} />)}</ol>}
@@ -71,7 +71,7 @@ export function AttentionCard({ items, unavailable, scope = null }: { items: Att
       <ol className="space-y-0.5" start={SHOWN + 1}>{items.slice(SHOWN).map((item, index) => <AttentionRow key={item.id} item={item} index={index + SHOWN} />)}</ol>
     </details>}
     {scope && <p className="mt-3 text-xs text-muted-foreground">Position checks cover {scope} only; clear the filters to check every position.</p>}
-    {unavailable.length > 0 && <p className="mt-3 text-xs text-amber-300">Could not check: {unavailable.join("; ")}.</p>}
+    {unavailable.length > 0 && <p className="mt-1 text-xs text-amber-300">Could not check: {unavailable.join("; ")}.</p>}
   </DashboardCard>;
 }
 

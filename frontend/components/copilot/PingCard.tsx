@@ -15,6 +15,7 @@
 
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
+import styles from "./CopilotLab.module.css";
 import { api, apiUrl } from "@/lib/api";
 import { money, nyDay, signedPct, type DeskOrder, type DeskThread } from "@/lib/desk";
 import { tickedBook, useDeskTicks } from "@/lib/deskTicks";
@@ -106,7 +107,7 @@ export default function PingCard({ card, rows, ordersLive, onSymbol, onRead, onP
   }, [card, onSymbol, onRead]);
   const row = body ? pingRow(body, rows) : null;
   return (
-    <section aria-label="Ping" data-testid="ping-card" className="relative m-2 space-y-3 rounded-xl border-2 border-primary/60 bg-card p-3 sm:m-3">
+    <section aria-label="Ping" data-testid="ping-card" className={cn("relative m-2 grid gap-3 rounded-xl border-2 border-primary/60 bg-card p-3 sm:m-3", row && styles.pingDecision)}>
       <button type="button" onClick={onDismiss} aria-label="Put the card away"
         className="absolute right-1.5 top-1.5 inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground">
         <X size={16} aria-hidden />
@@ -227,7 +228,7 @@ function Act({ act, body, row, rows, ordersLive, onPlan }: {
   };
 
   return (
-    <div className="space-y-3">
+    <>
       <dl data-testid="ping-card-figures" className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-sm tabular-nums">
         <Figure label="P&L now">
           <span className={pnl.usd == null ? "text-muted-foreground" : pnl.usd > 0 ? "text-emerald-300" : pnl.usd < 0 ? "text-rose-300" : ""}>
@@ -245,7 +246,7 @@ function Act({ act, body, row, rows, ordersLive, onPlan }: {
         </Figure>}
       </dl>
 
-      <div role="group" aria-label="Act on this position" className="space-y-2">
+      <div role="group" aria-label="Act on this position" className={cn(styles.pingActions, "space-y-2")}>
         {/* Robinhood first: it is where he sells. Cut it records the choice (an Exiting decision, as a Telegram tap does). */}
         {body.broker ? <>
           <a href={body.broker.url} target="_blank" rel="noreferrer" data-testid="ping-card-robinhood"
@@ -311,7 +312,7 @@ function Act({ act, body, row, rows, ordersLive, onPlan }: {
         </p>
       )}
       {error && <p role="alert" className="text-sm text-amber-300">{error}</p>}
-    </div>
+    </>
   );
 }
 

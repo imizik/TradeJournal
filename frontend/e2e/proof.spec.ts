@@ -45,7 +45,7 @@ for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844
   test(`proof page states every verdict with its rule and sample on ${size}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.goto("/proof");
-    // The one number leads: every seeded trade closed long ago, so nothing was lost this week.
+    // The separate expiry and give-back series still shows this week's loss.
     await expect(page.getByTestId("proof-leak-number")).toHaveText("$0");
     await expect(page.getByTestId("proof-leak-weeks").locator("div")).toHaveCount(12);
     await page.getByTestId("proof-leak").screenshot({ path: test.info().outputPath(`proof-leak-${size}.png`) });
@@ -216,6 +216,42 @@ for (const [size, width, height, symbol] of [["desktop", 1440, 1000, "AAPL"], ["
     await summary.screenshot({ path: test.info().outputPath(`alert-feedback-proof-${size}.png`) });
   });
 }
+
+test("cut-line actions and measured holding results lead Proof, with open and unscored pings separate", async ({ page }) => {
+  const cut = { kind: "cut_cross", kind_label: "Crossed cut line", pings: 5, acted: 2, ignored: 2, unscored: 1,
+    same_minute: 1, ignored_closed: 1, ignored_open: 1, ignored_vs_alert_usd: -70 };
+  await page.route("**/copilot/desk/ping-week", route => route.fulfill({ json: { act_minutes: 15,
+    last_week: { ended: "2026-11-22", kinds: [cut], cut_coverage: { late: 1, late_reasons: {}, last_trade: 0, minute_bar: 0, unpriced_minutes: 2 } },
+    this_week: { since: "2026-11-22", kinds: [{ ...cut, ignored_vs_alert_usd: 0 }] } } }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/proof");
+  const last = page.getByTestId("ping-week-last");
+  await expect(last.getByTestId("cut-readout")).toBeInViewport({ ratio: 1 });
+  await expect(last).toContainText("2 of 4");
+  await expect(last).toContainText("4 scored · 1 unscored");
+  await expect(last).toContainText("-$70");
+  await expect(last).toContainText("1 ignored and closed");
+  await expect(last).toContainText("1 still open");
+  await expect(last).toContainText("1 same-minute sale");
+  await expect(last).toContainText("Late cut-line pings: 1");
+  await expect(page.getByTestId("ping-week-this")).toContainText("$0");
+  expect((await last.boundingBox())!.y).toBeLessThan((await page.getByTestId("proof-leak").boundingBox())!.y);
+  await page.screenshot({ path: test.info().outputPath("cut-week-phone.png") });
+});
+
+test("no pings, none scored, and a failed scorecard are distinct", async ({ page }) => {
+  await page.route("**/copilot/desk/ping-week", route => route.fulfill({ json: { act_minutes: 15,
+    last_week: { ended: "2026-11-22", kinds: [] },
+    this_week: { since: "2026-11-22", kinds: [{ kind: "cut_cross", pings: 1, acted: 0, ignored: 0, unscored: 1, ignored_closed: 0, ignored_open: 0, ignored_vs_alert_usd: 0 }] } } }));
+  await page.goto("/proof");
+  await expect(page.getByTestId("ping-week-last")).toContainText("No position pings.");
+  await expect(page.getByTestId("cut-readout")).toContainText("No closed comparison");
+  await expect(page.getByTestId("cut-readout")).not.toContainText("$0");
+  await page.route("**/copilot/desk/ping-week", route => route.fulfill({ status: 503 }));
+  await page.reload();
+  await expect(page.getByText("Ping scorecard could not load.")).toBeInViewport();
+  await expect(page.getByText("No position pings.")).toHaveCount(0);
+});
 
 test("the ping scorecard says per ping type what he acted on and what ignoring cost", async ({ page }) => {
   const kind = (k: string, label: string, pings: number, acted: number, closed: number, open: number, usd: number) => ({
