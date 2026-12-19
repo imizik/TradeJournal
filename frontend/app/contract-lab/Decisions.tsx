@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { apiUrl } from "@/lib/api";
-import type { Scenario, Thesis } from "@/lib/contractLab";
+import { quoteBreakdown, salePrices, type Scenario, type Thesis } from "@/lib/contractLab";
 import { dollars, signed, tone } from "./Payoff";
 
 type Lens = {start:number; base:number; move:number; both:number; delayed:boolean};
@@ -118,6 +118,24 @@ export function ChoicePanel({record:r,done}:{record:RecordView;done:(r:RecordVie
 
 function affordable(r:RecordView,ask:number) {
   return Math.floor((r.budget+1e-8)/(ask*100+r.fee));
+}
+
+function ReviewSale({r,index,minutes}:{r:RecordView;index:number;minutes:number}) {
+  const saved=r.legs[index];
+  const entry=r.intent?r.marks[1]?.quotes?.[index]:saved;
+  if(!entry || affordable(r,entry.ask)<1)return null;
+  const sale=salePrices(entry.ask,r);
+  if(!sale)return null;
+  const before=r.intent?salePrices(saved.ask,r):null;
+  const exit=r.intent && minutes<=1?null:r.marks[minutes]?.quotes?.[index];
+  const change=exit?quoteBreakdown(entry,exit,r.fee):null;
+  return <div className="mt-2 space-y-1 border-t pt-2">
+    <p>Sale needed from {r.intent?"1m":"saved"} ask · {dollars(sale.even)} to break even
+      {" · "}{dollars(sale.goal)} for +{r.goal}%{before && before.goal!==sale.goal && ` (was ${dollars(before.goal)} at save)`}</p>
+    {change && <p className={change.midpoint>0 && change.net<0?"text-amber-300":muted}>
+      Per contract · Midpoint move {signed(change.midpoint)} · Spread and fees {dollars(change.cost)} · Net {signed(change.net)}
+    </p>}
+  </div>;
 }
 
 // Assess the original price and displayed quantity without changing the quote-only comparison.
@@ -250,6 +268,7 @@ function Review({row:r,done}:{row:RecordView;done:(r:RecordView)=>void}){
               entry && entry.ask*100+r.fee>r.budget+1e-8?<p>Over budget at entry</p>:null}
           </div>:q?<p className="mt-1">Bid {dollars(q.bid)} · Bid size {q.bid_size??"unknown"} · <b className={tone(q.net)}>{signed(q.net)} / $100</b></p>
             :<p className={muted}>No exit mark</p>}
+          <ReviewSale r={r} index={i} minutes={+horizon}/>
         </div>;
       })}</div>
     </div>

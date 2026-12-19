@@ -115,6 +115,36 @@ function position(entry:number, t:Thesis) {
   return {debit,lots:Math.floor((t.budget+1e-8)/debit)};
 }
 
+// Net return on the entry debit. A cent of sale premium is a dollar
+// per standard contract. The exit fee comes out of the sale, not the debit.
+export function salePrices(entry:number, {fee,goal,loss}:Pick<Thesis,"fee"|"goal"|"loss">) {
+  if (![entry,fee,goal,loss].every(Number.isFinite) || entry<=0 || fee<0 || goal<=0 || loss<0 || loss>100)
+    return null;
+  const debit=entry*100+fee;
+  function minimum(percent:number) {
+    const due=debit*((100+percent)/100)+fee;
+    // Keep exact cents stable across the floating-point multiply and add.
+    return Math.ceil(due-4*Number.EPSILON*due);
+  }
+  const protect=loss===100?0:minimum(-loss), even=minimum(0), gain=minimum(goal);
+  if(![protect,even,gain].every(Number.isSafeInteger) || even<=0 || gain<even || protect>even)return null;
+  return {loss:protect?protect/100:null,even:even/100,goal:gain/100};
+}
+
+type QuotePair={bid:number;ask:number};
+
+// Per contract from the two recorded markets. Match the journal's floor
+// on net proceeds, even if closing fees would exceed the amount received.
+export function quoteBreakdown(entry:QuotePair,exit:QuotePair,fee:number) {
+  if(!Number.isFinite(fee) || fee<0 || ![entry,exit].every(q=>
+    Number.isFinite(q.bid) && Number.isFinite(q.ask) && q.bid>0 && q.ask>=q.bid))return null;
+  const midpoint=50*((exit.bid-entry.bid)+(exit.ask-entry.ask));
+  const cost=50*((entry.ask-entry.bid)+(exit.ask-exit.bid))+fee+Math.min(exit.bid*100,fee);
+  const net=midpoint-cost;
+  const clean=(n:number)=>Math.abs(n)<1e-8?0:n;
+  return [midpoint,cost,net].every(Number.isFinite)?{midpoint:clean(midpoint),cost,net:clean(net)}:null;
+}
+
 export function modelRow(chain:ChainReply, row:ChainReply["rows"][number], spot:number, t:Thesis, now:number) {
   const option=row[t.side], k=row.strike, expiry=chain.expiration;
   if (!expiry || !chain.close_at || !option || option.state!=="ok" || option.reported_multiplier!==100 ||

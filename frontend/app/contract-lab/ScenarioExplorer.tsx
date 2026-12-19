@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { Scenario, Thesis } from "@/lib/contractLab";
+import { salePrices, type Scenario, type Thesis } from "@/lib/contractLab";
 import { lensPrice } from "@/lib/lensWindow";
 import { cn } from "@/lib/utils";
 import { AskSize, dollars, signed, tone } from "./Payoff";
@@ -57,6 +57,28 @@ function StressTests({r}:{r:Scenario}) {
   </div>;
 }
 
+function SalePrices({entry,bid,t}:{entry:number;bid:number;t:Thesis}) {
+  const sale=salePrices(entry,t);
+  if(!sale)return null;
+  return <div role="group" aria-label="Option sale prices" className="space-y-1.5 rounded-md bg-background p-2.5 text-xs">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+      <b>Option exit · Entry {dollars(entry)}</b>
+      <span className={entry<bid-1e-8?"text-amber-300":"text-muted-foreground"}>
+        {entry<bid-1e-8?"Hypothetical entry below bid":"Current bid"} {dollars(bid)}
+      </span>
+    </div>
+    <div className="grid grid-cols-3 gap-1 tabular-nums">
+      {([[`Loss ≤ ${t.loss}%`,sale.loss],["Break even",sale.even],[`Gain ≥ ${t.goal}%`,sale.goal]] as const).map(([label,value])=>
+        <div key={label} className="min-w-0 break-words">
+          <span className="text-muted-foreground">{label}</span>
+          <b className="block text-sm">{value===null?"No floor":dollars(value)}</b>
+        </div>)}
+    </div>
+    {entry*100+t.fee>t.budget+1e-8 && <p className="text-amber-300">Over budget for one contract</p>}
+    <p className="text-muted-foreground">Minimum sale per share after both fees · Rounded up to cents · No fill assumed</p>
+  </div>;
+}
+
 function Heatmap({r,t,spot,target,wrong,lens,askCell}:Props) {
   const [changes,set]=useState<{entry?:number;shift?:number;spread?:number}>({});
   const [cell,pick]=useState<{name:string;minutes:number}|null>(null);
@@ -94,6 +116,7 @@ function Heatmap({r,t,spot,target,wrong,lens,askCell}:Props) {
         <button className="min-h-9 sm:min-h-6" onClick={()=>{set({});pick(null);}}>Reset map</button>
       </div>
     </div>
+    <SalePrices entry={entry} bid={r.bid} t={t}/>
     <div className="overflow-auto">
       <table aria-label="Modeled return by stock price and elapsed minutes" className="w-full border-separate border-spacing-0.5 text-center text-xs">
         <thead><tr className="text-muted-foreground"><th className="w-16 text-left font-normal sm:w-36">Stock</th>

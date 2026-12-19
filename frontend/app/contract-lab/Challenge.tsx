@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Sparkles } from "lucide-react";
 import CopilotPanel, { type PanelLink } from "@/components/copilot/CopilotPanel";
 import type { ChainReply } from "@/components/copilot/DeskChain";
-import { levels, type Scenario, type Thesis } from "@/lib/contractLab";
+import { levels, salePrices, type Scenario, type Thesis } from "@/lib/contractLab";
 import { lensPrice } from "@/lib/lensWindow";
 import { evaluate, readIdea, type Prices } from "./ideas";
 import { AskSize, dollars, signed } from "./Payoff";
@@ -53,7 +53,7 @@ function cellText(r:Scenario,point:MapPoint) {
 export function challenge(symbol:string,spot:number,at:number,t:Thesis,rows:Scenario[],lens:string,query?:string|MapPoint) {
   const {target,wrong}=levels(spot,t);
   const build=typeof query==="string";
-  const context=[
+  const lines=[
     build?`Build a ${symbol} scenario from my idea. Explain what could break it. My idea is “${query}”`:
       query?`Challenge this heatmap cell. Explain how much depends on entry, timing, volatility and exit spread. ${cellText(rows[0],query)}`:
       `Challenge my long ${symbol} ${t.side} idea. Review the selected strike, alternatives, waiting for a better entry and passing. Which assumption breaks first?`,
@@ -63,8 +63,15 @@ export function challenge(symbol:string,spot:number,at:number,t:Thesis,rows:Scen
     ...(rows.length?["Whole-lot P/L at base horizon. Each stress independently checks gain, loss and budget. Counts are not probabilities.",...rows.map((r,i)=>contract(r,i,t))]:[]),
     build?"Translate my idea into inputs for a local preview. Use my stated numbers first. Label inferred levels. Ask if unclear. Lab will compare strikes after your reply.":"If suggesting revised inputs, include a local preview.",
     `For a preview use one plain bullet in this exact format, replacing placeholders with numbers and call with put if bearish. Use positive stock prices on opposite sides of spot. Keep my budget and goal unless I ask. No order or saved plan.\n- ${format(symbol)}`,
-  ].join("\n");
-  return {symbol,context,investigation:null};
+  ];
+  const cell=query && typeof query!=="string"?query:null;
+  const entry=cell?.entry??rows[0]?.ask;
+  const sale=entry!=null && !build?salePrices(entry,t):null;
+  if(sale){
+    const note=`Selected ${cell?"cell":"contract"} at ${dollars(entry)} entry. Minimum whole-cent sale after fees ${dollars(sale.even)} to break even, ${dollars(sale.goal)} for +${t.goal}%.`;
+    if(lines.join("\n").length+note.length+1<=4000)lines.splice(1,0,note);
+  }
+  return {symbol,context:lines.join("\n"),investigation:null};
 }
 
 type PreviewProps={
