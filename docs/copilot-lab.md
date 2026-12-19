@@ -2659,8 +2659,10 @@ measures it. No-exit-order pings are left out (they ask for an order, not a sale
 digest ("Expires today: acted on 1 of 2. Ignoring 1 cost $450.") and the "Which pings you acted on" card on /proof
 (`GET /copilot/desk/ping-week`: the last full digest week and the week so far; read-only, served while the lab is off).
 
-The scorecard leads `/proof` unless a Sunday bill link requests a specific week. Each period shows cut-line actions
-out of scored pings (acted plus ignored), with unscored pings separate. The dollar difference is actual proceeds
+The scorecard leads `/proof` unless a Sunday bill link requests a specific week. Each period shows, for each cut ping that
+fired (held an hour, deep red, the line cross, same-day at 1 PM, in that order), the pings acted on out of scored pings
+(acted plus ignored), with unscored pings separate. The line-cross ping has been off since December 8, 2026, so the hour
+guard and deep red are the ones that normally appear; the other ping types stay in the list below. The dollar difference is actual proceeds
 minus selling at the ping on measured, closed positions that ignored the ping. A dash means no comparison.
 The expiry and give-back trend below it covers a different population.
 
