@@ -38,9 +38,9 @@ function factor(summary: AnalyticsSummary) {
 }
 
 function Metric({ label, value, detail, tone = "" }: { label: string; value: string; detail?: string; tone?: string }) {
-  return <div className="min-w-0 rounded-md border bg-background/40 p-3">
+  return <div className="min-w-0 bg-card p-3 sm:p-4">
     <p className="text-xs text-muted-foreground">{label}</p>
-    <p className={`mt-1 text-lg font-medium tabular-nums sm:text-xl ${tone}`}>{value}</p>
+    <p className={`mt-1 break-words text-lg font-medium tabular-nums sm:text-xl ${tone}`}>{value}</p>
     {detail && <p className="mt-1 text-xs text-muted-foreground">{detail}</p>}
   </div>;
 }
@@ -57,11 +57,19 @@ function ClosedPnlCurve({ curve }: { curve: Analytics["curve"] }) {
   const points = values.map((value, index) => `${12 + index / (values.length - 1) * (width - 24)},${y(value)}`);
   const positive = curve[curve.length - 1].cumulative_pnl >= 0;
   return <div>
-    <svg viewBox={`0 0 ${width} ${height}`} className="w-full" role="img" aria-label="Cumulative closed-trade P&L by trading day">
+    <svg viewBox={`0 0 ${width} ${height}`} className={`my-2 w-full ${positive ? "text-emerald-400" : "text-red-400"}`} role="img" aria-label="Cumulative closed-trade P&L by trading day">
       <title>Cumulative closed-trade P&amp;L, starting at zero</title>
+      <defs>
+        <linearGradient id="closed-curve-area" x1="0" x2="0" y1="0" y2="1">
+          <stop stopColor="currentColor" stopOpacity="0.24" />
+          <stop offset="1" stopColor="currentColor" stopOpacity="0.02" />
+        </linearGradient>
+      </defs>
+      {[0, 1, 2, 3, 4].map(i => <line key={i} x1="12" x2={width - 12} y1={12 + i * (height - 24) / 4} y2={12 + i * (height - 24) / 4} className="stroke-border" />)}
+      <polygon points={`${points.join(" ")} ${width - 12},${y(0)}`} fill="url(#closed-curve-area)" />
       <line x1="12" x2={width - 12} y1={y(0)} y2={y(0)} stroke="currentColor" className="text-muted-foreground" strokeDasharray="4 4" opacity="0.4" />
-      <polyline points={points.join(" ")} fill="none" stroke="currentColor" strokeWidth="2.5" className={positive ? "text-emerald-400" : "text-red-400"} />
-      {curve.map((point, index) => <circle key={point.date} cx={12 + (index + 1) / curve.length * (width - 24)} cy={y(point.cumulative_pnl)} r="3" className={positive ? "fill-emerald-400" : "fill-red-400"}>
+      <polyline points={points.join(" ")} fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+      {curve.map((point, index) => <circle key={point.date} cx={12 + (index + 1) / curve.length * (width - 24)} cy={y(point.cumulative_pnl)} r={curve.length < 24 ? "5" : "3"} fill="currentColor" className="stroke-card" strokeWidth={curve.length < 24 ? 2 : 0}>
         <title>{`${point.date}: ${money(point.cumulative_pnl)} cumulative; ${money(point.pnl)} closed that day`}</title>
       </circle>)}
     </svg>
@@ -145,7 +153,7 @@ export default function AnalyticsExplorer({ data, accounts, scope }: { data: Ana
   }
 
   return <div className="min-w-0 space-y-4">
-    <div className="rounded-lg border bg-card px-3.5 py-2.5 text-sm" aria-label="Data coverage">
+    <div className="border-l-2 border-primary/50 pl-3 text-sm" aria-label="Data coverage">
       <p><span className="font-semibold tabular-nums">{summary.pnl_count} of {summary.count}</span> selected closed / expired trades have recorded P&amp;L, across {summary.entry_days} entry days.</p>
       <p className="mt-1 text-xs text-muted-foreground">Dates filter the final close in New York time, inclusive. Dollar metrics and win rate use trades with P&amp;L; breakeven trades remain in the denominator.</p>
       {(data.coverage.missing_pnl > 0 || data.coverage.missing_percentage > 0 || data.coverage.undated_closed_in_scope > 0) && <p className="mt-2 text-xs text-red-400">
@@ -153,25 +161,33 @@ export default function AnalyticsExplorer({ data, accounts, scope }: { data: Ana
       </p>}
     </div>
 
-    <section aria-labelledby="analytics-performance" className="rounded-lg border bg-card">
-      <h2 id="analytics-performance" className="border-b px-3.5 py-2.5 text-[13.5px] font-semibold tracking-tight">Performance</h2>
-      <div className="space-y-4 p-4">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Metric label="Closed P&L" value={money(summary.total_pnl)} tone={color(summary.total_pnl)} />
+    <section aria-labelledby="analytics-performance" className="overflow-hidden rounded-xl border bg-card">
+      <h2 id="analytics-performance" className="sr-only">Performance</h2>
+      <div className="grid xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+        <div className="min-w-0 p-4 sm:p-5">
+          <dl className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0"><dt className="journal-caption">Closed P&amp;L</dt>
+              <dd className={`mt-1 break-words text-2xl font-medium tracking-tight tabular-nums sm:text-4xl ${color(summary.total_pnl)}`}>{money(summary.total_pnl)}</dd>
+            </div>
+            <div className="text-right"><dt className="journal-caption">Win rate</dt>
+              <dd className="mt-1 text-xl font-medium tabular-nums sm:text-3xl">{percent(summary.win_rate)}</dd>
+            </div>
+          </dl>
+          <ClosedPnlCurve curve={data.curve} />
+        </div>
+        <div className="grid grid-cols-2 gap-px border-t bg-border md:grid-cols-3 xl:grid-cols-2 xl:border-l xl:border-t-0">
         <Metric label="Expectancy / trade" value={money(summary.expectancy)} detail="Average recorded dollar P&L" tone={color(summary.expectancy)} />
         <Metric label="Median P&L" value={money(summary.median_pnl)} tone={color(summary.median_pnl)} />
         <Metric label="Profit factor" value={factor(summary)} detail="Gross profits / gross losses; ∞ means no recorded losses" />
-        <Metric label="Win rate" value={percent(summary.win_rate)} />
         <Metric label="Average winner" value={money(summary.avg_winner)} tone={color(summary.avg_winner)} />
         <Metric label="Average loser" value={money(summary.avg_loser)} tone={color(summary.avg_loser)} />
         <Metric label="Max closed-trade drawdown" value={money(summary.max_drawdown)} detail="Measured at recorded closes" tone={color(summary.max_drawdown)} />
-      </div>
-      <div className="border-t pt-4"><ClosedPnlCurve curve={data.curve} /></div>
+        </div>
       </div>
     </section>
 
     <section aria-labelledby="profit-concentration" className="rounded-lg border bg-card">
-      <h2 id="profit-concentration" className="border-b px-3.5 py-2.5 text-[13.5px] font-semibold tracking-tight">How concentrated are your profits?</h2>
+      <h2 id="profit-concentration" className="border-b px-4 py-3 text-base font-semibold tracking-tight">How concentrated are your profits?</h2>
       <div className="space-y-3 p-4">
       <p className="text-xs text-muted-foreground">A sensitivity check: remove the biggest winning trades while keeping all losses. Concentrated gains can be part of a strategy; this alone does not diagnose a problem.</p>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -186,7 +202,7 @@ export default function AnalyticsExplorer({ data, accounts, scope }: { data: Ana
     </section>
 
     <section aria-labelledby="breakdown-explorer" className="min-w-0 rounded-lg border bg-card">
-      <h2 id="breakdown-explorer" className="border-b px-3.5 py-2.5 text-[13.5px] font-semibold tracking-tight">Breakdown explorer</h2>
+      <h2 id="breakdown-explorer" className="border-b px-4 py-3 text-base font-semibold tracking-tight">Breakdown explorer</h2>
       <div className="space-y-3 p-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <p className="text-xs text-muted-foreground">Compare groups, then inspect their trades below.</p>

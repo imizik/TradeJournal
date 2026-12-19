@@ -19,6 +19,13 @@ test("only recorded lots establish the remainder, including an add after a trim"
   expect(recordedSize(trade, [fills[0], { ...fills[1], account_id: "5678" }])).toBeNull();
 });
 
+test("journal timestamps use identical punctuation on server and phone", () => {
+  expect(wallClockET("2026-06-22T10:15:00", { year: true })).toBe("Jun 22, 2026, 10:15 AM ET");
+  expect(wallClockET("2026-06-22T04:05:09Z", { seconds: true })).toBe("Jun 22, 12:05:09 AM ET");
+  expect(wallClockET("2026-06-22T16:05:09Z")).toBe("Jun 22, 12:05 PM ET");
+  expect(wallClockET("invalid")).toBe("—");
+});
+
 test("summer and winter wall clocks agree with the chart and explicit instants", () => {
   for (const [day, hour] of [["2026-07-02", 14], ["2026-12-08", 15]] as const) {
     const local = `${day}T10:01:23`;
@@ -79,7 +86,13 @@ test("phone positions show the account and the quantity left in the journal", as
   await expect(page.getByTestId("trade-account")).toHaveText("Roth IRA");
   await expect(page.getByTestId("trade-size")).toContainText("6 contracts left");
   await expect(page.getByTestId("trade-size")).toContainText("10 opened · 4 trimmed");
+  const trade = page.getByRole("region", { name: "Trade Summary" });
+  await expect(trade.getByText("$200", { exact: true })).toBeVisible();
+  await expect(trade.getByText("$300", { exact: true })).toBeVisible();
+  await expect(trade.getByText("$2000", { exact: true })).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("trade-size-phone.png") });
+  await trade.getByRole("link", { name: "Fill timeline" }).click();
+  await expect(page.locator("#fills").getByRole("heading", { name: "Fill Timeline" })).toBeInViewport();
   await page.goto("/trades?ticker=RNXT");
   await page.getByRole("link", { name: "RNXT", exact: true }).click();
   await expect(page.getByTestId("trade-size")).toContainText("450 shares left");

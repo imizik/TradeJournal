@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { Trade, Account } from "@/lib/api";
@@ -59,7 +60,7 @@ function fmtPct(val: number | null | undefined) {
 const CHIP = "inline-flex h-[22px] items-center whitespace-nowrap rounded-md bg-secondary px-2 text-[11.5px] font-medium";
 
 function StatusBadge({ status }: { status: Trade["status"] }) {
-  return <span className={cn(CHIP, status === "open" ? "text-foreground" : "text-muted-foreground")}>{status}</span>;
+  return <span className={cn(CHIP, status === "open" ? "bg-primary/10 text-primary" : "text-muted-foreground")}>{status}</span>;
 }
 
 function SortIcon({ active, dir }: { active: boolean; dir: SortDir }) {
@@ -86,7 +87,7 @@ function Th({
     <th
       aria-sort={currentSort === sortKey ? (dir === "asc" ? "ascending" : "descending") : "none"}
       className={cn(
-        "px-1 py-1 lg:py-2 text-left font-medium cursor-pointer select-none whitespace-nowrap hover:text-foreground/80 lg:px-3",
+        "px-1 py-1 lg:py-2 text-left font-medium cursor-pointer select-none whitespace-nowrap hover:text-foreground/80 lg:px-2 xl:px-2.5",
         // Compact rows keep the four sort controls above the list.
         wide && "hidden lg:table-cell"
       )}
@@ -100,7 +101,7 @@ function Th({
 }
 
 function Td({ children, wide, num }: { children: React.ReactNode; wide?: boolean; num?: boolean }) {
-  return <td className={cn("px-2 lg:px-3 lg:py-3", wide && "hidden lg:table-cell", num && "tabular-nums")}>{children}</td>;
+  return <td className={cn("px-2 lg:py-3 xl:px-2.5", wide && "hidden lg:table-cell", num && "tabular-nums")}>{children}</td>;
 }
 
 export default function TradesTable({
@@ -143,16 +144,16 @@ export default function TradesTable({
   }
 
   return (
-    <div className="overflow-x-auto rounded-lg border bg-card">
+    <div className="scroll-shadow-x overflow-x-auto rounded-xl border bg-card">
       <table className="w-full text-sm max-lg:table-fixed">
-        <thead className="border-b text-xs font-medium text-muted-foreground">
-          <tr className="max-lg:flex max-lg:justify-around">
+        <thead className="border-b bg-secondary/60 text-xs font-medium text-muted-foreground">
+          <tr className="max-lg:flex max-lg:justify-around max-lg:[&_button]:text-[11px] min-[375px]:max-lg:[&_button]:text-xs">
             <Th {...thProps("ticker")}>Ticker</Th>
-            <Th {...thProps("realized_pnl")}><span>Realized <span className="block lg:inline">P&amp;L</span></span></Th>
+            <Th {...thProps("realized_pnl")}><span><span className="max-lg:sr-only">Realized </span>P&amp;L</span></Th>
             {showAccount && <Th {...thProps("account", true)}>Account</Th>}
             <Th {...thProps("opened_at")}>Opened</Th>
             <Th {...thProps("closed_at", true)}>Closed</Th>
-            <Th {...thProps("contracts")}><span>Peak <span className="block lg:inline">Quantity</span></span></Th>
+            <Th {...thProps("contracts")}><span>Peak <span className="lg:hidden">qty</span><span className="max-lg:hidden">Quantity</span></span></Th>
             <Th {...thProps("avg_entry_premium", true)}>Entry</Th>
             <Th {...thProps("avg_exit_premium", true)}>Exit</Th>
             <Th {...thProps("pnl_pct", true)}>P&amp;L %</Th>
@@ -164,14 +165,14 @@ export default function TradesTable({
           {sorted.length === 0 && (
             <tr>
               <td colSpan={showAccount ? 11 : 10} className="px-4 py-8 text-center text-muted-foreground">
-                No trades found.
+                No trades found. {returnTo && <Link className="ml-1 text-primary hover:underline" href="/trades">Clear filters</Link>}
               </td>
             </tr>
           )}
           {sorted.slice(0, shown).map((t) => (
-            <tr key={t.id} className="hover:bg-muted/50 max-lg:grid max-lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] max-lg:break-words max-lg:gap-y-1 max-lg:p-2">
+            <tr key={t.id} className="relative transition-colors hover:bg-muted/50 focus-within:bg-muted/50 max-lg:grid max-lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] max-lg:break-words max-lg:gap-y-1 max-lg:px-1 max-lg:py-2.5">
               <Td>
-                <a href={`/trades/${t.id}${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}`} className="font-semibold hover:underline relative after:absolute after:-inset-y-3.5 after:-inset-x-1 after:content-[''] lg:after:hidden">
+                <a href={`/trades/${t.id}${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}`} className="text-base font-semibold hover:underline after:absolute after:inset-0 after:content-[''] lg:after:hidden">
                   {t.ticker}
                 </a>
                 <span className="ml-2 lg:hidden"><StatusBadge status={t.status} /></span>
@@ -181,8 +182,8 @@ export default function TradesTable({
               </Td>
               <Td num>
                 <div className="max-lg:text-right">
-                  <span className={cn("lg:whitespace-nowrap", pnlColor(t.realized_pnl))}>{fmt$(t.realized_pnl)}</span>
-                  <div className="text-xs text-muted-foreground lg:hidden">Realized P&amp;L</div>
+                  <span className={cn("text-base font-medium lg:whitespace-nowrap", pnlColor(t.realized_pnl))}>{fmt$(t.realized_pnl)}</span>
+                  <div className="font-sans text-xs text-muted-foreground lg:hidden">Realized P&amp;L</div>
                 </div>
               </Td>
               {showAccount && (

@@ -18,7 +18,7 @@ export default function AppMain({ banner, children }: { banner: React.ReactNode;
   if (!charts) {
     return (
       // pb on a phone clears the tab bar fixed at the bottom (Nav).
-      <main className="min-w-0 flex-1 p-3 pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:p-6 md:pb-6">
+      <main className="journal-shell min-w-0 flex-1 px-4 pb-[calc(4.5rem+env(safe-area-inset-bottom))] pt-4 md:p-6 2xl:px-8">
         {banner}
         {children}
       </main>

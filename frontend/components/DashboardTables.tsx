@@ -247,9 +247,9 @@ export function OpenPositionsTable({
   }
 
   return (
-    <div className="overflow-x-auto rounded-lg border bg-card">
+    <div className={cn("overflow-x-auto rounded-lg border bg-card", compact && "lg:[&_td]:px-1.5 lg:[&_th_button]:px-1.5 lg:[&_tr>:first-child]:pl-3 lg:[&_tr>:last-child]:pr-3")}>
       <table className={cn("w-full text-sm tabular-nums max-lg:table-fixed", !compact && "lg:min-w-[1280px]")}>
-        <thead className="border-b text-xs font-medium text-muted-foreground">
+        <thead className="border-b bg-secondary/60 text-xs font-medium text-muted-foreground">
           <tr className="max-lg:flex max-lg:justify-around max-lg:[&_button]:px-1 max-lg:[&_th]:whitespace-normal">
             <Th {...thProps("ticker")}>Ticker</Th>
             {showAccount && <Th {...thProps("account", true)}>Account</Th>}
@@ -279,7 +279,7 @@ export function OpenPositionsTable({
               <tr key={trade.id} className="hover:bg-muted/50 max-lg:grid max-lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] max-lg:break-words max-lg:gap-y-1 max-lg:p-3">
                 <td className="lg:px-4 lg:py-3">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <a href={`/trades/${trade.id}`} className="font-semibold hover:underline relative after:absolute after:-inset-y-3.5 after:-inset-x-1 after:content-[''] lg:after:hidden">
+                    <a href={`/trades/${trade.id}`} className="text-base font-semibold hover:underline relative after:absolute after:-inset-y-3.5 after:-inset-x-1 after:content-[''] lg:after:hidden">
                       {trade.ticker}
                     </a>
                     {expiresToday && (
@@ -326,7 +326,7 @@ export function OpenPositionsTable({
                 <td className="col-start-2 row-start-1 max-lg:text-right lg:px-4 lg:py-3">
                   <div className="text-xs text-muted-foreground lg:hidden">Unrealized P&amp;L</div>
                   {unrealizedPnl != null ? (
-                    <span className={pnlColor(unrealizedPnl)}>{fmt$(unrealizedPnl)}</span>
+                    <span className={cn("text-base font-medium tabular-nums", pnlColor(unrealizedPnl))}>{fmt$(unrealizedPnl)}</span>
                   ) : (
                     <span className="text-muted-foreground/40">—</span>
                   )}

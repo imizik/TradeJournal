@@ -388,9 +388,9 @@ cd backend
 - **Workspace shell (C7.3).** On a screen at least 1024px wide `/charts` fills
   the browser window like TradingView: no page padding and no page scrolling.
   The journal navigation is an icon rail (`frontend/components/Nav.tsx`; the
-  three primary pages as named links with an immediate hover/keyboard-focus label, a More button that opens
+  primary pages as named links with an immediate hover/keyboard-focus label, a More button that opens
   the menu drawer with the other pages, sync state and the Sync drawer at the bottom) that **Expand navigation** widens to the full sidebar, remembered on
-  the device; other pages keep the sidebar and their padding
+  the device. Journal pages remember their own sidebar width and keep their padding
   (`frontend/components/AppMain.tsx`), and an actionable Gmail banner still
   sits above the charts. One toolbar row holds the symbol field, the quote,
   the main chart's intervals, the session, **Indicators** (a menu of the

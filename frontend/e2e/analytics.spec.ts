@@ -85,6 +85,23 @@ test("analytics drills into groups and winning outliers", async ({ page }, testI
   await expect(trades.getByRole("link", { name: "NVDA", exact: true })).toBeVisible();
 });
 
+test("phone filters keep the applied scope readable and the chart in reach", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/analytics");
+  const filters = page.getByRole("button", { name: "Filters", exact: true });
+  await expect(filters).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("img", { name: "Cumulative closed-trade P&L by trading day" })).toBeInViewport({ ratio: 1 });
+  await filters.click();
+  await page.getByLabel("Instrument", { exact: true }).selectOption("stock");
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await expect(page).toHaveURL(/instrument_type=stock/);
+  await expect(page.getByText("All accounts · Stocks · All dates")).toBeVisible();
+  await filters.click();
+  await expect(page.getByLabel("Instrument", { exact: true })).toHaveValue("stock");
+  await page.getByRole("link", { name: "Reset", exact: true }).click();
+  await expect(page.getByText("All accounts · All instruments · All dates")).toBeVisible();
+});
+
 test("date, exact account, and instrument filters affect the same population", async ({ page, request }) => {
   const response = await request.get(`${API}/stats/analytics`);
   expect(response.ok()).toBeTruthy();

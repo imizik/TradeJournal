@@ -21,8 +21,17 @@ Advisor review, Strategy Lab, Level 2 lab, Research Studio and AI Buildout left 
 addresses still open.
 While the desk is home, Journal opens with Journal summary and How I use the desk (desk drawers), and Radar, Scanner
 and Daily Practice leave the menu: their bare addresses open the desk's Feed or Practice fold (`RETIRED`).
-A group with no page for this viewer is not drawn. Assistant access (when enabled) and Deploys are small owner-only links beside the **Sync**
-button, which opens a drawer on any page. `frontend/e2e/nav-groups.spec.ts` covers the groups.
+A group with no page for this viewer is not drawn. Assistant access (when enabled) and Deploys are small owner-only links near the **Status**
+button (**Sync** on the icon rail), which opens the sync and enrichment drawer. The labelled desktop sidebar can collapse to an icon rail.
+The device remembers this choice separately for the journal and the full-screen workspaces. The
+journal's **More** button opens the same destinations as the phone menu. `frontend/e2e/nav-groups.spec.ts` covers both layouts.
+
+On the owner Dashboard, Attention and import freshness precede open positions on phones.
+On wide screens, the morning context sits beside Attention and Radar sits beside the journal.
+The open-position summary uses the journal filters, and the bar shows position counts by
+instrument. The expanded journal retains its session, stock, exposure and performance details.
+On phones, Dashboard and Analytics show the applied scope with a **Filters** button to change it.
+Daily Review puts day totals above the notes and links directly to the trade snapshot.
 
 | Sidebar | Route | Page | Loads | Then, from the browser |
 |---|---|---|---|---|

@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { ArrowLeft, ChevronLeft, ChevronRight } from "lucide-react";
 import { requireAccess } from "@/lib/accessServer";
 import { DashboardCard } from "@/components/dashboard/DashboardCard";
 import ReviewRowDetails from "@/components/ReviewRowDetails";
@@ -264,42 +266,37 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <nav aria-label="Daily Review navigation" className="flex flex-wrap items-center justify-between gap-1 text-sm text-muted-foreground">
+        <a className="inline-flex min-h-11 items-center gap-1 hover:text-foreground md:min-h-8" href={access.owner ? "/dashboard" : "/"}>
+          <ArrowLeft size={15} aria-hidden /><span><span className="max-sm:sr-only">Back to </span>Dashboard</span>
+        </a>
+        <div className="flex items-center">
+          {selectedDay && <a className="journal-action px-3" href={`/daily/${shiftWeekday(selectedDay, -1)}`} aria-label="Previous day">
+            <ChevronLeft size={16} aria-hidden />
+          </a>}
+          <Link href="/daily" className="inline-flex min-h-11 items-center px-2.5 hover:text-foreground"><span><span className="max-sm:sr-only">Review </span>Calendar</span></Link>
+          {selectedDay && shiftWeekday(selectedDay, 1) <= newYorkToday() && <a className="journal-action px-3"
+            href={`/daily/${shiftWeekday(selectedDay, 1)}`} aria-label="Next day">
+            <ChevronRight size={16} aria-hidden />
+          </a>}
+        </div>
+      </nav>
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <nav aria-label="Daily Review navigation" className="-ml-2 flex flex-wrap items-center text-sm text-muted-foreground">
-            {[
-              { href: access.owner ? "/dashboard" : "/", label: "Back to Dashboard" }, // the owner's `/` may be the desk
-              { href: "/daily", label: "Review Calendar" },
-              ...(selectedDay ? [{ href: `/daily/${shiftWeekday(selectedDay, -1)}`, label: "← Previous day" }] : []),
-              // No next day from today: a future day has nothing to review.
-              ...(selectedDay && shiftWeekday(selectedDay, 1) <= newYorkToday() ? [{ href: `/daily/${shiftWeekday(selectedDay, 1)}`, label: "Next day →" }] : []),
-            ].map((link) => (
-              <a key={link.href} href={link.href} className="inline-flex min-h-11 items-center whitespace-nowrap px-2 hover:text-foreground md:min-h-8">
-                {link.label}
-              </a>
-            ))}
-          </nav>
-          <div className="mt-2 flex flex-wrap items-baseline gap-x-2">
-            <h1 className="text-xl font-semibold">Daily Review</h1>
-            <span className="text-sm tabular-nums text-muted-foreground">
-              {selectedDay === newYorkToday() ? "Current trading day" : "Trading day"}: {dayLabel}
-            </span>
-          </div>
+          <h1 className="journal-title">Daily Review</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            <span className="max-sm:sr-only">{selectedDay === newYorkToday() ? "Current trading day" : "Trading day"}: </span>{dayLabel}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {fridaysMonday(selectedDay) && <ReviewMyWeek monday={fridaysMonday(selectedDay)!} />}
-          <a
-            href="/trades"
-            className="inline-flex min-h-11 items-center rounded-md border px-3 text-sm font-medium hover:bg-secondary sm:min-h-9"
-          >
-            All Trades
-          </a>
+          <a href="/trades" className="journal-action">All Trades</a>
         </div>
       </div>
 
       <nav
         aria-label="Sections of this day"
-        className="sticky top-[calc(3.5625rem+env(safe-area-inset-top))] z-20 -mx-1 flex gap-1 overflow-x-auto rounded-lg border bg-card/95 p-1 backdrop-blur md:top-0"
+        className="sticky top-[calc(3.0625rem+env(safe-area-inset-top))] z-20 -mx-1 flex gap-1 overflow-x-auto rounded-lg border bg-card/95 p-1 backdrop-blur md:top-0"
       >
         {[
           { href: "#trades", label: `Trades · ${selectedTrades.length}` },
@@ -310,12 +307,34 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
           <a
             key={section.href}
             href={section.href}
-            className="inline-flex min-h-11 shrink-0 items-center rounded-md px-3 text-sm text-muted-foreground hover:bg-secondary hover:text-foreground md:min-h-9"
+            className="inline-flex min-h-11 shrink-0 items-center rounded-md px-2.5 text-sm text-muted-foreground hover:bg-secondary hover:text-foreground md:min-h-9"
           >
             {section.label}
           </a>
         ))}
       </nav>
+
+      <section id="trades" aria-label="Day totals" className="scroll-mt-28 rounded-xl border bg-card md:scroll-mt-16">
+        <div className="flex items-center justify-between border-b px-3.5">
+          <h2 className="py-2.5 text-base font-semibold tracking-tight">Trades</h2>
+          {selectedTrades.length > 0 && <a href="#snapshot" className="py-3 text-sm text-primary">Trade snapshot ↓</a>}
+        </div>
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-3 p-4 sm:grid-cols-4 [&>div]:min-w-0 [&_dd]:break-words">
+          <DayFigure label="Realized P&L" value={fmtSignedMoney(realizedPnl)} valueClass={pnlColor(realizedPnl)} />
+          <DayFigure
+            label="Unrealized P&L"
+            value={totalUnrealizedPnl != null ? fmtSignedMoney(totalUnrealizedPnl) : "-"}
+            valueClass={pnlColor(totalUnrealizedPnl)}
+          />
+          <DayFigure label="Marked P&L" value={fmtSignedMoney(totalMarkedPnl)} valueClass={pnlColor(totalMarkedPnl)} />
+          <DayFigure label="Premium Risked" value={fmtMoney(premiumRisked, 0)} />
+        </dl>
+        <dl className="mx-4 grid grid-cols-[1.5fr_1fr_1fr] gap-3 border-t py-3 [&_dd]:text-base">
+          <DayFigure label="Winners / Losers" value={`${winners} / ${losers}`} />
+          <DayFigure label="Trades" value={String(selectedTrades.length)} />
+          <DayFigure label="Fills" value={String(fillCount)} />
+        </dl>
+      </section>
 
       {access.owner && selectedDay && <JoDay key={selectedDay} day={selectedDay} live={selectedDay === newYorkToday()} />}
 
@@ -331,26 +350,7 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
         canEditJournal={access.owner}
       />
 
-      <div id="trades" className="scroll-mt-28 space-y-4 md:scroll-mt-16">
-      <section aria-label="Day totals" className="rounded-lg border bg-card">
-        <div className="flex items-center justify-between border-b px-3.5">
-          <h2 className="py-2.5 text-[13.5px] font-semibold tracking-tight">Trades</h2>
-          {selectedTrades.length > 0 && <a href="#snapshot" className="py-3 text-sm text-primary lg:hidden">Trade snapshot ↓</a>}
-        </div>
-        <dl className="grid p-4 grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4 xl:grid-cols-7">
-          <DayFigure label="Trades" value={String(selectedTrades.length)} />
-          <DayFigure label="Fills" value={String(fillCount)} />
-          <DayFigure label="Realized P&L" value={fmtSignedMoney(realizedPnl)} valueClass={pnlColor(realizedPnl)} />
-          <DayFigure
-            label="Unrealized P&L"
-            value={totalUnrealizedPnl != null ? fmtSignedMoney(totalUnrealizedPnl) : "-"}
-            valueClass={pnlColor(totalUnrealizedPnl)}
-          />
-          <DayFigure label="Marked P&L" value={fmtSignedMoney(totalMarkedPnl)} valueClass={pnlColor(totalMarkedPnl)} />
-          <DayFigure label="Premium Risked" value={fmtMoney(premiumRisked, 0)} />
-          <DayFigure label="Winners / Losers" value={`${winners} / ${losers}`} />
-        </dl>
-      </section>
+      <div className="space-y-4">
 
       {selectedTrades.length === 0 ? (
         <section className="rounded-lg border bg-card p-8 text-center text-sm text-muted-foreground">
@@ -404,7 +404,7 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
 
           <section id="snapshot" aria-label="Trade Snapshot" className="scroll-mt-28 overflow-x-auto rounded-lg border bg-card md:scroll-mt-16">
             <div className="border-b px-3.5 py-2.5">
-              <h2 className="text-[13.5px] font-semibold tracking-tight">
+              <h2 className="text-base font-semibold tracking-tight">
                 Trade Snapshot
               </h2>
             </div>
@@ -504,7 +504,7 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
 
           <section className="rounded-lg border bg-card">
             <div className="border-b px-3.5 py-2.5">
-              <h2 className="text-[13.5px] font-semibold tracking-tight">
+              <h2 className="text-base font-semibold tracking-tight">
                 Fill Timeline
               </h2>
               <p className="mt-1 text-xs text-muted-foreground">

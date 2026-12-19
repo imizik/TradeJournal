@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 
 /** The Trades ticker box: filters as you type, keeping the other filters in the URL so they survive a detail round trip. */
@@ -25,10 +26,11 @@ export default function TradesTickerInput({ initial }: { initial: string }) {
     return () => clearTimeout(timer);
   }, [value, router]);
   return (
-    <label className="flex items-center gap-1.5">
-      <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Ticker</span>
-      <input name="ticker" type="search" value={value} onChange={(e) => setValue(e.target.value)} placeholder="All tickers" autoComplete="off"
-        className="h-8 w-32 rounded-md border bg-background px-2.5 text-base text-foreground sm:text-sm placeholder:text-muted-foreground" />
+    <label className="relative flex min-w-0 items-center">
+      <Search size={16} className="pointer-events-none absolute left-3 text-muted-foreground" aria-hidden />
+      <span className="sr-only">Ticker</span>
+      <input name="ticker" type="search" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Find ticker" autoComplete="off"
+        className="h-11 w-40 rounded-lg border bg-card pl-9 pr-2.5 text-base text-foreground placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring sm:h-10 sm:w-60 sm:text-sm" />
     </label>
   );
 }

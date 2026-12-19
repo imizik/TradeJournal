@@ -67,6 +67,10 @@ test("owner foundation has compact hierarchy, reachable details and phone layout
   await page.screenshot({ path: test.info().outputPath("dashboard-foundation-desktop.png"), animations: "disabled" });
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  const phoneBook = page.getByRole("region", { name: "Your journal" });
+  await expect(phoneBook.getByText("+$830.00", { exact: true }).filter({ visible: true })).toBeInViewport();
+  const firstPosition = page.getByRole("region", { name: "Active Options" }).getByRole("link", { name: "AAPL" }).first();
+  expect((await firstPosition.boundingBox())!.y).toBeLessThan((await page.getByTestId("radar-preview").boundingBox())!.y);
   await page.screenshot({ path: test.info().outputPath("dashboard-foundation-phone.png"), animations: "disabled" });
   await details.locator(":scope > summary").click();
   await expect(summary).toBeVisible();
@@ -178,6 +182,8 @@ test("dashboard Radar preview reads a bounded dated feed without changing visits
   await preview.getByRole("button", { name: "Refresh Radar" }).click();
   await expect(preview).toContainText("Radar is off. Recording is not enabled.");
   await expect(preview.locator("li")).toHaveCount(0);
+  await expect(page.getByText("Roth IRA · Options", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
   await expect(page.getByLabel("Dashboard filters", { exact: true }).getByRole("link", { name: "Options", exact: true })).toHaveAttribute("aria-current", "true");
   expect(writes).toEqual([]);
 });

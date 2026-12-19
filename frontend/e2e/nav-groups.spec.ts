@@ -53,6 +53,28 @@ test("the sidebar shows four links and two collapsed groups; the current page's 
   await page.screenshot({ path: test.info().outputPath("nav-groups-desktop.png") });
 });
 
+test("a collapsed journal sidebar survives navigation independently of the chart rail", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/trades");
+  const contents = page.getByRole("form", { name: "Search trades" });
+  const before = (await contents.boundingBox())!.width;
+  await page.getByRole("button", { name: "Collapse navigation" }).click();
+  const expand = page.getByRole("button", { name: "Expand navigation" });
+  await expect(expand).toBeVisible();
+  expect((await contents.boundingBox())!.width).toBeGreaterThan(before);
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  const menu = page.getByRole("dialog", { name: "Menu" });
+  await menu.getByRole("button", { name: "Journal", exact: true }).click();
+  await menu.getByRole("link", { name: "Analytics", exact: true }).click();
+  await expect(page).toHaveURL(/\/analytics$/);
+  await expect(menu).toBeHidden();
+  await page.reload();
+  await expect(expand).toBeVisible();
+  await expand.click();
+  await expect(page.getByRole("link", { name: "Analytics", exact: true })).toHaveAttribute("aria-current", "page");
+  expect(await page.evaluate(() => localStorage.getItem("tradejournal.charts.nav.v1"))).toBeNull();
+});
+
 test("the phone's More menu has the same links and groups; the tab bar leads with Dashboard and Proof", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
