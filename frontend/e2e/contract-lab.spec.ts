@@ -113,6 +113,79 @@ test("entry ceilings include both fees and each stress changes just one input",(
   expect(low.missing).toBe(1);
 });
 
+test("the highest whole-cent plan entry passes every constraint and the next cent fails",()=>{
+  const c=chain(expiries[0]), row=c.rows[2];
+  for (const side of ["call","put"] as const) {
+    for (const change of [
+      {goal:10,loss:5},{goal:10,loss:0},{goal:10,loss:100},{budget:60.73,fee:.73},
+      {spread:2,ivShift:-5,fee:0},{goal:10,loss:0,ivShift:-45},{budget:1,fee:.4},
+    ]) {
+      const t={...defaults,side,...change};
+      const r=modelRow(c,row,100,t,at)!;
+      const {target,wrong}=levels(100,t);
+      const fits=(entry:number)=>{
+        const sim=r.simulate({entry})!;
+        return sim.lots>=1 && sim.pnl(target)>=sim.debit*t.goal/100-1e-8 && sim.pnl(wrong)>=-sim.debit*t.loss/100-1e-8;
+      };
+      if (r.plan.limit!==null) expect(fits(r.plan.limit)).toBe(true);
+      expect(fits((r.plan.limit??0)+.01)).toBe(false);
+      expect(r.fits).toBe(fits(r.ask));
+      expect(r.plan.limit===null || r.plan.limit<=r.ceiling!).toBe(true);
+      if (t.loss===100) expect(r.plan.limit).toBe(r.ceiling);
+    }
+  }
+  const budget=(amount:number)=>modelRow(c,row,100,{...defaults,budget:amount,goal:10},at)!;
+  expect(budget(201.40).plan).toEqual({limit:2.01,binding:"Budget",forSize:null});
+  expect(budget(201.39).plan.limit).toBe(2);
+  expect(budget(213.40).plan.binding).toBe("Gain goal + Budget");
+  const four=budget(805.60);
+  expect(four.plan).toEqual({limit:2.13,binding:"Gain goal",forSize:2.01});
+  expect(four.simulate({entry:four.plan.forSize!})!.lots).toBe(4);
+  expect(four.simulate({entry:four.plan.forSize!+.01})!.lots).toBe(3);
+  const none=modelRow(c,row,100,{...defaults,loss:0,ivShift:-45},at)!;
+  expect(none.plan.limit).toBeNull();
+  expect(none.ceiling).toBeGreaterThan(0);
+});
+
+test("loss and quantity limits reach the map, strike comparison and unsent Copilot draft",async({page},info)=>{
+  await page.setViewportSize({width:1440,height:960});
+  const lab=await setup(page);
+  const strike=page.getByRole("button",{name:/^\$100 · 12-18/});
+  await strike.click();
+  await page.getByLabel("Gain goal %").fill("10");
+  await page.getByLabel("Loss limit %").fill("5");
+  const limits=page.getByRole("group",{name:"Entry limits"});
+  await expect(limits).toContainText("Max entry $1.85");
+  await expect(limits).toContainText("Need 16¢ better · Below bid");
+  await expect(limits).toContainText("Set by loss limit · Gain alone $2.13");
+  await expect(page.getByRole("row").filter({has:strike})).toContainText("$1.85");
+  await page.getByRole("button",{name:"Try $1.85 base limit"}).click();
+  await expect(page.getByRole("slider",{name:"Map entry"})).toHaveValue("1.85");
+  await expect(limits).toContainText("Ask $2.01");
+  await page.getByRole("button",{name:"Challenge with Copilot"}).click();
+  const message=page.getByRole("dialog").getByLabel("Message",{exact:true});
+  await expect(message).toHaveValue(/All limits for 1 contract \$1.85 \(loss limit, below bid\)/);
+  expect((await message.inputValue()).length).toBeLessThan(4000);
+  await page.keyboard.press("Escape");
+  await page.getByLabel("Loss limit %").fill("100");
+  await page.getByLabel("Max debit $").fill("805.60");
+  await expect(limits).toContainText("Max $2.01 to keep 4 contracts");
+  await expect(limits).toContainText("12¢ to limit");
+  await page.setViewportSize({width:390,height:844});
+  await limits.evaluate(el=>el.scrollIntoView({block:"center"}));
+  await expect(limits).toBeInViewport();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+  await page.screenshot({path:info.outputPath("entry-size-phone.png")});
+  await page.getByLabel("Max debit $").fill("202");
+  await expect(limits).toContainText("Ask at limit");
+  await expect(limits).toContainText("Set by budget");
+  await page.getByLabel("Loss limit %").fill("0");
+  await page.getByLabel(/IV change/).fill("-45");
+  await expect(limits).toContainText("No positive cent price");
+  await expect(page.getByRole("button",{name:/Try .*base limit/})).toHaveCount(0);
+  expect(lab.sent()).toBe(0);
+});
+
 test("explore entry, price and time without changing the thesis or the selected contract",async({page},info)=>{
   await setup(page);
   const map=page.getByRole("table",{name:/Modeled return/});

@@ -9,17 +9,22 @@ type Lens={base:number;from:string;to:string;delayed?:boolean|null};
 export type MapPoint={name:string;price:number;minutes:number;entry:number;shift:number;spread:number};
 type Props={askCell:(point:MapPoint)=>void;r:Scenario;t:Thesis;spot:number;target:number;wrong:number;lens:Lens|null};
 
-export function EntryLimit({r,t}:{r:Scenario;t:Thesis}) {
-  const limit=r.ceiling;
+export function EntryLimit({r}:{r:Scenario}) {
+  const {limit,binding,forSize}=r.plan;
   const gap=limit==null?null:Math.ceil((r.ask-limit)*100-1e-8);
-  return <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
-    <span>Ask <b>{dollars(r.ask)}</b></span>
-    <span>Max entry for +{t.goal}% <b className="text-base">{limit===null?"None":dollars(limit)}</b></span>
-    <span className={gap!==null && gap<=0?"text-emerald-400":"text-amber-300"}>
-      {gap===null?"No positive cent price":gap>0?`Need ${gap}¢ better`:"Ask clears gain goal"}
-      {limit!==null && limit<r.bid-1e-9 && " · Below bid"}
-    </span>
-    <span className={muted}>Per share at your target · Budget and loss checked separately</span>
+  return <div role="group" aria-label="Entry limits" className="space-y-0.5 text-xs">
+    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <span>Ask <b>{dollars(r.ask)}</b></span>
+      <span>Max entry <b className="text-base">{limit===null?"None":dollars(limit)}</b> for 1</span>
+      <span className={gap===null || gap>0?"text-amber-300":forSize===null?"text-emerald-400":""}>
+        {gap===null?"No positive cent price":gap>0?`Need ${gap}¢ better`:gap<0?`${-gap}¢ to limit`:"Ask at limit"}
+        {limit!==null && limit<r.bid-1e-9 && " · Below bid"}
+      </span>
+      {forSize!==null && <span className="text-amber-300">Max {dollars(forSize)} to keep {r.lots} contracts</span>}
+    </div>
+    <div className={muted}>Per share · Set by {binding.toLowerCase()}
+      {r.ceiling!==null && r.ceiling!==limit && ` · Gain alone ${dollars(r.ceiling)}`}
+    </div>
   </div>;
 }
 
@@ -82,7 +87,7 @@ function Heatmap({r,t,spot,target,wrong,lens,askCell}:Props) {
     <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
       <span className={muted}>{Object.keys(changes).length?"Map overrides only":"Using thesis"} · Tracking uses ask</span>
       <div className="flex gap-3 text-primary">
-        {r.ceiling!==null && <button className="min-h-9 sm:min-h-6" onClick={()=>set({...changes,entry:r.ceiling!})}>Try {dollars(r.ceiling)} ceiling from thesis</button>}
+        {r.plan.limit!==null && <button className="min-h-11 sm:min-h-6" onClick={()=>set({...changes,entry:r.plan.limit!})}>Try {dollars(r.plan.limit)} base limit</button>}
         <button className="min-h-9 sm:min-h-6" onClick={()=>{set({});pick(null);}}>Reset map</button>
       </div>
     </div>
