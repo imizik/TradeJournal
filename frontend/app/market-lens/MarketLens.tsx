@@ -14,6 +14,7 @@ type Snapshot = {
   now: string; symbols: string[]; session?: string; delayed?: boolean; note?: string;
   state: "loading" | "waiting" | "active" | "expired" | "review" | "unavailable";
   panels?: Record<number, Record<string, Forecast>>;
+  reads?: Record<number, { requested: string; prices: Record<string, number> }>;
   bars?: Record<string, Candle[]>;
 };
 const percent = (n: number) => Math.round(n * 100) + "%";
@@ -170,6 +171,46 @@ function CheckpointPosition({symbol,data,k,base}:{symbol:string;data:Snapshot;k:
   </div>;
 }
 
+function MorningChanges({symbol,data,rows,k}:{symbol:string;data:Snapshot;rows:Candle[];k:number}) {
+  const points=[3,6,12].flatMap(n=>{
+    const row=data.panels?.[n]?.[symbol];
+    if(!row || n>k)return [];
+    const read=data.reads?.[n];
+    const latest=rows[n-1][3];
+    const price=read?.prices[symbol]??latest;
+    return [{n,row,price,latest,requested:read?.requested}];
+  });
+  const hasReads=points.some(p=>p.requested);
+  return <section className={cn(card,"min-w-0 p-4")}>
+    <h2 className="mb-2 font-semibold">Morning changes</h2>
+    <table aria-label="Morning changes" className="w-full table-fixed text-right text-xs tabular-nums sm:text-sm">
+      <thead className="text-muted-foreground">
+        <tr><th className="w-[14%] text-left">ET</th><th className="w-[24%]">Price</th><th>Move</th><th>Both sides</th><th>Vol.</th>
+          {hasReads && <th className="w-[16%]">Read</th>}
+        </tr>
+      </thead>
+      <tbody>{points.map(({n,row,price,requested})=>
+        <tr key={n} className={cn("border-t [overflow-wrap:anywhere]", n===k && "text-primary")}>
+          <td className="py-2 text-left">{hour(n)}</td><td>{lensPrice(price)}</td>
+          <td>{percent(row.move)}</td><td>{percent(row.both)}</td><td>{row.volume.toFixed(2)}×</td>
+          {hasReads && <td>{requested?<time dateTime={requested}>
+            {requested.slice(0,10)!==data.session && <span className="block">{requested.slice(5,10).replace("-","/")}</span>}
+            {requested.slice(11,16)}
+          </time>:"—"}</td>}
+        </tr>
+      )}</tbody>
+    </table>
+    {points.map(({n,price,latest})=>price!==latest &&
+      <p key={n} className="mt-2 text-xs text-amber-300">
+        {hour(n)} close revised to {lensPrice(latest)} on the chart. The row keeps its first price and odds.
+      </p>)}
+    {hasReads && <p className="mt-2 text-xs text-muted-foreground">
+      Read is the start of the first successful request for each row, ET. Opening late or restarting the server can load earlier rows after the fact.
+    </p>}
+    <p className="mt-2 text-xs text-muted-foreground">Each hour starts at its own checkpoint price. Volume compares shares since open with the same time over the last 20 full sessions.</p>
+  </section>;
+}
+
 function Outlook({ symbol, data, k }: { symbol: string; data: Snapshot; k: number }) {
   const point = data.panels?.[k]?.[symbol];
   const rows = data.bars?.[symbol]?.slice(0,k);
@@ -203,20 +244,7 @@ function Outlook({ symbol, data, k }: { symbol: string; data: Snapshot; k: numbe
         </div>
       </div>
     </section>
-    <section className={cn(card,"p-4")}>
-      <h2 className="mb-2 font-semibold">Morning changes</h2>
-      <table className="w-full text-right text-xs sm:text-sm">
-        <thead className="text-muted-foreground"><tr><th className="text-left">ET</th><th>Price</th><th>Move</th><th>Both sides</th><th>Volume</th></tr></thead>
-        <tbody>{[3,6,12].map(n=>{
-          const row=data.panels?.[n]?.[symbol];
-          return row && n<=k && <tr key={n} className={cn("border-t", n===k && "text-primary")}>
-            <td className="py-2 text-left">{hour(n)}</td><td>{lensPrice(rows[n-1][3])}</td>
-            <td>{percent(row.move)}</td><td>{percent(row.both)}</td><td>{row.volume.toFixed(2)}×</td>
-          </tr>;
-        })}</tbody>
-      </table>
-      <p className="mt-2 text-xs text-muted-foreground">Each hour starts at its own checkpoint price. Volume compares shares since open with the same time over the last 20 full sessions.</p>
-    </section>
+    <MorningChanges {...{symbol,data,rows,k}}/>
   </div>;
 }
 

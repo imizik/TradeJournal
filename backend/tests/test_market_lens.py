@@ -53,6 +53,7 @@ def test_checkpoint_cache_and_rolling_history(book):
     assert len(calls) == 20 and max(d for d, _ in calls) < at(9, 45).date()
     first = lens.read(at(9, 46))
     assert set(first["panels"]) == {3}
+    assert first["reads"][3]["requested"] == at(9, 46).isoformat()
     assert len(first["bars"]["NVDA"]) == 3
     assert lens.read(at(10, 0))["panels"] == first["panels"]
     assert len(calls) == 21
@@ -64,7 +65,57 @@ def test_checkpoint_cache_and_rolling_history(book):
     assert len(calls) == 23
     tomorrow = lens.read(at(9, 33, 15))
     assert tomorrow["state"] == "waiting" and not tomorrow["panels"]
+    assert not tomorrow["reads"]
     assert len(calls) == 24
+
+
+def test_later_corrections_change_new_inputs_but_never_rewrite_an_earlier_read(book, monkeypatch):
+    lens, calls = book
+    warm(lens, at(9, 40))
+    original = tape(3)
+    original.pop("AMD")
+    corrected = tape(6)
+    corrected["NVDA"][2] = [102, 107, 101, 106.125, 3000]
+    final = tape(12)
+    final["NVDA"][5] = [105, 108, 104, 107.5, 9000]
+    queued = iter([original, corrected, final])
+    monkeypatch.setattr(m, "fetch", lambda d, k: calls.append((d, k)) or next(queued))
+    history = list(lens.history.values())
+    first = lens.read(at(9, 46))
+    second = lens.read(at(10, 1))
+    third = lens.read(at(10, 31))
+    assert len(calls) == 23
+    assert set(first["reads"]) == {3} and set(second["reads"]) == {3, 6}
+    assert first["panels"][3] == second["panels"][3] == third["panels"][3]
+    assert first["reads"][3] == second["reads"][3] == third["reads"][3]
+    assert second["panels"][3] != m.predict(corrected, history, 3)
+    assert second["reads"][3]["prices"]["NVDA"] == 103
+    assert second["bars"]["NVDA"][2][3] == 106.125
+    assert "AMD" not in second["panels"][3] and "AMD" in second["panels"][6]
+    assert "AMD" not in second["reads"][3]["prices"]
+    assert second["panels"][6] == third["panels"][6] == m.predict(corrected, history, 6)
+    assert third["reads"][6]["prices"]["NVDA"] == 106
+    assert third["panels"][12] == m.predict(final, history, 12)
+    assert third["bars"]["NVDA"][5][3] == 107.5
+    assert third["reads"][12]["requested"] == at(10, 31).isoformat()
+
+
+def test_failed_bundle_cannot_publish_an_earlier_read_or_backdate_a_review(book, monkeypatch):
+    lens, _ = book
+    warm(lens, at(9, 40))
+    broken = tape(12)
+    broken["SPY"].pop()
+    monkeypatch.setattr(m, "fetch", lambda *_: broken)
+    failed = lens.read(at(10, 31))
+    assert failed["state"] == "unavailable"
+    assert not lens.panels and not lens.reads and not lens.tape
+    monkeypatch.setattr(m, "fetch", lambda *_: tape(12))
+    read = lens.read(at(11, 45))
+    assert set(read["reads"]) == {3, 6, 12}
+    assert {x["requested"] for x in read["reads"].values()} == {at(11, 45).isoformat()}
+    assert lens.read(at(12, 0))["reads"] == read["reads"]
+    cold = warm(m.Lens(), at(12, 0))
+    assert cold["reads"][3]["requested"] == at(12, 0).isoformat()
 
 
 def test_sip_refusal_never_labels_an_older_hour_as_new(book, monkeypatch):
@@ -87,7 +138,11 @@ def test_sip_refusal_never_labels_an_older_hour_as_new(book, monkeypatch):
     ]:
         data = lens.read(at(h, minute))
         assert max(data["panels"], default=0) == last
+        assert set(data["reads"]) == set(data["panels"])
         assert data["delayed"]
+    assert data["reads"][3]["requested"] == at(10, 1).isoformat()
+    assert data["reads"][6]["requested"] == at(10, 16).isoformat()
+    assert data["reads"][12]["requested"] == at(10, 46).isoformat()
     assert lens.read(at(11, 30))["state"] == "expired"
 
 
@@ -109,6 +164,8 @@ def test_review_finishes_previous_delayed_session_immediately(book, hour, minute
     review = lens.read(at(hour, minute, 12))
     assert review["state"] == "review" and not review["delayed"]
     assert review["session"] == "2026-12-11"
+    assert review["reads"][3]["requested"] == friday.isoformat()
+    assert review["reads"][12]["requested"] == at(hour, minute, 12).isoformat()
     assert calls[-1] == (friday.date(), 12)
     assert set(review["panels"]) == {3, 6, 12}
 

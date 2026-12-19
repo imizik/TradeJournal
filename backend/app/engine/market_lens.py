@@ -183,6 +183,7 @@ class Lens:
         self.history = {}
         self.session = None
         self.panels = {}
+        self.reads = {}
         self.tape = {}
         self.next_try = 0
         self.note = ""
@@ -195,6 +196,7 @@ class Lens:
         if self.session != day:
             self.session = day
             self.panels = {}
+            self.reads = {}
             self.tape = {}
             self.delayed = False
             self.history = {d: h for d, h in self.history.items() if d in days[1:]}
@@ -226,16 +228,26 @@ class Lens:
             if not due or due in self.panels:
                 return
             tape = fetch(day, due)
-        # Publish a coherent set from one cutoff. Never update the displayed
-        # checkpoint with a tick, a partial page or a later candle.
+        # Validate the entire incoming tape before publishing anything. A fresh
+        # fetch may correct an earlier candle. Keep each first reading paired
+        # with its own close, but use the full current tape for new checkpoints.
         history = [self.history[d] for d in days[1:]]
-        panels = {k: predict(tape, history, k) for k in CLOCKS if k <= due}
+        current = {k: predict(tape, history, k) for k in CLOCKS if k <= due}
+        panels = {**current, **self.panels}
+        reads = dict(self.reads)
+        for k, panel in current.items():
+            if k not in reads:
+                reads[k] = {
+                    "requested": now.isoformat(),
+                    "prices": {s: tape[s][k - 1][3] for s in panel},
+                }
         self.tape = {
             s: bars
             for s, bars in tape.items()
             if s in ("SPY", "QQQ") or any(s in p for p in panels.values())
         }
         self.panels = panels
+        self.reads = reads
 
     def read(self, now: datetime):
         minute = now.hour * 60 + now.minute
@@ -281,6 +293,7 @@ class Lens:
                 "session": self.session.isoformat(),
                 "delayed": self.delayed,
                 "panels": self.panels,
+                "reads": self.reads,
                 "bars": self.tape,
             }
         finally:

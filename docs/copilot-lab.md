@@ -2116,6 +2116,14 @@ Contract Lab uses the stock print already checked with its own fresh chain for t
 The heatmap and an editable Copilot question use the same fractional-cent reference levels.
 The blind first-pick screen still hides Lens.
 
+**Morning changes** keeps the price, eligible names, relative volume and odds from the first
+successful request for each checkpoint in this API process. The Read column shows when that
+request started in Eastern time, including the date on a later-day review. It does not prove
+when a particular screen saw the forecast. A late first visit can populate several rows at
+once. The cache clears on a new session or process restart. New checkpoints and the current
+chart use the latest validated bars. If an earlier close differs, the table flags the revised
+price without overwriting the original row. This is a display history in memory only.
+
 ### Contract Lab
 
 Open **More pages → Contract Lab**, bring the ticker from Market Lens, or select a single contract on the

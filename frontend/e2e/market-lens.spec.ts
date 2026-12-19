@@ -76,6 +76,45 @@ test("only recent trades position price inside the fixed forecast window",async(
   await expect(page.getByText(/Original window only/)).toBeVisible();
 });
 
+test("a revised candle keeps its first reading, flags the new price and identifies a later request",async({page},info)=>{
+  const revised={...morning,reads:{
+    3:{requested:"2026-12-14T10:01:12-05:00",prices:{NVDA:101.8125,AMD:102}},
+    6:{requested:"2026-12-14T10:16:47-05:00",prices:{NVDA:105,AMD:105}},
+  }};
+  let review=false;
+  await page.route("**/api/backend/copilot/desk/ticks?*",r=>r.fulfill({json:{state:"closed",rows:{}}}));
+  await page.route("**/api/backend/market-context/lens",r=>r.fulfill({json:review?
+    {...revised,state:"review",now:"2026-12-15T06:05:30-05:00",reads:{
+      ...revised.reads,6:{...revised.reads[6],requested:"2026-12-15T06:05:30-05:00"},
+    }}:revised}));
+  await page.goto("/market-lens");
+  const table=page.getByRole("table",{name:"Morning changes"});
+  const first=table.getByRole("row",{name:/09:45/});
+  await expect(first).toContainText("$101.8125");
+  await expect(first).toContainText("74%");
+  await expect(first).toContainText("10:01");
+  const latest=table.getByRole("row",{name:/10:00/});
+  await expect(latest).toContainText("$105.00");
+  await expect(latest).toContainText("10:16");
+  const notice=page.getByText(/09:45 close revised to \$102.00 on the chart/);
+  await expect(notice).toBeVisible();
+  await table.locator("..").screenshot({path:info.outputPath("reads-desktop.png")});
+  await page.getByLabel("Select AMD").click();
+  await expect(first).toContainText("$102.00");
+  await expect(notice).toHaveCount(0);
+  review=true;
+  await page.setViewportSize({width:360,height:800});
+  await page.reload();
+  await expect(latest.locator("time")).toHaveAttribute("datetime","2026-12-15T06:05:30-05:00");
+  await expect(latest).toContainText("12/15");
+  await expect(latest).toContainText("06:05");
+  await expect(notice).toBeVisible();
+  await table.evaluate(el=>el.scrollIntoView({block:"center"}));
+  await page.screenshot({path:info.outputPath("reads-phone.png")});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+  expect(await table.evaluate(el=>Array.from(el.querySelectorAll("td,th")).every(cell=>cell.scrollWidth<=cell.clientWidth+1))).toBeTruthy();
+});
+
 test("Market Lens distinguishes desk quotes from delayed checkpoints and drops failed snapshots", async ({page}, info)=>{
   await page.setViewportSize({width:1440,height:960});
   await page.clock.install();
@@ -97,6 +136,8 @@ test("Market Lens distinguishes desk quotes from delayed checkpoints and drops f
   await expect(page.getByText(/Delayed SIP/)).toBeVisible();
   await expect(page.getByText("$105.00").first()).toBeVisible();
   await expect(page.getByRole("img",{name:/Five-minute/})).toBeVisible();
+  await expect(page.getByRole("columnheader",{name:"Read",exact:true})).toHaveCount(0);
+  await expect(page.getByText(/close revised to/)).toHaveCount(0);
   await expect(page.getByText("10:30",{exact:true})).toHaveCount(0);
   await page.screenshot({path:info.outputPath("lens-desktop.png"),fullPage:true});
   await page.getByRole("searchbox",{name:"Find a stock"}).fill("amd");
