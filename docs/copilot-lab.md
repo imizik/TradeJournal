@@ -2247,6 +2247,30 @@ entry, and flags an entry ask size or later bid size below the **entry** quantit
 sizes from the matching quotes. Legacy records stay unknown where values are absent. The comparison
 remains hypothetical even when the ask clears the limit and both sizes cover the quantity.
 
+In the ordinary Lab, expand **Tracked decisions → Review first picks**. The comparison uses
+only first picks among the latest 50 saves across tickers. The blind screen omits the review.
+Previously assisted picks and picks reporting no prior help appear separately. Switches and
+passes compare the recorded choice with the original. **All Lab alternatives** compares every
+saved alternative with its original, even on a keep, pass, undecided or unanswered pick.
+These groups overlap. A pass holds cash. Keeps, undecided and unanswered picks never count as
+switches or passes.
+
+Each decision uses its one-minute ask and the bid at its own planned exit. Average dollar
+results include the recorded fee on each side and the whole contracts affordable under that
+decision's budget. A smaller average loss is labeled explicitly. Each priced decision
+gets equal weight. The day count uses Eastern save
+dates. Pending, missing and over-budget comparisons stay in the denominator, outside the
+averages. A price or size warning on either required leg counts once per comparison for that
+warning. Missing limits or sizes stay unknown. These warnings can overlap and do not filter
+the results. Missing bids can hide losses.
+
+The separate stress raises entry by 3¢ per share and lowers exit by 3¢ per share for every
+option, with proceeds floored at zero after fees. It recomputes each whole-contract quantity.
+Both the original and stressed differences in that line use the same subset affordable at
+both prices. An unaffordable entry never becomes a pass. This uses existing quotes only.
+Overlapping decisions, different budgets and missing marks make these comparisons unsuitable
+for estimating account returns or assigning a causal benefit to Lab.
+
 **Track decision** freezes the selected contract and up to two affordable alternatives shown in the comparison,
 including their expirations, strikes, bid/ask, modeled IV, available provider Greeks, stock reference, targets,
 wrong price, debit and fee assumptions, horizon and active Lens reading as displayed. The latter is client

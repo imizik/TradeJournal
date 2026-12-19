@@ -1,6 +1,8 @@
 import { evaluate, readIdea } from "../app/contract-lab/ideas";
 import { expect, test, type Page } from "@playwright/test";
 import type { ChainReply } from "../components/copilot/DeskChain";
+import type { RecordView } from "../app/contract-lab/Decisions";
+import { comparePicks, delayedResult } from "../app/contract-lab/outcomes";
 import { defaults, expirationAt, levels, maxEntry, modelRow, premium, quoteBreakdown, quoteIssue, salePrices } from "../lib/contractLab";
 
 const at=Date.parse("2026-12-14T15:17:00Z")/1000;
@@ -546,6 +548,7 @@ test("first pick stays blind until saved, then a switch uses the one-minute ask,
   expect(requests[1]).toEqual({operation:requests[0].operation,choice:"switch"});
   await page.reload();
   await page.getByRole("button",{name:"Tracked decisions",exact:true}).click();
+  await expect(page.getByRole("button",{name:/Review first picks/})).toHaveCount(0);
   await page.locator("summary").filter({hasText:"First pick"}).click();
   // 4 original lots at -50.80 vs 3 at +49.20.
   await expect(page.getByText(/Switch vs original/)).toContainText("+$350.80");
@@ -621,6 +624,118 @@ test("first-pick review keeps missing entries, missing limits, zero prices and u
   await expect(history.getByText(/Sale needed/)).toHaveCount(3);
   await expect(history.getByText(/Per contract · Midpoint move/)).toHaveCount(0);
   await expect(history.getByText(/size shortfall/)).toHaveCount(0);
+});
+
+function firstPickRows(){
+  const quote=(bid:number,ask:number,size:number|null=10)=>({bid,ask,bid_size:size,ask_size:size,
+    bid_at:at,ask_at:at,spread:ask-bid,net:999});
+  const common={symbol:"NVDA",side:"call" as const,saved:at,trade_at:at-1,minutes:15,spot:100,
+    target:101,wrong:99,loss:25,spread:1,ivShift:0,goal:20,lens:null,fee:.4,budget:1000};
+  const leg=(strike:number,max_entry_cents?:number)=>({key:String(strike),expiry:expiries[0],strike,
+    bid:1.55,ask:1.60,iv:.5,quoted:at,delta:null,gamma:null,theta:null,vega:null,greeks_at:null,max_entry_cents});
+  const plan={state:"observed" as const,quotes:[quote(1.50,1.55),quote(3.50,3.55)]};
+  const original:RecordView={...common,operation:"one",intent:{prior_help:false,match:"alternative"},
+    legs:[leg(95,200),leg(100,301)],choice:"switch",chosen_at:at+22,marks:{
+      1:{state:"observed",quotes:[quote(1.95,2),quote(2.95,3)]},
+      5:{state:"observed",quotes:[quote(50,51),quote(1,2)]},15:plan}};
+  const exact:RecordView={...original,operation:"two",budget:300.40,legs:[leg(95,0),leg(100)],
+    marks:{...original.marks,15:{state:"observed",quotes:[quote(2.5,2.55,0),quote(3,3.05,null)]}}};
+  const pass:RecordView={...original,operation:"pass",choice:"pass",legs:[leg(95,250)],
+    intent:{prior_help:false,match:"none"},minutes:5,budget:500,
+    marks:{1:{state:"observed",quotes:[quote(2.45,2.5)]},5:{state:"observed",quotes:[quote(2.2,2.25)]}}};
+  const picks:RecordView[]=[original,exact,pass,
+    {...original,operation:"no entry",marks:{1:{state:"missed"},15:{state:"pending"}}},
+    {...original,operation:"waiting",marks:{...original.marks,15:{state:"pending"}}},
+    {...original,operation:"partial",marks:{...original.marks,15:{state:"partial",quotes:[plan.quotes[0],null]}}},
+    {...original,operation:"unaffordable",budget:280},
+    {...original,operation:"kept",choice:"keep",saved:at-86400},
+    {...original,operation:"uncertain",choice:"undecided"},
+    {...original,operation:"silent",choice:undefined,chosen_at:undefined},
+    {...pass,operation:"assisted",intent:{prior_help:true,match:"same"},choice:"keep"},
+    {...original,operation:"explore",intent:undefined,choice:undefined,chosen_at:undefined}];
+  return picks;
+}
+
+test("first pick comparisons use whole contracts, paired stress and separate coverage at the planned exit",()=>{
+  const rows=firstPickRows().filter(r=>!r.intent?.prior_help);
+  const s=comparePicks(rows,"switch");
+  expect(s).toMatchObject({count:6,priced:2,days:1,higher:1,lower:1,same:0,pending:1,overBudget:1,missing:2,
+    thin:1,over:1,unknown:1,stressN:1});
+  // 4 originals at −50.80 vs 3 at +49.20, then 1 at +49.20 vs 1 at −0.80.
+  expect(s.original).toBeCloseTo(-77,8);
+  expect(s.other).toBeCloseTo(73.4,8);
+  expect(s.change).toBeCloseTo(150.4,8);
+  expect(s.paired).toBeCloseTo(350.8,8);
+  expect(s.stressed).toBeCloseTo(356.8,8);
+  expect(comparePicks(rows,"pass").change).toBeCloseTo(30.8,8);
+  expect(comparePicks(rows,"alternative")).toMatchObject({count:9,priced:5,days:2,higher:4,lower:1});
+  expect(comparePicks([rows[1]],"switch")).toMatchObject({stressN:0,paired:null,stressed:null});
+  expect(comparePicks(rows.slice(3,7),"switch")).toMatchObject({priced:0,original:null,change:null,stressed:null});
+  const p=rows[0];
+  p.budget=401;
+  expect(delayedResult(p,0,15)?.lots).toBe(2);
+  expect(delayedResult(p,0,15,.03)?.lots).toBe(1);
+  p.marks[15].quotes![0]!.bid=.01;
+  expect(delayedResult(p,0,15,.03)?.total).toBeCloseTo(-203.4,8);
+  p.marks[15].quotes![0]!.bid=0;
+  expect(delayedResult(p,0,15)).toBeNull();
+});
+
+test("review first picks separates prior help, passes and unchosen alternatives without saving",async({page},info)=>{
+  const decisions=firstPickRows();
+  const methods:string[]=[];
+  await page.route("**/copilot/contract-decisions",r=>{
+    methods.push(r.request().method());
+    return r.fulfill({json:{decisions}});
+  });
+  const lab=await setup(page);
+  await page.getByRole("button",{name:"Tracked decisions",exact:true}).click();
+  const review=page.getByRole("region",{name:"First pick review"});
+  const show=review.getByRole("button",{name:"Review first picks · 11"});
+  await expect(show).toHaveAttribute("aria-expanded","false");
+  await show.click();
+  const blind=review.getByRole("region",{name:"No prior help reported"});
+  const assisted=review.getByRole("region",{name:"Previously assisted"});
+  await expect(assisted).toContainText("No switches, passes or alternative contracts");
+  await expect(blind).toContainText("1 kept · 6 switched · 1 passed · 1 undecided · 1 without a recorded choice");
+  const switches=blind.getByRole("region",{name:"Switches"});
+  await expect(switches).toContainText("2 of 6 priced · 1 day");
+  await expect(switches).toContainText("1 pending · 1 over budget · 2 missing quotes");
+  await expect(switches).toContainText("1 above entry limit · 1 short on size · 1 missing limits or sizes");
+  await expect(switches).toContainText("+$150.40");
+  await expect(switches).toContainText("1 of 2 still affordable");
+  await expect(switches).toContainText("+$350.80 → +$356.80");
+  await expect(blind.getByRole("region",{name:"Passes"})).toContainText("+$30.80");
+  await expect(blind.getByRole("region",{name:"All Lab alternatives"})).toContainText("5 of 9 priced · 2 days");
+  await review.screenshot({path:info.outputPath("review-desktop.png")});
+  await page.setViewportSize({width:360,height:800});
+  await switches.evaluate(n=>n.scrollIntoView({block:"center"}));
+  await expect(switches).toBeInViewport({ratio:1});
+  await page.screenshot({path:info.outputPath("review-phone.png")});
+  expect(await review.evaluate(n=>[n,...n.querySelectorAll("section")].every(x=>x.scrollWidth<=x.clientWidth+1))).toBeTruthy();
+  await review.getByRole("button",{name:/Hide first pick review/}).click();
+  await expect(blind).toHaveCount(0);
+  expect(methods.length).toBeGreaterThan(0);
+  expect(methods.every(m=>m==="GET")).toBeTruthy();
+  expect(lab.sent()).toBe(0);
+});
+
+test("a smaller average loss still shows both losses and no stressed price when one leg exceeds budget",async({page},info)=>{
+  const r=firstPickRows()[1];
+  r.marks[15].quotes![0]!.bid=1.5;
+  r.marks[15].quotes![1]!.bid=2.9;
+  await page.route("**/copilot/contract-decisions",route=>route.fulfill({json:{decisions:[r]}}));
+  await setup(page);
+  await page.getByRole("button",{name:"Tracked decisions",exact:true}).click();
+  await page.getByRole("button",{name:/Review first picks/}).click();
+  const card=page.getByRole("region",{name:"Switches"});
+  await expect(card).toContainText("−$50.80");
+  await expect(card).toContainText("−$10.80");
+  await expect(card).toContainText("+$40.00");
+  await expect(card).toContainText("Smaller loss. Both choices lost money on average.");
+  await expect(card).toContainText("No comparable picks at stressed prices.");
+  await expect(page.getByRole("region",{name:"Passes"})).toHaveCount(0);
+  await card.screenshot({path:info.outputPath("review-smaller.png")});
 });
 
 const ideaLine="- LAB NVDA put target 98.50 wrong 100.40 minutes 45 budget 500 goal 20";

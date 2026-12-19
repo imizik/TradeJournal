@@ -197,7 +197,7 @@ function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
         </>}
       </section>
     </div>
-    <Journal latest={latest} done={saved}/>
+    <Journal latest={latest} done={saved} blind={firstPick}/>
     {!firstPick && !!rows.length && <Comparison {...{rows,selected,skipped,fitCount}} side={draft.side} select={r=>select({date:r.expiry,strike:r.strike})}/>}
     <p className={muted+" leading-5"}>Long options only. You can lose the full debit. The wrong-price scenario is neither a stop nor a loss cap.
       Model uses midpoint implied volatility, European exercise, zero interest and dividends, calendar time and 4 PM ET for future expiries.

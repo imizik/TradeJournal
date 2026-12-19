@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { apiUrl } from "@/lib/api";
 import { quoteBreakdown, salePrices, type Scenario, type Thesis } from "@/lib/contractLab";
 import { dollars, signed, tone } from "./Payoff";
+import { affordable, delayedResult, entryCheck } from "./outcomes";
+import FirstPickReview from "./FirstPickReview";
 
 type Lens = {start:number; base:number; move:number; both:number; delayed:boolean};
 export type Choice="keep"|"switch"|"pass"|"undecided";
@@ -116,10 +118,6 @@ export function ChoicePanel({record:r,done}:{record:RecordView;done:(r:RecordVie
   </div>;
 }
 
-function affordable(r:RecordView,ask:number) {
-  return Math.floor((r.budget+1e-8)/(ask*100+r.fee));
-}
-
 function ReviewSale({r,index,minutes}:{r:RecordView;index:number;minutes:number}) {
   const saved=r.legs[index];
   const entry=r.intent?r.marks[1]?.quotes?.[index]:saved;
@@ -138,19 +136,6 @@ function ReviewSale({r,index,minutes}:{r:RecordView;index:number;minutes:number}
   </div>;
 }
 
-// Assess the original price and displayed quantity without changing the quote-only comparison.
-function entryCheck(r:RecordView,index:number,minutes:number) {
-  const leg=r.legs[index], cap=leg.max_entry_cents;
-  const entry=r.marks[1]?.quotes?.[index];
-  const exit=minutes>1?r.marks[minutes]?.quotes?.[index]:null;
-  const lots=entry?affordable(r,entry.ask):null;
-  const over=entry && cap!=null && entry.ask*100>cap+1e-8;
-  const askShort=lots!=null && entry?.ask_size!=null && entry.ask_size<lots;
-  const bidShort=lots!=null && exit?.bid_size!=null && exit.bid_size<lots;
-  const thin=askShort?(bidShort?"Both sides":"Entry"):bidShort?"Exit":null;
-  return {entry,exit,lots,over,thin,cap,unknown:entry?.ask_size==null || exit?.bid_size==null};
-}
-
 function EntryReview({r,index,minutes}:{r:RecordView;index:number;minutes:number}) {
   const {entry,exit,lots,over,thin,cap}=entryCheck(r,index,minutes);
   const mark=r.marks[1];
@@ -164,17 +149,6 @@ function EntryReview({r,index,minutes}:{r:RecordView;index:number;minutes:number
     {entry && <p className={thin?"text-amber-300":muted}>Ask size {entry.ask_size??"unknown"}
       {exit && ` · Exit bid size ${exit.bid_size??"unknown"}`}{thin && ` · ${thin} below modeled qty of ${lots}`}</p>}
   </>;
-}
-
-// Quote comparison only. A missing or unaffordable entry is never a zero return.
-export function delayedResult(r:RecordView,index:number,minutes:number){
-  const entry=r.marks[1]?.quotes?.[index], exit=r.marks[minutes]?.quotes?.[index];
-  if(!entry || !exit || minutes<=1)return null;
-  const debit=entry.ask*100+r.fee;
-  const lots=affordable(r,entry.ask);
-  const profit=Math.max(0,exit.bid*100-r.fee)-debit;
-  if(!Number.isFinite(profit)||!(debit>0)||!Number.isFinite(lots)||lots<1)return null;
-  return {per100:profit*100/debit,total:profit*lots,lots};
 }
 
 function Outcome({r,minutes}:{r:RecordView;minutes:number}){
@@ -194,7 +168,7 @@ function Outcome({r,minutes}:{r:RecordView;minutes:number}){
   </p>;
 }
 
-export function Journal({latest,done}:{latest:RecordView|null;done:(r:RecordView)=>void}) {
+export function Journal({latest,done,blind}:{latest:RecordView|null;done:(r:RecordView)=>void;blind:boolean}) {
   const [open,setOpen]=useState(false);
   const [rows,setRows]=useState<RecordView[]|null>(null);
   const [error,setError]=useState(false);
@@ -230,7 +204,10 @@ export function Journal({latest,done}:{latest:RecordView|null;done:(r:RecordView
       <p className={muted}>Latest 50 decisions · ET · First picks use the 1-minute ask. Explorations use the saved ask. Exit at observed bid, fees included. Totals ignore price limits and displayed size. No fills or between-checkpoint touches inferred.</p>
       {error?<p role="alert" className="text-amber-300">History unavailable. <button onClick={()=>refresh(n=>n+1)}>Retry</button></p>
         :!rows?<p>Loading decisions…</p>:!rows.length?<p>No tracked decisions yet.</p>
-        :rows.map(row=><Review key={row.operation} row={row} done={done}/>)}
+        :<>
+          {!blind && <FirstPickReview rows={rows}/>}
+          {rows.map(row=><Review key={row.operation} row={row} done={done}/>)}
+        </>}
     </div>}
   </section>;
 }
