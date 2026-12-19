@@ -1,5 +1,116 @@
 import { expect, test } from "@playwright/test";
-import { filterTradesByAccount } from "../lib/tradeFilters";
+import type { Account, Fill, Trade } from "../lib/api";
+import { accountLabel, filterTradesByAccount } from "../lib/tradeFilters";
+import { wallClockET } from "../lib/format";
+import { newYorkSeconds } from "../lib/chartJournal";
+import { recordedSize } from "../lib/dashboard";
+
+const API = `http://127.0.0.1:${Number(process.env.E2E_BACKEND_PORT || 8099)}`;
+
+test("only recorded lots establish the remainder, including an add after a trim", () => {
+  const accounts: Account[] = ["1234", "5678"].map(last4 => ({ last4, name: "Individual", type: "individual", id: last4 }));
+  expect(accounts.map(a => accountLabel(a, accounts))).toEqual(["Individual ••1234", "Individual ••5678"]);
+  const trade = { account_id: "1234", status: "open", contracts: 1.5, avg_exit_premium: 12 } as Trade;
+  const fills = ["buy", "sell", "buy"].map((side, i) => ({ side, contracts: [1.5, 1, .25][i], price: 12,
+    account_id: trade.account_id, id: String(i), executed_at: `2026-07-02T10:0${i}:00` } as Fill));
+  expect(recordedSize(trade, fills)).toEqual({ opened: 1.75, trimmed: 1, left: .75 });
+  expect(recordedSize(trade, [])).toBeNull();
+  expect(recordedSize(trade, [fills[0]])).toBeNull();
+  expect(recordedSize(trade, [fills[0], { ...fills[1], account_id: "5678" }])).toBeNull();
+});
+
+test("summer and winter wall clocks agree with the chart and explicit instants", () => {
+  for (const [day, hour] of [["2026-07-02", 14], ["2026-12-08", 15]] as const) {
+    const local = `${day}T10:01:23`;
+    const instant = `${day}T${hour}:01:23Z`;
+    expect(wallClockET(local, { seconds: true })).toContain("10:01:23 AM ET");
+    expect(wallClockET(instant, { seconds: true })).toBe(wallClockET(local, { seconds: true }));
+    expect(newYorkSeconds(local)).toBe(Date.parse(instant) / 1000);
+  }
+});
+
+for (const timezoneId of ["America/Los_Angeles", "UTC", "America/New_York"]) {
+  test.describe(`Trade times from ${timezoneId}`, () => {
+    test.use({ timezoneId });
+    test("the same fill retains its ET time across a trade, edit, chart link and daily review", async ({ page, request }) => {
+      const trades: Trade[] = await (await request.get(`${API}/trades?ticker=AAPL`)).json();
+      const trade = trades.find(t => t.contracts === 1)!;
+      const [fill]: Fill[] = await (await request.get(`${API}/trades/${trade.id}/fills`)).json();
+      const day = fill.executed_at.slice(0, 10);
+      const stamp = /10:00:00 AM ET/;
+      await page.goto("/fills");
+      const row = page.getByRole("row").filter({ has: page.getByLabel(`View fill ${fill.id}`) });
+      await expect(row).toContainText(stamp);
+      await page.goto(`/trades/${trade.id}`);
+      await expect(page.getByRole("region", { name: "Trade Summary" })).toContainText(stamp);
+      const fillLink = page.locator(`#fills a[href^="/fills/${fill.id}"]`);
+      await expect(fillLink).toContainText(stamp);
+      const chart = page.getByRole("link", { name: "Open on chart" });
+      const from = newYorkSeconds(fill.executed_at);
+      await expect(chart).toHaveAttribute("href", new RegExp(`from=${from}&`));
+      await fillLink.click();
+      await expect(page.getByLabel("Approx Time (ET)")).toHaveValue("10:00");
+      await expect(chart).toHaveAttribute("href", new RegExp(`from=${from}&.*fill=${fill.id}`));
+      await page.goto(`/daily/${day}`);
+      await expect(page.locator("#snapshot")).toContainText(stamp);
+      await expect(page.locator(`a[href^="/fills/${fill.id}"]`)).toContainText(stamp);
+    });
+  });
+}
+
+test("phone positions show the account and the quantity left in the journal", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/dashboard");
+  const active = page.getByRole("region", { name: "Active Options" });
+  const position = active.getByRole("row").filter({ hasText: "Roth IRA" });
+  await expect(position.getByText("230C", { exact: false })).toBeVisible();
+  await expect(position.getByText("6 left")).toBeVisible();
+  await expect(active.getByText("Individual")).toBeVisible();
+  expect(await active.evaluate(el => el.querySelector("table")!.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.goto("/trades?status=open&ticker=AAPL");
+  const table = page.getByRole("table");
+  const roth = table.getByRole("row").filter({ hasText: "Roth IRA" });
+  await expect(roth.getByText("Roth IRA", { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(roth.getByText("6 left")).toBeInViewport({ ratio: 1 });
+  await expect(roth).toContainText("+$400");
+  await expect(table.getByRole("row").filter({ hasText: "Individual" }).getByText("1 left")).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("positions-phone.png") });
+  await roth.getByRole("link").click();
+  await expect(page.getByTestId("trade-account")).toHaveText("Roth IRA");
+  await expect(page.getByTestId("trade-size")).toContainText("6 contracts left");
+  await expect(page.getByTestId("trade-size")).toContainText("10 opened · 4 trimmed");
+  await page.screenshot({ path: test.info().outputPath("trade-size-phone.png") });
+  await page.goto("/trades?ticker=RNXT");
+  await page.getByRole("link", { name: "RNXT", exact: true }).click();
+  await expect(page.getByTestId("trade-size")).toContainText("450 shares left");
+  await expect(page.getByText("Entry cost", { exact: true })).toBeVisible();
+  await expect(page.getByText("Expired Worthless")).toHaveCount(0);
+  await page.route("**/trades/*/fills", route => route.fulfill({ json: [] }));
+  await page.reload();
+  await expect(page.getByTestId("trade-size")).toContainText("Remaining size unavailable");
+});
+
+test("the phone day snapshot fits the contract, account, realized and unrealized results", async ({ page, request }) => {
+  const trades: Trade[] = await (await request.get(`${API}/trades?ticker=AAPL`)).json();
+  const trade = trades.find(t => t.contracts === 10)!;
+  const day = `/daily/${trade.opened_at.slice(0, 10)}`;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(day);
+  await page.locator('a[href="#trades"]').click();
+  await page.locator('a[href="#snapshot"]').click();
+  const snapshot = page.getByRole("region", { name: "Trade Snapshot" });
+  await expect(snapshot.getByRole("link", { name: "AAPL" })).toBeInViewport({ ratio: 1 });
+  await expect(snapshot.getByText("+$400.00", { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(snapshot.getByText("Unrealized +$600.00")).toBeVisible();
+  await expect(snapshot.getByText("Roth IRA · open")).toBeVisible();
+  await snapshot.getByText("Position and fills").click();
+  await expect(snapshot.getByText("6 left · 10 opened · 4 trimmed").filter({ visible: true })).toBeVisible();
+  await expect(snapshot.getByText(/9:45:00 AM ET/).filter({ visible: true })).toBeVisible();
+  expect(await snapshot.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath("snapshot-phone.png") });
+  await snapshot.getByRole("link").click();
+  await expect(page.getByRole("link", { name: "Back to Daily Review" })).toHaveAttribute("href", day);
+});
 
 test("same-type accounts stay isolated by ID while legacy type links include both", () => {
   const accountMap = { first: { type: "individual" }, second: { type: "individual" } };

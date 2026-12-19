@@ -11,6 +11,35 @@ test("a retained trade opens on its new page when another close changes its posi
 
 const API = `http://127.0.0.1:${Number(process.env.E2E_BACKEND_PORT || 8099)}`;
 
+test("phone drill-down keeps the group, trade and return visible together", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/analytics");
+  const breakdown = page.getByRole("table", { name: "Analytics breakdown" });
+  const group = breakdown.getByRole("row").filter({ hasText: "NVDA" });
+  await group.scrollIntoViewIfNeeded();
+  await expect(group.getByText("Small sample")).toBeVisible();
+  await expect(group).toContainText("1 trade · 1 entry day");
+  await expect(group.getByText("+$1,300.00", { exact: true }).filter({ visible: true })).toBeInViewport({ ratio: 1 });
+  await group.getByText("Group metrics").click();
+  await expect(group.getByText("Profit factor")).toBeVisible();
+  await group.getByRole("button", { name: "NVDA" }).click();
+  await expect(page).toHaveURL(/group=NVDA/);
+  const trades = page.getByRole("table", { name: "Analytics trades" });
+  const row = trades.getByRole("row").filter({ hasText: "NVDA" });
+  await expect(row.getByRole("link")).toBeInViewport({ ratio: 1 });
+  await expect(row.getByText(/\+\$1,300\.00/)).toBeInViewport({ ratio: 1 });
+  await expect(row.getByText("Roth IRA").filter({ visible: true })).toBeVisible();
+  await row.getByText("Trade times").click();
+  await expect(row.getByText(/10:15 AM ET/)).toBeVisible();
+  for (const table of [breakdown, trades]) {
+    expect(await table.evaluate(t => t.scrollWidth <= t.parentElement!.clientWidth)).toBe(true);
+  }
+  await page.screenshot({ path: test.info().outputPath("analytics-trade-phone.png") });
+  await row.getByRole("link").click();
+  await page.getByRole("link", { name: "Back to Ticker: NVDA" }).click();
+  await expect(row).toHaveClass(/bg-primary\/10/);
+});
+
 test("analytics drills into groups and winning outliers", async ({ page }, testInfo) => {
   await page.goto("/analytics");
   await expect(page.getByRole("heading", { name: "Breakdown explorer" })).toBeVisible();

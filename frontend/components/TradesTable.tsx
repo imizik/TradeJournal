@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import { Trade, Account } from "@/lib/api";
 import { formatHoldDuration } from "@/lib/dashboard";
 import { contractName, fmtDate, money } from "@/lib/format";
+import { accountLabel } from "@/lib/tradeFilters";
 
 /** Rows shown at first and added by each "Show more": a long history stays quick to open and scroll. */
 const PAGE = 50;
@@ -85,13 +86,12 @@ function Th({
     <th
       aria-sort={currentSort === sortKey ? (dir === "asc" ? "ascending" : "descending") : "none"}
       className={cn(
-        "px-2 py-2 text-left font-medium cursor-pointer select-none whitespace-nowrap hover:text-foreground/80 sm:px-3",
-        // A phone fits about four columns; the rest return from sm up, and
-        // the ticker still opens the trade for everything they hold.
-        wide && "hidden sm:table-cell"
+        "px-1 py-1 lg:py-2 text-left font-medium cursor-pointer select-none whitespace-nowrap hover:text-foreground/80 lg:px-3",
+        // Compact rows keep the four sort controls above the list.
+        wide && "hidden lg:table-cell"
       )}
     >
-      <button type="button" onClick={() => onSort(sortKey)} className="inline-flex min-h-11 items-center gap-0.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-9">
+      <button type="button" onClick={() => onSort(sortKey)} className="inline-flex min-h-11 items-center gap-0.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-9">
         {children}
         <SortIcon active={currentSort === sortKey} dir={dir} />
       </button>
@@ -100,17 +100,19 @@ function Th({
 }
 
 function Td({ children, wide, num }: { children: React.ReactNode; wide?: boolean; num?: boolean }) {
-  return <td className={cn("px-2 py-3 sm:px-3", wide && "hidden sm:table-cell", num && "tabular-nums")}>{children}</td>;
+  return <td className={cn("px-2 lg:px-3 lg:py-3", wide && "hidden lg:table-cell", num && "tabular-nums")}>{children}</td>;
 }
 
 export default function TradesTable({
   trades,
   accountMap,
+  remaining,
   thisYear,
   returnTo,
 }: {
   trades: Trade[];
   accountMap: Record<string, Account>;
+  remaining: Record<string, number | null>;
   /** New York's year, from the server, so the server and browser label expiries alike. */
   thisYear: number;
   /** Filtered list to restore after inspecting a trade. */
@@ -118,8 +120,8 @@ export default function TradesTable({
 }) {
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir } | null>(null);
   const [shown, setShown] = useState(PAGE);
-  // One account in the list: its badge on every row says nothing.
-  const showAccount = new Set(trades.map((t) => t.account_id)).size > 1;
+  const accounts = Object.values(accountMap);
+  const showAccount = accounts.length > 1;
 
   function handleSort(key: SortKey) {
     setSort((prev) =>
@@ -142,15 +144,15 @@ export default function TradesTable({
 
   return (
     <div className="overflow-x-auto rounded-lg border bg-card">
-      <table className="w-full text-sm">
+      <table className="w-full text-sm max-lg:table-fixed">
         <thead className="border-b text-xs font-medium text-muted-foreground">
-          <tr>
+          <tr className="max-lg:flex max-lg:justify-around">
             <Th {...thProps("ticker")}>Ticker</Th>
-            <Th {...thProps("realized_pnl")}>P&amp;L</Th>
+            <Th {...thProps("realized_pnl")}><span>Realized <span className="block lg:inline">P&amp;L</span></span></Th>
             {showAccount && <Th {...thProps("account", true)}>Account</Th>}
             <Th {...thProps("opened_at")}>Opened</Th>
             <Th {...thProps("closed_at", true)}>Closed</Th>
-            <Th {...thProps("contracts")}>Quantity</Th>
+            <Th {...thProps("contracts")}><span>Peak <span className="block lg:inline">Quantity</span></span></Th>
             <Th {...thProps("avg_entry_premium", true)}>Entry</Th>
             <Th {...thProps("avg_exit_premium", true)}>Exit</Th>
             <Th {...thProps("pnl_pct", true)}>P&amp;L %</Th>
@@ -167,29 +169,43 @@ export default function TradesTable({
             </tr>
           )}
           {sorted.slice(0, shown).map((t) => (
-            <tr key={t.id} className="hover:bg-muted/50">
+            <tr key={t.id} className="hover:bg-muted/50 max-lg:grid max-lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] max-lg:break-words max-lg:gap-y-1 max-lg:p-2">
               <Td>
-                <a href={`/trades/${t.id}${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}`} className="font-semibold hover:underline relative after:absolute after:-inset-y-3.5 after:-inset-x-1 after:content-[''] sm:after:hidden">
+                <a href={`/trades/${t.id}${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}`} className="font-semibold hover:underline relative after:absolute after:-inset-y-3.5 after:-inset-x-1 after:content-[''] lg:after:hidden">
                   {t.ticker}
                 </a>
+                <span className="ml-2 lg:hidden"><StatusBadge status={t.status} /></span>
                 {t.instrument_type === "option" && (
-                  <div className="mt-0.5 text-xs text-muted-foreground sm:whitespace-nowrap">{contractName(t)}</div>
+                  <div className="mt-0.5 text-xs text-muted-foreground lg:whitespace-nowrap">{contractName(t)}</div>
                 )}
               </Td>
-              <Td num><span className={cn("whitespace-nowrap", pnlColor(t.realized_pnl))}>{fmt$(t.realized_pnl)}</span></Td>
+              <Td num>
+                <div className="max-lg:text-right">
+                  <span className={cn("lg:whitespace-nowrap", pnlColor(t.realized_pnl))}>{fmt$(t.realized_pnl)}</span>
+                  <div className="text-xs text-muted-foreground lg:hidden">Realized P&amp;L</div>
+                </div>
+              </Td>
               {showAccount && (
                 <Td wide>
-                  <span className={cn(CHIP, "text-muted-foreground")}>{accountMap[t.account_id]?.name ?? "—"}</span>
+                  <span className={cn(CHIP, "text-muted-foreground")}>{accountLabel(accountMap[t.account_id], accounts)}</span>
                 </Td>
               )}
               <Td>
-                <span className="whitespace-nowrap tabular-nums">{fmtDate(t.opened_at, thisYear)}</span>
-                {t.entry_time_bucket && <span className="hidden text-xs text-muted-foreground sm:block">{bucketName(t.entry_time_bucket)}</span>}
-                {/* Status has no column on a phone; an open trade still says so. */}
-                {t.status === "open" && <span className="mt-1 block sm:hidden"><StatusBadge status={t.status} /></span>}
+                <div className="break-words text-xs lg:hidden">{accountLabel(accountMap[t.account_id], accounts)}</div>
+                <span className="tabular-nums max-lg:text-xs max-lg:text-muted-foreground"><span className="lg:hidden">Opened </span>{fmtDate(t.opened_at, thisYear)}</span>
+                {t.entry_time_bucket && <span className="hidden text-xs text-muted-foreground lg:block">{bucketName(t.entry_time_bucket)}</span>}
               </Td>
               <Td wide num><span className="whitespace-nowrap">{t.closed_at ? fmtDate(t.closed_at, thisYear) : <span className="text-muted-foreground/40">—</span>}</span></Td>
-              <Td><span className="tabular-nums">{t.contracts}</span> <span className="block text-xs text-muted-foreground sm:inline">{t.instrument_type === "stock" ? "shares" : "contracts"}</span></Td>
+              <Td num>
+                <div className="max-lg:text-right">
+                  {t.status === "open" && <div className="font-medium">
+                    {remaining[t.id] == null ? "Remaining unavailable" : `${remaining[t.id]} left`}
+                  </div>}
+                  <div className={cn(t.status === "open" && "text-xs text-muted-foreground")}>
+                    {t.status === "open" && "Peak "}{t.contracts} <span className="text-xs text-muted-foreground">{t.instrument_type === "stock" ? "share" : "contract"}{t.contracts !== 1 && "s"}</span>
+                  </div>
+                </div>
+              </Td>
               <Td wide num>{money(t.avg_entry_premium)}</Td>
               <Td wide num>{t.avg_exit_premium != null ? money(t.avg_exit_premium) : <span className="text-muted-foreground/40">—</span>}</Td>
               <Td wide num><span className={pnlColor(t.pnl_pct)}>{fmtPct(t.pnl_pct)}</span></Td>

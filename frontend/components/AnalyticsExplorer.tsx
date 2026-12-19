@@ -4,6 +4,12 @@ import { useEffect, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import type { Account, Analytics, AnalyticsDimension, AnalyticsSummary } from "@/lib/api";
+import { accountLabel } from "@/lib/tradeFilters";
+import { contractDetails, wallClockET } from "@/lib/format";
+import ReviewRowDetails from "./ReviewRowDetails";
+
+const reviewRow = "max-lg:grid max-lg:grid-cols-[minmax(0,1fr)_auto] max-lg:whitespace-normal";
+const secondary = "hidden px-4 py-3 tabular-nums lg:table-cell";
 
 const DIMENSIONS: { value: AnalyticsDimension; label: string; note: string }[] = [
   { value: "ticker", label: "Ticker", note: "Compare names within the selected account, instrument, and close dates." },
@@ -112,7 +118,7 @@ export default function AnalyticsExplorer({ data, accounts, scope }: { data: Ana
   });
   const selectedIds = selection ? new Set(selection.ids) : null;
   const trades = selectedIds ? data.trades.filter((trade) => selectedIds.has(trade.id)) : data.trades;
-  const accountNames = new Map(accounts.map((account) => [account.id, account.name]));
+  const accountNames = new Map(accounts.map((account) => [account.id, accountLabel(account, accounts)]));
   const pageSize = 25;
   const page = analyticsTradePage(trades, selectedTradeId, requestedPage, pageSize);
   function drillGroup(label: string) {
@@ -200,21 +206,30 @@ export default function AnalyticsExplorer({ data, accounts, scope }: { data: Ana
       <p className="text-xs text-muted-foreground">Selected baseline: {money(summary.expectancy)} / trade · {percent(summary.win_rate)} win rate. “Small sample” means fewer than 20 priced trades; larger samples can still be inconclusive.</p>
       </div>
       <div className="max-w-full overflow-x-auto border-t">
-        <table className="w-full whitespace-nowrap text-sm" aria-label="Analytics breakdown">
-          <thead className="border-b text-xs font-medium text-muted-foreground"><tr>
-            {[info.label, "Trades / days", "Total P&L", "Expectancy", "Median P&L", "Win rate", "Profit factor", "Avg return"].map((label) => <th key={label} className="px-4 py-2 text-left font-medium">{label}</th>)}
+        <table className="w-full text-sm max-lg:table-fixed lg:whitespace-nowrap" aria-label="Analytics breakdown">
+          <thead className="border-b text-xs font-medium text-muted-foreground"><tr className="max-lg:flex max-lg:justify-between">
+            {[info.label, "Trades / days", "Total P&L", "Expectancy", "Median P&L", "Win rate", "Profit factor", "Avg return"].map((label, i) =>
+              <th key={label} className={`px-3 py-2 text-left font-medium lg:px-4 ${i !== 0 && i !== 2 ? "max-lg:hidden" : ""}`}>{label}</th>)}
           </tr></thead>
           <tbody className="divide-y divide-border">
-            {groups.map((group) => <tr key={group.label} className={selection?.label === `${info.label}: ${group.label}` ? "bg-muted/60" : "hover:bg-muted/40"}>
-              <td className="px-4 py-3"><button type="button" aria-pressed={selection?.label === `${info.label}: ${group.label}`} onClick={() => drillGroup(group.label)} className="font-semibold text-foreground underline decoration-muted-foreground/50 underline-offset-4">{group.label}</button>
-                {group.pnl_count < 20 && <span className="ml-2 inline-flex h-[22px] items-center whitespace-nowrap rounded-md bg-secondary px-2 text-[11.5px] font-medium text-muted-foreground">Small sample</span>}</td>
-              <td className="px-4 py-3 tabular-nums"><span>{group.count} / {group.entry_days}</span>{group.pnl_count !== group.count && <p className="text-xs text-muted-foreground">{group.pnl_count} with P&amp;L</p>}</td>
-              <td className={`px-4 py-3 tabular-nums ${color(group.total_pnl)}`}>{money(group.total_pnl)}</td>
-              <td className={`px-4 py-3 tabular-nums ${color(group.expectancy)}`}>{money(group.expectancy)}</td>
-              <td className={`px-4 py-3 tabular-nums ${color(group.median_pnl)}`}>{money(group.median_pnl)}</td>
-              <td className="px-4 py-3 tabular-nums">{percent(group.win_rate)}</td>
-              <td className="px-4 py-3 tabular-nums">{factor(group)}</td>
-              <td className="px-4 py-3 tabular-nums">{percent(group.avg_pnl_pct)}<p className="text-xs text-muted-foreground">n={group.percentage_count}</p></td>
+            {groups.map((group) => <tr key={group.label} className={`${reviewRow} ${selection?.label === `${info.label}: ${group.label}` ? "bg-muted/60" : "hover:bg-muted/40"}`}>
+              <td className="px-3 pt-3 lg:px-4 lg:pb-3"><button type="button" aria-pressed={selection?.label === `${info.label}: ${group.label}`} onClick={() => drillGroup(group.label)} className="relative max-w-full break-words text-left font-semibold text-foreground underline decoration-muted-foreground/50 underline-offset-4 max-lg:after:absolute max-lg:after:-inset-y-3 max-lg:after:inset-x-0">{group.label}</button>
+                {group.pnl_count < 20 && <span className="ml-2 inline-flex h-[22px] items-center whitespace-nowrap rounded-md bg-secondary px-2 text-[11.5px] font-medium text-muted-foreground">Small sample</span>}
+                <p className="mt-1 text-xs text-muted-foreground lg:hidden">{group.count} trade{group.count !== 1 && "s"} · {group.entry_days} entry day{group.entry_days !== 1 && "s"}{group.pnl_count !== group.count && ` · ${group.pnl_count} with P&L`}</p>
+              </td>
+              <td className={secondary}><span>{group.count} / {group.entry_days}</span>{group.pnl_count !== group.count && <p className="text-xs text-muted-foreground">{group.pnl_count} with P&amp;L</p>}</td>
+              <td className={`px-3 pt-3 tabular-nums max-lg:text-right lg:px-4 lg:pb-3 ${color(group.total_pnl)}`}>
+                {money(group.total_pnl)}
+              </td>
+              <td className={`${secondary} ${color(group.expectancy)}`}>{money(group.expectancy)}</td>
+              <td className={`${secondary} ${color(group.median_pnl)}`}>{money(group.median_pnl)}</td>
+              <td className={secondary}>{percent(group.win_rate)}</td>
+              <td className={secondary}>{factor(group)}</td>
+              <td className={secondary}>{percent(group.avg_pnl_pct)}<p className="text-xs text-muted-foreground">n={group.percentage_count}</p></td>
+              <ReviewRowDetails label="Group metrics" fields={{
+                Expectancy: money(group.expectancy), "Median P&L": money(group.median_pnl), "Win rate": percent(group.win_rate),
+                "Profit factor": factor(group), "Avg return": `${percent(group.avg_pnl_pct)} (n=${group.percentage_count})`,
+              }} />
             </tr>)}
             {!groups.length && <tr><td colSpan={8} className="px-4 py-8 text-center text-muted-foreground">No groups match this selection and minimum sample.</td></tr>}
           </tbody>
@@ -229,15 +244,25 @@ export default function AnalyticsExplorer({ data, accounts, scope }: { data: Ana
         {selection && <button type="button" onClick={() => updateUrl({ group: null, winnerLimit: null, page: null, trade: null }, false, "")} className="inline-flex min-h-11 items-center text-sm text-muted-foreground hover:text-foreground sm:min-h-0">Show all selected trades</button>}
       </div>
       <div className="max-w-full overflow-x-auto">
-        <table className="w-full whitespace-nowrap text-sm" aria-label="Analytics trades">
-          <thead className="border-b text-xs font-medium text-muted-foreground"><tr>{["Trade", "Account", "Entered", "Closed", "P&L", "Return"].map((label) => <th key={label} className="px-4 py-2 text-left font-medium">{label}</th>)}</tr></thead>
-          <tbody className="divide-y divide-border">{trades.slice(page * pageSize, (page + 1) * pageSize).map((trade) => <tr id={`analytics-trade-${trade.id}`} key={trade.id} className={selectedTradeId === trade.id ? "bg-primary/10" : "hover:bg-muted/40"}>
-            <td className="px-4 py-3"><Link href={inspectHref(trade.id, selection ? `Back to ${selection.label}` : "Back to Analytics")} className="font-semibold hover:underline">{trade.ticker}</Link><p className="text-xs text-muted-foreground">{trade.instrument_type === "option" ? `${trade.expiration ?? ""} · ${trade.strike ?? "—"} ${trade.option_type ?? "option"}` : "Stock"} · {trade.status}</p></td>
-            <td className="px-4 py-3">{accountNames.get(trade.account_id) ?? "Unknown account"}</td>
-            <td className="px-4 py-3 text-xs tabular-nums">{trade.opened_at.replace("T", " ").slice(0, 16)}</td>
-            <td className="px-4 py-3 text-xs tabular-nums">{trade.closed_at.replace("T", " ").slice(0, 16)}</td>
-            <td className={`px-4 py-3 tabular-nums ${color(trade.realized_pnl)}`}>{money(trade.realized_pnl)}</td>
-            <td className="px-4 py-3 tabular-nums">{percent(trade.pnl_pct)}</td>
+        <table className="w-full text-sm max-lg:table-fixed lg:whitespace-nowrap" aria-label="Analytics trades">
+          <thead className="hidden border-b text-xs font-medium text-muted-foreground lg:table-header-group"><tr>{["Trade", "Account", "Entered", "Closed", "P&L", "Return"].map((label) => <th key={label} className="px-4 py-2 text-left font-medium">{label}</th>)}</tr></thead>
+          <tbody className="divide-y divide-border">{trades.slice(page * pageSize, (page + 1) * pageSize).map((trade) => <tr id={`analytics-trade-${trade.id}`} key={trade.id} className={`${reviewRow} ${selectedTradeId === trade.id ? "bg-primary/10" : "hover:bg-muted/40"}`}>
+            <td className="break-words px-3 pt-3 lg:px-4 lg:pb-3">
+              <Link href={inspectHref(trade.id, selection ? `Back to ${selection.label}` : "Back to Analytics")} className="relative font-semibold hover:underline max-lg:after:absolute max-lg:after:-inset-3">{trade.ticker}</Link>
+              <p className="text-xs text-muted-foreground">{trade.instrument_type === "option" ? contractDetails(trade) : "Stock"} · {trade.status}</p>
+              <p className="mt-1 text-xs lg:hidden">{accountNames.get(trade.account_id) ?? "Unknown account"}</p>
+            </td>
+            <td className={secondary}>{accountNames.get(trade.account_id) ?? "Unknown account"}</td>
+            <td className={`${secondary} text-xs`}>{trade.opened_at.replace("T", " ").slice(0, 16)}</td>
+            <td className={`${secondary} text-xs`}>{trade.closed_at.replace("T", " ").slice(0, 16)}</td>
+            <td className={`px-3 pt-3 tabular-nums max-lg:text-right lg:px-4 lg:pb-3 ${color(trade.realized_pnl)}`}>
+              <span className="block text-xs text-muted-foreground lg:hidden">Realized P&amp;L</span>{money(trade.realized_pnl)}
+              <span className="block text-xs text-muted-foreground lg:hidden">{percent(trade.pnl_pct)}</span>
+            </td>
+            <td className={secondary}>{percent(trade.pnl_pct)}</td>
+            <ReviewRowDetails label="Trade times" fields={{
+              Entered: wallClockET(trade.opened_at, { year: true }), Closed: wallClockET(trade.closed_at, { year: true }),
+            }} />
           </tr>)}{!trades.length && <tr><td colSpan={6} className="px-4 py-8 text-center text-muted-foreground">No closed trades in this selection. Try a wider date range or reset filters.</td></tr>}</tbody>
         </table>
       </div>

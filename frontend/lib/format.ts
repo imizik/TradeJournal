@@ -73,11 +73,16 @@ export function fmtDate(value: string, thisYear: number) {
 
 /** Keep the full option identity visible even when its detail columns are hidden. */
 export function contractName(trade: { ticker: string; strike?: number | null; expiration?: string | null; option_type?: string | null }) {
+  return `${trade.ticker} ${contractDetails(trade)}`;
+}
+
+/** Short second line when the ticker already has its own link. */
+export function contractDetails(trade: { strike?: number | null; expiration?: string | null; option_type?: string | null }) {
   const expiry = trade.expiration;
   const date = expiry ? fmtDate(expiry, Number(expiry.slice(0, 4))) : null;
   const year = expiry?.slice(2, 4);
   const side = trade.option_type === "call" ? "C" : trade.option_type === "put" ? "P" : "";
-  return `${trade.ticker} ${trade.strike ?? "—"}${side}${date ? ` · ${date} '${year}` : ""}`;
+  return `${trade.strike ?? "—"}${side}${date ? ` · ${date} '${year}` : ""}`;
 }
 
 

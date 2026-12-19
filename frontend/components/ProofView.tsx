@@ -126,7 +126,7 @@ function Status({ error, what }: { error: boolean; what: string }) {
 const weekDay = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 const lost = (v: number) => v < 0 ? `−$${Math.round(-v).toLocaleString("en-US")}` : "$0";
 
-// The page's one number: dollars lost this week to options left to expire and to gains given back, with twelve weeks
+// Separate from the ping score: dollars lost this week to options left to expire and to gains given back, with twelve weeks
 // of the same number behind it (exit_habits.weekly_leak). Lower is better; nothing here is a verdict.
 export function LeakHeadline({ leak }: { leak: LeakBody }) {
   const w = leak.this_week;
@@ -136,7 +136,7 @@ export function LeakHeadline({ leak }: { leak: LeakBody }) {
     : leak.last_4_avg != null ? ` Last 4 weeks ${lost(leak.last_4_avg)} a week.` : "";
   return <section aria-label="Lost to expiries and give-backs" data-testid="proof-leak" className="rounded-lg border bg-card p-4">
     <p className="text-xs text-muted-foreground">Lost to expiries and give-backs, week of {weekDay(w.week)}</p>
-    <p data-testid="proof-leak-number" className={`mt-1 text-4xl font-semibold tabular-nums ${w.total < 0 ? "text-red-400" : "text-foreground"}`}>{lost(w.total)}</p>
+    <p data-testid="proof-leak-number" className={`mt-1 text-2xl font-semibold tabular-nums ${w.total < 0 ? "text-red-400" : "text-foreground"}`}>{lost(w.total)}</p>
     <p className="mt-1 text-sm text-muted-foreground">
       Expired worthless {lost(w.expired)} · gave back a gain {lost(w.giveback)}.{trend}
     </p>
@@ -356,7 +356,7 @@ type PaperCutRow = { contract: string; at: number; pnl_pct: number; contracts: n
 type PaperCut = { enabled: boolean; rule: { days: number; down_pct: number; minutes: number }; observed: number; closed: number;
   open: number; not_measured: number; unmeasured_contracts?: number; paper_better: number; paper_worse: number; paper_minus_actual_usd: number | null; rows: PaperCutRow[] };
 type CutCoverage = { late: number; late_reasons: Record<string, number>; last_trade: number; minute_bar: number; unpriced_minutes: number };
-type PingWeek = { act_minutes: number; last_week: { ended: string; kinds: PingKind[]; cut_coverage?: CutCoverage }; this_week: { since: string; kinds: PingKind[]; cut_coverage?: CutCoverage };
+type PingWeek = { act_minutes: number; last_week: { ended: string; kinds: PingKind[]; cut_coverage?: CutCoverage | null }; this_week: { since: string; kinds: PingKind[]; cut_coverage?: CutCoverage | null };
   paper_cut?: PaperCut | null };
 
 const dollars = (v: number) => `$${Math.round(Math.abs(v)).toLocaleString("en-US")}`;
@@ -412,34 +412,69 @@ export function ignoredLine(k: PingKind): string {
   return `Ignoring ${k.ignored_closed} ${what}${detail ? ` (${detail})` : ""}.`;
 }
 
-function PingWeekList({ title, kinds, coverage, testId }: { title: string; kinds: PingKind[]; coverage?: CutCoverage; testId: string }) {
-  return <div className="space-y-1" data-testid={testId}>
-    <h3 className="text-[13.5px] font-semibold tracking-tight">{title}</h3>
-    {kinds.length ? <ul className="space-y-0.5 text-sm">{kinds.map(k => <li key={k.kind} data-testid="ping-week-kind" className="flex flex-wrap gap-x-2">
+function CutReadout({ cut }: { cut: PingKind }) {
+  const scored = cut.acted + cut.ignored;
+  const unpriced = cut.ignored - cut.ignored_closed - cut.ignored_open;
+  const result = cut.ignored_closed ? cut.ignored_vs_alert_usd : null;
+  return <div data-testid="cut-readout" className="space-y-2">
+    <dl className="grid grid-cols-2 gap-3">
+      <div>
+        <dt className="text-xs text-muted-foreground">Cut-line pings acted on</dt>
+        <dd className="mt-1 text-2xl font-semibold tabular-nums">{scored ? `${cut.acted} of ${scored}` : "Unscored"}</dd>
+        <dd className="text-xs text-muted-foreground">{scored} scored · {cut.unscored ?? 0} unscored</dd>
+      </div>
+      <div className="border-l pl-3">
+        <dt className="text-xs text-muted-foreground">Holding vs selling at ping</dt>
+        <dd className={`mt-1 break-words text-2xl font-semibold tabular-nums ${pnlTone(result)}`}>
+          {money(result, { signed: true, cents: result != null && !Number.isInteger(result) })}
+        </dd>
+        <dd className="text-xs text-muted-foreground">{cut.ignored_closed ? `${cut.ignored_closed} ignored and closed` : "No closed comparison"}</dd>
+      </div>
+    </dl>
+    <p className="text-sm">
+      {cut.ignored} ignored · {cut.ignored_open} still open{unpriced > 0 && ` · ${unpriced} cost unmeasured`}
+      {cut.same_minute ? ` · ${cut.same_minute} same-minute sale, order unknown` : ""}
+      {cut.unmeasured_contracts ? ` · ${plural(cut.unmeasured_contracts, "rolled contract")} excluded from dollars` : ""}
+    </p>
+  </div>;
+}
+
+function PingWeekList({ title, kinds, coverage, testId }: { title: string; kinds: PingKind[]; coverage?: CutCoverage | null; testId: string }) {
+  const cut = kinds.find(k => k.kind === "cut_cross");
+  const other = kinds.filter(k => k !== cut);
+  const activity = coverage && (coverage.late || coverage.last_trade || coverage.minute_bar);
+  return <div className="space-y-2" data-testid={testId}>
+    <h3 className="text-sm font-semibold tracking-tight">{title}</h3>
+    {cut ? <CutReadout cut={cut} /> : <p className="text-base font-medium">
+      {other.length ? (activity ? "No scored cut-line pings." : "No cut-line pings.") : (activity ? "No scored position pings." : "No position pings.")}
+    </p>}
+    {coverage === null && <p className="text-xs text-muted-foreground">Cut-line coverage unavailable.</p>}
+    {coverage && (activity || coverage.unpriced_minutes > 0) ? <div className="text-xs leading-5 text-muted-foreground">
+      <p>Late cut-line pings: {coverage.late}</p>
+      {Object.entries(coverage.late_reasons).map(([reason, count]) => <p key={reason}>{reason} ({count})</p>)}
+      <p>Crosses caught by last trade: {coverage.last_trade} · By minute bar: {coverage.minute_bar}</p>
+      <p>Minutes without a usable midpoint across positions: {coverage.unpriced_minutes}</p>
+    </div> : null}
+    {other.length > 0 && <ul className="space-y-1 border-t pt-2 text-sm">{other.map(k => <li key={k.kind} data-testid="ping-week-kind" className="flex flex-wrap gap-x-2">
       <span className="font-medium">{k.kind_label}</span>
       <span>acted on <span className="tabular-nums">{k.acted}</span> of <span className="tabular-nums">{k.pings}</span></span>
       <span className={k.ignored_vs_alert_usd < 0 ? "text-red-400" : "text-muted-foreground"}>{ignoredLine(k)}{k.ignored && k.unscored ? ` ${k.unscored} unscored.` : ""}
         {k.same_minute ? ` ${k.same_minute} same-minute sale, order unknown.` : ""}
         {k.unmeasured_contracts ? ` ${plural(k.unmeasured_contracts, "rolled contract")} excluded from dollars.` : ""}</span>
-    </li>)}</ul> : <p className="text-sm text-muted-foreground">{coverage && (coverage.late || coverage.last_trade || coverage.minute_bar) ? "No scored position pings." : "No position pings."}</p>}
-    {coverage && <div className="text-sm text-muted-foreground">
-      <p>Late cut-line pings: {coverage.late}</p>
-      {Object.entries(coverage.late_reasons).map(([reason, count]) => <p key={reason}>{reason} ({count})</p>)}
-      <p>Crosses caught by last trade: {coverage.last_trade} · By minute bar: {coverage.minute_bar}</p>
-      <p>Minutes without a usable midpoint across positions: {coverage.unpriced_minutes}</p>
-    </div>}
+    </li>)}</ul>}
   </div>;
 }
 
 // The weekly ping scorecard (alert_scorecard.week_by_kind): per ping type, acted on or ignored, and what ignoring cost.
 function PingWeekCard({ body, error }: { body: PingWeek | null; error: boolean }) {
   return <DashboardCard title="Which pings you acted on">
-    {body ? <div className="space-y-3">
+    {body ? <div className="space-y-3 divide-y [&>*+*]:pt-3">
       <PingWeekList title={`Week ending ${weekDay(body.last_week.ended)}`} kinds={body.last_week.kinds} coverage={body.last_week.cut_coverage} testId="ping-week-last" />
       <PingWeekList title="This week so far" kinds={body.this_week.kinds} coverage={body.this_week.cut_coverage} testId="ping-week-this" />
-      <p className="text-xs text-muted-foreground">{`Acted: sold within ${body.act_minutes} minutes of the ping`} or logged Exiting. Each position
-        counts once per ping type. Cost is what the ignored ones fetched against selling at the ping&apos;s bid, closed positions only.
-        No-exit-order pings ask for an order, not a sale, so they are left out. Weeks run Sunday 6 PM to Sunday 6 PM New York.</p>
+      <p className="text-xs leading-5 text-muted-foreground">Acted means you sold within {body.act_minutes} minutes of the ping or logged Exiting that day.
+        A log alone does not confirm a sale. Holding compares proceeds on ignored, closed positions with the ping bid
+        (mark if no bid). Each position counts once per ping type. No-exit-order pings are excluded.
+        Weeks run Sunday 6 PM to Sunday 6 PM ET.</p>
     </div> : <Status error={error} what="Ping scorecard" />}
   </DashboardCard>;
 }
@@ -520,8 +555,8 @@ export default function ProofView({ week }: { week?: string | null }) {
   const pings = useJson<PingWeek>("/copilot/desk/ping-week");
   const paperCut = pings.body?.paper_cut;
   return <div className="space-y-4">{week && /^\d{4}-\d{2}-\d{2}$/.test(week) && <LeakBillWeekCard week={week} />}
-    {habits.body?.leak && <LeakHeadline leak={habits.body.leak} />}
     <PingWeekCard body={pings.body} error={pings.error} />
+    {habits.body?.leak && <LeakHeadline leak={habits.body.leak} />}
     <details>
       <summary className="cursor-pointer rounded-lg border bg-card p-4 text-sm font-semibold">Exit habits and other evidence</summary>
       <div className="mt-3 space-y-4">

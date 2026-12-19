@@ -1,7 +1,7 @@
 "use client";
 
 import { use, useEffect, useState } from "react";
-import { api, Fill, FillMarketContext, Trade, TradePathMetrics } from "@/lib/api";
+import { api, type Account, Fill, FillMarketContext, Trade, TradePathMetrics } from "@/lib/api";
 import AlpacaContextSection from "@/components/AlpacaContextSection";
 import TradePathSection from "@/components/TradePathSection";
 import AuditPanel from "@/components/AuditPanel";
@@ -9,7 +9,9 @@ import { DashboardCard } from "@/components/dashboard/DashboardCard";
 import Link from "next/link";
 import { ChartCandlestick } from "lucide-react";
 import { chartLink, newYorkSeconds } from "@/lib/chartJournal";
-import { formatHoldDuration } from "@/lib/dashboard";
+import { formatHoldDuration, isEntryFill, recordedSize } from "@/lib/dashboard";
+import { wallClockET } from "@/lib/format";
+import { accountLabel } from "@/lib/tradeFilters";
 import { fetchTradePlans, type Capture } from "@/lib/captures";
 import PlanSummary from "@/components/charts/PlanSummary";
 import TradeAdvice from "@/components/TradeAdvice";
@@ -45,10 +47,6 @@ function Row({ label, value, valueClass, words }: { label: string; value: string
   );
 }
 
-function isEntryFill(fill: Fill) {
-  return fill.side === "buy_to_open" || fill.side === "sell_to_open" || fill.side === "buy";
-}
-
 function tradeTitle(trade: Trade) {
   if (trade.instrument_type === "stock") {
     return `${trade.ticker} | stock`;
@@ -57,7 +55,7 @@ function tradeTitle(trade: Trade) {
 }
 
 /** Trade times in New York time, labelled, whatever the viewing device's zone. */
-const etTime = (value: string) => `${new Date(value).toLocaleString("en-US", { timeZone: "America/New_York", month: "numeric", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" })} ET`;
+const etTime = (value: string) => wallClockET(value, { year: true, seconds: true });
 
 export default function TradeDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ returnTo?: string; alert?: string; answer?: string; interrupt?: string; noted?: string }> }) {
   const { id } = use(params);
@@ -67,6 +65,7 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
   const back = from && from.startsWith("/") && !from.startsWith("//") ? { href: from, label: requestedLabel || (from.startsWith("/daily") ? "Back to Daily Review" : "Back") } : { href: "/trades", label: "Back to Trades" };
   const [tradeError, setTradeError] = useState(false);
   const [trade, setTrade] = useState<Trade | null>(null);
+  const [accounts, setAccounts] = useState<Account[]>([]);
   const [fills, setFills] = useState<Fill[] | null>(null);
   const [alpacaContexts, setAlpacaContexts] = useState<Record<string, FillMarketContext>>({});
   const [pathMetrics, setPathMetrics] = useState<TradePathMetrics | null>(null);
@@ -78,7 +77,8 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
   const copilotOn = useCopilotOn();
 
   useEffect(() => {
-    Promise.all([api.trade(id), api.tradeFills(id)])
+    api.accounts().then(setAccounts).catch(() => setAccounts([]));
+    Promise.all([api.trade(id), api.tradeFills(id).catch(() => [])])
       .then(([t, f]) => {
         setTrade(t);
         setFills(f);
@@ -128,7 +128,9 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
     }
   };
 
-  const sizeLabel = trade.instrument_type === "stock" ? "Shares" : "Contracts";
+  const stock = trade.instrument_type === "stock";
+  const size = recordedSize(trade, fills);
+  const account = accountLabel(accounts.find(a => a.id === trade.account_id), accounts);
   const returnTo = `/trades?ticker=${encodeURIComponent(trade.ticker)}`;
   const planSection = plans && plans.length > 0 && <DashboardCard title="Pre-trade plan">
     <div className="space-y-3">{plans.map((capture) => <PlanSummary key={capture.id} capture={capture} />)}</div>
@@ -138,16 +140,19 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
     <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
     {/* Left column — main content */}
     <div className="flex-1 min-w-0 space-y-6">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <a href={back.href} className="text-sm text-muted-foreground hover:text-foreground">
-          {back.label}
-        </a>
-        <h1 className="text-xl font-semibold text-foreground">{tradeTitle(trade)}</h1>
-        <span className={`inline-flex h-[22px] items-center rounded-md bg-secondary px-2 text-[11.5px] font-medium ${trade.status === "open" ? "text-foreground" : "text-muted-foreground"}`}>
-          {trade.status}
-        </span>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex w-full flex-wrap items-baseline gap-x-3 gap-y-1">
+          <a href={back.href} className="text-sm text-muted-foreground hover:text-foreground">
+            {back.label}
+          </a>
+          <h1 className="text-xl font-semibold text-foreground">{tradeTitle(trade)}</h1>
+          <span className={`inline-flex h-[22px] items-center rounded-md bg-secondary px-2 text-[11.5px] font-medium ${trade.status === "open" ? "text-foreground" : "text-muted-foreground"}`}>
+            {trade.status}
+          </span>
+        </div>
+        <p className="text-sm font-medium" data-testid="trade-account">{account}</p>
         {newYorkSeconds(trade.opened_at) !== null && <Link href={chartLink({ symbol: trade.ticker, from: newYorkSeconds(trade.opened_at)!, to: newYorkSeconds(trade.closed_at) ?? newYorkSeconds(trade.opened_at), trade: trade.id })}
-          className="ml-auto inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs text-foreground hover:bg-muted"><ChartCandlestick size={13} />Open on chart</Link>}
+          className="ml-auto inline-flex min-h-11 items-center gap-1.5 sm:min-h-8 rounded-md border px-2.5 py-1 text-xs text-foreground hover:bg-muted"><ChartCandlestick size={13} />Open on chart</Link>}
         {trade.opened_at && <WatchDayLink from={trade.opened_at.slice(0, 10)} to={trade.closed_at?.slice(0, 10) ?? new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })}
           symbol={trade.ticker} label="Watch the day" />}
         {copilotOn && trade.status !== "open" && <Link href={copilotLabHref(trade.ticker, `Review this trade: ${trade.id}`)}
@@ -166,12 +171,17 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
       {alert && planSection}
 
       <DashboardCard title="Trade Summary">
+        {trade.status === "open" && <div className="mb-2 flex flex-wrap items-baseline gap-x-3 border-b pb-3 tabular-nums" data-testid="trade-size">
+          <span className="text-lg font-semibold">{size ? `${size.left} ${stock ? "share" : "contract"}${size.left === 1 ? "" : "s"} left` : "Remaining size unavailable"}</span>
+          <span className="text-sm text-muted-foreground">{size ? `${size.opened} opened · ${size.trimmed} trimmed` : `Peak size ${trade.contracts}`}</span>
+          <span className="w-full text-xs text-muted-foreground">Journal fills may lag the broker.</span>
+        </div>}
         <div className="grid grid-cols-1 gap-x-8 sm:grid-cols-2">
           <div>
-            <Row label={sizeLabel} value={String(trade.contracts)} />
+            {trade.status !== "open" && <Row label={stock ? "Peak shares" : "Peak contracts"} value={String(trade.contracts)} />}
             <Row label="Avg Entry" value={`$${trade.avg_entry_premium}`} />
             <Row label="Avg Exit" value={trade.avg_exit_premium != null ? `$${trade.avg_exit_premium}` : "-"} />
-            <Row label="Premium Paid" value={`$${trade.total_premium_paid}`} />
+            <Row label={stock ? "Entry cost" : "Entry premium"} value={`$${trade.total_premium_paid}`} />
             <Row label="Realized P&L" value={fmt$(trade.realized_pnl)} valueClass={pnlColor(trade.realized_pnl)} />
             <Row label="P&L %" value={fmtPct(trade.pnl_pct)} valueClass={pnlColor(trade.pnl_pct)} />
           </div>
@@ -183,7 +193,7 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
             <Row label="Entry Bucket" value={trade.entry_time_bucket ?? "-"} words />
             <Row label="Opened" value={etTime(trade.opened_at)} />
             <Row label="Closed" value={trade.closed_at ? etTime(trade.closed_at) : "-"} />
-            <Row label="Expired Worthless" value={trade.expired_worthless ? "Yes" : "No"} words />
+            {!stock && <Row label="Expired Worthless" value={trade.expired_worthless ? "Yes" : "No"} words />}
           </div>
         </div>
       </DashboardCard>
@@ -200,6 +210,7 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
             Edit a fill to correct the position history. Saving rebuilds trades and returns you to the ticker view.
           </p>}>
         <div className="space-y-2">
+          {!fills.length && <p role="status" className="text-sm text-muted-foreground">Fill history unavailable. Reload to try again.</p>}
           {fills.map((fill) => {
             const chips: { label: string; value: string }[] = [];
             if (fill.underlying_price_at_fill != null) chips.push({ label: "Underlying", value: `$${fill.underlying_price_at_fill.toFixed(2)}` });

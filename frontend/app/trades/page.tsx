@@ -3,7 +3,8 @@ import type { Account } from "@/lib/api";
 import TradesTable from "@/components/TradesTable";
 import TradesTickerInput from "@/components/TradesTickerInput";
 import { newYorkToday } from "@/lib/format";
-import { filterTradesByAccount } from "@/lib/tradeFilters";
+import { accountLabel, filterTradesByAccount } from "@/lib/tradeFilters";
+import { recordedSize } from "@/lib/dashboard";
 
 export default async function TradesPage({
   searchParams,
@@ -26,6 +27,9 @@ export default async function TradesPage({
   // Client-side type + account filters (not in API yet — filter here)
   const scopedTrades = filterTradesByAccount(allTrades, accountMap, p.account_id, p.account);
   const trades = p.type && p.type !== "all" ? scopedTrades.filter((t) => t.instrument_type === p.type) : scopedTrades;
+  const open = trades.filter(t => t.status === "open");
+  const fills = open.length ? await api.bulkTradeFills(open.map(t => t.id)).catch(() => null) : null;
+  const remaining = Object.fromEntries(open.map(t => [t.id, recordedSize(t, fills?.[t.id] ?? [])?.left ?? null]));
 
   function filterUrl(overrides: Record<string, string>) {
     const sp = new URLSearchParams({
@@ -68,7 +72,7 @@ export default async function TradesPage({
           <FilterPill href={filterUrl({ account: "all", account_id: "" })} active={!p.account_id && (!p.account || p.account === "all")}>All</FilterPill>
           {accounts.map((a) => (
             <FilterPill key={a.id} href={filterUrl({ account: "", account_id: a.id })}
-              active={p.account_id ? p.account_id === a.id : p.account === a.type}>{a.name}</FilterPill>
+              active={p.account_id ? p.account_id === a.id : p.account === a.type}>{accountLabel(a, accounts)}</FilterPill>
           ))}
         </FilterGroup>
         <FilterGroup label="Type">
@@ -80,7 +84,8 @@ export default async function TradesPage({
         <TradesTickerInput initial={ticker ?? ""} />
       </form>
 
-      <TradesTable returnTo={filterUrl({}) === "/trades" ? undefined : filterUrl({})} trades={trades} accountMap={accountMap} thisYear={Number(newYorkToday().slice(0, 4))} />
+      <TradesTable returnTo={filterUrl({}) === "/trades" ? undefined : filterUrl({})} trades={trades} accountMap={accountMap}
+        remaining={remaining} thisYear={Number(newYorkToday().slice(0, 4))} />
     </div>
   );
 }

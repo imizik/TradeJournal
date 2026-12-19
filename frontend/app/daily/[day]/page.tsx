@@ -1,12 +1,14 @@
 import { requireAccess } from "@/lib/accessServer";
 import { DashboardCard } from "@/components/dashboard/DashboardCard";
+import ReviewRowDetails from "@/components/ReviewRowDetails";
 import DayReviewWorkflow from "@/components/DayReviewWorkflow";
 import ReviewMyWeek from "@/components/copilot/ReviewMyWeek";
 import JoDay from "@/components/JoDay";
 import PracticeRoutine from "@/components/PracticeRoutine";
 import { api } from "@/lib/serverApi";
 import type { Account, Fill, FillMarketContext, PositionQuote, Trade } from "@/lib/api";
-import { newYorkToday } from "@/lib/format";
+import { contractDetails, newYorkToday, wallClockET } from "@/lib/format";
+import { accountLabel } from "@/lib/tradeFilters";
 import { buildOpenPositionMeta, formatHoldDuration, computeUnrealizedPnl, isEntryFill, type OpenPositionMeta } from "@/lib/dashboard";
 
 type TradeWithFills = {
@@ -34,8 +36,7 @@ function formatDate(value: string) {
 }
 
 function formatDateTime(value: string | null | undefined) {
-  if (!value) return "-";
-  return `${new Date(value).toLocaleString("en-US", { timeZone: "America/New_York", month: "numeric", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" })} ET`;
+  return wallClockET(value, { year: true, seconds: true });
 }
 
 function fmtMoney(value: number | null | undefined, decimals = 2) {
@@ -95,10 +96,7 @@ function tradeActivityForDay(trade: Trade, day: string | null) {
 }
 
 function tradeLabel(trade: Trade) {
-  if (trade.instrument_type === "stock") return "Stock";
-  const optionType = trade.option_type ? trade.option_type.toUpperCase() : "-";
-  const strike = trade.strike != null ? fmtMoney(trade.strike, 0) : "-";
-  return `${optionType} ${strike} ${trade.expiration ?? "-"}`;
+  return trade.instrument_type === "stock" ? "Stock" : contractDetails(trade);
 }
 
 const CHIP = "inline-flex h-[22px] items-center whitespace-nowrap rounded-md bg-secondary px-2 text-[11.5px] font-medium text-muted-foreground";
@@ -304,9 +302,9 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
         className="sticky top-[calc(3.5625rem+env(safe-area-inset-top))] z-20 -mx-1 flex gap-1 overflow-x-auto rounded-lg border bg-card/95 p-1 backdrop-blur md:top-0"
       >
         {[
+          { href: "#trades", label: `Trades · ${selectedTrades.length}` },
           ...(access.owner ? [{ href: "#jo", label: "Jo's day" }, { href: "#thoughts", label: "Your thoughts" }] : []),
           { href: "#ai-review", label: "AI analysis" },
-          { href: "#trades", label: `Trades · ${selectedTrades.length}` },
           { href: "#practice", label: "Practice" },
         ].map((section) => (
           <a
@@ -335,7 +333,10 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
 
       <div id="trades" className="scroll-mt-28 space-y-4 md:scroll-mt-16">
       <section aria-label="Day totals" className="rounded-lg border bg-card">
-        <h2 className="border-b px-3.5 py-2.5 text-[13.5px] font-semibold tracking-tight">Trades</h2>
+        <div className="flex items-center justify-between border-b px-3.5">
+          <h2 className="py-2.5 text-[13.5px] font-semibold tracking-tight">Trades</h2>
+          {selectedTrades.length > 0 && <a href="#snapshot" className="py-3 text-sm text-primary lg:hidden">Trade snapshot ↓</a>}
+        </div>
         <dl className="grid p-4 grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4 xl:grid-cols-7">
           <DayFigure label="Trades" value={String(selectedTrades.length)} />
           <DayFigure label="Fills" value={String(fillCount)} />
@@ -401,14 +402,14 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
             </DashboardCard>
           )}
 
-          <section className="overflow-x-auto rounded-lg border bg-card">
+          <section id="snapshot" aria-label="Trade Snapshot" className="scroll-mt-28 overflow-x-auto rounded-lg border bg-card md:scroll-mt-16">
             <div className="border-b px-3.5 py-2.5">
               <h2 className="text-[13.5px] font-semibold tracking-tight">
                 Trade Snapshot
               </h2>
             </div>
-            <table className="w-full min-w-[1320px] text-sm">
-              <thead className="border-b text-xs font-medium text-muted-foreground">
+            <table className="w-full text-sm max-lg:table-fixed lg:min-w-[1320px]">
+              <thead className="hidden border-b text-xs font-medium text-muted-foreground lg:table-header-group">
                 <tr>
                   <Th>Trade</Th>
                   <Th>Activity</Th>
@@ -428,27 +429,32 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
               </thead>
               <tbody className="divide-y divide-border">
                 {selectedTrades.map((trade) => {
-                  const account = accountMap[trade.account_id];
+                  const account = accountLabel(accountMap[trade.account_id], accounts);
                   const quote = quotesByTradeId[trade.id];
                   const mark = currentMark(trade, quote);
                   const openMeta = openMetaByTradeId[trade.id];
                   const unrealized = unrealizedPnlByTradeId[trade.id];
                   const activity = tradeActivityForDay(trade, selectedDay);
+                  const hold = trade.hold_duration_mins != null ? formatHoldDuration(trade.hold_duration_mins) : "-";
+                  const size = trade.status !== "open" ? `${fmtQty(trade.contracts)} peak`
+                    : openMeta?.avgCostLeft == null ? "Remaining unavailable"
+                    : `${fmtQty(openMeta.qtyLeft)} left · ${fmtQty(openMeta.openedQty)} opened · ${fmtQty(openMeta.exitedQty)} trimmed`;
 
                   return (
-                    <tr key={trade.id} className="hover:bg-muted/50">
-                      <Td>
-                        <a href={`/trades/${trade.id}?returnTo=${encodeURIComponent(`/daily/${selectedDay}`)}`} className="font-semibold hover:underline">
+                    <tr key={trade.id} className="hover:bg-muted/50 max-lg:grid max-lg:grid-cols-[minmax(0,1fr)_auto]">
+                      <td className="break-words px-3 pt-3 align-top lg:px-4 lg:pb-3">
+                        <a href={`/trades/${trade.id}?returnTo=${encodeURIComponent(`/daily/${selectedDay}`)}`} className="relative font-semibold hover:underline max-lg:after:absolute max-lg:after:-inset-3">
                           {trade.ticker}
                         </a>
                         <div className="text-xs text-muted-foreground">{tradeLabel(trade)}</div>
-                      </Td>
+                        <p className="mt-1 text-xs lg:hidden">{account} · {trade.status}</p>
+                      </td>
                       <Td>
                         <ActivityBadge activity={activity} />
                       </Td>
                       <Td>
                         <span className={CHIP}>
-                          {account?.name ?? "-"}
+                          {account}
                         </span>
                       </Td>
                       <Td>
@@ -457,17 +463,7 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
                         </span>
                       </Td>
                       <Td num>
-                        {openMeta && trade.status === "open" ? (
-                          <div className="flex flex-col">
-                            <span>{fmtQty(openMeta.qtyLeft)}</span>
-                            <span className="text-xs text-muted-foreground">
-                              opened {fmtQty(openMeta.openedQty)}
-                              {openMeta.exitedQty > 0 ? ` | trimmed ${fmtQty(openMeta.exitedQty)}` : ""}
-                            </span>
-                          </div>
-                        ) : (
-                          fmtQty(trade.contracts)
-                        )}
+                        {size}
                       </Td>
                       <Td num>{fmtMoney(trade.avg_entry_premium)}</Td>
                       <Td num>{fmtMoney(trade.avg_exit_premium)}</Td>
@@ -479,18 +475,26 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
                           )}
                         </div>
                       </Td>
-                      <Td num>
+                      <td className="px-3 pt-3 align-top tabular-nums max-lg:text-right lg:px-4 lg:pb-3">
+                        <span className="block text-xs text-muted-foreground lg:hidden">Realized P&amp;L</span>
                         <span className={pnlColor(trade.realized_pnl)}>{fmtSignedMoney(trade.realized_pnl)}</span>
-                      </Td>
+                        {trade.status === "open" && <div className="text-xs text-muted-foreground lg:hidden">Unrealized {fmtSignedMoney(unrealized)}</div>}
+                      </td>
                       <Td num>
                         <span className={pnlColor(unrealized)}>{unrealized != null ? fmtSignedMoney(unrealized) : "-"}</span>
                       </Td>
                       <Td num>
                         <span className={pnlColor(trade.pnl_pct)}>{fmtPct(trade.pnl_pct)}</span>
                       </Td>
-                      <Td num>{trade.hold_duration_mins != null ? formatHoldDuration(trade.hold_duration_mins) : "-"}</Td>
+                      <Td num>{hold}</Td>
                       <Td num>{formatDateTime(trade.opened_at)}</Td>
                       <Td num>{formatDateTime(trade.closed_at)}</Td>
+                      <ReviewRowDetails label="Position and fills" fields={{
+                        Activity: <ActivityBadge activity={activity} />, [trade.instrument_type === "stock" ? "Shares" : "Contracts"]: size,
+                        Entry: fmtMoney(trade.avg_entry_premium), Exit: fmtMoney(trade.avg_exit_premium), Mark: fmtMoney(mark),
+                        ...(trade.instrument_type === "option" && { Underlying: fmtMoney(quote?.underlying_price) }),
+                        "P&L %": fmtPct(trade.pnl_pct), Hold: hold, Opened: formatDateTime(trade.opened_at), Closed: formatDateTime(trade.closed_at),
+                      }} />
                     </tr>
                   );
                 })}
@@ -516,6 +520,7 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
                       {trade.ticker}
                     </a>
                     <span className="ml-2 text-sm text-muted-foreground">{tradeLabel(trade)}</span>
+                    <span className="ml-2 text-xs">{accountLabel(accountMap[trade.account_id], accounts)}</span>
                   </div>
                   <span className={`text-sm tabular-nums ${pnlColor(trade.realized_pnl)}`}>{fmtSignedMoney(trade.realized_pnl)}</span>
                 </div>
@@ -647,7 +652,7 @@ function Th({ children }: { children: React.ReactNode }) {
 }
 
 function Td({ children, num }: { children: React.ReactNode; num?: boolean }) {
-  return <td className={`px-4 py-3 align-top ${num ? "tabular-nums" : ""}`}>{children}</td>;
+  return <td className={`hidden px-4 py-3 align-top lg:table-cell ${num ? "tabular-nums" : ""}`}>{children}</td>;
 }
 
 function buildAlpacaChips(ctx: FillMarketContext | null): { label: string; value: string }[] {

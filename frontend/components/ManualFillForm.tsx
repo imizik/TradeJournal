@@ -317,7 +317,7 @@ export default function ManualFillForm({
           </Field>
 
           <Field>
-            <Label htmlFor="trade_time">Approx Time</Label>
+            <Label htmlFor="trade_time">Approx Time (ET)</Label>
             <input
               id="trade_time"
               type="time"

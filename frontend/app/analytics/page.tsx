@@ -20,7 +20,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
         <h1 className="text-xl font-semibold">Analytics</h1>
         <span className="text-sm text-muted-foreground">Explore your results and the trades behind them.</span>
       </div>
-      <form action="/analytics" className="grid gap-3 rounded-lg border bg-card p-4 sm:grid-cols-2 lg:grid-cols-5">
+      <form action="/analytics" className="grid gap-3 rounded-lg border bg-card p-3 min-[375px]:grid-cols-2 sm:p-4 lg:grid-cols-5">
         <label className="min-w-0 text-xs text-muted-foreground">
           Closed from
           <input aria-label="Closed from" name="start" type="date" defaultValue={params.start ?? ""}
@@ -31,7 +31,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
           <input aria-label="Closed through" name="end" type="date" defaultValue={params.end ?? ""}
             className="mt-1 block w-full min-w-0 rounded-md border bg-background p-2 text-sm text-foreground" />
         </label>
-        <label className="text-xs text-muted-foreground">
+        <label className="min-w-0 text-xs text-muted-foreground">
           Account
           <select aria-label="Account" name="account_id" defaultValue={params.account_id ?? ""}
             className="mt-1 block w-full rounded-md border bg-background p-2 text-sm text-foreground">
@@ -39,7 +39,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
             {accountOptions.map((account) => <option key={account.id} value={account.id}>{account.name} · {account.last4}</option>)}
           </select>
         </label>
-        <label className="text-xs text-muted-foreground">
+        <label className="min-w-0 text-xs text-muted-foreground">
           Instrument
           <select aria-label="Instrument" name="instrument_type" defaultValue={params.instrument_type ?? ""}
             className="mt-1 block w-full rounded-md border bg-background p-2 text-sm text-foreground">
@@ -48,7 +48,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
             <option value="option">Options</option>
           </select>
         </label>
-        <div className="flex items-end gap-3">
+        <div className="col-span-full flex items-end gap-3 lg:col-span-1">
           <button type="submit" className="inline-flex min-h-11 items-center whitespace-nowrap rounded-md border px-3 text-sm font-medium hover:bg-secondary sm:min-h-9">Apply filters</button>
           <Link href="/analytics" className="inline-flex min-h-11 items-center text-sm text-muted-foreground hover:text-foreground sm:min-h-9">Reset</Link>
         </div>
