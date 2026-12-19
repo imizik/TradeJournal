@@ -4,7 +4,7 @@ import CopilotPanel, { type PanelLink } from "@/components/copilot/CopilotPanel"
 import type { ChainReply } from "@/components/copilot/DeskChain";
 import { levels, type Scenario, type Thesis } from "@/lib/contractLab";
 import { evaluate, readIdea, type Prices } from "./ideas";
-import { dollars, signed } from "./Payoff";
+import { AskSize, dollars, signed } from "./Payoff";
 import { stressCount, type MapPoint } from "./ScenarioExplorer";
 
 const stamp=(epoch:number)=>new Date(epoch*1000).toISOString();
@@ -33,7 +33,7 @@ function contract(r:Scenario, index:number, t:Thesis) {
     result.failures.length?label+" missed "+result.failures.join("/"):null).filter(Boolean);
   return [
     `${index?"Alternative":"Selected"} ${r.expiry} $${r.strike} ${t.side} at ${stamp(r.quoted)} bid/ask ${dollars(r.bid)}/${dollars(r.ask)}${r.wide?" wide":""}, IV ${(100*r.iv).toFixed(1)}%, ${r.lots} contracts, debit ${dollars(r.debit*r.lots)}, target/flat/wrong ${[r.atTarget,r.flat,r.atWrong].map(v=>signed(v*r.lots)).join("/")}, goal stock ${r.priceForGoal==null?"unreachable":dollars(r.priceForGoal)}. ${r.fits?"Fits":"Outside limits"}.`,
-    `Max entry for gain only ${limit(r.ceiling)}${gap}${r.ceiling!==null && r.ceiling<r.bid-1e-8?", below bid":""}.`,
+    `Displayed ask size ${r.askSize??"unknown"}${r.askSize!=null && r.askSize<r.lots?", below modeled qty":""}. Max entry for gain only ${limit(r.ceiling)}${gap}${r.ceiling!==null && r.ceiling<r.bid-1e-8?", below bid":""}.`,
     `All limits for 1 contract ${limit(plan.limit)} (${plan.binding.toLowerCase()}${plan.limit!==null && plan.limit<r.bid-1e-8?", below bid":""})${plan.forSize!==null?`, max ${dollars(plan.forSize)} for ${r.lots} contracts`:""}. Stress ${stressCount(r)}.`,
     !index && failures.length?failures.join(", ")+".":"",
   ].filter(Boolean).join(" ");
@@ -104,6 +104,7 @@ function Preview({text,symbol,chains,spot,now,inputs,issue,apply,lensLine,offerD
         <div className="flex flex-wrap justify-between gap-1"><b>${r.strike} · {r.expiry}</b>
           <span className={r.fits?"text-emerald-400":"text-amber-300"}>{r.fits?"Fits":"Outside limits"}{r.wide?" · Wide":""}</span></div>
         <div>{r.lots} × ask {dollars(r.ask)} · Debit {dollars(r.lots*r.debit)}</div>
+        <AskSize size={r.askSize} lots={r.lots}/>
         <div>Max entry {limit(r.plan.limit)} for 1 · {r.plan.binding}</div>
         <div>Target {signed(r.lots*r.atTarget)} · Wrong {signed(r.lots*r.atWrong)} · Stress {stressCount(r)}</div>
         <button type="button" className="mt-1 min-h-11 w-full rounded-md border font-medium text-primary hover:bg-secondary sm:min-h-9"

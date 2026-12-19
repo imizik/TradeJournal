@@ -12,7 +12,7 @@ function chain(expiration:string,stamp=at) {
     function cell(side:"call"|"put") {
       const mid=Number(premium(100,strike,(expirationAt(expiration,close)-stamp)/31536000,0.46,side).toFixed(2));
       return {symbol:expiration+side+strike,bid:mid-0.03,ask:mid+0.03,state:"ok",multiplier:100,reported_multiplier:100,
-        quoted_at:stamp-4,wide:false};
+        quoted_at:stamp-4,wide:false,bid_size:70,ask_size:strike===100?2:strike===105?0:null};
     }
     return {strike,call:cell("call"),put:cell("put")};
   });
@@ -158,6 +158,9 @@ test("loss and quantity limits reach the map, strike comparison and unsent Copil
   await expect(limits).toContainText("Max entry $1.85");
   await expect(limits).toContainText("Need 16¢ better · Below bid");
   await expect(limits).toContainText("Set by loss limit · Gain alone $2.13");
+  await expect(limits).toContainText("Ask size 2 · Below modeled qty of 4");
+  await expect(page.getByRole("row").filter({has:strike})).toContainText("4 / 2");
+  await expect(page.getByRole("columnheader",{name:"Qty / Ask size"})).toBeVisible();
   await expect(page.getByRole("row").filter({has:strike})).toContainText("$1.85");
   await page.getByRole("button",{name:"Try $1.85 base limit"}).click();
   await expect(page.getByRole("slider",{name:"Map entry"})).toHaveValue("1.85");
@@ -165,6 +168,7 @@ test("loss and quantity limits reach the map, strike comparison and unsent Copil
   await page.getByRole("button",{name:"Challenge with Copilot"}).click();
   const message=page.getByRole("dialog").getByLabel("Message",{exact:true});
   await expect(message).toHaveValue(/All limits for 1 contract \$1.85 \(loss limit, below bid\)/);
+  await expect(message).toHaveValue(/Displayed ask size 2, below modeled qty/);
   expect((await message.inputValue()).length).toBeLessThan(4000);
   await page.keyboard.press("Escape");
   await page.getByLabel("Loss limit %").fill("100");
@@ -177,6 +181,8 @@ test("loss and quantity limits reach the map, strike comparison and unsent Copil
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
   await page.screenshot({path:info.outputPath("entry-size-phone.png")});
   await page.getByLabel("Max debit $").fill("202");
+  await expect(limits).toContainText("Ask size 2");
+  await expect(limits).not.toContainText("Below modeled qty");
   await expect(limits).toContainText("Ask at limit");
   await expect(limits).toContainText("Set by budget");
   await page.getByLabel("Loss limit %").fill("0");
@@ -311,6 +317,7 @@ test("save the chosen thesis exactly once, then compare the observed bid and mis
   expect((writes[0].legs as {ask:number}[])[0].ask).toBeCloseTo(3.10,5);
   expect(writes[0].legs).toHaveLength(3);
   expect((writes[0].legs as object[])[0]).toMatchObject({strike:100,expiry:expiries[1]});
+  expect((writes[0].legs as object[])[0]).not.toHaveProperty("max_entry_cents");
   await page.reload();
   await page.getByRole("button",{name:"Tracked decisions",exact:true}).click();
   await page.locator("summary").filter({hasText:"15m pending"}).click();
@@ -343,9 +350,10 @@ test("first pick stays blind until saved, then a switch uses the one-minute ask,
       history=[record];
       return route.fulfill({json:record});
     }
-    const quote=(price:number)=>({bid:price,ask:price+.05,net:999});
-    const record={...p,saved:at,marks:{1:{state:"observed",quotes:[quote(1.95),quote(2.95)]},
-      5:{state:"partial",quotes:[null,quote(3.5)]},15:{state:"observed",quotes:[quote(1.5),quote(3.5)]},
+    const quote=(price:number,bid_size:number|null,ask_size:number|null)=>({bid:price,ask:price+.05,net:999,bid_size,ask_size});
+    const record={...p,saved:at,legs:p.legs.map((leg:object,i:number)=>({...leg,ask_size:i?null:0})),
+      marks:{1:{state:"observed",observed:at+72,quotes:[quote(1.95,30,2),quote(2.95,0,4)]},
+      5:{state:"partial",quotes:[null,quote(3.5,null,9)]},15:{state:"observed",quotes:[quote(1.5,4,0),quote(3.5,1,30)]},
       30:{state:"missed"},60:{state:"closed"}}};
     history=[record];
     return route.fulfill({json:record});
@@ -369,11 +377,20 @@ test("first pick stays blind until saved, then a switch uses the one-minute ask,
   await page.getByLabel("Original contract").selectOption("2026-12-18call105");
   await expect(button).toBeEnabled();
   await page.screenshot({path:info.outputPath("first-pick.png"),fullPage:true});
+  await page.setViewportSize({width:390,height:844});
   await button.click();
   await expect(page.getByText("Locked comparison · NVDA call")).toBeVisible();
   expect(requests[0]).toMatchObject({intent:{match:"alternative",prior_help:false},lens:null,minutes:15});
-  expect((requests[0].legs as object[])[0]).toMatchObject({strike:105});
-  await page.setViewportSize({width:390,height:844});
+  expect((requests[0].legs as object[])[0]).toMatchObject({strike:105,max_entry_cents:115});
+  expect((requests[0].legs as object[])[0]).not.toHaveProperty("ask_size");
+  const locked=page.getByRole("table",{name:"Locked contracts"});
+  await expect(locked.getByRole("row",{name:/Ask size/})).toContainText("0 of 21 shown");
+  await expect(locked.getByRole("row",{name:/Ask size/})).toContainText("Unknown");
+  await expect(locked.getByRole("columnheader",{name:/Original pick/})).toBeInViewport();
+  const choose=page.getByRole("button",{name:"Switch",exact:true});
+  await expect(choose).toBeInViewport({ratio:1});
+  expect(await choose.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight-60)).toBeTruthy();
+  await page.screenshot({path:info.outputPath("locked-viewport.png")});
   await page.screenshot({path:info.outputPath("choose-phone.png"),fullPage:true});
   await page.getByRole("button",{name:"Switch",exact:true}).click();
   await expect(page.getByText("Recorded · Switch")).toBeVisible();
@@ -383,14 +400,49 @@ test("first pick stays blind until saved, then a switch uses the one-minute ask,
   await page.locator("summary").filter({hasText:"First pick"}).click();
   // 4 original lots at -50.80 vs 3 at +49.20.
   await expect(page.getByText(/Switch vs original/)).toContainText("+$350.80");
+  await expect(page.getByText("Quote comparison only · above original limit · size shortfall")).toBeVisible();
+  await expect(page.getByText("Original max for 1 · $1.15 · Above limit")).toBeVisible();
+  await expect(page.getByText(/Original max for 1 .*Within limit/)).toBeVisible();
+  await expect(page.getByText("Affordable qty · 21 → 4")).toBeVisible();
+  await expect(page.getByText("Ask size 2 · Exit bid size 4 · Entry below modeled qty of 4")).toBeVisible();
+  await expect(page.getByText("Ask size 4 · Exit bid size 1 · Exit below modeled qty of 3")).toBeVisible();
   await expect(page.getByText(/999.00/)).toHaveCount(0);
   await page.screenshot({path:info.outputPath("first-result.png"),fullPage:true});
+  await page.getByRole("button",{name:"1m · entry"}).click();
+  await expect(page.getByText(/Switch vs original|Exit bid|\+\$350.80/)).toHaveCount(0);
+  await expect(page.getByText("Ask size 2 · Entry below modeled qty of 4")).toBeVisible();
   await page.getByRole("button",{name:"5m",exact:true}).click();
   await expect(page.getByText(/Switch vs original/)).toHaveCount(0);
+  await expect(page.getByText("Ask size 4 · Exit bid size unknown")).toBeVisible();
   await expect(page.getByText(/No exit mark/)).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
   expect(lab.sent()).toBe(0);
   expect(requests).toHaveLength(2);
+});
+
+test("first-pick review keeps missing entries, missing limits, zero prices and unaffordable asks distinct",async({page})=>{
+  const decisions=[null,0,200,200,200].map((cap,i)=>{
+    const leg={strike:95+i,expiry:expiries[0],quoted:at,bid:1.95,ask:2,iv:.5,key:String(i)};
+    const entry={ask:i===3?2.01:2,ask_size:i===2?1:null};
+    return {operation:String(i),symbol:"NVDA",side:"call",choice:"keep",saved:at,minutes:15,goal:20,
+      spot:100,target:102,wrong:99,fee:.4,budget:200.4,loss:20,spread:1,ivShift:0,intent:{match:"same",prior_help:false},
+      legs:[cap==null?leg:{...leg,max_entry_cents:cap}],marks:{
+        1:i===4?{state:"unavailable"}:{state:"observed",quotes:[entry]},
+        15:{state:"observed",quotes:[{bid:2.5,bid_size:1}]}}};
+  });
+  await page.route("**/copilot/contract-decisions",r=>r.fulfill({json:{decisions}}));
+  await setup(page);
+  await page.getByRole("button",{name:"Tracked decisions",exact:true}).click();
+  const history=page.getByRole("region",{name:"Tracked decisions"});
+  await expect(history.locator("summary")).toHaveCount(5);
+  for(const summary of await history.locator("summary").all())await summary.click();
+  await expect(history.getByText("Original max for 1 · Unknown")).toBeVisible();
+  await expect(history.getByText("Original max for 1 · No positive cent price")).toBeVisible();
+  await expect(history.getByText("Original max for 1 · $2.00 · Within limit")).toBeVisible();
+  await expect(history.getByText("1m ask · Unavailable")).toBeVisible();
+  await expect(history.getByText("Over budget at entry")).toBeVisible();
+  await expect(history.getByText(/Keep vs original/)).toHaveCount(3);
+  await expect(history.getByText(/size shortfall/)).toHaveCount(0);
 });
 
 const ideaLine="- LAB NVDA put target 98.50 wrong 100.40 minutes 45 budget 500 goal 20";

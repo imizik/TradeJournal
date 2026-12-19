@@ -148,7 +148,8 @@ export function modelRow(chain:ChainReply, row:ChainReply["rows"][number], spot:
     stress("Entry +3¢",{entry:ask+.03}),
   ];
   const ceiling=maxEntry(atTarget+debit,t.goal,t.fee);
-  return {key:option.symbol, expiry, strike:k, bid, ask, quoted:option.quoted_at!, wide:option.wide,
+  const askSize=option.ask_size!=null && Number.isSafeInteger(option.ask_size) && option.ask_size>=0?option.ask_size:null;
+  return {key:option.symbol, expiry, strike:k, bid, ask, askSize, quoted:option.quoted_at!, wide:option.wide,
     iv, debit, lots, priceForGoal, atTarget, flat, atWrong, decay, vol, friction, pnl,simulate,
     ceiling,plan:entryPlan(ceiling,atWrong+debit,t,lots),stresses,
     passed:stresses.filter(s=>s.result?.failures.length===0).length,

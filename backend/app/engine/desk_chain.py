@@ -36,6 +36,7 @@ CLOSED_TTL = 300  # outside it
 POLL_SECONDS = 15  # how often the desk asks while the tab is open in the regular session
 CHAIN_STALE_S = 45  # a chain read older than this in the session reads stale (three missed refreshes)
 QUOTE_STALE_S = 15 * 60  # as the ticket's
+LAB_QUOTE_S = 90  # both sides must meet the stricter Contract Lab save window
 WIDE_PCT = 10.0  # a spread this share of the mark, or more, is wide
 SIDES = {"buy_calls": "call", "sell_calls": "call", "buy_puts": "put", "sell_puts": "put"}
 
@@ -97,7 +98,7 @@ def _epoch(moment) -> float | None:
     return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
 
 
-def contract_row(contract, now: float, live_session: bool, simulated: bool) -> dict:
+def contract_row(contract, now: float, live_session: bool, simulated: bool, *, fresh_read: bool) -> dict:
     """One contract as the chain shows it: bid, ask, mark, spread (wide in plain words), volume, open interest, delta,
     IV and its quote time; ``state`` ok, stale (numbers kept with their time) or missing (no usable bid and ask)."""
     stamps = [_epoch(contract.bid_time), _epoch(contract.ask_time)]
@@ -114,8 +115,11 @@ def contract_row(contract, now: float, live_session: bool, simulated: bool) -> d
         state = "stale"
     else:
         state = "ok"
+    show_sizes = (fresh_read and live_session and not simulated and state == "ok"
+                  and contract.bid > 0 and all(t is not None and -2 <= now - t <= LAB_QUOTE_S for t in stamps))
     return {
         "symbol": contract.symbol, "bid": contract.bid, "ask": contract.ask, "mark": mark, "last": contract.last,
+        "bid_size": contract.bid_size if show_sizes else None, "ask_size": contract.ask_size if show_sizes else None,
         "spread": spread, "spread_pct": spread_pct, "wide": wide,
         "spread_note": (f"Wide spread: ${spread * multiplier:,.0f} a contract between bid and ask ({spread_pct:g}% of the mark)"
                         if wide else None),
@@ -277,6 +281,8 @@ def view(db: Session, symbol: str, expiration: date | None = None, *, mode: str 
     fetched = got.get("fetched")
     age = max(now - fetched, 0) if fetched is not None and not simulated else None
     stale = bool(live_session and age is not None and age > CHAIN_STALE_S)
+    fresh_read = (chain.provider == "tradier" and not got.get("issue") and not stale
+                  and fetched is not None and fetched <= now + 2)
     root = _root(chain, symbol)
     by_strike: dict[float, dict] = {}
     for c in chain.contracts:
@@ -298,7 +304,7 @@ def view(db: Session, symbol: str, expiration: date | None = None, *, mode: str 
             if contract is None:
                 row[side] = None
                 continue
-            cell = contract_row(contract, now, live_session, simulated)
+            cell = contract_row(contract, now, live_session, simulated, fresh_read=fresh_read)
             cell["held"] = held.get((expiry, side, strike))
             cell["planned"] = (expiry, side, strike) in named
             row[side] = cell

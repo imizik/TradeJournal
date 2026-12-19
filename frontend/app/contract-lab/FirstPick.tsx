@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Scenario, Thesis } from "@/lib/contractLab";
 import { Track, ChoicePanel, type Draft, type RecordView } from "./Decisions";
 import { dollars, signed, tag, tone } from "./Payoff";
@@ -17,28 +17,53 @@ const muted="text-xs leading-5 text-muted-foreground";
 export default function FirstPick({symbol,assisted,spot,tradeAt,target,wrong,rows,draft,pick,select,issue,done}:Props){
   const [prior,setPrior]=useState(assisted?"yes":"");
   const [locked,setLocked]=useState<{record:RecordView;original:Draft}|null>(null);
+  const heading=useRef<HTMLHeadingElement>(null);
+  useEffect(()=>{
+    if(heading.current){
+      heading.current.focus({preventScroll:true});
+      heading.current.scrollIntoView({block:"start"});
+    }
+  },[locked?.record.operation]);
   if(locked){
     const {record,original}=locked;
-    return <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-semibold">Locked comparison · {record.symbol} {record.side}</h2>
+    const row=(label:string,value:(r:Scenario,index:number)=>ReactNode)=>
+      <tr className="border-t" key={label}>
+        <th scope="row" className="py-1.5 text-left font-normal text-muted-foreground">{label}</th>
+        {original.contracts.map((r,i)=><td key={r.key} className="py-1.5 pl-1 font-medium">{value(r,i)}</td>)}
+      </tr>;
+    return <div className="max-w-2xl space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-x-3">
+        <h2 ref={heading} tabIndex={-1} className="scroll-mt-16 font-semibold outline-none">Locked comparison · {record.symbol} {record.side}</h2>
         <span className="text-xs text-primary">Snapshot · {record.minutes} min</span>
       </div>
       <p className={muted}>Stock {dollars(record.spot)} · target {dollars(record.target)} · wrong at {dollars(record.wrong)} · budget {dollars(record.budget)}. Live edits won’t change this record.</p>
-      <p>{record.intent?.match==="same"?"Your pick also ranks first.":record.intent?.match==="none"?"No contract met all your limits.":"Lab ranks qualifying contracts by smallest modeled loss per $100 at your wrong price."}</p>
-      <div className="grid gap-3 sm:grid-cols-2">{original.contracts.map((r,i)=>
-        <div className="rounded-lg border p-4" key={r.key}>
-          <div className={muted}>{i?"Lab alternative":"Original pick"} · {r.fits?"Fits":"Outside limits"}</div>
-          <div className="mt-1 text-lg font-semibold">{tag(r)} {record.side}</div>
-          <p className={muted}>{r.lots} × {dollars(r.debit)} · {dollars(r.debit*r.lots)} at risk</p>
-          <div className="mt-3 space-y-2 text-sm">
-            <div className="flex justify-between"><span>Spread / ask</span><b>{(100*(r.ask-r.bid)/r.ask).toFixed(1)}%</b></div>
-            <div className="flex justify-between"><span>For +{record.goal}%</span><b>{r.priceForGoal===null?"Unreachable":dollars(r.priceForGoal)}</b></div>
-            {([["Target",r.atTarget],["Flat",r.flat],["Wrong",r.atWrong]] as const).map(([label,v])=>
-              <div className="flex justify-between" key={label}><span>{label}</span><b className={tone(v)}>{signed(100*v/r.debit)}</b></div>)}
-          </div>
-        </div>)}</div>
-      <p className={muted}>Modeled P/L per $100 of debit at your horizon, including fees. Your entire premium is at risk.</p>
+      <p className="text-sm">{record.intent?.match==="same"?"Your pick also ranks first.":record.intent?.match==="none"?"No contract met all your limits.":"Lab ranks by smallest modeled loss per $100 at your wrong price."}</p>
+      <table aria-label="Locked contracts" className="w-full table-fixed text-right text-xs tabular-nums [overflow-wrap:anywhere] sm:text-sm">
+        <thead><tr>
+          <th scope="col" className="w-[29%] text-left font-normal text-muted-foreground">Contract</th>
+          {original.contracts.map((r,i)=><th scope="col" key={r.key} className="pb-2 pl-1 align-top">
+            <span className="block text-xs font-normal text-muted-foreground">{i?"Lab alternative":"Original pick"}</span>
+            <span className="block my-0.5">{tag(r)}</span>
+            <span className={r.fits?"text-xs font-normal":"text-xs font-normal text-amber-300"}>{r.fits?"Fits":"Outside limits"}</span>
+          </th>)}
+        </tr></thead>
+        <tbody>
+          {row("Qty × debit",r=>`${r.lots} × ${dollars(r.debit)}`)}
+          {row("At risk",r=>dollars(r.debit*r.lots))}
+          {row("Ask size",(r,i)=>{
+            const size=record.legs[i].ask_size;
+            return size!=null && size<r.lots?<span className="text-amber-300">{size} of {r.lots} shown</span>:size??"Unknown";
+          })}
+          {row("Max entry for 1",r=>r.plan.limit===null?"None":dollars(r.plan.limit))}
+          {row("Spread / ask",r=>((r.ask-r.bid)*100/r.ask).toFixed(1)+"%")}
+          {row(`For +${record.goal}%`,r=>r.priceForGoal===null?"Unreachable":dollars(r.priceForGoal))}
+          <tr className="border-t bg-secondary/40"><th colSpan={original.contracts.length+1}
+            className="px-1 py-1.5 text-left font-normal">Modeled P/L per $100 · Fees included</th></tr>
+          {([["Target","atTarget"],["Flat","flat"],["Wrong","atWrong"]] as const).map(([label,key])=>
+            row(label,r=><span className={tone(r[key])}>{signed(r[key]*100/r.debit)}</span>))}
+        </tbody>
+      </table>
+      <p className={muted}>Displayed size can change. Your entire premium is at risk.</p>
       <ChoicePanel record={record} done={r=>{setLocked({record:r,original});done(r);}}/>
       <a className="inline-block py-2 text-xs font-medium text-primary" href={"/contract-lab?mode=assisted&symbol="+symbol}>Start another comparison →</a>
     </div>;

@@ -2,6 +2,7 @@
 held and planned contracts marked. The strike window, the expiry order, the brief cache, honest stale and missing quotes,
 the marks, and that nothing here sends anything or reads Robinhood. No network."""
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 import inspect
 from types import SimpleNamespace
@@ -22,11 +23,12 @@ EXPIRY = date(2026, 11, 13)
 WEBULL = UUID(int=3)
 
 
-def contract(strike, kind="call", bid=1.0, ask=1.1, quoted=NOW - 30, expiry=EXPIRY, root="NBIS", delta=0.5, iv=0.6):
+def contract(strike, kind="call", bid=1.0, ask=1.1, quoted=NOW - 30, expiry=EXPIRY, root="NBIS", delta=0.5, iv=0.6,
+             bid_size=None, ask_size=None):
     at = datetime.fromtimestamp(quoted, UTC) if quoted else None
     return OptionContract(symbol=f"{root}{expiry:%y%m%d}{kind[0].upper()}{round(strike * 1000):08d}", underlying="NBIS", root=root,
                           expiration=expiry, option_type=kind, strike=strike, multiplier=100, bid=bid, ask=ask, last=None,
-                          bid_size=None, ask_size=None, volume=12, open_interest=340, bid_time=at, ask_time=at, trade_time=None,
+                          bid_size=bid_size, ask_size=ask_size, volume=12, open_interest=340, bid_time=at, ask_time=at, trade_time=None,
                           iv=iv, iv_smoothed=None, delta=delta, gamma=None, theta=None, vega=None, greeks_updated_at=None)
 
 
@@ -190,6 +192,25 @@ def test_outside_the_session_the_chain_is_kept_longer_and_not_polled(engine, ses
     assert found["session"] == "closed" and found["poll_seconds"] is None
     assert found["stale"] is False and found["rows"][0]["call"]["state"] == "ok"  # judged closed, not stale
     assert found["fetched_at"] == int(NOW - 3000)
+    assert view(engine, reader(chain_of([95.0], ask_size=3)))["rows"][0]["call"]["ask_size"] is None
+
+
+def test_size_needs_a_current_live_read_and_both_quote_times(engine, session_open):  # noqa: F811
+    chain = chain_of([95.0], bid_size=0, ask_size=2)
+
+    def sizes(feed=chain, **kw):
+        cell = view(engine, reader(feed, **kw))["rows"][0]["call"]
+        return cell["bid_size"], cell["ask_size"]
+
+    assert sizes() == (0, 2)
+    assert sizes(chain_of([95.0], bid_size=7)) == (7, None)
+    assert sizes(fetched=NOW - 46) == sizes(issue="Failed refresh") == (None, None)
+    assert sizes(fetched=None) == sizes(fetched=NOW+5) == (None, None)
+    assert sizes(chain_of([95.0], bid=0, ask_size=8)) == (None, None)
+    c = chain.contracts[0]
+    for stamp in [None, datetime.fromtimestamp(NOW-91, UTC), datetime.fromtimestamp(NOW+4, UTC)]:
+        assert sizes(replace(chain, contracts=(replace(c, ask_time=stamp),))) == (None, None)
+    assert desk_chain.contract_row(c, NOW, True, True, fresh_read=True)["ask_size"] is None
 
 
 def test_in_the_session_the_desk_polls_every_fifteen_seconds(engine, session_open):  # noqa: F811

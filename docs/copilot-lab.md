@@ -2138,6 +2138,13 @@ The comparison and tracking still use the quoted ask. The heatmap can try the ba
 a hypothetical price while retaining its other overrides. Prices can move, the tick size may differ,
 and a modeled limit guarantees neither execution nor a maximum loss.
 
+**Qty / Ask size** compares the modeled whole contracts with the number displayed at the ask.
+The Lab highlights a shortfall on the selected strike, in the table, in locked comparisons and in
+the Copilot preview and draft. Sizes come from the existing Tradier chain during regular hours.
+Both quote sides must be current within 90 seconds on a fresh read. Missing size stays unknown,
+distinct from a reported zero. Displayed size can change. It proves no fill and does not change
+the ranking, fit, modeled quantity or returns.
+
 **Heatmap** shows modeled net return on debit across stock prices and elapsed minutes. Select a cell
 for per-contract and whole-lot dollars. The map can try a different entry, IV shift or spread without
 changing midpoint IV, the live comparison, saved decision or base Copilot challenge. Overrides clear when
@@ -2180,6 +2187,8 @@ or Copilot. Starting from the ordinary Lab comparison is automatically labeled a
 screen hides the ranking and Lens until you lock the idea. The app saves the original and the highest
 ranked qualifying contract under the existing downside rule. Agreement and no qualifying match stay
 distinct. Prior assistance and the ranking are client context. The server checks identities and quotes.
+On lock, focus moves to the frozen comparison. When there is an alternative, both strikes appear
+side by side above the timed choice, including on the phone.
 
 Record Keep, Switch, Pass or Undecided once within 60 seconds of saving. Switch requires an alternative.
 The response is a separate receipt. The same response can be retried idempotently. No response remains
@@ -2188,6 +2197,13 @@ each subsequent bid after fees, using the same budget and the affordable number 
 entry. Report the difference for the final choice versus the original, with pass keeping cash. Missing
 marks or an unaffordable entry cannot produce a simulated return. The actual observation times can lag
 the scheduled checkpoints. Quotes cannot establish achievable fills or a causal benefit.
+
+New first picks include the displayed one-contract maximum for each leg as client context, in cents
+per share. Zero means no positive cent price. The review compares the observed one-minute ask to
+that original maximum without repricing the idea. It shows the affordable quantity at save and at
+entry, and flags an entry ask size or later bid size below the **entry** quantity. The server records
+sizes from the matching quotes. Legacy records stay unknown where values are absent. The comparison
+remains hypothetical even when the ask clears the limit and both sizes cover the quantity.
 
 **Track decision** freezes the selected contract and up to two affordable alternatives shown in the comparison,
 including their expirations, strikes, bid/ask, modeled IV, available provider Greeks, stock reference, targets,

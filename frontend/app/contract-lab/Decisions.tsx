@@ -10,12 +10,13 @@ export type Choice="keep"|"switch"|"pass"|"undecided";
 type Intent={prior_help:boolean;match:"alternative"|"same"|"none"};
 export type Draft = {intent?:Intent;symbol:string; spot:number; trade_at:number; target:number; wrong:number;
   thesis:Thesis; lens:Lens|null; contracts:Scenario[]};
-type Leg = Pick<Scenario,"key"|"expiry"|"strike"|"bid"|"ask"|"quoted"|"iv">;
+type Leg = Pick<Scenario,"key"|"expiry"|"strike"|"bid"|"ask"|"quoted"|"iv"> & {max_entry_cents?:number|null};
+type Sizes = {ask_size?:number|null;bid_size?:number|null};
 type Request = Omit<Draft,"contracts"|"thesis"> & Omit<Thesis,"target"|"adverse"> & {operation:string; legs:Leg[]};
-type Quote = {bid:number;ask:number;spread:number;net:number;bid_at:number;ask_at:number};
+type Quote = Sizes & {bid:number;ask:number;spread:number;net:number;bid_at:number;ask_at:number};
 type Mark = {state:"pending"|"observed"|"missed"|"partial"|"unavailable"|"closed";
   quotes?:(Quote|null)[];spot?:number|null;observed?:number};
-type RecordView = Omit<Request,"legs"> & {choice?:Choice;chosen_at?:number;saved:number;legs:(Leg & {
+type RecordView = Omit<Request,"legs"> & {choice?:Choice;chosen_at?:number;saved:number;legs:(Leg & Sizes & {
   delta:number|null;gamma:number|null;theta:number|null;vega:number|null;greeks_at:string|null;
 })[]; marks:Record<string,Mark>};
 const url="/copilot/contract-decisions";
@@ -29,8 +30,8 @@ function snapshot(d:Draft):Request {
   const {symbol,spot,trade_at,target,wrong,lens,thesis,contracts}=d;
   const {minutes,budget,side,goal,loss,spread,ivShift,fee}=thesis;
   return {symbol,spot,trade_at,target,wrong,lens,minutes,budget,side,goal,loss,spread,ivShift,fee,
-    intent:d.intent,operation:crypto.randomUUID(),legs:contracts.map(({key,expiry,strike,bid,ask,quoted,iv})=>
-      ({key,expiry,strike,bid,ask,quoted,iv}))};
+    intent:d.intent,operation:crypto.randomUUID(),legs:contracts.map(({key,expiry,strike,bid,ask,quoted,iv,plan})=>
+      ({key,expiry,strike,bid,ask,quoted,iv,...(d.intent?{max_entry_cents:Math.round((plan.limit??0)*100)}:{})}))};
 }
 
 export function Track({draft,done,disabled=false}:{draft:Draft;done:(data:RecordView,original:Draft)=>void;disabled?:boolean}) {
@@ -100,19 +101,51 @@ export function ChoicePanel({record:r,done}:{record:RecordView;done:(r:RecordVie
       setFailed(choice);setError("Choice unconfirmed. Check history or retry this choice.");
     }finally{lock.current=false;setBusy(false);}
   }
-  return <div className="space-y-2 rounded-lg border p-3 text-sm">
+  return <div className="space-y-2 rounded-lg border p-2 text-xs sm:p-3 sm:text-sm">
     <p>{r.intent?.prior_help?"Previously assisted":"No prior help reported"} · {r.choice?
       <b>Recorded · {answers[r.choice]}</b>:active?<b>What would you do? · {left}s</b>:"No choice recorded before entry"}</p>
     {!r.choice && (failed || active) && <>
-      <div className="flex flex-wrap gap-2">{(Object.keys(answers) as Choice[]).map(c=>
+      <div className="flex flex-wrap gap-1 sm:gap-2">{(Object.keys(answers) as Choice[]).map(c=>
         (c==="switch"&&r.intent?.match!=="alternative") || (failed&&c!==failed)?null:
         <button key={c} disabled={busy} onClick={()=>record(c)}
-          className="min-h-10 rounded-md border px-4 font-medium hover:bg-secondary disabled:opacity-50">
+          className="min-h-11 grow rounded-md border px-1 font-medium hover:bg-secondary disabled:opacity-50 sm:grow-0 sm:px-4">
           {failed?"Retry · ":""}{answers[c]}</button>)}</div>
-      <p className={muted}>One response before the 1-minute quote. No order is placed.</p>
+      <p className={muted}>Choose once before the 1m quote. No order.</p>
     </>}
     {!r.choice && error && <p role="alert" className="text-amber-300">{error}</p>}
   </div>;
+}
+
+function affordable(r:RecordView,ask:number) {
+  return Math.floor((r.budget+1e-8)/(ask*100+r.fee));
+}
+
+// Assess the original price and displayed quantity without changing the quote-only comparison.
+function entryCheck(r:RecordView,index:number,minutes:number) {
+  const leg=r.legs[index], cap=leg.max_entry_cents;
+  const entry=r.marks[1]?.quotes?.[index];
+  const exit=minutes>1?r.marks[minutes]?.quotes?.[index]:null;
+  const lots=entry?affordable(r,entry.ask):null;
+  const over=entry && cap!=null && entry.ask*100>cap+1e-8;
+  const askShort=lots!=null && entry?.ask_size!=null && entry.ask_size<lots;
+  const bidShort=lots!=null && exit?.bid_size!=null && exit.bid_size<lots;
+  const thin=askShort?(bidShort?"Both sides":"Entry"):bidShort?"Exit":null;
+  return {entry,exit,lots,over,thin,cap,unknown:entry?.ask_size==null || exit?.bid_size==null};
+}
+
+function EntryReview({r,index,minutes}:{r:RecordView;index:number;minutes:number}) {
+  const {entry,exit,lots,over,thin,cap}=entryCheck(r,index,minutes);
+  const mark=r.marks[1];
+  return <>
+    <p>1m ask · {entry?dollars(entry.ask):mark?.state==="pending"?"Pending":"Unavailable"}
+      {entry && mark.observed && <span className={muted}> · {stamp(mark.observed)}</span>}</p>
+    <p className={over || cap===0?"text-amber-300":""}>Original max for 1 · {cap==null?"Unknown":cap===0?"No positive cent price":dollars(cap/100)}
+      {entry && cap!=null && cap>0 && (over?" · Above limit":" · Within limit")}</p>
+    {lots!=null && <p>Affordable qty · {affordable(r,r.legs[index].ask)} → {lots}</p>}
+    {minutes>1 && <p>Exit bid · {exit?dollars(exit.bid):"No exit mark"}</p>}
+    {entry && <p className={thin?"text-amber-300":muted}>Ask size {entry.ask_size??"unknown"}
+      {exit && ` · Exit bid size ${exit.bid_size??"unknown"}`}{thin && ` · ${thin} below modeled qty of ${lots}`}</p>}
+  </>;
 }
 
 // Quote comparison only. A missing or unaffordable entry is never a zero return.
@@ -120,7 +153,7 @@ export function delayedResult(r:RecordView,index:number,minutes:number){
   const entry=r.marks[1]?.quotes?.[index], exit=r.marks[minutes]?.quotes?.[index];
   if(!entry || !exit || minutes<=1)return null;
   const debit=entry.ask*100+r.fee;
-  const lots=Math.floor((r.budget+1e-8)/debit);
+  const lots=affordable(r,entry.ask);
   const profit=Math.max(0,exit.bid*100-r.fee)-debit;
   if(!Number.isFinite(profit)||!(debit>0)||!Number.isFinite(lots)||lots<1)return null;
   return {per100:profit*100/debit,total:profit*lots,lots};
@@ -132,10 +165,14 @@ function Outcome({r,minutes}:{r:RecordView;minutes:number}){
   const decision=r.choice==="pass"?{per100:0,total:0}:r.choice==="keep"?original:delayedResult(r,1,minutes);
   if(!decision)return null;
   const change=decision.total-original.total;
+  const checks=(r.choice==="switch"?[0,1]:[0]).map(i=>entryCheck(r,i,minutes));
+  const issues=[checks.some(x=>x.over)?"above original limit":null,checks.some(x=>x.thin)?"size shortfall":null,
+    checks.some(x=>x.unknown)?"size unknown":null].filter(Boolean);
   return <p className="rounded-md bg-secondary/50 p-3 text-sm">
     <b>{answers[r.choice]} vs original · <span className={tone(change)}>{signed(change)}</span></b>
     {" "}at the same budget · {signed(decision.per100-original.per100)} per $100
     {r.choice==="pass"?" · Pass assumes cash held.":""}
+    <span className={issues.length?"block text-xs text-amber-300":"block "+muted}>Quote comparison only{issues.length?" · "+issues.join(" · "):""}</span>
   </p>;
 }
 
@@ -172,7 +209,7 @@ export function Journal({latest,done}:{latest:RecordView|null;done:(r:RecordView
       {latest && <span role="status" className={muted}>Saved {latest.symbol} ${latest.legs[0].strike} {latest.side} · {stamp(latest.saved)} ET</span>}
     </div>
     {open && <div className="space-y-3">
-      <p className={muted}>Latest 50 decisions · ET · First picks use the 1-minute ask. Explorations use the saved ask. Exit at observed bid, fees included. Quotes only. No fills or between-checkpoint touches inferred.</p>
+      <p className={muted}>Latest 50 decisions · ET · First picks use the 1-minute ask. Explorations use the saved ask. Exit at observed bid, fees included. Totals ignore price limits and displayed size. No fills or between-checkpoint touches inferred.</p>
       {error?<p role="alert" className="text-amber-300">History unavailable. <button onClick={()=>refresh(n=>n+1)}>Retry</button></p>
         :!rows?<p>Loading decisions…</p>:!rows.length?<p>No tracked decisions yet.</p>
         :rows.map(row=><Review key={row.operation} row={row} done={done}/>)}
@@ -204,15 +241,14 @@ function Review({row:r,done}:{row:RecordView;done:(r:RecordView)=>void}){
         return <div className="min-w-0 rounded-md border p-3" key={leg.key}>
           <b>{r.intent?(i===0?"Original pick":"Lab alternative"):i===0?"Selected":`Alternative ${i}`} · ${leg.strike} · {leg.expiry}</b>
           <div>Saved {dollars(leg.bid)} / {dollars(leg.ask)} · Spread {dollars(leg.ask-leg.bid)}</div>
-          <div className={muted}>Quoted {stamp(leg.quoted)} · IV {pct(leg.iv)} modeled</div>
+          <div className={muted}>Quoted {stamp(leg.quoted)} · Ask size {leg.ask_size??"unknown"} · IV {pct(leg.iv)} modeled</div>
           <div>Δ {greek(leg.delta)} · Γ {greek(leg.gamma)} · Θ {greek(leg.theta)} · Vega {greek(leg.vega)}</div>
           <p className={muted}>Provider Greeks · {leg.greeks_at??"time unknown"} · may lag</p>
           {r.intent?<div className="mt-2 space-y-1">
-            <p>1m ask · {entry?dollars(entry.ask):r.marks[1]?.state==="pending"?"Pending":"Unavailable"}</p>
-            {+horizon>1 && <p>Exit bid · {q?dollars(q.bid):"No exit mark"}</p>}
+            <EntryReview r={r} index={i} minutes={+horizon}/>
             {result?<p className={tone(result.total)}><b>{signed(result.total)} · {result.lots} lots</b> · {signed(result.per100)} / $100</p>:
               entry && entry.ask*100+r.fee>r.budget+1e-8?<p>Over budget at entry</p>:null}
-          </div>:q?<p className="mt-1">Bid {dollars(q.bid)} · <b className={tone(q.net)}>{signed(q.net)} / $100</b></p>
+          </div>:q?<p className="mt-1">Bid {dollars(q.bid)} · Bid size {q.bid_size??"unknown"} · <b className={tone(q.net)}>{signed(q.net)} / $100</b></p>
             :<p className={muted}>No exit mark</p>}
         </div>;
       })}</div>

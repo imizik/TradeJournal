@@ -7,6 +7,13 @@ export const signed=(v:number)=>(v>0?"+":"")+dollars(v);
 export const tag=(row:Scenario)=>row.expiry.slice(5).replace("-","/")+" · $"+row.strike;
 export const tone=(v:number)=>v<0?"text-rose-400":v>0?"text-emerald-400":"text-muted-foreground";
 
+export function AskSize({size,lots}:{size?:number|null;lots:number}) {
+  const short=size!=null && size<lots;
+  return <span className={short?"text-amber-300":"text-muted-foreground"}>
+    Ask size {size??"unknown"}{short?` · Below modeled qty of ${lots}`:""}
+  </span>;
+}
+
 export default function Payoff({row,others,spot,wrong,target}: {
   row:Scenario; others:Scenario[]; spot:number; wrong:number; target:number;
 }) {
