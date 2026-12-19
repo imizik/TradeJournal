@@ -972,6 +972,14 @@ For manual volume diagnostics only, add `sample_volume=true` to the existing SSE
 with up to three symbols. One diagnostic client per process can request this at a time.
 Only that response carries `provisional_size` on ticks. It is an absolute snapshot of
 the prior clock minute at send time, never a delta. It can change with late prints.
+While the reader is attached, the shared WebSocket requests Tradier’s
+[`advancedDetails`](https://docs.tradier.com/brokerage-api/streaming/websocket-market-data-streaming)
+for timesales, with the same symbols, filter and valid-trade requirement.
+The provider may still omit `seq`. For a rejected minute with a retained bucket,
+`provisional_sequence_counts` gives its minute and the counts of integer,
+missing or null, and other sequence fields on otherwise valid prints.
+These counts include prints after the first rejection and contain no sequence
+values or partial volume. The socket returns to basic detail when the reader leaves.
 Discard partial minutes, busy or fallback states, resets, missing values and resyncs.
 The sample excludes uncertain sequences and resets on invalidated data or subscription
 changes. A healthy connection cannot establish complete or eligible volume. Compare

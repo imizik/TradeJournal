@@ -117,11 +117,16 @@ class SizeSample:
             if not current-60 <= minute <= current:
                 self._invalidate(symbol, now, "minute_outside_window")
                 return
-            self.buckets[symbol, minute] = {"shares": 0, "prints": 0, "last": -1, "issue": None}
+            self.buckets[symbol, minute] = {"shares": 0, "prints": 0, "last": -1, "issue": None,
+                                            "sequence": {"integer": 0, "missing": 0, "other": 0}}
         bucket = self.buckets[symbol, minute]
+        # Keep counting field presence after the first rejection, never the
+        # rejected minute's volume. One bad print and a missing feed field
+        # otherwise look identical. No raw sequence values leave the sampler.
+        seq = row.get("seq")
+        bucket["sequence"]["integer" if type(seq) is int else "missing" if seq is None else "other"] += 1
         if bucket["issue"]:
             return
-        seq = row.get("seq")
         size = float(row["size"])  # already checked by trade_event
         if type(seq) is not int:
             bucket["issue"] = "missing_sequence" if seq is None else "invalid_sequence_type"
@@ -152,6 +157,11 @@ class SizeSample:
         minute = int(now // 60) * 60 - 60
         bucket = self.buckets[symbol, minute]
         return {"minute": minute, "shares": bucket["shares"], "prints": bucket["prints"], "as_of": now}
+
+    def sequence_counts(self, symbol: str, now: float) -> dict | None:
+        minute = int(now // 60) * 60 - 60
+        bucket = self.buckets.get((symbol, minute))
+        return {"minute": minute, **bucket["sequence"]} if bucket else None
 
 
 class ChartMarketStream:
@@ -340,6 +350,7 @@ class ChartMarketStream:
                     url, session_id = await self._session()
                     async with connect(url, compression=None, proxy=None, open_timeout=10, ping_interval=20) as socket:
                         subscribed: set[str] = set()
+                        detailed_for = None
                         session_started = time.monotonic()
                         last_flush = session_started
                         delay = 1
@@ -347,12 +358,19 @@ class ChartMarketStream:
                             wanted = self._wanted()
                             if not wanted:
                                 break
-                            if wanted != subscribed:
+                            probe = self._sample.client_id if self._sample else None
+                            if wanted != subscribed or probe != detailed_for:
                                 if subscribed and time.monotonic() - session_started > 240:
                                     break  # Renew the short-lived session before changing symbols.
-                                await socket.send(json.dumps({"symbols": sorted(wanted), "filter": ["timesale"],
-                                                              "sessionid": session_id, "linebreak": True, "validOnly": True}))
+                                payload = {"symbols": sorted(wanted), "filter": ["timesale"],
+                                           "sessionid": session_id, "linebreak": True, "validOnly": True}
+                                # Tradier defaults to basic timesales. Request extended
+                                # fields for the diagnostic even on an unchanged watchlist.
+                                if probe is not None or detailed_for is not None:
+                                    payload["advancedDetails"] = probe is not None
+                                await socket.send(json.dumps(payload))
                                 subscribed = wanted
+                                detailed_for = probe
                                 self._cover(subscribed)
                                 self._publish({"type": "status", "state": "connected"})
                             try:

@@ -190,6 +190,9 @@ async def stream(request: Request, symbol: str = Query("", max_length=15), symbo
                         event = {**event, "provisional_size": sample.previous(event["symbol"], sent)}
                         if event["provisional_size"] is None:
                             event["provisional_size_issue"] = sample.issue(event["symbol"], sent)
+                            counts = sample.sequence_counts(event["symbol"], sent)
+                            if counts:
+                                event["provisional_sequence_counts"] = counts
                 payload = json.dumps({**event, "sent_at": sent}, separators=(",", ":"))
                 yield f"event: {event['type']}\ndata: {payload}\n\n"
         finally:
