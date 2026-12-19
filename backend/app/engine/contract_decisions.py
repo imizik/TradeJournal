@@ -44,6 +44,8 @@ class Leg(Input):
     quoted: int
     key: str = Field(max_length=30)
     iv: float = Field(gt=0, le=6)
+    # What the owner saw for one contract. Zero means no positive cent price.
+    max_entry_cents: int | None = Field(default=None, strict=True, ge=0, le=1_000_000)
 
 
 class LensView(Input):
@@ -129,9 +131,10 @@ def _quote(symbol, side, leg, source, now, due=0):
     c = matches[0]
     bid_at, ask_at = desk_chain._epoch(c.bid_time), desk_chain._epoch(c.ask_time)
     if (c.multiplier != 100 or not c.bid or not c.ask or not 0 < c.bid <= c.ask or not math.isfinite(c.ask)
-            or not all(_fresh(t, now, 45 if due else 90, due) for t in (bid_at, ask_at))):
+            or not all(_fresh(t, now, 45 if due else desk_chain.LAB_QUOTE_S, due) for t in (bid_at, ask_at))):
         return None
     return dict(bid=c.bid, ask=c.ask, bid_at=bid_at, ask_at=ask_at, spread=round(c.ask-c.bid, 6),
+                bid_size=c.bid_size, ask_size=c.ask_size,
                 fetched=source["fetched"], delta=c.delta, gamma=c.gamma, theta=c.theta, vega=c.vega,
                 provider_iv=c.iv, greeks_at=c.greeks_updated_at)
 
@@ -154,6 +157,10 @@ def _freeze(d: Decision):
             or not 0 < sign*(d.target/d.spot-1) <= .300001 or not 0 < sign*(1-d.wrong/d.spot) <= .300001):
         raise Invalid("Check your levels and selected contracts.")
     for leg in d.legs:
+        if leg.max_entry_cents is not None and (
+            not d.intent or (leg.max_entry_cents > 0 and leg.max_entry_cents + d.fee > d.budget + 1e-8)
+        ):
+            raise Invalid("Check the original modeled entry limit.")
         occ = f"{d.symbol}{leg.expiry:%y%m%d}{d.side[0].upper()}{round(leg.strike * 1000):08d}"
         if leg.key != occ:
             raise Invalid("Only standard listed contracts can be tracked.")
@@ -203,7 +210,11 @@ def history():
 
 
 def save(d: Decision):
-    key, text = str(d.operation), d.model_dump_json(exclude={"intent"} if d.intent is None else set())
+    # Preserve the exact request bytes for retries of older saves (including lens=null).
+    exclude = {"legs": {i: {"max_entry_cents"} for i, leg in enumerate(d.legs) if leg.max_entry_cents is None}}
+    if d.intent is None:
+        exclude["intent"] = True
+    key, text = str(d.operation), d.model_dump_json(exclude=exclude)
     with closing(_connect()) as db:
         def existing():
             row = db.execute("SELECT body,request FROM decisions WHERE id=?", (key,)).fetchone()

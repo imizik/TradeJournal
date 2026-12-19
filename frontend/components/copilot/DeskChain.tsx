@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils";
 export type ChainSide = "call" | "put";
 type Cell = {
   symbol: string; bid: number | null; ask: number | null; mark: number | null; last: number | null; spread: number | null;
+  ask_size?: number | null; bid_size?: number | null;
   spread_pct: number | null; wide: boolean; spread_note: string | null; volume: number | null; open_interest: number | null;
   delta: number | null; iv: number | null; quoted_at: number | null; state: "ok" | "stale" | "missing"; multiplier: number;
   held: number | null; planned: boolean; reported_multiplier?: number | null;

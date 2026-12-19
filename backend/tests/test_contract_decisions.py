@@ -1,6 +1,7 @@
 """Contract Lab on-demand snapshots. Isolated ledger, fixed clock, no external quote calls."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+import sqlite3
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from tests.test_desk_chain import EXPIRY, NOW, chain_of
 @pytest.fixture
 def desk(monkeypatch, tmp_path):
     state = SimpleNamespace(at=NOW, close=NOW+8000, allowed=True, bid=2., ask=2.1, age=1,
+                            bid_size=9, ask_size=1,
                             excluded=set(), reads=0, timers=[], day="regular", spot=100.)
     monkeypatch.setattr(tracker, "PATH", tmp_path/"tracker.sqlite")
     monkeypatch.setattr(tracker, "allowed", lambda: state.allowed)
@@ -27,7 +29,8 @@ def desk(monkeypatch, tmp_path):
         state.reads += 1
         return {"spot": state.spot, "spot_at": state.at, "trade_at": state.at-1, "spot_type": "stock",
                 "chain": None if e in state.excluded else chain_of([95, 100, 105], expiry=e, bid=state.bid,
-                            ask=state.ask, quoted=state.at-state.age), "fetched": state.at, "simulated": False}
+                            ask=state.ask, quoted=state.at-state.age, bid_size=state.bid_size,
+                            ask_size=state.ask_size), "fetched": state.at, "simulated": False}
 
     monkeypatch.setattr(tracker.desk_chain, "_live_read", read)
 
@@ -54,6 +57,49 @@ def client():
 
 
 URL = "/copilot/contract-decisions"
+
+
+def test_displayed_sizes_from_each_read_and_client_limits_are_separate(desk):
+    c, data = client(), idea()
+    data.update(intent=dict(prior_help=False, match="alternative"), lens=None,
+                legs=[dict(data["legs"][0], max_entry_cents=215), dict(data["legs"][1], max_entry_cents=0)])
+    for changes in ({"ask_size": 99}, {"bid_size": 10}, {"max_entry_cents": -1}, {"max_entry_cents": True},
+                    {"max_entry_cents": 12.5}):
+        assert c.post(URL, json={**data, "legs": [{**data["legs"][0], **changes}, data["legs"][1]]}).status_code == 422
+    too_high = {**data["legs"][0], "max_entry_cents": 500}  # $500 debit cap with a $0.40 fee
+    assert c.post(URL, json={**data, "legs": [too_high, data["legs"][1]]}).status_code == 409
+    assert not desk.reads
+    saved = c.post(URL, json=data).json()
+    assert [x["max_entry_cents"] for x in saved["legs"]] == [215, 0]
+    assert (saved["legs"][0]["bid_size"], saved["legs"][0]["ask_size"]) == (9, 1)
+    desk.at, desk.ask, desk.ask_size, desk.bid_size = NOW+72, 2.16, 0, None
+    desk.timers[0][1]()
+    desk.at, desk.ask_size, desk.bid_size = NOW+312, None, 2
+    desk.timers[1][1]()
+    record = c.post(URL, json=data).json()
+    assert record["legs"] == saved["legs"] and desk.reads == 3
+    entry, exit_quote = [record["marks"][m]["quotes"][0] for m in ("1", "5")]
+    assert (entry["ask"], entry["ask_size"], entry["bid_size"]) == (2.16, 0, None)
+    assert (exit_quote["ask_size"], exit_quote["bid_size"]) == (None, 2)
+    data["legs"][0]["max_entry_cents"] = 216
+    assert c.post(URL, json=data).status_code == 409
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_old_request_bytes_still_retry_with_no_entry_limit(desk, first):
+    data = idea()
+    if first:
+        data.update(legs=data["legs"][:1], intent=dict(match="same", prior_help=True), lens=None)
+    d = tracker.Decision(**data)
+    exclude = {"legs": {"__all__": {"max_entry_cents"}}}
+    if not first:
+        exclude["intent"] = True
+    legacy = d.model_dump_json(exclude=exclude)
+    saved = tracker.save(d)
+    with sqlite3.connect(tracker.PATH) as db:
+        assert db.execute("SELECT request FROM decisions").fetchone()[0] == legacy
+    desk.allowed = False
+    assert tracker.save(d) == saved
 
 
 @pytest.mark.parametrize("match", ["same", "none", "alternative"])

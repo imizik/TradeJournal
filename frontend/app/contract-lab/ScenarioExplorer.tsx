@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { Scenario, Thesis } from "@/lib/contractLab";
 import { cn } from "@/lib/utils";
-import { dollars, signed, tone } from "./Payoff";
+import { AskSize, dollars, signed, tone } from "./Payoff";
 
 const muted="text-xs leading-5 text-muted-foreground";
 const percent=(v:number)=>(v>0?"+":"")+v.toFixed(1)+"%";
@@ -25,6 +25,7 @@ export function EntryLimit({r}:{r:Scenario}) {
     <div className={muted}>Per share · Set by {binding.toLowerCase()}
       {r.ceiling!==null && r.ceiling!==limit && ` · Gain alone ${dollars(r.ceiling)}`}
     </div>
+    <div><AskSize size={r.askSize} lots={r.lots}/><span className={muted}> · Displayed only, fill uncertain</span></div>
   </div>;
 }
 

@@ -258,13 +258,13 @@ function Comparison({rows,selected,skipped,fitCount,side,select}:{
         onClick={()=>toggle(!byStress)}>{byStress?"Restore default sort":"Sort by stress passes"}</button>
       <span className={muted}>P/L per $100 of debit · {skipped} excluded</span>
     </div>
-    <p className={muted+" mt-1 leading-5"}>Select a strike to inspect. Max entry meets the gain goal, wrong-price loss limit and budget for one contract. Qty and P/L use the ask. Stress counts independent checks passed out of five.
+    <p className={muted+" mt-1 leading-5"}>Select a strike to inspect. Max entry meets the gain goal, wrong-price loss limit and budget for one contract. Qty and P/L use the ask. Ask size shows displayed contracts only (— unknown). It can change and does not affect fit. Stress counts independent checks passed out of five.
       {byStress?" Display order only. Tracking and Copilot keep the default alternatives.":" Fits sort by smallest modeled loss at your wrong price per $100."}
       Gray rows exceed the budget. Missing, nonstandard, stale (over 90s), zero-bid or unpriceable quotes are excluded.</p>
     <div className="mt-3 max-h-96 overflow-auto">
       <table className="w-full whitespace-nowrap text-right text-xs">
         <thead className="sticky top-0 z-10 bg-card text-muted-foreground"><tr>
-          {["Strike · Expiry","Bid / Ask","Max entry","Stress","Qty","Total debit","Stock for goal","Target","Flat","Wrong","Quote ET"].map((label,i)=>
+          {["Strike · Expiry","Bid / Ask","Max entry","Stress","Qty / Ask size","Total debit","Stock for goal","Target","Flat","Wrong","Quote ET"].map((label,i)=>
             <th key={label} className={cn("p-2 font-medium",!i && "sticky left-0 bg-card text-left")}>{label}</th>)}
         </tr></thead>
         <tbody>{displayed.map(r=><tr key={r.key} className={cn("border-t",selected===r?"bg-secondary":!r.lots?"text-muted-foreground":"")}>
@@ -277,7 +277,8 @@ function Comparison({rows,selected,skipped,fitCount,side,select}:{
           <td className={cn("px-2",r.wide && "text-amber-300")}>{r.bid.toFixed(2)} / {r.ask.toFixed(2)}{r.wide && " wide"}</td>
           <td className="px-2">{r.plan.limit===null?"None":dollars(r.plan.limit)}</td>
           <td className="px-2">{stressCount(r)}</td>
-          <td className="px-2">{r.lots}</td><td className="px-2">{r.lots?dollars(r.lots*r.debit):dollars(r.debit)+" each"}</td>
+          <td className={cn("px-2",r.askSize!=null && r.lots>r.askSize && "text-amber-300")}>{r.lots} / {r.askSize??"—"}</td>
+          <td className="px-2">{r.lots?dollars(r.lots*r.debit):dollars(r.debit)+" each"}</td>
           <td className="px-2">{r.priceForGoal==null?"—":dollars(r.priceForGoal)}</td>
           {[r.atTarget,r.flat,r.atWrong].map((v,i)=><td className={cn("px-2",r.lots>0 && tone(v))} key={i}>{signed(v*100/r.debit)}</td>)}
           <td className="px-2 text-muted-foreground">{clock(r.quoted)}</td>
