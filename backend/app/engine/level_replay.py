@@ -50,9 +50,13 @@ class Choice(BaseModel):
 
 
 def deck():
+    return load_deck(DECK, DIGEST)
+
+
+def load_deck(path, digest):
     try:
-        raw = DECK.read_bytes()
-        if sha256(raw).hexdigest() != DIGEST:
+        raw = path.read_bytes()
+        if sha256(raw).hexdigest() != digest:
             raise ValueError("digest")
         result = json.loads(raw)
         if len(result) != 100 or any(r["id"] != i for i, r in enumerate(result, 1)):
