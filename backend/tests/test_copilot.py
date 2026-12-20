@@ -479,6 +479,9 @@ def test_every_offered_model_has_its_own_price():
 
 
 def test_anthropic_backend_without_key_is_an_honest_unavailable_state(monkeypatch):
+    from app.ai import providers
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    providers.save("anthropic")
     monkeypatch.setenv("COPILOT_ENABLED", "true")
     monkeypatch.setenv("COPILOT_BACKEND", "anthropic")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
@@ -491,8 +494,13 @@ def test_anthropic_backend_without_key_is_an_honest_unavailable_state(monkeypatc
 def test_assistant_sessions_cannot_reach_the_lab(boundary):  # noqa: F811
     boundary.patch.setenv("COPILOT_ENABLED", "true")
     assert boundary.owner.get("/copilot/status").status_code == 200
+    boundary.patch.setenv("OPENAI_API_KEY", "mock")
+    assert boundary.owner.put("/copilot/provider", json={"provider": "openai"}, headers={"x-tj-csrf": "wrong"}).status_code == 403
+    assert boundary.owner.put("/copilot/provider", json={"provider": "openai"}).status_code == 200
     assert signin(boundary).status_code == 200
     assert boundary.public.get("/copilot/status").status_code == 403
+    assert boundary.public.get("/copilot/provider").status_code == 403
+    assert boundary.public.put("/copilot/provider", json={"provider": "openai"}).status_code == 403
     assert boundary.owner.get("/copilot/threads").status_code == 200
     assert boundary.public.get("/copilot/threads").status_code == 403
     assert boundary.public.post("/copilot/chat", json={"messages": [{"role": "user", "content": "NBIS?"}], "symbol": "NBIS"}).status_code == 403

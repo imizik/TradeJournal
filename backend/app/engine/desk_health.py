@@ -254,7 +254,7 @@ def budget(db: Session) -> dict:
     from app.ai import copilot, copilot_spend
     found = copilot.settings()
     name = "Copilot budget"
-    if getattr(found, "backend", None) != "anthropic":
+    if getattr(found, "backend", None) not in copilot.BACKENDS:
         return _row("budget", name, "off", "Not on the paid API", None, BUDGET_AFFECTS)
     cap = float(found.daily_budget_usd)
     left = round(cap - copilot_spend.spent_today(db), 2)

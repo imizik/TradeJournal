@@ -1,4 +1,4 @@
-"""Copilot Lab research job: one autonomous, cited investigation through the Messages API (docs/copilot-lab.md).
+"""Copilot Lab research job: one autonomous, cited investigation through the selected API (docs/copilot-lab.md).
 
 The owner gives a question and symbols; the agent plans its own steps, searches
 and reads financial news, and compares what it finds with TradeJournal's
@@ -6,10 +6,10 @@ recorded evidence. It returns a structured, cited assessment. It is research
 only: nothing here trades, saves a plan, sets a watch or sends a notification.
 
 Tools are a strict allowlist: the read-only lab tools (same validation, timeout
-and size bound as the chat) plus Anthropic's server-side web search and web
+and size bound as the chat) plus provider-hosted web search and web
 fetch. No shell, file, edit, subagent or MCP server exists here, and a call to
 anything else is denied. Fetched pages are untrusted data; the job has no tool
-that could act on an injected instruction. Billed to ``ANTHROPIC_API_KEY``.
+that could act on an injected instruction. Billed to the selected API.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from app.ai import api_runner, copilot, copilot_tools
+from app.ai import api_runner, copilot, providers, copilot_tools
 
 # An allowlist, so a new copilot tool never reaches a job by default. Jobs read untrusted pages and can fetch URLs:
 # market reads, the chart and the owner's saved research text only. Never the owner's book (positions, trades,
@@ -319,16 +319,17 @@ async def run_job(question: str, symbols: list[str], evidence, *, now: datetime,
     """Run one job to completion and return the result record (also on failure, with ``status: error``)."""
     from app.ai import copilot_spend
     lim = lim or limits()
-    if client is None and not api_runner.configured():
-        raise ResearchError("api_not_configured", "Research jobs need ANTHROPIC_API_KEY on the private backend.")
+    provider = providers.selected() if client is None else "anthropic"
+    if client is None and not providers.configured(provider):
+        raise ResearchError("api_not_configured", providers.missing(provider))
     if check_monthly:
         exceeded, monthly_spent, monthly_cap = await asyncio.to_thread(copilot_spend.monthly_status)
         if exceeded:
             await asyncio.to_thread(copilot_spend.record_refused, kind="research", source="research_job",
                                     backend="api_background", code="monthly_budget")
             raise ResearchError("monthly_budget", copilot_spend.monthly_budget_message(monthly_spent, monthly_cap))
-    model = copilot.model_id(model or os.environ.get("RESEARCH_MODEL") or copilot.DEFAULT_MODEL)
-    cfg = copilot.Settings(enabled=True, backend="anthropic", evidence=getattr(evidence, "label", "live"), model=model,
+    model = providers.model_for(provider, copilot.model_id(model or os.environ.get("RESEARCH_MODEL") or copilot.DEFAULT_MODEL))
+    cfg = copilot.Settings(enabled=True, backend=provider, evidence=getattr(evidence, "label", "live"), model=model,
                            effort="medium", fallbacks=False, key_configured=True)
     rec = _Recorder(lim, evidence, cfg)
     started = time.monotonic()
@@ -339,7 +340,7 @@ async def run_job(question: str, symbols: list[str], evidence, *, now: datetime,
         "model": model, "disclaimer": DISCLAIMER,
         **({"evidence_at": evidence.at.isoformat()} if cfg.evidence == "replay" else {}),
     }
-    run = api_runner.AgentRun(model=model)
+    run = api_runner.AgentRun(model=model, provider=provider)
     try:
         import anyio
         with anyio.fail_after(lim.timeout_s):

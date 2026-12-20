@@ -757,7 +757,7 @@ class Replies:
         from app.ai import copilot, copilot_spend
         from app.engine.chart_math import ET
         cfg = copilot.settings()
-        if cfg.backend == "anthropic":
+        if cfg.backend in copilot.BACKENDS:
             exceeded, monthly_spent, monthly_cap = await asyncio.to_thread(copilot_spend.monthly_status)
             if exceeded:
                 await asyncio.to_thread(copilot_spend.record_refused, kind="ask", source="telegram", backend=cfg.backend,

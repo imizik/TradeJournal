@@ -20,10 +20,10 @@ def _turn():
 
 def test_offered_backends_follow_what_is_usable(monkeypatch):
     monkeypatch.delenv("COPILOT_BACKENDS", raising=False)
-    assert copilot.requested_backends() == ("anthropic",)
+    assert copilot.requested_backends() == ("openai", "anthropic")
     monkeypatch.setenv("COPILOT_BACKENDS", "plan, anthropic, fake, plan")
     assert copilot.requested_backends() == ("anthropic",)  # the plan is gone; fake is never offered; duplicates dropped
-    assert copilot.BACKENDS == ("anthropic",)
+    assert copilot.BACKENDS == ("openai", "anthropic")
     assert copilot.offered_backends("anthropic", ("anthropic",), key_configured=True) == ("anthropic",)
     assert copilot.offered_backends("anthropic", ("anthropic",), key_configured=False) == ("anthropic",)
     assert copilot.offered_backends("fake", ("anthropic",), key_configured=True) == ("fake", "anthropic")
@@ -93,7 +93,7 @@ def test_a_turn_runs_on_the_api_and_is_recorded_with_its_model_and_cost(monkeypa
 
 
 def test_turn_billing_labels_keep_old_plan_rows_readable_and_shadow_apart():
-    assert copilot_spend.BILLING == {"anthropic": "api", "shadow": "api_background", "api_background": "api_background",
+    assert copilot_spend.BILLING == {"openai": "api", "anthropic": "api", "shadow": "api_background", "api_background": "api_background",
                                      "plan": "claude_plan", "fake": "none"}
 
 

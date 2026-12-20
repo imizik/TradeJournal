@@ -1,11 +1,11 @@
 """Copilot Lab: one bounded, read-only research conversation turn (docs/copilot-lab.md).
 
-A turn streams Claude's answer and lets it call only the allowlisted tools in
+A turn streams the model’s answer and lets it call only the allowlisted tools in
 ``copilot_tools``, with limits on rounds, calls, time and result size. The
 browser sends text-only history, so it can never forge a tool result; evidence
 is re-read when the model needs it. Nothing is saved: no plan, watch, alert or
 order. ``COPILOT_BACKEND=fake`` (the default) is a scripted stand-in that makes
-no API call; ``anthropic`` spends API credits.
+no API call. Both live providers spend API credits.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
 
-from app.ai import copilot_prompt, copilot_tool_summary, copilot_tools
+from app.ai import copilot_prompt, copilot_tool_summary, copilot_tools, providers
 from app.ai.copilot_answer import without_shape
 
 log = logging.getLogger(__name__)
@@ -51,12 +51,12 @@ MODEL_ID = re.compile(r"^[a-z0-9][a-z0-9.\-]{0,60}$")
 # "Explain this candle: NBIS 5m at 10:40 ET" (the Charts menu's line), with "on 2026-10-23" for an earlier session.
 MOMENT = re.compile(r"(?:(?P<symbol>[A-Z][A-Z0-9.\-]{0,9}) (?P<timeframe>1m|3m|5m|15m|30m|1h|4h|1D) )?at (?P<hour>\d{1,2}):(?P<minute>\d{2}) ET"
                     r"(?: on (?P<date>\d{4}-\d{2}-\d{2}))?")
-BACKENDS = ("anthropic",)  # what a turn may pick; `fake` is only ever the default
+BACKENDS = tuple(providers.KEYS)  # what a turn may pick; `fake` is only ever the default
 # Short progress notes between tool calls come back as thinking text; reasoning itself stays hidden.
 PROGRESS_BETA = "thinking-display-updates-2026-08-18"
 # USD per million tokens: input, output, cache read, 5-minute cache write. Haiku 5.5 is its rate for prompts of
 # 100K tokens or fewer (a copilot turn's prompt stays well under that); longer prompts bill at 5x.
-PRICES = {"claude-sonnet-5-5": (2.00, 10.00, 0.10, 2.50), "claude-opus-5-5": (4.00, 20.00, 0.20, 5.00),
+PRICES = {**providers.OPENAI_PRICES, "claude-sonnet-5-5": (2.00, 10.00, 0.10, 2.50), "claude-opus-5-5": (4.00, 20.00, 0.20, 5.00),
           "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
           "claude-opus-5": (5.00, 25.00, 0.50, 6.25),
           "claude-fable-5-2": (8.00, 40.00, 0.20, 10.00), "claude-fable-5-1": (10.00, 50.00, 0.25, 12.50)}
@@ -117,9 +117,9 @@ def settings() -> Settings:
     effort = os.environ.get("COPILOT_EFFORT", "medium").strip().lower()
     model = model_id(os.environ.get("COPILOT_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL)
     # An environment still saying COPILOT_BACKEND=plan means the API now: never a silent fall to the scripted model.
-    backend = "anthropic" if backend == "plan" else backend
-    backend = backend if backend in ("fake", "anthropic") else "fake"
-    key_configured = bool(os.environ.get("ANTHROPIC_API_KEY"))
+    backend = providers.selected() if backend in (*BACKENDS, "plan") else "fake"
+    key_configured = providers.configured(backend if backend != "fake" else "anthropic")
+    model = providers.SOL if backend == "openai" else model
     return Settings(
         enabled=os.environ.get("COPILOT_ENABLED") == "true",
         backend=backend,
@@ -127,10 +127,10 @@ def settings() -> Settings:
         daily_budget_usd=_float_env("COPILOT_DAILY_BUDGET_USD", 4.0),
         evidence=evidence if evidence in ("fixture", "live", "replay") else "fixture",
         model=model,
-        models=offered_models(model),
-        followup_model=followup_model(),
+        models=tuple(providers.OPENAI_PRICES) if backend == "openai" else offered_models(model),
+        followup_model="" if backend == "openai" else followup_model(),
         effort=effort if effort in ("low", "medium", "high") else "medium",
-        fallbacks=os.environ.get("COPILOT_FALLBACKS", "default") != "off",
+        fallbacks=backend != "openai" and os.environ.get("COPILOT_FALLBACKS", "default") != "off",
         key_configured=key_configured,
         turn_budget_usd=_float_env("COPILOT_TURN_BUDGET_USD", 0.25),
         replay_store=os.environ.get("COPILOT_REPLAY_STORE", ""),
@@ -179,10 +179,11 @@ def requested_backends() -> tuple[str, ...]:
 
 def offered_backends(default: str, wanted: tuple[str, ...], key_configured: bool) -> tuple[str, ...]:
     """The backends a turn may pick: the default first, then each requested one that is actually usable here
-    (anthropic needs the API key)."""
+    (each needs its own key)."""
     out = [default]
     for name in wanted:
-        if key_configured and name not in out:
+        available = key_configured if name == "anthropic" and default != "openai" else providers.configured(name)
+        if available and name not in out:
             out.append(name)
     return tuple(out)
 
@@ -193,7 +194,12 @@ def with_backend(cfg: Settings, backend: str | None) -> Settings:
         return cfg
     if backend not in cfg.backends:
         raise CopilotError("backend_not_offered", f"The {backend} backend is not offered on this server.")
-    return dataclasses.replace(cfg, backend=backend)
+    if backend == "openai":
+        return dataclasses.replace(cfg, backend=backend, model=providers.SOL, models=tuple(providers.OPENAI_PRICES),
+                                   key_configured=providers.configured(backend), followup_model="", fallbacks=False)
+    model = model_id(os.environ.get("COPILOT_MODEL") or DEFAULT_MODEL)
+    return dataclasses.replace(cfg, backend=backend, model=model, models=offered_models(model),
+                               key_configured=providers.configured(backend), followup_model=followup_model())
 
 
 def with_model(cfg: Settings, model: str | None) -> Settings:
@@ -245,6 +251,8 @@ def _price(model: str | None) -> tuple[float, float, float, float]:
 
 def cost_usd(model: str, usage: dict) -> float:
     i, o, r, w = _price(model)
+    if model and model.startswith("gpt-6") and sum(usage[k] for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")) > 272000:
+        i, o, r, w = i * 2, o * 1.5, r * 2, w * 2
     return round((usage["input_tokens"] * i + usage["output_tokens"] * o + usage["cache_read_input_tokens"] * r
                   + usage["cache_creation_input_tokens"] * w) / 1_000_000, 6)
 
@@ -1240,6 +1248,11 @@ def result_text(result: dict) -> str:
 
 
 def adapter_for(cfg: Settings):
+    if cfg.backend == "openai":
+        from app.ai.openai_api import Adapter
+        if not cfg.key_configured:
+            raise CopilotError("api_not_configured", "OPENAI_API_KEY is not set on the private backend.")
+        return Adapter(cfg)
     if cfg.backend == "anthropic":
         if not cfg.key_configured:
             raise CopilotError("api_not_configured", "ANTHROPIC_API_KEY is not set on the private backend.")
@@ -1508,6 +1521,8 @@ def call_metrics(event: dict) -> dict:
     split of its time (``TIMING_KEYS``); a fact-sheet read also keeps the symbol it read."""
     out = {k: event.get(k) for k in ("name", "status", "ms")} | dict(event.get("timing") or {})
     asked = event.get("input") if isinstance(event.get("input"), dict) else {}
+    if event.get("name") == "web_search":
+        out.update(query=asked.get("query"), results=event.get("results"))
     if event.get("name") == "get_fact_sheet" and asked.get("symbol"):  # the answer scorecard's deep reads go by it
         out["symbol"] = str(asked["symbol"]).upper()[:16]
     return out
@@ -1620,7 +1635,7 @@ CARRY_ITEMS = 6
 CARRY_ITEM_CHARS = 2500
 CARRY_SLOTS = 64
 CARRY_ID = r"^[0-9a-f]{32}$"
-NOT_CARRIED = copilot_tools.CARD_TOOLS | {"owner_context"}  # a card is not evidence; the pack is rebuilt every turn
+NOT_CARRIED = copilot_tools.CARD_TOOLS | {"owner_context", "web_search"}  # a card is not evidence; the pack is rebuilt every turn
 CARRY_END = "[End of earlier evidence]"
 _CARRY: dict[str, tuple[float, str, list[dict]]] = {}
 _CARRY_LOCK = threading.Lock()  # turns keep and read their carry on worker threads
@@ -1920,7 +1935,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     reminder and whether the owner context block is read."""
     system, job_tools, shape = copilot_prompt.PROMPTS[job], copilot_prompt.TOOLS[job], copilot_prompt.shape(job)
     owner_block = job in copilot_prompt.OWNER_BLOCK
-    if cfg.backend == "anthropic":
+    if cfg.backend in BACKENDS:
         from app.ai import copilot_spend
         exceeded, spent_m, cap_m = await asyncio.to_thread(copilot_spend.monthly_status)
         if exceeded:
@@ -1966,7 +1981,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                     # Where the wait went: each round's model time and, for a round that read tools, their wall clock.
                     "rounds_ms": [], "prefetch": [name for name, _ in warming]})
     calls = searched = 0
-    web = web and cfg.backend == "anthropic" and mode == "live"
+    web = web and cfg.backend in BACKENDS and mode == "live"
     deep = job in DEEP_JOBS  # a plan or review turn: more room, once it asks for one of DEEP_TOOLS or is on a review job
     cap = turn_cap(cfg, web, deep)
     web_offered = False
@@ -1998,7 +2013,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
             for round_no in range(cfg.max_rounds):
                 final: Round | None = None
                 allow = round_no < cfg.max_rounds - 1 and calls < cfg.max_tool_calls
-                web_offered = web_offered or (web and allow and searched < WEB_SEARCHES)
+                web_offered = (web_offered and cfg.backend == "anthropic") or (web and allow and searched < WEB_SEARCHES)
                 tools = job_tools + (web_tool() if web_offered else [])
                 round_started = time.monotonic()
                 async for kind, value in adapter.stream_round(system, messages, tools, allow):
@@ -2026,11 +2041,11 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                     # The query is kept with the turn's record: what left the server is visible after the fact.
                     metrics["tool_calls"].append({k: event.get(k) for k in ("name", "status", "ms", "results")} | {"query": event["input"]["query"]})
                     yield event
-                metrics.update(usage=dict(usage), cost_usd=round(spent_usd, 6) if cfg.backend == "anthropic" else 0.0)
+                metrics.update(usage=dict(usage), cost_usd=round(spent_usd, 6) if cfg.backend in BACKENDS else 0.0)
                 if final.model:
                     metrics["model"] = final.model
                 messages.append({"role": "assistant", "content": final.content})
-                spent = spent_usd if cfg.backend == "anthropic" else 0.0
+                spent = spent_usd if cfg.backend in BACKENDS else 0.0
                 if not deep and any(b.get("type") == "tool_use" and b.get("name") in DEEP_TOOLS for b in final.content):
                     deep, cap = True, turn_cap(cfg, web, True)
                 over_budget = spent is not None and spent >= cap
@@ -2063,7 +2078,20 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                 # The round's reads run side by side (each in its own worker thread, with its own timeout and error
                 # block); gather keeps their results in the order the model asked for them.
                 tools_started = time.monotonic()
-                ran = await asyncio.gather(*(_run_tool(evidence, b, cfg, turn) for b in runnable))
+                # OpenAI desk searches are separate query-only requests. Charge each before starting another.
+                searches = [b for b in runnable if cfg.backend == "openai" and b["name"] == "web_search" and web_offered]
+                ran = list(await asyncio.gather(*(_run_tool(evidence, b, cfg, turn) for b in runnable if b not in searches)))
+                for call in searches:
+                    if searched >= WEB_SEARCHES or spent_usd >= cap:
+                        refused.append(call)
+                        continue
+                    searched += 1
+                    text, event, extra, price = await adapter.search(call, now)
+                    spent_usd += price
+                    for key in usage:
+                        usage[key] += extra.get(key, 0)
+                    metrics.update(usage=dict(usage), cost_usd=round(spent_usd, 6))
+                    ran.append(({"type": "tool_result", "tool_use_id": call["id"], "content": text}, event))
                 timing["tools_ms"] = round((time.monotonic() - tools_started) * 1000)
                 ran_all += ran
                 results = [r for r, _ in ran] + [{"type": "tool_result", "tool_use_id": b["id"], "is_error": True,
@@ -2074,6 +2102,9 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                     yield event
                     if (proposal := proposal_event(event)) is not None:
                         yield proposal
+                if searches and spent_usd >= cap:
+                    yield stopped
+                    break
                 # The shape reminder rides behind the results: the answer is written right after it. Not while a web
                 # search's code step is still running: text there ends the paused step and the API refuses with a 400.
                 reminder = [] if open_server_calls(final.content) else [{"type": "text", "text": shape}]
@@ -2092,7 +2123,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
         metrics["tool_calls"].append({k: event.get(k) for k in ("name", "status", "ms")} | {"query": query})
         yield event
     seen()  # the turn's end: a long wait before the answer finished counts as silence too
-    metrics.update(total_ms=elapsed(), usage=usage, cost_usd=round(spent_usd, 6) if cfg.backend == "anthropic" else 0.0)
+    metrics.update(total_ms=elapsed(), usage=usage, cost_usd=round(spent_usd, 6) if cfg.backend in BACKENDS else 0.0)
     log.info("copilot turn backend=%s model=%s first_feedback_ms=%s first_text_ms=%s max_silence_ms=%s total_ms=%s "
              "rounds=%s tools=%s in=%s out=%s cache_read=%s cost=%s",
              cfg.backend, metrics["model"], metrics["first_feedback_ms"], metrics["first_text_ms"], metrics["max_silence_ms"],

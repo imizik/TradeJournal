@@ -1,7 +1,7 @@
 """Ask the Copilot Lab research job, on API credits, what set apart the Radar events that kept going from those that reversed.
 
 Reads the scorer's output (``scripts/radar_outcomes.py``), picks the events that went furthest each way at +60 min
-over the chosen sessions, and runs one research job (``app.ai.research_job``). It needs ``ANTHROPIC_API_KEY`` and saves nothing; the review goes
+over the chosen sessions, and runs one research job (``app.ai.research_job``). It needs the selected provider’s API key and saves nothing; the review goes
 to ``--out``.
 
 It sees outcomes, so it is hindsight: ideas for a later rule version, never a change to the current one or its

@@ -47,6 +47,8 @@ CACHE_KEY_VERSION = 1
 # standard 0.1x rule, not individually quoted by the skill. Haiku 5.5 is the
 # <=100K-token-prompt tier ($0.50/$2.50 beyond; packets are far below that).
 PRICING = {
+    "gpt-6.2-sol": (2., 10., .10),
+    "gpt-6-luna": (.10, .50, .01),
     "claude-fable-5-1": (10.00, 50.00, 0.25),
     "claude-fable-5": (10.00, 50.00, 1.00),
     "claude-opus-5-5": (4.00, 20.00, 0.20),
@@ -221,7 +223,7 @@ def default_runner(argv, *, input_text, env, cwd, timeout_s):
 
 def cli_env(environ=None):
     """Environment for ``claude -p``: plan login only (no API key / proxy / token)."""
-    drop = {"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"}
+    drop = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"}
     return {k: v for k, v in (os.environ if environ is None else environ).items() if k not in drop}
 
 
@@ -337,7 +339,7 @@ class ClaudeForecaster:
         files = [Path(self._env_file)] if self._env_file else list(DEFAULT_ENV_FILES)
         for path in files:
             try:
-                value = dotenv_values(path).get("ANTHROPIC_API_KEY")
+                value = dotenv_values(path).get("OPENAI_API_KEY" if self.model.startswith("gpt-") else "ANTHROPIC_API_KEY")
             except OSError:
                 value = None
             if value:
@@ -375,7 +377,27 @@ class ClaudeForecaster:
             kwargs["thinking"] = thinking
         return kwargs
 
+    def _call_openai(self, packet):
+        from backend.app.ai import openai_api
+
+        key = self._resolve_api_key()
+        if not key:
+            return _record("error", error="no_api_key")
+        body = openai_api.structured(self.model, self.prompt_text, _canonical_packet(packet), self.schema or api_schema(),
+                                     self.max_tokens, self.effort or "medium")
+        try:
+            result = openai_api.ask(body, self.timeout_s, key=key)
+        except openai_api.Error as exc:
+            return _record("timeout" if exc.code == "timeout" else "error", error=exc.code)
+        common = dict(usage=result.usage, cost_usd=compute_cost_usd(self.model, result.usage), model_reported=result.model)
+        if result.stop_reason != "end_turn":
+            return _record("error", error=result.stop_reason, **common)
+        status, forecast, error = parse_forecast_text(result.text, self._validate)
+        return _record(status, forecast=forecast, error=error, raw_text=result.text, **common)
+
     def _call_api(self, packet):
+        if self.model.startswith("gpt-"):
+            return self._call_openai(packet)
         import anthropic
 
         client = self._get_client()

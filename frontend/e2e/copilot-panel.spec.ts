@@ -384,3 +384,53 @@ for (const width of [1440, 375]) {
     await expect(page.getByTestId("copilot-model-toggle")).toHaveCount(0);
   });
 }
+
+test("switch all AI from the desk and the owner settings without a stale model", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const lab: Lab = { saved: new Map(), chats: [] };
+  await stubLab(page, lab);
+  let provider = "openai";
+  const configured = { openai: true, anthropic: true };
+  let refuse = false;
+  await page.route("**/copilot/provider", route => {
+    if (route.request().method() === "PUT") {
+      if (refuse) return route.fulfill({ status: 409 });
+      provider = route.request().postDataJSON().provider;
+    }
+    return route.fulfill({ json: { provider, configured } });
+  });
+  await page.route("**/copilot/status", route => {
+    const models = provider === "openai" ? ["gpt-6.2-sol", "gpt-6-luna"] : ["claude-sonnet-5-5", "claude-opus-5-5"];
+    return route.fulfill({ json: { ...ON, backend: provider, key_configured: true,
+      ai_provider: { provider, configured }, model: models[0], models, backends: ["openai", "anthropic"] } });
+  });
+  await page.goto("/copilot-lab?symbol=MRVL");
+  await page.getByTestId("copilot-model-toggle").click();
+  const picker = page.getByLabel("AI provider for all devices and jobs");
+  await expect(picker).toHaveValue("openai");
+  await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-luna");
+  await picker.selectOption("anthropic");
+  await expect(page.getByLabel("Model", { exact: true })).toHaveValue("claude-sonnet-5-5");
+  await page.getByLabel("Message").fill("Review MRVL");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText(ANSWER)).toBeVisible();
+  expect(lab.chats[0].backend).toBeUndefined();
+  expect(lab.chats[0].model).toBeUndefined();
+  await page.goto("/ai-provider");
+  const codex = page.getByRole("button", { name: /Codex/ });
+  const claude = page.getByRole("button", { name: /Claude/ });
+  await expect(claude).toHaveAttribute("aria-pressed", "true");
+  refuse = true;
+  await codex.click();
+  await expect(page.getByText(/Couldn’t confirm/)).toBeVisible();
+  await expect(claude).toHaveAttribute("aria-pressed", "true");
+  refuse = false;
+  await codex.click();
+  await expect(codex).toHaveAttribute("aria-pressed", "true");
+  configured.anthropic = false;
+  await page.reload();
+  await expect(claude).toBeDisabled();
+  await expect(codex).toHaveAttribute("aria-pressed", "true");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await page.screenshot({ path: test.info().outputPath("ai-provider.png") });
+});

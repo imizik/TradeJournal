@@ -591,7 +591,7 @@ def _turn(text: str, now: float, events: list | None = None, kind: str = "prep")
     cfg = copilot.settings()
     now_et = datetime.fromtimestamp(now, ET)
     history = [{"role": "user", "content": text}]
-    if cfg.backend == "anthropic":
+    if cfg.backend in copilot.BACKENDS:
         exceeded, monthly_spent, monthly_cap = copilot_spend.monthly_status()
         if exceeded:
             copilot_spend.record_refused(kind=kind, source=kind, backend=cfg.backend, code="monthly_budget")

@@ -2,7 +2,7 @@
 it follows through the day, on paper until it earns a place.
 
 - **The opening call.** At ``FIRST_CALL`` (09:45 New York, once the opening range and VWAP exist) Claude is asked once
-  through the Anthropic API (``api_runner.ask``, on API credits and the monthly cap): from the session's facts (SPY's
+  through the selected API (``api_runner.ask``, on API credits and the monthly cap): from the session's facts (SPY's
   minutes against its VWAP and opening range, the indices' day from Radar, VIX, the 10-year, today's macro calendar) it
   says ``risk_on``, ``risk_off`` or ``mixed``, why, and one to three things that would flip it, each written as a check
   the code can run (``FLIP_METRICS`` above or below a number).

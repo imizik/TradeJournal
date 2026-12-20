@@ -4,7 +4,7 @@ A pipeline that judges trading ideas automatically and records every one it
 judges. Searching many variations always turns up a few that look good by
 luck, so the factory's main job is to throw those out before anyone trades
 them. Step 1 is the rules engine, the gates and the ledger; step 2 is
-[the weekly loop](#the-weekly-loop), where Claude proposes the next ideas
+[the weekly loop](#the-weekly-loop), where the idea model proposes the next ideas
 from the ledger every Sunday; step 3, paper trading whatever passes, is not
 built yet ([what comes next](#what-comes-next)).
 
@@ -118,13 +118,13 @@ Every Sunday at 10:00 (New York time on this Mac) launchd runs
    and pushed first (marked incomplete), since those candidates count toward
    the bar; a checkout with uncommitted or untracked files does not start.
 
-The idea model is the Anthropic API on API credits (`week --use-api`): Opus at
+The idea model uses the [selected API](copilot-lab.md#choosing-the-ai-provider) on API credits (`week --use-api`) at
 high effort, with no tools, reading the brief and answering in `IDEAS_SCHEMA`:
 each idea's title, hypothesis, what it builds on and changes, and whether it came
 from the evidence; its lessons; and building blocks it wants. An error, no answer,
 a refusal or a spent monthly AI budget (`AI_MONTHLY_BUDGET_USD`) stops the week
-before anything is judged. The key is
-`ANTHROPIC_API_KEY` in `backend/.env`.
+before anything is judged. The factory checkout needs its own `OPENAI_API_KEY` or
+`ANTHROPIC_API_KEY` in `backend/.env`. The VPS menu cannot update a separate Mac checkout.
 
 ```bash
 cd /Users/user/TradeJournal-factory
