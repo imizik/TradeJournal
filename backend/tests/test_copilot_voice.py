@@ -43,7 +43,8 @@ def _post(client, audio=WAV, **form):
     return client.post("/copilot/transcribe", files={"audio": ("clip.wav", audio, "audio/wav")}, data=form)
 
 
-def test_a_clip_comes_back_as_text_with_tickers_mapped_and_the_audio_is_gone(lab, speech, caplog):
+def test_a_clip_comes_back_as_text_with_tickers_mapped_and_the_audio_is_gone(lab, speech, caplog, engine):  # noqa: F811
+    # Start with an empty trading history. Earlier imports on the same worker would put their symbols first.
     with caplog.at_level(logging.DEBUG):
         response = _post(lab, audio_ms="2500")
     assert response.status_code == 200

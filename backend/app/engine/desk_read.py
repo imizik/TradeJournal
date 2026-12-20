@@ -138,7 +138,7 @@ async def read(symbol: str, *, refresh: bool = False, kept_only: bool = False, n
         # Asked again after the wait for the lock: he may have stopped following it meanwhile.
         if await asyncio.to_thread(_not_followed, symbol) is not False:
             return {"state": "hidden"}
-        if cfg.backend == "anthropic":
+        if cfg.backend in copilot.BACKENDS:
             exceeded, monthly_spent, monthly_cap = await asyncio.to_thread(copilot_spend.monthly_status)
             if exceeded:
                 await asyncio.to_thread(copilot_spend.record_refused, kind=KIND, source="desk", backend=cfg.backend,

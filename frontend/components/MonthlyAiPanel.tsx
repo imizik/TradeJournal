@@ -50,7 +50,7 @@ export default function MonthlyAiPanel({ month, monthLabel, closedTrades, initia
         </button>
       </div>
       <div className="space-y-3 p-4 text-sm text-muted-foreground">
-        <p>Claude review across the {closedTrades} trade{closedTrades === 1 ? "" : "s"} that closed in {monthLabel}.</p>
+        <p>AI review across the {closedTrades} trade{closedTrades === 1 ? "" : "s"} that closed in {monthLabel}.</p>
         {error ? <p className="text-red-400">{error}</p>
           : status === "loading" ? <p>Reviewing the month&apos;s statistics and daily reviews. This can take a minute or two…</p>
           : review ? <Result review={review} generatedAt={generatedAt} />

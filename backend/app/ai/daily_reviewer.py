@@ -26,7 +26,7 @@ def review_trading_day(
     fills_by_trade_id: dict[str, list[Fill]],
     session: Session,
 ) -> dict:
-    """One day's review, from Claude through the Anthropic API (app.ai.api_runner)."""
+    """One day's review, through the selected API (app.ai.api_runner)."""
     context = _assemble_daily_context(day, trades, fills_by_trade_id, session)
     context["history"] = _history_context(date.fromisoformat(day), session)
     from app.ai import review_context

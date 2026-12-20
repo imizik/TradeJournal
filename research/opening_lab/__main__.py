@@ -48,6 +48,17 @@ def _model(args, trade=False):
         return FakeForecaster(), "fake"
     from .model import ClaudeForecaster
 
+    if args.backend == "api" and args.model == "selected":
+        from backend.app.ai import providers
+        from dotenv import dotenv_values
+        from .model import DEFAULT_ENV_FILES
+        # The lab reads its credentials from files. Shell keys may belong to a different installation.
+        available = set()
+        for path in DEFAULT_ENV_FILES:
+            values = dotenv_values(path)
+            available.update(name for name, key in providers.KEYS.items() if (values.get(key) or "").strip())
+        provider = providers.selected(available=available)
+        args.model = providers.model_for(provider, DEFAULT_MODEL)
     thinking = 2048 if args.thinking == "adaptive" else 0
     settings = {"model": args.model, "backend": args.backend, "effort": args.effort,
                 "thinking": args.thinking, "max_tokens": args.max_tokens,
@@ -90,10 +101,10 @@ def main(argv=None):
 
     def model_options(p):
         p.add_argument("--model", required=True,
-                       help=f"Claude model id (e.g. {DEFAULT_MODEL}); 'fake' for a free dry run; "
+                       help=f"selected (app provider) or model id (e.g. {DEFAULT_MODEL}); 'fake' for a free dry run; "
                             "'none' for baselines only")
         p.add_argument("--backend", choices=("api", "cli"), default="api",
-                       help="api = Anthropic API key (billed); cli = claude -p on the Claude plan")
+                       help="api = selected model’s API key (billed); cli = claude -p on the Claude plan")
         p.add_argument("--thinking", choices=("adaptive", "off"), default="adaptive",
                        help="adaptive = the model decides how much to think (a 2,048-token budget "
                             "on older models); off = no thinking where the model allows")

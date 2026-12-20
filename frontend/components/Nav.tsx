@@ -77,6 +77,7 @@ const GROUPS: { name: string; items: NavItem[] }[] = [
     { href: "/analytics", label: "Analytics", icon: BarChart2 },
   ] },
   { name: "More pages", items: [
+    { href: "/ai-provider", label: "AI provider", icon: Bot },
     { href: "/radar", label: "Radar", icon: Telescope },
     { href: "/scanner", label: "Scanner", icon: Radar },
     { href: "/theses", label: "Theses", icon: Lightbulb },

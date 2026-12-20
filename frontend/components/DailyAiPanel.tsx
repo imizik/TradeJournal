@@ -71,7 +71,7 @@ export default function DailyAiPanel({
 
       <div className="space-y-3 p-4 text-sm text-muted-foreground">
         <p>
-          Full-day Claude review for {dayLabel}. Inputs include {tradeCount} journal trade{tradeCount === 1 ? "" : "s"}{hasDayContext ? " and your saved day thoughts and plans" : ""}.
+          Full-day AI review for {dayLabel}. Inputs include {tradeCount} journal trade{tradeCount === 1 ? "" : "s"}{hasDayContext ? " and your saved day thoughts and plans" : ""}.
         </p>
         {error ? (
           <p className="text-red-400">{error}</p>

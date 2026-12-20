@@ -8,7 +8,7 @@ import type { PlanPosition } from "@/components/dashboard/PlansCard";
 
 export type CopilotStatus =
   | { enabled: false; reason: string }
-  | { enabled: true; backend: "fake" | "anthropic"; evidence: "fixture" | "live" | "replay"; model: string; effort: string;
+  | { enabled: true; backend: "fake" | Backend; ai_provider?: ProviderStatus; evidence: "fixture" | "live" | "replay"; model: string; effort: string;
       replay?: { at: string; session: string; passes_before: number; last_pass_at: string } | { error: string };
       fallbacks: boolean; key_configured: boolean; tools: string[];
       /** The models a turn may pick (the server's default first); absent on older servers. */
@@ -183,7 +183,8 @@ export type LabMessage = { plan_context?: true; exchange_id?: string; role: "use
 /** One status read per page load, shared by the nav, the panels and every Ask copilot button. Only an answer is
  * kept: a failed read is tried again by the next caller. */
 let statusOnce: Promise<CopilotStatus> | null = null;
-export function copilotStatus(): Promise<CopilotStatus> {
+export function copilotStatus(refresh = false): Promise<CopilotStatus> {
+  if (refresh) statusOnce = null;
   statusOnce ??= getCopilotStatus().catch(error => { statusOnce = null; throw error; });
   return statusOnce;
 }
@@ -206,22 +207,16 @@ export function parseFrame(frame: string): CopilotEvent | null {
   }
 }
 
-/** Stream one turn. History is text-only: the server re-reads evidence rather than trusting the browser. */
-export type Backend = "anthropic";
+export type Backend = "anthropic" | "openai";
+export type ProviderStatus = { provider: Backend | null; configured: Record<Backend, boolean> };
 export const MODEL_KEY = "copilot.model";
-export const BACKEND_KEY = "copilot.backend";
+export const PROVIDER_CHANGED = "copilot-provider-changed";
 
-/** The backend the owner picked for their turns in this browser, when the server still offers it. */
-export function pickedBackend(status: CopilotStatus | null): Backend | null {
-  if (!status?.enabled || !status.backends || status.backends.length < 2) return null;
-  try {
-    const saved = window.localStorage.getItem(BACKEND_KEY) as Backend | null;
-    return saved && status.backends.includes(saved) ? saved : null;
-  } catch { return null; }
-}
-
-export function rememberBackend(backend: Backend | null) {
-  try { if (backend) window.localStorage.setItem(BACKEND_KEY, backend); else window.localStorage.removeItem(BACKEND_KEY); } catch { /* per-browser convenience only */ }
+export function invalidateCopilotStatus() {
+  statusOnce = null;
+  rememberModel(null);
+  window.dispatchEvent(new Event(PROVIDER_CHANGED));
+  try { localStorage.setItem(PROVIDER_CHANGED, String(Date.now())); } catch { /* refresh on next visit */ }
 }
 
 /** The model the owner picked for their turns in this browser, when the server still offers it. */
