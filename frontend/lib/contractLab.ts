@@ -177,6 +177,7 @@ export function modelRow(chain:ChainReply, row:ChainReply["rows"][number], spot:
   const friction=flat-decay-vol;
   const needed=t.goal/100*debit;
   const priceForGoal=stockForGoal(spot,k,t.side,pnl,needed);
+  const breakEven=stockForGoal(spot,k,t.side,pnl,0);
   // Entry assumptions change dollars and whole lots, never the IV fitted to the live midpoint.
   function simulate({entry=ask!,minutes=t.minutes,shift=t.ivShift,spread=t.spread}={}) {
     const vol=iv!+shift/100;
@@ -205,7 +206,7 @@ export function modelRow(chain:ChainReply, row:ChainReply["rows"][number], spot:
   const ceiling=maxEntry(atTarget+debit,t.goal,t.fee);
   const askSize=option.ask_size!=null && Number.isSafeInteger(option.ask_size) && option.ask_size>=0?option.ask_size:null;
   return {key:option.symbol, expiry, strike:k, bid, ask, askSize, quoted:option.quoted_at!, wide:option.wide,
-    iv, debit, lots, priceForGoal, atTarget, flat, atWrong, decay, vol, friction, pnl,simulate,
+    iv, debit, lots, priceForGoal, breakEven, atTarget, flat, atWrong, decay, vol, friction, pnl,simulate,
     ceiling,plan:entryPlan(ceiling,atWrong+debit,t,lots),stresses,
     passed:stresses.filter(s=>s.result?.failures.length===0).length,
     missing:stresses.filter(s=>!s.result).length,

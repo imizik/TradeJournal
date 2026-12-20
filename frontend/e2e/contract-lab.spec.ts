@@ -1,3 +1,4 @@
+import { delayedCheck } from "../app/contract-lab/PlanCheck";
 import { evaluate, readIdea } from "../app/contract-lab/ideas";
 import { expect, test, type Page } from "@playwright/test";
 import type { ChainReply } from "../components/copilot/DeskChain";
@@ -875,4 +876,86 @@ test("a mismatched reply offers an unsent formatting request and never an apply 
   await expect(dialog.getByLabel("Message",{exact:true})).toHaveValue(/LAB NVDA/);
   await expect(dialog.getByRole("button",{name:/Apply inputs/})).toHaveCount(0);
   expect(questions).toHaveLength(1);
+});
+
+test("plan check inverts break-even on cents and combines a late mark with two worse fills",()=>{
+  for(const side of ["call","put"] as const){
+    const data=chain(expiries[0]);
+    const t={...defaults,side,budget:300,goal:1,target:2,loss:100};
+    const r=modelRow(data,data.rows[2],100,t,at)!;
+    const even=r.breakEven!;
+    expect(r.pnl(even)).toBeGreaterThanOrEqual(-1e-9);
+    expect(r.pnl(even+(side==="call"?-.01:.01))).toBeLessThan(0);
+    const {target,wrong}=levels(100,t);
+    const check=delayedCheck(r,t,target,wrong)!;
+    const late=modelRow(data,data.rows[2],100,{...t,minutes:t.minutes+15},at)!;
+    expect(check.gain).toBeCloseTo(100*(late.atTarget-6)/(r.debit+3),8);
+    expect(check.loss).toBeCloseTo(100*(late.atWrong-6)/(r.debit+3),8);
+    expect(check.failures).toEqual([]);
+    expect(delayedCheck({...r,askSize:null},t,target,wrong)!.failures).toContain("unconfirmed size");
+    expect(delayedCheck(r,{...t,budget:r.debit+1},target,wrong)!.failures).toContain("debit cap");
+    expect(delayedCheck(r,t,target,side==="call"?0:500)!.loss).toBeCloseTo(-100);
+    expect(delayedCheck(r,{...t,minutes:340},target,wrong)).toBeNull();
+  }
+});
+
+test("plan check keeps Lens on its clock and inspects only a sized alternative",async({page})=>{
+  await setup(page);
+  const check=page.getByRole("region",{name:"Plan check"});
+  await expect(check).toContainText("No loaded contract");
+  await expect(check).toContainText("Lens upper level ($100.50)");
+  await expect(check).toContainText("No goal odds inferred");
+  await page.getByLabel("Max debit $").fill("450");
+  await page.getByLabel("Gain goal %").fill("1");
+  await page.getByLabel("Target move %").fill("2");
+  await page.getByLabel("Loss limit %").fill("100");
+  await page.getByRole("button",{name:/^\$102\.5 · 12-18/}).click();
+  await check.getByRole("button",{name:/Inspect .*\$100/}).click();
+  await expect(check).toContainText("· Selected");
+  await expect(page.getByText(/Pinned \$100/)).toBeVisible();
+  await page.getByLabel("Minutes",{exact:true}).fill("340");
+  await expect(check).toContainText("Late exit outside session");
+  await expect(check.getByText("15m late")).toHaveCount(0);
+});
+
+for(const side of ["down","pass"] as const)test("morning call locks "+side+" only on confirmation before viewing any rankings",async({page})=>{
+  await page.setViewportSize({width:side==="pass"?1280:390,height:850});
+  const watch="a".repeat(64), day="2026-12-21";
+  const now=Date.parse(day+"T10:03:00-05:00")/1000;
+  const base={day,watch,now,start:now-50,cutoff:now+80};
+  const prices=Object.fromEntries(["ABC","DEF","GHI","JKL"].map((s,i)=>[s,Array.from({length:16},(_,j)=>100+Math.sin(j/3+i)*.6)]));
+  let reads=0;
+  const posts:unknown[]=[];
+  const symbol=side==="pass"?null:"ABC";
+  await page.route("**/copilot/desk/ticks?*",r=>r.fulfill({json:{state:"ok",rows:{ABC:{last:102,at:now,trade_at:now-2}},poll_seconds:5}}));
+  await page.route("**/copilot/contract-decisions*",r=>{
+    if(r.request().method()==="POST")posts.push(r.request().postDataJSON());
+    return r.fulfill({json:posts.length?{...base,state:"locked",saved:now,symbol,side}:
+      {...base,state:reads++?"open":"collecting",prices}});
+  });
+  const h=await setup(page,"/contract-lab?mode=morning");
+  await expect(page.getByText(/Waiting for the opening/)).toBeVisible();
+  await page.clock.fastForward(2000);
+  await expect(page.getByRole("img",{name:/Open .* at 9:45/})).toHaveCount(4);
+  await expect(page.getByText("$102.00",{exact:false})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Lock call"})).toBeDisabled();
+  await page.getByRole("button",{name:"ABC bullish"}).click();
+  await page.getByRole("button",{name:side==="pass"?"Pass":"ABC bearish",exact:true}).click();
+  expect(posts).toHaveLength(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+  const confirm=page.getByRole("button",{name:/Lock (ABC bearish|Pass)/});
+  if(side==="down"){
+    const tabs=await page.getByRole("navigation",{name:"Main tabs"}).boundingBox();
+    const box=await confirm.boundingBox();
+    expect(box!.y+box!.height).toBeLessThan(tabs!.y);
+  }
+  await confirm.click();
+  await expect(page.getByText(/Locked at/)).toBeVisible();
+  expect(posts).toEqual([{kind:"morning",day,watch,symbol,side}]);
+  await page.reload();
+  await expect(page.getByText(/Locked at/)).toBeVisible();
+  await expect(page.getByRole("button",{name:"ABC bullish"})).toHaveCount(0);
+  if(symbol)await expect(page.getByRole("link",{name:"Explore ABC puts"})).toHaveAttribute("href","/contract-lab?symbol=ABC&side=put");
+  expect(h.polls()).toBe(0);
+  expect(h.sent()).toBe(0);
 });

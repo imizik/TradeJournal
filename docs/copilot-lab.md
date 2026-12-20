@@ -2157,6 +2157,32 @@ at the adverse price. This is a scenario screen with no expected-return claim. T
 checkpoint retains its own reference price and clock. Neither probability estimates direction or
 the chance of hitting a custom target.
 
+**Plan check** keeps the chosen strike and default ranking intact. It solves for break-even
+on stock cents at the chosen exit. The Lens gap compares the goal price to the directional
+edge of the original hour, even when the two clocks differ. No custom odds are estimated.
+Per $100 paid, compare the target on time, 15 minutes late, and late with a further three
+cents worse on each side. The last case adds $3 per contract to the debit and subtracts
+$3 from late proceeds with a zero floor, holding quantity fixed. The highest stressed
+target among loaded rows requires base and combined gain, loss and budget tests and
+enough displayed ask size. Ties preserve default order. It cannot guarantee a fill.
+Late scenarios beyond the session are unavailable. This panel stays outside first pick.
+
+**Morning call** at `/contract-lab?mode=morning` opens separately from the workbench.
+The existing owner-only decision endpoint accepts `GET ?morning=true` and a strict
+`kind=morning` POST. The server reads an optional read-only board from
+`/var/lib/tj-morning-board/` with a sessions.json array of ISO dates and one YYYY-MM-DD.json
+per session. Each includes day, watch digest, published timestamp, and prices for four
+tickers (open and 15 minute closes through 09:45 ET). The app has no access to the
+collector. No board means no call. Current prints use the shared visible desk quote feed.
+There are no contract rankings, forecasts or auto-submissions in this view.
+Choose one ticker up or down over the 30 minutes following the 10:04:30 ET stock quote,
+or explicitly pass. The server accepts only the first matching call from publication
+at or after 10:02:10 until strictly before 10:04:20 ET. It saves a separate receipt in
+`data/morning_decisions.sqlite3` with server time and source digest. Repeating the same
+choice returns its original timestamp. Unanswered sessions stay distinct from passes.
+Any comparison with the matching locked contracts and actual quote receipts is offline,
+after the full study. Opening the regular Lab after locking shows current chains only.
+
 **Max entry** is the highest premium per share that meets the gain goal at the target, the loss
 limit at the wrong price and the budget for one contract at the chosen horizon. Divide modeled net
 proceeds at the target by one plus the desired return. Divide net proceeds at the wrong price by
