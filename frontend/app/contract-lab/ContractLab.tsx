@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { useMorning } from "../market-lens/MarketLens";
 import { Journal, Track, type RecordView } from "./Decisions";
 import FirstPick from "./FirstPick";
+import PlanCheck from "./PlanCheck";
 import Challenge, { challenge, IdeaBox } from "./Challenge";
 import ScenarioExplorer, { EntryLimit, stressCount, type MapPoint } from "./ScenarioExplorer";
 import Payoff, { dollars, signed, tag, tone } from "./Payoff";
@@ -43,6 +44,7 @@ export default function ContractLab(props:Props) {
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <h1 className="text-2xl font-semibold tracking-tight">Contract Lab</h1>
+        <Link className="text-xs text-primary hover:underline" href="/contract-lab?mode=morning">Morning call</Link>
         <Link className="rounded-md border px-3 py-2 text-xs font-medium text-primary hover:bg-secondary"
           href={`/contract-lab?symbol=${props.symbol}${props.firstPick?"":"&mode=assisted"}`}>{props.firstPick?"Explore contracts":"Track first pick"}</Link>
         <Link className="text-xs text-primary hover:underline" href="/market-lens">Market Lens ↗</Link>
@@ -190,6 +192,8 @@ function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
         {!issue && !invalidText && !rows.length && <p role="status">No fresh two-sided standard quotes could be priced. Waiting for the next update.</p>}
         {!issue && !invalidText && rows.length>0 && !rows.some(r=>r.lots) && <p role="status">No whole contract fits this debit cap.</p>}
         {spot && selected && selected.lots>0?<><Detail key={revision} {...{symbol,spot,selected,others,wrong,target,fitCount,lens}} thesis={draft}
+          check={<PlanCheck {...{rows,selected,spot,target,wrong,now}} lens={gap?lens:null} thesis={draft}
+            inspect={r=>select({date:r.expiry,strike:r.strike})}/>}
           ask={point=>open(challenge(symbol,spot,a!.trade_at!,draft,[selected,...others],lensLine,point))}/>
           <Track done={saved} draft={{symbol,spot,trade_at:a!.trade_at!,target,wrong,thesis:draft,contracts:[selected,...others],
             lens:lens?{base:lens.base,start:lens.start,move:lens.point.move,both:lens.point.both,delayed:lens.delayed===true}:null}}/></>:
@@ -213,7 +217,8 @@ function Workbench({symbol,side,expiry,strike,firstPick,assisted}:Props) {
   </>;
 }
 
-function Detail({symbol,spot,selected:r,others,wrong,target,fitCount,lens,thesis:t,ask}:{
+function Detail({symbol,spot,selected:r,others,wrong,target,fitCount,lens,thesis:t,ask,check}:{
+  check:React.ReactNode;
   symbol:string;spot:number;selected:Scenario;others:Scenario[];wrong:number;target:number;fitCount:number;lens:ReturnType<typeof useLens>;thesis:Thesis;ask:(point?:MapPoint)=>void;
 }) {
   const need=r.priceForGoal;
@@ -240,6 +245,7 @@ function Detail({symbol,spot,selected:r,others,wrong,target,fitCount,lens,thesis
           <div className={muted}>{pct(100*value/r.debit)}</div>
         </div>)}
     </div>
+    {check}
     <ScenarioExplorer askCell={ask} {...{r,t,spot,target,wrong,lens}}>
     <div className="mx-auto max-w-[650px]">
       <Payoff row={r} {...{others,spot,wrong,target}}/>

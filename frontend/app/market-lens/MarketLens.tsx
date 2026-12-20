@@ -288,6 +288,7 @@ export default function MarketLens() {
       <h1 className="text-2xl font-semibold tracking-tight">Market Lens</h1>
       <div className="flex flex-wrap items-center gap-3">
         <Quote symbol={symbol}/>
+        <Link className="text-sm text-primary hover:underline" href="/contract-lab?mode=morning">Morning call</Link>
         <Link className="rounded-md border px-3 py-2 text-sm text-primary hover:bg-secondary" href={"/contract-lab?symbol="+encodeURIComponent(symbol)}>Contract Lab →</Link>
       </div>
     </header>
