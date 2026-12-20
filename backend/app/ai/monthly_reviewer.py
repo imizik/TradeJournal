@@ -6,7 +6,7 @@ York calendar, the dashboard's rule), broken down by ticker, time of day, hold
 time, side, days to expiry, entry flags, size, weekday, with or without a
 captured plan, and SPY's day; the month's daily reviews (grades, rules kept and
 broken, patterns); last month's numbers and its commitment. Like the daily
-review it asks Claude through the Anthropic API (app.ai.api_runner).
+review it uses the selected API (app.ai.api_runner).
 """
 
 from __future__ import annotations

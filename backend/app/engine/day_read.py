@@ -361,7 +361,7 @@ async def read(*, refresh: bool = False, now: float | None = None) -> dict:
         if not refresh and before and before["count"] + before["refused"] > 0:
             return {"state": "none", "today": before, "message": "Today's read was written earlier. Refresh writes it again."}
         cfg = copilot.settings()
-        if cfg.backend == "anthropic":
+        if cfg.backend in copilot.BACKENDS:
             exceeded, monthly_spent, monthly_cap = await asyncio.to_thread(copilot_spend.monthly_status)
             if exceeded:
                 await asyncio.to_thread(copilot_spend.record_refused, kind=KIND, source="desk", backend=cfg.backend, code="monthly_budget")

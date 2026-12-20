@@ -359,9 +359,9 @@ async def run_turn(question: str, symbol: str, now: float) -> tuple[str, str | N
     if not cfg.enabled:
         return "", "Copilot Lab is off."
     model = os.environ.get("COMPANION_MODEL", "").strip()
-    if model and copilot.MODEL_ID.match(model):
+    if cfg.backend != "openai" and model and copilot.MODEL_ID.match(model):
         cfg = dataclasses.replace(cfg, model=model)
-    if cfg.backend == "anthropic":
+    if cfg.backend in copilot.BACKENDS:
         exceeded, monthly_spent, monthly_cap = await asyncio.to_thread(copilot_spend.monthly_status)
         if exceeded:
             await asyncio.to_thread(copilot_spend.record_refused, kind="companion", source="companion", backend=cfg.backend,

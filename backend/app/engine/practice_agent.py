@@ -7,6 +7,8 @@ import json
 import math
 import os
 
+from app.ai import providers
+
 PROMPT_VERSION = "a3-neutral-opportunities-v1"
 PROMPT = """Return one JSON object with choices, an array containing exactly one
 choice for each supplied opportunity. Each choice has opportunity_id, decision
@@ -34,13 +36,28 @@ def config() -> dict | None:
         raise ValueError("Agent limits must be finite and positive")
     if value["timeout_seconds"] > 120 or value["output_tokens"] > 4000 or value["input_tokens"] > 20000:
         raise ValueError("A3 hard maximum is 120 seconds, 20000 input and 4000 output tokens")
+    provider = providers.selected()
+    value["provider"] = provider
+    if provider == "openai":
+        # Preserve explicit activation and limits. Reserve at the higher cache-write rate for all input.
+        model = providers.model_for(provider, value["model"])
+        price, output, _, write = providers.OPENAI_PRICES[model]
+        value.update(model=model, input_usd_per_million=max(price, write), output_usd_per_million=output)
     return value
 
 
 def _call(payload: dict, limits: dict) -> dict:
+    if limits.get("provider") == "openai":
+        from app.ai import openai_api
+        result = openai_api.ask({"model": limits["model"], "instructions": PROMPT, "input": json.dumps(payload),
+                                 "max_output_tokens": limits["output_tokens"], "store": False,
+                                 "text": {"format": {"type": "json_object"}}}, limits["timeout_seconds"])
+        usage = result.usage
+        return {"raw": result.text, "usage": {"input_tokens": sum(usage.values()) - usage["output_tokens"],
+                                               "output_tokens": usage["output_tokens"]}, "stop_reason": result.stop_reason}
     from anthropic import Anthropic
     # No automatic retries: a timeout can already have incurred charges.
-    client = Anthropic(timeout=limits["timeout_seconds"], max_retries=0)
+    client = Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], base_url="https://api.anthropic.com", timeout=limits["timeout_seconds"], max_retries=0)
     message = client.messages.create(model=limits["model"], max_tokens=limits["output_tokens"],
         system=PROMPT, messages=[{"role": "user", "content": json.dumps(payload)}])
     raw = "".join(block.text for block in message.content if getattr(block, "type", None) == "text")
@@ -52,7 +69,8 @@ def invoke(payload: dict, limits: dict) -> dict:
     """A finite child enforces wall-clock runtime even if a transport stalls."""
     import subprocess
     import sys
-    env = {k: v for k, v in os.environ.items() if k in {"ANTHROPIC_API_KEY", "PATH", "SYSTEMROOT", "SSL_CERT_FILE", "SSL_CERT_DIR"}}
+    key = providers.KEYS[limits.get("provider", "anthropic")]
+    env = {k: v for k, v in os.environ.items() if k in {key, "PATH", "SYSTEMROOT", "SSL_CERT_FILE", "SSL_CERT_DIR"}}
     result = subprocess.run([sys.executable, "-m", "app.engine.practice_agent"],
         input=json.dumps({"payload": payload, "limits": limits}), text=True,
         capture_output=True, timeout=limits["timeout_seconds"], env=env, check=True)

@@ -251,7 +251,6 @@ def tag_notes(db: Session, now: float, ask: Callable | None = None) -> int:
     if ask is None:
         if not api_runner.configured():
             return 0  # no key: left untagged until there is one
-        ask = lambda system, message: api_runner.ask(system, message, SCHEMA, model=TAG_MODEL, kind=TAG_KIND, timeout=60).data  # noqa: E731
     setups, mistakes = vocabulary(db)
     for note in notes:
         trade_id = trade_for_anchor(db, f"{note.account_id}:{note.source_key}")
@@ -261,8 +260,13 @@ def tag_notes(db: Session, now: float, ask: Callable | None = None) -> int:
         else:
             contract = contract_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike, trade.expiration)
             try:
-                tags = clean_tags(ask(SYSTEM, tag_message(note.text, trade, contract, setups, mistakes)))
-                note.tags_json = json.dumps({**tags, "model": TAG_MODEL})
+                message = tag_message(note.text, trade, contract, setups, mistakes)
+                if ask is None:
+                    answer = api_runner.ask(SYSTEM, message, SCHEMA, model=TAG_MODEL, kind=TAG_KIND, timeout=60)
+                    tags, model = clean_tags(answer.data), answer.model
+                else:
+                    tags, model = clean_tags(ask(SYSTEM, message)), TAG_MODEL
+                note.tags_json = json.dumps({**tags, "model": model})
             except api_runner.ApiUnavailable:
                 db.rollback()
                 return 0  # no key or the monthly cap: tried again next pass, nothing stored

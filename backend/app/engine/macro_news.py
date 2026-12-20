@@ -15,7 +15,7 @@ also needs ``MACRO_DIGEST_PINGS=true``.
   (halved every ``HALF_LIFE_H`` hours). No model call. The top ``KEEP`` are saved under ``backend/data/chatter/macro.json``
   (no table); the Feed reads that file only.
 - **Digest** (``MACRO_DIGEST_PINGS=true``): at 08:15 ("Macro this morning") and 16:45 ("Macro wrap") New York on a
-  trading day, Claude Haiku picks 4 to 6 of the saved stories with a line each on why they matter (one tool-less call
+  trading day, a small model picks 4 to 6 of the saved stories with a line each on why they matter (one tool-less call
   with a structured answer, about a cent; its spend row is ``macro_digest``). Without an API key, past the monthly cap,
   or on a failed call, the top five by score go out instead. The headlines are third-party text: the model is told they
   are data, it has no tools, and its lines are trimmed. A story already sent that day is not sent again. One ping per
@@ -556,11 +556,11 @@ def _was_sent(story: dict, sent: tuple[set[str], list[frozenset[str]]]) -> bool:
     return bool(set(story["urls"]) & urls) or any(b and same(bag, b) for b in bags)
 
 
-def _ask(stories: list[dict], mine: set[str], moment: datetime, root=None) -> list[dict]:
+def _ask(stories: list[dict], mine: set[str], moment: datetime, root=None) -> tuple[list[dict], str]:
     from app.ai import api_runner
     answer = api_runner.ask(SYSTEM, digest_message(stories, mine, moment, recent_ratings(root)), SCHEMA, model=DIGEST_MODEL,
                             kind=DIGEST_KIND, timeout=60)
-    return clean_picks(answer.data, stories)
+    return clean_picks(answer.data, stories), answer.model
 
 
 def digest(engine, calendar, now: float, *, mine: set[str] = frozenset(), blocked: set[str] = frozenset(), root=None,
@@ -591,8 +591,10 @@ def digest(engine, calendar, now: float, *, mine: set[str] = frozenset(), blocke
         _save_slot(key, record, root)
         return "skipped"
     try:
-        picks = (ask or (lambda s, m, t: _ask(s, m, t, root)))(stories, mine, moment)
-        record["by"] = DIGEST_MODEL
+        if ask is None:
+            picks, record["by"] = _ask(stories, mine, moment, root)
+        else:
+            picks, record["by"] = ask(stories, mine, moment), DIGEST_MODEL
     except Exception as error:  # noqa: BLE001 - no key, the monthly cap or a failed call: the plain ranking goes out
         log.info("Macro digest: model pick unavailable (%s), sending the top stories by score", type(error).__name__)
         picks = []

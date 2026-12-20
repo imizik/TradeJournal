@@ -2,11 +2,12 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AUTO_WEEK_REVIEW_TITLE, answerParts, asOfText, verdictPending, copilotStatus, pickedModel, rememberModel, pickedBackend, rememberBackend, createInvestigation, fromSaved, getInvestigation, getPractice, listInvestigations, saveOutcome, saveRating, streamTurn, toSaved, planOrigin, updateInvestigation, whatChangedPrompt, IMAGE_PREFILL, MAX_IMAGES, imageUrl, spokenText, uploadImage,
-  type Backend, type Compare, type CopilotStatus, type LinkOrigin, type Findings, type Investigation, type InvestigationSummary, type LabMessage, type LevelHistory, type Proposal, type ProposalOutcome, type Rating, type ToolEvent, type TradePlan, type TurnMetrics, type OptionCandidates, type DrawnPlan,
+  AUTO_WEEK_REVIEW_TITLE, answerParts, asOfText, verdictPending, copilotStatus, pickedModel, rememberModel, PROVIDER_CHANGED, createInvestigation, fromSaved, getInvestigation, getPractice, listInvestigations, saveOutcome, saveRating, streamTurn, toSaved, planOrigin, updateInvestigation, whatChangedPrompt, IMAGE_PREFILL, MAX_IMAGES, imageUrl, spokenText, uploadImage,
+  type Compare, type CopilotStatus, type LinkOrigin, type Findings, type Investigation, type InvestigationSummary, type LabMessage, type LevelHistory, type Proposal, type ProposalOutcome, type Rating, type ToolEvent, type TradePlan, type TurnMetrics, type OptionCandidates, type DrawnPlan,
   appendMainExchange, mainPlanThread, openDailyMain, tradePlanLine, BRIEFING_TITLE, historyAnswer, INTERRUPTED, type TurnSource,
 } from "@/lib/copilot";
 import Link from "next/link";
+import AiProvider from "@/components/AiProvider";
 import { chartDraftThread, draftKey, readDraft, rememberChartDraft, storeDraft, type CopilotDraft } from "@/lib/copilotDraft";
 import { Eye, ImagePlus, Loader2, MoreHorizontal, Plus, Reply, ThumbsDown, ThumbsUp, X } from "lucide-react";
 import MarkPlanDone from "@/components/copilot/MarkPlanDone";
@@ -323,7 +324,7 @@ function Metrics({ metrics }: { metrics: TurnMetrics }) {
  * detail (the model's name, the backend and model pickers, the follow-up model) folds behind a small "Model ▸" toggle,
  * and only what is unusual stays in view: a simulated model or market data, a replay, spend past half the budget, no key.
  * The page's own description says what the lab may and may not do. */
-const BACKEND_LABEL: Record<Backend, string> = { anthropic: "Claude API (credits)" };
+
 
 // "claude-haiku-5-5" -> "Haiku 5.5"; anything else as sent.
 const followupLabel = (id: string) => {
@@ -331,14 +332,14 @@ const followupLabel = (id: string) => {
   return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : id;
 };
 
-function StatusLine({ status, error, model, onModel, backend, onBackend, quiet = false }: { status: CopilotStatus | null; error: string | null; quiet?: boolean;
-  model: string | null; onModel: (model: string | null) => void; backend: Backend | null; onBackend: (backend: Backend | null) => void }) {
+function StatusLine({ status, error, model, onModel, quiet = false }: { status: CopilotStatus | null; error: string | null; quiet?: boolean;
+  model: string | null; onModel: (model: string | null) => void }) {
   const [shown, setShown] = useState(false); // the desk's "Model ▸": closed until he opens it
   if (error) return <p role="alert" className="rounded border border-rose-500/30 bg-rose-500/5 px-3 py-2 text-sm text-rose-300">{error}</p>;
   if (!status) return <p className="text-sm text-muted-foreground">Checking Copilot Lab…</p>;
   if (!status.enabled) return <p className="rounded border px-3 py-2 text-sm text-muted-foreground">{status.reason}</p>;
   const simulated = status.backend === "fake";
-  const effective = backend ?? status.backend;
+  const effective = status.backend;
   // A chip's tone; on the desk's quiet line every part is plain text, a dot between each.
   const chip = (tone: string) => quiet ? undefined : cn("rounded px-1.5 py-0.5", tone);
   const pick = quiet ? "min-h-11 rounded border-0 bg-transparent text-[11px] text-muted-foreground hover:text-foreground sm:min-h-0"
@@ -347,19 +348,11 @@ function StatusLine({ status, error, model, onModel, backend, onBackend, quiet =
   // What answers: the model's name (the desk names it once, in its picker when there is one). A simulated model is a
   // warning and always shows.
   const named = !simulated && !(quiet && pickers) && (
-    <span key="named" className={chip("bg-emerald-500/10 text-emerald-300")}>{`Claude API · ${model ?? status.model}`}</span>
+    <span key="named" className={chip("bg-emerald-500/10 text-emerald-300")}>{`${effective === "openai" ? "Codex" : "Claude"} API · ${model ?? status.model}`}</span>
   );
-  const backendPick = !simulated && (status.backends?.length ?? 0) > 1 && (
-    <label key="backend" className="inline-flex items-center gap-1">
-      <span className="sr-only">Backend</span>
-      <select aria-label="Backend" value={effective} onChange={e => onBackend(e.target.value === status.backend ? null : e.target.value as Backend)}
-        className={pick}>
-        {status.backends!.map(b => <option key={b} value={b}>{BACKEND_LABEL[b]}{b === status.backend ? " (default)" : ""}</option>)}
-      </select>
-    </label>
-  );
+  const backendPick = !simulated && status.ai_provider && <AiProvider key="provider" initial={status.ai_provider} />;
   // The desk shows the day's spend once it passes half the budget.
-  const spend = !simulated && effective === "anthropic" && status.spend_today_usd != null && status.daily_budget_usd != null && (!quiet || status.spend_today_usd >= status.daily_budget_usd / 2) && (
+  const spend = !simulated && status.spend_today_usd != null && status.daily_budget_usd != null && (!quiet || status.spend_today_usd >= status.daily_budget_usd / 2) && (
     <span key="spend" className={status.spend_today_usd >= status.daily_budget_usd ? cn(chip("bg-rose-500/10"), "text-rose-300") : chip("bg-muted")}>
       API today ${status.spend_today_usd.toFixed(2)} of ${status.daily_budget_usd.toFixed(2)}
     </span>
@@ -387,7 +380,7 @@ function StatusLine({ status, error, model, onModel, backend, onBackend, quiet =
       {status.evidence === "fixture" ? "Simulated market data" : "Read-only TradeJournal data"}
     </span>
   );
-  const noKey = status.backend === "anthropic" && !status.key_configured && <span key="key" className="text-rose-300">API key not set</span>;
+  const noKey = !simulated && !status.key_configured && <span key="key" className="text-rose-300">API key not set</span>;
   const fake = simulated && (
     <span key="fake" className={chip("bg-amber-500/10 text-amber-300")}>Simulated model — no API calls</span>
   );
@@ -524,7 +517,27 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   const [answered, setAnswered] = useState(0); // turns whose done event arrived: each is read aloud when the speaker is on
   // The model for this browser's turns, when the server offers more than one; the metrics line shows what answered.
   const [model, setModel] = useState<string | null>(null);
-  const [backend, setBackend] = useState<Backend | null>(null);
+  useEffect(() => {
+    let active = true;
+    function refresh(event: Event) {
+      if (event instanceof StorageEvent && event.key !== PROVIDER_CHANGED) return;
+      copilotStatus(event.type !== PROVIDER_CHANGED).then(next => {
+        if (!active) return;
+        setStatus(next);
+        setModel(pickedModel(next));
+        setStatusError(null);
+      }).catch(() => { if (active) setStatusError("Couldn’t refresh the AI provider. Reload to try again."); });
+    }
+    window.addEventListener(PROVIDER_CHANGED, refresh);
+    window.addEventListener("storage", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      active = false;
+      window.removeEventListener(PROVIDER_CHANGED, refresh);
+      window.removeEventListener("storage", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
   const abort = useRef<AbortController | null>(null);
   const end = useRef<HTMLDivElement | null>(null);
   // The reader is at the bottom, so new text scrolls into view. A side panel is a chat and opens on its latest message;
@@ -734,7 +747,6 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       if (controller.signal.aborted) return;
       setStatus(next);
       setModel(pickedModel(next));
-      setBackend(pickedBackend(next));
       if (!next.enabled || !owner) return;
       if (panel && !link) {
         // Mark this destination before the asynchronous follow so early typing stays with the visible symbol.
@@ -1130,7 +1142,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
         });
         else if (event.type === "error") update(last => ({ ...last, error: { code: event.code, message: event.message } }));
         else if (event.type === "done") { update(last => ({ ...last, progress: undefined, metrics: event.metrics, carry: event.carry_id ?? undefined, turnId: event.turn_id ?? undefined })); setAnswered(n => n + 1); }
-      }, controller.signal, model, shots.map(s => s.id), backend, carry, source, current?.id ?? null);
+      }, controller.signal, model, shots.map(s => s.id), null, carry, source, current?.id ?? null);
     } catch (error) {
       update(last => ({ ...last, error: controller.signal.aborted ? { code: "stopped", message: "Stopped." }
         : { code: "network", message: error instanceof Error && error.message ? "Copilot Lab could not be reached." : "Copilot Lab failed." } }));
@@ -1408,8 +1420,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       {desk ? (
         // The desk: one quiet line (what answers, what data), then New and the thread's menu.
         <div className="flex items-center gap-2">
-          <StatusLine quiet status={status} error={statusError} model={model} onModel={next => { setModel(next); rememberModel(next); }}
-            backend={backend} onBackend={next => { setBackend(next); rememberBackend(next); }} />
+          <StatusLine quiet status={status} error={statusError} model={model} onModel={next => { setModel(next); rememberModel(next); }} />
           <span className="ml-auto flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
             {saveState?.state !== "error" && saving}
             {current?.status === "closed" && <span>Closed</span>}
@@ -1458,8 +1469,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
           </span>
         </div>
       ) : (
-        <StatusLine status={status} error={statusError} model={model} onModel={next => { setModel(next); rememberModel(next); }}
-          backend={backend} onBackend={next => { setBackend(next); rememberBackend(next); }} />
+        <StatusLine status={status} error={statusError} model={model} onModel={next => { setModel(next); rememberModel(next); }} />
       )}
       {/* A failed save says so on its own line, where a long message can wrap. */}
       {desk && saveState?.state === "error" && saving}
