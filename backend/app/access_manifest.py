@@ -1,6 +1,9 @@
 """Reviewed route inventory. New routes require explicit classification."""
 
 DOMAIN_ROUTES = frozenset({
+    "GET /market-context/level-replay",
+    "POST /market-context/level-replay",
+    "GET /market-context/level-replay/results",
     "GET /premarket/archive/{date}",
     "GET /scalp-shortlist",
     "POST /scalp-shortlist/{day}/decisions",

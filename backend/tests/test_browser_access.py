@@ -529,3 +529,27 @@ def test_stream_revalidation_does_not_spend_request_budget(boundary):
     with Session(boundary.engine) as db:
         assert db.get(AccessLoginLimit, access.digest("requests:dot")).attempts == 240
     assert boundary.public.get("/access/me").status_code == 429
+
+
+def test_blind_level_replay_requires_owner_including_the_results_view(boundary, monkeypatch):
+    from app.engine import level_replay
+
+    url = "/market-context/level-replay"
+    payload = {"id": 1, "kind": "pass", "side": None}
+    writes = []
+    monkeypatch.setattr(level_replay, "view", lambda: {"current": {"id": 1}})
+    monkeypatch.setattr(level_replay, "results", lambda: {"rows": []})
+    monkeypatch.setattr(level_replay, "save", lambda choice: writes.append(choice.id) or {"ok": True})
+    for path in (url, url + "/results"):
+        assert boundary.public.get(path).status_code == 401
+    assert boundary.public.post(url, json=payload).status_code == 401
+    assert signin(boundary).status_code == 200
+    for path in (url, url + "/results"):
+        assert boundary.public.get(path).status_code == 403
+    assert boundary.public.post(url, json=payload).status_code == 403
+    assert boundary.owner.post(url, json=payload, headers={"x-tj-csrf": "wrong"}).status_code == 403
+    assert not writes
+    assert boundary.owner.get(url).json() == {"current": {"id": 1}}
+    assert boundary.owner.get(url + "/results").json() == {"rows": []}
+    assert boundary.owner.post(url, json=payload).status_code == 200
+    assert writes == [1]
