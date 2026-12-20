@@ -133,6 +133,23 @@ def transport(monkeypatch, *answers):
     return sent
 
 
+def test_bad_streamed_tool_arguments_still_charge_the_completed_round(keys, monkeypatch):
+    sent = transport(monkeypatch, result(call("get_quotes", {"symbols": ["NBIS"]}), call("get_quotes", [], "call2")))
+    async def run():
+        cfg = copilot.settings()
+        adapter = copilot.adapter_for(cfg)
+        try:
+            return [e async for e in copilot.run_turn([{"role": "user", "content": "question"}], None, cfg, adapter,
+                                                       FixtureEvidence(), NOW)]
+        finally:
+            await adapter.aclose()
+    events = asyncio.run(run())
+    assert len(sent) == 1 and not any(e.get("name") == "get_quotes" for e in events)
+    assert events[-2]["code"] == "model_output"
+    assert events[-1]["metrics"]["cost_usd"] == .00248
+    assert events[-1]["metrics"]["rounds"] == 1
+
+
 def test_stream_keeps_screenshots_tool_results_and_private_reasoning_separate(keys, monkeypatch):
     reasoning = {"type": "reasoning", "encrypted_content": "sealed", "summary": []}
     sent = transport(monkeypatch, result(reasoning, call("get_quotes", {"symbols": ["NBIS"]})), result(text("answer")))

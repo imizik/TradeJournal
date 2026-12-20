@@ -263,6 +263,7 @@ class Round:
     stop_reason: str | None
     usage: dict = field(default_factory=dict)
     model: str | None = None
+    error: CopilotError | None = None
 
 
 # --------------------------------------------------------------------------- model adapters
@@ -2044,6 +2045,8 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                 metrics.update(usage=dict(usage), cost_usd=round(spent_usd, 6) if cfg.backend in BACKENDS else 0.0)
                 if final.model:
                     metrics["model"] = final.model
+                if final.error:
+                    raise final.error
                 messages.append({"role": "assistant", "content": final.content})
                 spent = spent_usd if cfg.backend in BACKENDS else 0.0
                 if not deep and any(b.get("type") == "tool_use" and b.get("name") in DEEP_TOOLS for b in final.content):

@@ -52,8 +52,12 @@ def _model(args, trade=False):
         from backend.app.ai import providers
         from dotenv import dotenv_values
         from .model import DEFAULT_ENV_FILES
-        has_openai = any(dotenv_values(path).get("OPENAI_API_KEY") for path in DEFAULT_ENV_FILES)
-        provider = providers.selected() if providers.PREFERENCE.exists() or has_openai else "anthropic"
+        # The lab reads its credentials from files. Shell keys may belong to a different installation.
+        available = set()
+        for path in DEFAULT_ENV_FILES:
+            values = dotenv_values(path)
+            available.update(name for name, key in providers.KEYS.items() if (values.get(key) or "").strip())
+        provider = providers.selected(available=available)
         args.model = providers.model_for(provider, DEFAULT_MODEL)
     thinking = 2048 if args.thinking == "adaptive" else 0
     settings = {"model": args.model, "backend": args.backend, "effort": args.effort,

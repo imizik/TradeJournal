@@ -19,14 +19,16 @@ def configured(provider: str) -> bool:
     return bool(os.environ.get(KEYS[provider], "").strip())
 
 
-def selected() -> str:
+def selected(*, available: set[str] | None = None) -> str:
     try:
         value = PREFERENCE.read_text(encoding="ascii").strip()
     except FileNotFoundError:
         # Keep a Claude-only installation working until the owner chooses. Never fail over a saved choice.
         if os.environ.get("COPILOT_BACKEND", "").strip().lower() == "openai":
             return "openai"
-        return "anthropic" if configured("anthropic") and not configured("openai") else "openai"
+        if available is None:
+            available = {provider for provider in KEYS if configured(provider)}
+        return "anthropic" if available == {"anthropic"} else "openai"
     if value not in KEYS:
         raise ValueError("Invalid AI provider preference. Choose a provider again.")
     return value

@@ -236,7 +236,14 @@ class Adapter:
                         yield "text", event["delta"]
                     elif event["type"] in ("response.completed", "response.incomplete"):
                         final = parse(event["response"])
-                        yield "final", copilot.Round(list(blocks(final)), final.stop_reason, final.usage, final.model)
+                        # A completed response is billable even if a tool argument was malformed.
+                        # Discard the whole set of calls and report the error after the turn counts usage.
+                        result = copilot.Round([], final.stop_reason, final.usage, final.model)
+                        try:
+                            result.content = list(blocks(final))
+                        except Error as exc:
+                            result.error = copilot.CopilotError(exc.code, str(exc))
+                        yield "final", result
                         return
                     elif event["type"] in ("response.failed", "error"):
                         raise Error("api", "The OpenAI stream failed.")

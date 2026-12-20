@@ -1,11 +1,9 @@
-"""Claude forecaster for the opening lab: one packet in, one validated forecast out.
+"""Opening lab forecaster: one packet in, one validated forecast out.
 
 Two backends share one record shape (see ``ClaudeForecaster.forecast``):
 
-* ``api``  - the official ``anthropic`` SDK, Messages API. Structured outputs
-  (``output_config.format`` with a JSON schema) make the reply schema-shaped;
-  the system prompt carries a prompt-caching breakpoint; the client is built
-  with the official base URL so a stray ``ANTHROPIC_BASE_URL`` cannot reroute it.
+* ``api``  - OpenAI Responses or Anthropic Messages with structured outputs.
+  The model selects the provider and its key. The endpoints are pinned.
 * ``cli``  - ``claude -p`` on the owner's Claude plan (no API billing): no tools,
   no MCP, no session persistence, API-key/base-url env stripped.
 
