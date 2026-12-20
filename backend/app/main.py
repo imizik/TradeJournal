@@ -831,3 +831,6 @@ app.add_middleware(AccessMiddleware, routes=app.router.routes)
 
 from app.routers import company_research as company_research_router
 app.include_router(company_research_router.router, prefix="/company-research", tags=["company research"])
+
+from app.routers import level_replay as level_replay_router  # noqa: E402
+app.include_router(level_replay_router.router, prefix="/market-context", tags=["level replay"])
