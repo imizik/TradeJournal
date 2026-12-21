@@ -79,7 +79,6 @@ from typing import Callable
 
 from app.engine import scanner_rules, tradier
 from app.engine.chart_math import ET
-from app.engine.shadow_book import entry_fill
 
 log = logging.getLogger(__name__)
 
@@ -533,6 +532,7 @@ class ProvingGround:
                 wanted.append(row)
         if not wanted:
             return
+        from app.engine.shadow_book import entry_fill  # shadow_book reaches this module through radar_alerts
         quotes = self.quotes(sorted({r["contract"]["symbol"] for r in wanted}))
         for row in wanted:
             quote = quotes.get(row["contract"]["symbol"])

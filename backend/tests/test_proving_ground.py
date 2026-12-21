@@ -2,6 +2,10 @@
 
 from datetime import UTC, date, datetime
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 from types import SimpleNamespace
@@ -432,3 +436,12 @@ def test_the_far_contract_is_weeks_out_and_nearer_the_money():
     assert radar_setup.pick_contract("AMD", "up", DAY, options=options)["symbol"] == "NEAR"
     far = radar_setup.pick_far_contract("AMD", "up", DAY, options=options)
     assert far["symbol"] == "FAR60" and far["spread_pct"] < 5
+
+
+@pytest.mark.parametrize("module", ["app.engine.shadow_book", "app.engine.radar_scorecard", "app.routers.radar"])
+def test_radar_modules_import_on_their_own(module):
+    """Jobs outside the API process (research, reviews) import these first: a cycle through proving_ground lost them
+    every Radar read (``copilot tool get_radar_today failed: ImportError``, December 2026)."""
+    out = subprocess.run([sys.executable, "-c", f"import {module}"], cwd=Path(__file__).resolve().parents[1],
+                         env={**os.environ, "DATABASE_URL": "sqlite://"}, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-800:]
