@@ -246,8 +246,8 @@ def test_a_turn_that_may_search_gets_the_extra_headroom(web, stops):
 
 def test_a_fable_turn_gets_the_same_room_in_tokens_as_an_opus_turn():
     """The cap scales with the model's price over Opus's; Sonnet and Opus keep the turn budget as set."""
-    caps = {m: copilot.turn_cap(_cfg(model=m), web=False) for m in ("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1")}
-    assert caps == pytest.approx({"claude-sonnet-5-5": 0.25, "claude-opus-5-5": 0.25, "claude-fable-5-2": 0.50, "claude-fable-5-1": 0.625})
+    caps = {m: copilot.turn_cap(_cfg(model=m), web=False) for m in ("claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2", "claude-fable-5-1")}
+    assert caps == pytest.approx({"claude-sonnet-5-6": 0.25, "claude-opus-5-6": 0.25, "claude-fable-5-2": 0.50, "claude-fable-5-1": 0.625})
     assert copilot.turn_cap(_cfg(model="claude-fable-5-2"), web=True) == pytest.approx(0.80)
 
     class Fable(Priced):
@@ -294,11 +294,11 @@ def test_what_a_multi_round_turn_records_passes_the_save_rules():
 def test_plan_and_review_turns_get_more_room_than_an_ordinary_question():
     """A deep turn (a review job, or one that asked for a plan's or review's read) gets the turn budget times 2; an ordinary
     one keeps the budget as set; both scale with a dearer model's price and take the search extra on top."""
-    ordinary = copilot.turn_cap(_cfg(model="claude-opus-5-5"), web=False)
-    deep = copilot.turn_cap(_cfg(model="claude-opus-5-5"), web=False, deep=True)
+    ordinary = copilot.turn_cap(_cfg(model="claude-opus-5-6"), web=False)
+    deep = copilot.turn_cap(_cfg(model="claude-opus-5-6"), web=False, deep=True)
     assert (ordinary, deep) == pytest.approx((0.25, 0.50))
     assert copilot.turn_cap(_cfg(model="claude-fable-5-2"), web=False, deep=True) == pytest.approx(1.00)
-    assert copilot.turn_cap(_cfg(model="claude-opus-5-5"), web=True, deep=True) == pytest.approx(0.65)
+    assert copilot.turn_cap(_cfg(model="claude-opus-5-6"), web=True, deep=True) == pytest.approx(0.65)
     assert copilot.DEEP_JOBS == {"companion", "week_review"}
     assert copilot.DEEP_TOOLS == {"get_trade_review", "get_week_review", "get_level_history", "get_option_candidates",
                                   "get_fact_sheet"}

@@ -204,7 +204,7 @@ def test_refusal_and_truncated_tool_input_never_run_tools():
         async def stream_round(self, system, messages, tools, allow_tools=True):
             yield "final", copilot.Round([{"type": "tool_use", "id": "x", "name": "get_quotes", "input": {"symbols": ["SPY"]}}], self.stop, copilot._zero_usage())
 
-    for stop, code in (("refusal", "refusal"), ("max_tokens", "truncated")):
+    for stop, code in (("refusal", "refusal"), ("max_tokens", "truncated"), ("schema_enforcement_failed", "model_output")):
         events = _turn([{"role": "user", "content": "x"}], Says(stop))
         assert [e["code"] for e in events if e["type"] == "error"] == [code]
         assert not [e for e in events if e["type"] == "tool" and e["name"] != "owner_context"]
@@ -401,7 +401,7 @@ def test_chat_streams_and_validates(monkeypatch, caplog):
     monkeypatch.setattr(copilot, "adapter_for", lambda cfg: copilot.FakeAdapter(0) if cfg.backend == "fake" else real(cfg))
     with TestClient(app) as client, caplog.at_level(logging.INFO):
         status = client.get("/copilot/status").json()
-        assert status["backend"] == "fake" and status["evidence"] == "fixture" and status["model"] == "claude-sonnet-5-5"
+        assert status["backend"] == "fake" and status["evidence"] == "fixture" and status["model"] == "claude-opus-5-6"
         assert "ANTHROPIC_API_KEY" not in json.dumps(status)
         secret = "my account number is 12345 and NBIS looks good"
         response = client.post("/copilot/chat", json={"messages": [{"role": "user", "content": secret}], "symbol": "NBIS"})
@@ -421,23 +421,23 @@ def test_a_turn_can_pick_an_offered_model(monkeypatch):
     monkeypatch.setenv("COPILOT_ENABLED", "true")
     monkeypatch.delenv("COPILOT_BACKEND", raising=False)
     monkeypatch.delenv("COPILOT_MODEL", raising=False)
-    monkeypatch.setenv("COPILOT_MODELS", " claude-opus-5-5 ,claude-fable-5-1, claude-sonnet-5-5,,Bad Model!")
+    monkeypatch.setenv("COPILOT_MODELS", " claude-sonnet-5-6 ,claude-fable-5-1, claude-opus-5-6,,Bad Model!")
     seen: list[str] = []
     monkeypatch.setattr(copilot, "adapter_for", lambda cfg: seen.append(cfg.model) or copilot.FakeAdapter(0))
     with TestClient(app) as client:
         status = client.get("/copilot/status").json()
-        assert status["model"] == "claude-sonnet-5-5"
-        assert status["models"] == ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1"]  # default first, junk dropped
+        assert status["model"] == "claude-opus-5-6"
+        assert status["models"] == ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-1"]  # default first, junk dropped
         turn = {"messages": [{"role": "user", "content": "x"}]}
         assert client.post("/copilot/chat", json={**turn, "model": "claude-fable-5-1"}).status_code == 200 and seen[-1] == "claude-fable-5-1"
-        assert client.post("/copilot/chat", json=turn).status_code == 200 and seen[-1] == "claude-sonnet-5-5"
+        assert client.post("/copilot/chat", json=turn).status_code == 200 and seen[-1] == "claude-opus-5-6"
         refused = client.post("/copilot/chat", json={**turn, "model": "gpt-9"})
-        assert refused.status_code == 422 and "not one of the models" in refused.json()["detail"] and seen[-1] == "claude-sonnet-5-5"
+        assert refused.status_code == 422 and "not one of the models" in refused.json()["detail"] and seen[-1] == "claude-opus-5-6"
         assert client.post("/copilot/chat", json={**turn, "model": "Bad Model"}).status_code == 422
     monkeypatch.delenv("COPILOT_MODELS")
-    assert copilot.settings().models == ("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1")
+    assert copilot.settings().models == ("claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2")
     monkeypatch.setenv("COPILOT_MODELS", "")
-    assert copilot.settings().models == ("claude-sonnet-5-5",)
+    assert copilot.settings().models == ("claude-opus-5-6",)
     monkeypatch.setenv("COPILOT_MODEL", "claude-opus-5-5")
     assert copilot.settings().models[0] == "claude-opus-5-5" and "models" in copilot.settings().public()
 
@@ -474,8 +474,10 @@ def test_every_offered_model_has_its_own_price():
     usage = {"input_tokens": 10_000, "output_tokens": 1_000, "cache_read_input_tokens": 20_000, "cache_creation_input_tokens": 4_000}
     assert copilot.cost_usd("claude-fable-5-2", usage) == pytest.approx((10_000 * 8 + 1_000 * 40 + 20_000 * 0.20 + 4_000 * 10) / 1e6)
     assert copilot.cost_usd("claude-fable-5-1", usage) == pytest.approx((10_000 * 10 + 1_000 * 50 + 20_000 * 0.25 + 4_000 * 12.5) / 1e6)
-    # The strategy factory's default idea model; unpriced it would fall back to the dearest rate and double-count.
     assert copilot.cost_usd("claude-opus-5", usage) == pytest.approx((10_000 * 5 + 1_000 * 25 + 20_000 * 0.50 + 4_000 * 6.25) / 1e6)
+    # A 5.6 id without its own entry would read as "claude-opus-5" plus a suffix, at Opus 5's dearer price.
+    assert copilot.cost_usd("claude-opus-5-6", usage) == pytest.approx((10_000 * 4 + 1_000 * 20 + 20_000 * 0.20 + 4_000 * 5) / 1e6)
+    assert copilot.cost_usd("claude-sonnet-5-6", usage) == pytest.approx((10_000 * 2 + 1_000 * 10 + 20_000 * 0.10 + 4_000 * 2.5) / 1e6)
 
 
 def test_anthropic_backend_without_key_is_an_honest_unavailable_state(monkeypatch):

@@ -4,7 +4,7 @@
 tool loop ending in one structured answer (research jobs, shadow-book decisions): it only offers the tools it is given,
 stops at ``max_turns`` or ``budget_usd``, and returns what happened instead of raising. Each key is pinned to its provider’s official endpoint.
 
-Settings for ``ask``: ``TJ_PLAN_REVIEW_MODEL`` (``claude-sonnet-5-5``) and ``TJ_PLAN_REVIEW_TIMEOUT`` (300 seconds).
+Settings for ``ask``: ``TJ_PLAN_REVIEW_MODEL`` (``claude-opus-5-6``) and ``TJ_PLAN_REVIEW_TIMEOUT`` (300 seconds).
 """
 from __future__ import annotations
 
@@ -21,12 +21,15 @@ from app.ai import copilot, openai_api, providers
 
 KEY_ENV = "ANTHROPIC_API_KEY"
 BASE_URL = "https://api.anthropic.com"
-DEFAULT_MODEL = "claude-sonnet-5-5"
+DEFAULT_MODEL = "claude-opus-5-6"
 DEFAULT_TIMEOUT = 300
 ANSWER_TOOL = "submit_answer"
 MAX_TOKENS = 16000
 WEB_SEARCH_USD = 0.01  # per search, on top of tokens
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# The 5.6 models end a reply that never matched its schema with this billed stop reason. Nothing in it is usable, and
+# sending the same request again can succeed: once.
+SCHEMA_FAILED = "schema_enforcement_failed"
 _UNSUPPORTED = {"minLength", "maxLength", "minItems", "maxItems", "minimum", "maximum", "multipleOf"}
 
 
@@ -126,34 +129,48 @@ def ask(system: str, message: str, schema: dict, *, model: str | None = None, ti
     model = providers.model_for(provider, model)
     started = time.monotonic()
     if provider == "openai":
+        effort = effort or "medium"
         try:
-            final = openai_api.ask(openai_api.structured(model, system, message, schema, max_tokens, effort or "medium"), limit)
+            final = openai_api.ask(openai_api.structured(model, system, message, schema, max_tokens, effort), limit)
         except openai_api.Error as exc:
             raise ApiCallFailed(str(exc)) from None
         usage = final.usage
         text = final.text
     else:
         client = client or anthropic.Anthropic(api_key=os.environ[KEY_ENV], base_url=BASE_URL, max_retries=1, timeout=limit)
-        try:
-            with client.beta.messages.stream(
-                model=model, max_tokens=max_tokens, system=system, messages=[{"role": "user", "content": message}],
-                thinking={"type": "adaptive"}, cache_control={"type": "ephemeral"},
-                output_config={"format": {"type": "json_schema", "schema": api_schema(schema)},
-                               **({"effort": effort} if effort else {})},
-                betas=[FALLBACK_BETA], extra_body={"fallbacks": "default"},
-            ) as stream:
-                final = stream.get_final_message()
-        except anthropic.APIError as exc:
-            raise ApiCallFailed(_api_error(exc)[1]) from exc
+        # Said every time: the 5.6 models and Haiku think at medium when it is left out, Sonnet 5.5 at high.
+        effort = effort or ("medium" if model.startswith("claude-haiku") else "high")
+
+        def send():
+            try:
+                with client.beta.messages.stream(
+                    model=model, max_tokens=max_tokens, system=system, messages=[{"role": "user", "content": message}],
+                    thinking={"type": "adaptive"}, cache_control={"type": "ephemeral"},
+                    output_config={"format": {"type": "json_schema", "schema": api_schema(schema)}, "effort": effort},
+                    betas=[FALLBACK_BETA], extra_body={"fallbacks": "default"},
+                ) as stream:
+                    return stream.get_final_message()
+            except anthropic.APIError as exc:
+                raise ApiCallFailed(_api_error(exc)[1]) from exc
+
+        final = send()
+        if final.stop_reason == SCHEMA_FAILED:
+            wasted = _usage_of(final)
+            copilot_spend.record(
+                {"backend": "api_background", "model": final.model or model, "rounds": 1, "usage": wasted,
+                 "cost_usd": copilot.cost_usd(final.model or model, wasted),
+                 "total_ms": round((time.monotonic() - started) * 1000)},
+                kind=kind, source=source, error=SCHEMA_FAILED, effort=effort)
+            final = send()
         usage = _usage_of(final)
-        text = next((b.text for b in final.content if b.type == "text"), "")
+        text = next((b.text for b in reversed(final.content) if b.type == "text"), "")
     elapsed_s = round(time.monotonic() - started, 1)
     used_model = final.model or model
     usd = copilot.cost_usd(used_model, usage)
     copilot_spend.record(
         {"backend": "api_background", "model": used_model, "rounds": 1, "usage": usage, "cost_usd": usd,
          "total_ms": round(elapsed_s * 1000)},
-        kind=kind, source=source, error=(None if final.stop_reason == "end_turn" else final.stop_reason),
+        kind=kind, source=source, error=(None if final.stop_reason == "end_turn" else final.stop_reason), effort=effort,
     )
     if final.stop_reason != "end_turn":
         raise ApiCallFailed(f"The model gave no answer (stopped: {final.stop_reason}).")
@@ -217,7 +234,7 @@ async def run_agent(run: AgentRun, system: str, prompt: str, schema: dict, *, to
     # OpenAI groups search and page reading under one allowance. Never offer it without both grants.
     web = {t["name"]: t for t in server_tools}
     remaining = {name: web.get(name, {}).get("max_uses", 0) for name in ("web_search", "web_fetch")}
-    nudged = False
+    nudged = resent = False
     try:
         while True:
             if run.rounds >= max_turns:
@@ -255,12 +272,16 @@ async def run_agent(run: AgentRun, system: str, prompt: str, schema: dict, *, to
             if on_block:
                 for block in blocks:
                     on_block(block)
-            calls = [b for b in blocks if b.get("type") == "tool_use"]
+            # A call that arrives with any other stop reason may be cut short: it never runs.
+            calls = [b for b in blocks if b.get("type") == "tool_use"] if final.stop_reason == "tool_use" else []
             submitted = next((b for b in calls if b["name"] == ANSWER_TOOL), None)
-            if submitted is not None and final.stop_reason == "tool_use":
+            if submitted is not None:
                 run.answer = submitted["input"]
                 return run
-            if final.stop_reason in ("refusal", "max_tokens"):
+            if final.stop_reason == SCHEMA_FAILED and not resent:
+                resent = True
+                continue  # the same request again: that turn is not kept and none of its calls run
+            if final.stop_reason not in ("tool_use", "end_turn", "pause_turn"):
                 run.error = {"code": final.stop_reason, "message": f"The model stopped without an answer ({final.stop_reason})."}
                 return run
             messages.append({"role": "assistant", "content": blocks})

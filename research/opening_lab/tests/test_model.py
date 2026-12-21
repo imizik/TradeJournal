@@ -82,10 +82,10 @@ def test_api_schema_has_no_unsupported_constraints():
 
 
 def test_cost_math_with_cache_pricing(tmp_path):
-    # sonnet 5.5: $2 in, $10 out, $0.20 cache read, $2.50 cache write per MTok
+    # sonnet 5.5: $2 in, $10 out, $0.10 cache read, $2.50 cache write per MTok
     rec = make(FakeClient(response(u=usage(1_000_000, 100_000, 2_000_000, 400_000))), tmp_path
                ).forecast(PACKET)
-    assert rec["cost_usd"] == pytest.approx(2.0 + 1.0 + 0.4 + 1.0)
+    assert rec["cost_usd"] == pytest.approx(2.0 + 1.0 + 0.2 + 1.0)
     assert M.compute_cost_usd("claude-opus-5-5", {"input_tokens": 1_000_000, "output_tokens": 0,
                                                   "cache_read_input_tokens": 0,
                                                   "cache_creation_input_tokens": 0}) == pytest.approx(4.0)
@@ -174,6 +174,9 @@ def test_raw_text_truncated(tmp_path):
     ("claude-sonnet-5-5", 0, {"type": "between_tools"}),
     ("claude-sonnet-5-5", 8000, {"type": "adaptive"}),
     ("claude-opus-5-5", 0, None),
+    ("claude-opus-5-6", 0, None),
+    ("claude-sonnet-5-6", 0, None),
+    ("claude-sonnet-5-6", 8000, {"type": "adaptive"}),
     ("claude-opus-5-5", 3000, {"type": "adaptive"}),
     ("claude-opus-4-8", 0, {"type": "disabled"}),
     ("claude-haiku-4-5", 2000, {"type": "enabled", "budget_tokens": 2000}),

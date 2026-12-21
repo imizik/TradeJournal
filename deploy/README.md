@@ -864,7 +864,7 @@ a release from before this feature removes the units, so after rolling forward
 again, enable the timer once more. To stop the
 nightly reviews, `sudo systemctl disable --now tradejournal-plan-reviews.timer`.
 A failed call is recorded and the next run tries again. `TJ_PLAN_REVIEW_MODEL`
-(`claude-sonnet-5-5`) and `TJ_PLAN_REVIEW_TIMEOUT` (300 seconds) are optional.
+(`claude-opus-5-6`) and `TJ_PLAN_REVIEW_TIMEOUT` (300 seconds) are optional.
 Rolling back to a release before the API move needs `/etc/tradejournal/claude-plan.env`,
 so keep that file for a while.
 

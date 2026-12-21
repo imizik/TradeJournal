@@ -247,28 +247,28 @@ def test_a_follow_up_on_carried_evidence_runs_and_is_recorded_on_the_follow_up_m
         assert client.get("/copilot/status").json()["followup_model"] == "claude-haiku-5-5"
         frames = _frames(client.post("/copilot/chat", json={"messages": first, "symbol": "NBIS"}).text)
         carry_id = next(f for f in frames if f["type"] == "done")["carry_id"]
-        assert carry_id and seen == ["claude-sonnet-5-5"]
+        assert carry_id and seen == ["claude-opus-5-6"]
         _rows_once_written(1)
         follow = {"messages": first + [{"role": "assistant", "content": "It is."}, {"role": "user", "content": "And CRWV?"}],
                   "symbol": "NBIS", "carry_id": carry_id}
         done = next(f for f in _frames(client.post("/copilot/chat", json=follow).text) if f["type"] == "done")
         assert seen[-1] == "claude-haiku-5-5" and done["metrics"]["model"] == "claude-haiku-5-5"
         _rows_once_written(2)
-        client.post("/copilot/chat", json={**follow, "model": "claude-sonnet-5-5"})  # the default, picked: still a follow-up
+        client.post("/copilot/chat", json={**follow, "model": "claude-opus-5-6"})  # the default, picked: still a follow-up
         assert seen[-1] == "claude-haiku-5-5"
         _rows_once_written(3)
-        client.post("/copilot/chat", json={**follow, "model": "claude-opus-5-5"})  # the owner's pick wins
-        assert seen[-1] == "claude-opus-5-5"
+        client.post("/copilot/chat", json={**follow, "model": "claude-sonnet-5-6"})  # the owner's pick wins
+        assert seen[-1] == "claude-sonnet-5-6"
         _rows_once_written(4)
         client.post("/copilot/chat", json={**follow, "carry_id": "0" * 32})  # nothing was kept under that id
-        assert seen[-1] == "claude-sonnet-5-5"
+        assert seen[-1] == "claude-opus-5-6"
         _rows_once_written(5)
         client.post("/copilot/chat", json={"messages": first, "symbol": "NBIS", "carry_id": carry_id})  # a first turn
-        assert seen[-1] == "claude-sonnet-5-5"
+        assert seen[-1] == "claude-opus-5-6"
         _rows_once_written(6)
         monkeypatch.setenv("COPILOT_FOLLOWUP_MODEL", "off")
         client.post("/copilot/chat", json=follow)
-        assert seen[-1] == "claude-sonnet-5-5"
+        assert seen[-1] == "claude-opus-5-6"
     rows = _rows_once_written(7)
-    assert [r.model for r in rows] == ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-haiku-5-5", "claude-opus-5-5",
-                                       "claude-sonnet-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5"]
+    assert [r.model for r in rows] == ["claude-opus-5-6", "claude-haiku-5-5", "claude-haiku-5-5", "claude-sonnet-5-6",
+                                       "claude-opus-5-6", "claude-opus-5-6", "claude-opus-5-6"]

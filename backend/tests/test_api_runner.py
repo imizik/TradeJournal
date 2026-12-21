@@ -56,10 +56,10 @@ def test_ask_sends_one_structured_request_and_reads_the_answer():
     client = FakeAnthropic([json_message({"verdict": "ok"}, input_tokens=1000, output_tokens=100)])
     out = api_runner.ask("sys", "question", SCHEMA, client=client)
     [req] = client.requests
-    assert req["model"] == "claude-sonnet-5-5" and req["system"] == "sys" and req["max_tokens"] == api_runner.MAX_TOKENS
+    assert req["model"] == "claude-opus-5-6" and req["system"] == "sys" and req["max_tokens"] == api_runner.MAX_TOKENS
     assert req["messages"] == [{"role": "user", "content": "question"}]
     assert req["thinking"] == {"type": "adaptive"} and req["cache_control"] == {"type": "ephemeral"}
-    assert req["output_config"] == {"format": {"type": "json_schema", "schema": api_runner.api_schema(SCHEMA)}}
+    assert req["output_config"] == {"format": {"type": "json_schema", "schema": api_runner.api_schema(SCHEMA)}, "effort": "high"}
     assert req["output_config"]["format"]["schema"]["properties"]["verdict"] == {"type": "string"}
     assert req["betas"] == [api_runner.FALLBACK_BETA] and req["extra_body"] == {"fallbacks": "default"}
     assert out.data == {"verdict": "ok"} and out.model == "claude-sonnet-5-5"
@@ -73,11 +73,12 @@ def test_ask_counts_cached_input_tokens():
     assert api_runner.ask("s", "m", SCHEMA, client=client).input_tokens == 550
 
 
-@pytest.mark.parametrize("name", ["sonnet", "opus", "haiku"])
-def test_ask_expands_the_short_model_names_claude_code_took(name):
+@pytest.mark.parametrize("name,full,effort", [("sonnet", "claude-sonnet-5-6", "high"), ("opus", "claude-opus-5-6", "high"),
+                                              ("haiku", "claude-haiku-5-5", "medium")])
+def test_ask_expands_the_short_model_names_claude_code_took(name, full, effort):
     client = FakeAnthropic([json_message({"verdict": "ok"})])
     api_runner.ask("s", "m", SCHEMA, model=name, client=client)
-    assert client.last["model"] == f"claude-{name}-5-5"
+    assert client.last["model"] == full and client.last["output_config"]["effort"] == effort
 
 
 def test_ask_takes_the_model_from_the_environment_and_leaves_a_full_id_alone(monkeypatch):
@@ -85,7 +86,25 @@ def test_ask_takes_the_model_from_the_environment_and_leaves_a_full_id_alone(mon
     client = FakeAnthropic([json_message({"verdict": "ok"}), json_message({"verdict": "ok"})])
     api_runner.ask("s", "m", SCHEMA, client=client)
     api_runner.ask("s", "m", SCHEMA, model="claude-opus-5-5", client=client)
-    assert [r["model"] for r in client.requests] == ["claude-sonnet-5-5", "claude-opus-5-5"]
+    assert [r["model"] for r in client.requests] == ["claude-sonnet-5-6", "claude-opus-5-5"]
+
+
+def test_ask_sends_an_answer_that_missed_its_schema_once_more_and_records_both(monkeypatch):
+    rows = []
+    monkeypatch.setattr("app.ai.copilot_spend.record", lambda metrics, **kw: rows.append((kw["error"], metrics["cost_usd"])))
+    cut = message(text('{"verdict": "o'), stop_reason="schema_enforcement_failed", model="claude-opus-5-6", input_tokens=1000, output_tokens=100)
+    client = FakeAnthropic([cut, json_message({"verdict": "ok"}, model="claude-opus-5-6", input_tokens=1000, output_tokens=100)])
+    assert api_runner.ask("s", "m", SCHEMA, client=client).data == {"verdict": "ok"}
+    assert client.requests[0] == client.requests[1] and rows == [("schema_enforcement_failed", 0.006), (None, 0.006)]
+    again = FakeAnthropic([cut, cut])
+    with pytest.raises(api_runner.ApiCallFailed, match="schema_enforcement_failed"):
+        api_runner.ask("s", "m", SCHEMA, client=again)
+    assert len(again.requests) == 2
+
+
+def test_ask_reads_the_last_text_block():
+    client = FakeAnthropic([message(text("Working it out."), text('{"verdict": "ok"}'))])
+    assert api_runner.ask("s", "m", SCHEMA, client=client).data == {"verdict": "ok"}
 
 
 def test_ask_without_a_key_is_unavailable_and_never_builds_a_client(monkeypatch):
@@ -284,7 +303,19 @@ def test_max_turns_stops_the_loop():
     assert run.error["code"] == "error_max_turns" and run.rounds == 3 and len(client.requests) == 3 and len(seen) == 3
 
 
-@pytest.mark.parametrize("stop", ["refusal", "max_tokens"])
+def test_a_turn_that_missed_its_schema_is_dropped_and_sent_again_once():
+    cut = message(tool_use("get_quotes", {"symbol": "NB"}, id="t1"), tool_use("submit_answer", {}, id="t2"),
+                  stop_reason="schema_enforcement_failed", input_tokens=1000, output_tokens=0)
+    client = FakeAsyncAnthropic([cut, answer({"verdict": "x"}, input_tokens=1000, output_tokens=0)])
+    run, seen = _agent(client)
+    assert run.answer == {"verdict": "x"} and seen == [] and run.rounds == 2 and run.usage["input_tokens"] == 2000
+    assert client.requests[0]["messages"] == client.requests[1]["messages"]
+    client = FakeAsyncAnthropic([cut, cut])
+    run, seen = _agent(client)
+    assert run.answer is None and seen == [] and run.error["code"] == "schema_enforcement_failed" and len(client.requests) == 2
+
+
+@pytest.mark.parametrize("stop", ["refusal", "max_tokens", "model_context_window_exceeded"])
 def test_a_refusal_or_a_cut_off_turn_ends_with_that_code(stop):
     client = FakeAsyncAnthropic([message(text("I can't help."), stop_reason=stop)])
     run, _ = _agent(client)

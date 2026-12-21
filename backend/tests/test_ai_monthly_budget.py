@@ -46,6 +46,8 @@ def _before_month() -> datetime:
 def test_sonnet_cache_read_price_is_point_one_zero_and_opus_stays_point_two_zero():
     assert copilot.PRICES["claude-sonnet-5-5"] == (2.00, 10.00, 0.10, 2.50)
     assert copilot.PRICES["claude-opus-5-5"] == (4.00, 20.00, 0.20, 5.00)
+    assert copilot.PRICES["claude-sonnet-5-6"] == (2.00, 10.00, 0.10, 2.50)
+    assert copilot.PRICES["claude-opus-5-6"] == (4.00, 20.00, 0.20, 5.00)
     usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 1_000_000, "cache_creation_input_tokens": 0}
     assert copilot.cost_usd("claude-sonnet-5-5", usage) == pytest.approx(0.10)
     assert copilot.cost_usd("claude-opus-5-5", usage) == pytest.approx(0.20)
