@@ -3,7 +3,7 @@
 The stub stands in for `backend/.venv/bin/python scripts/strategy_factory.py`:
 it logs each command, and its `week` writes a report and a ledger line the
 way the real one does (then fails when told to). The weekly run's idea model is
-the Anthropic API, which the real `week --use-api` calls and this stub does not.
+local Codex, which the real `week --codex` calls and this stub does not.
 The repository pushes to a bare remote, so the commits and pushes are real.
 """
 
@@ -93,25 +93,25 @@ def pushed(work: Path, env: dict) -> list[str]:
     return git(work, env, "log", "--format=%s", "origin/factory/ledger").splitlines()
 
 
-def test_the_default_run_asks_the_api_judges_pushes_and_announces(checkout):
+def test_the_default_run_asks_codex_judges_pushes_and_announces(checkout):
     work, env = checkout
     result = run(work, env, "--budget", "2")
     assert result.returncode == 0, result.stderr
     subjects = pushed(work, env)
     assert subjects[0].startswith("Strategy factory: week of ") and "incomplete" not in subjects[0]
     assert git(work, env, "show", "origin/factory/ledger:research/reports/week.md") == "a report"
-    # One `week` call, on the API: no brief, no answer file, no Claude Code session in between.
+    # One `week` call, with Codex: no brief, no answer file, no Claude Code session in between.
     assert calls(work) == ["prepare", "week --budget 2", "notify"]
-    assert calls(work, "stub.args")[1] == "week --budget 2 --use-api"
+    assert calls(work, "stub.args")[1] == "week --budget 2 --codex"
     assert not (work / "backend" / "data" / "factory" / "claude").exists()
     assert not (work / "backend" / "data" / "factory" / "week.lock").exists()
     assert git(work, env, "status", "--porcelain") == ""
 
 
-def test_a_plain_run_passes_use_api_to_the_week(checkout):
+def test_a_plain_run_passes_codex_to_the_week(checkout):
     work, env = checkout
     assert run(work, env).returncode == 0
-    assert calls(work, "stub.args")[1] == "week --use-api"
+    assert calls(work, "stub.args")[1] == "week --codex"
 
 
 def test_use_api_stated_outright_is_passed_once_and_goes_with_neither_brief_nor_answer(checkout, tmp_path):

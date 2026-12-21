@@ -9,11 +9,9 @@
 # failed step sends the failure to the phone instead. launchd starts it every
 # Sunday (~/Library/LaunchAgents/com.tradejournal.strategy-factory.plist).
 #
-# The idea model is the Anthropic API (Opus, no tools), on API credits, with the
-# key from the factory's env file. By hand, a Claude Code session can answer
-# instead (/factory-week).
+# Default: signed-in local Codex. --use-api opts into the configured API.
 #
-#   bash scripts/factory_week.sh                       run the week now (the Anthropic API)
+#   bash scripts/factory_week.sh                       run the week now (Codex)
 #   bash scripts/factory_week.sh --brief FILE          write the brief to FILE and stop
 #   bash scripts/factory_week.sh --answer FILE [--answer-by NAME]
 #                                                      judge the ideas in FILE, record, notify
@@ -55,8 +53,7 @@ fi
 PYTHON="$ROOT/backend/.venv/bin/python"
 FACTORY=("$PYTHON" "$ROOT/backend/scripts/strategy_factory.py")
 LOCK="$ROOT/backend/data/factory/week.lock"
-# The weekly run's own idea model: the Anthropic API, on API credits.
-[ -z "$BRIEF$ANSWER$USE_API" ] && WEEK_ARGS+=(--use-api)
+[ -z "$BRIEF$ANSWER$USE_API" ] && WEEK_ARGS+=(--codex)
 
 say() { printf '\n==> %s (%s)\n' "$1" "$(date '+%F %T')"; }
 
@@ -100,7 +97,7 @@ say "bars: fetch the week"
 "${FACTORY[@]}" prepare || fail "fetching bars from Alpaca failed"
 
 if [ -n "$BRIEF" ]; then
-  say "brief: for a Claude Code session to answer"
+  say "brief: for a manual session to answer"
   rm -f "$BRIEF"
   "${FACTORY[@]}" week --dry-run --brief-out "$BRIEF" ${WEEK_ARGS[@]+"${WEEK_ARGS[@]}"} || fail "writing the brief failed"
   if [ ! -s "$BRIEF" ]; then

@@ -138,9 +138,10 @@ These rules apply equally to Codex and Claude Code for PRs they own. They govern
 the active agent session. The only automation they authorize beyond it is
 GitHub auto-merge on a PR the session armed, and the
 [Land workflow](../../.github/workflows/land.yml), which brings armed branches
-up to date with `main` on the owner's Claude plan token (the
-`CLAUDE_CODE_OAUTH_TOKEN` repository secret); repository instructions start no
-other bot and no paid API automation.
+up to date with `main`. For independent textual additions, Land uses the
+`OPENAI_API_KEY` Actions secret and API credits to choose an order for the
+existing lines. Other conflicts require manual review. Repository instructions
+start no other bot or paid API automation.
 
 1. Classify the complete diff by behavior using the table above and record the
    tier, whether it is user-gated, and why in the PR description. Mixed
