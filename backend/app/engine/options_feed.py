@@ -41,10 +41,11 @@ import time
 from app.engine.chart_levels import Level
 from app.engine.chart_math import ET
 from app.engine.options_chain import OptionsChainError, TradierOptions
-from app.engine.options_implied import days_to, expected_move_levels, straddle, targets
+from app.engine.options_implied import days_to, expected_move_levels, pressure, straddle, targets, touch_probability
 from app.engine.options_models import OptionChain
-from app.engine.options_positioning import (DEALER_SIDE, FLIP_SYMBOLS, MEASURES, SCOPES, GammaFlip, MaxPain, Positioning, StrikeRow,
-                                            chart_levels, gamma_flip, max_pain, max_pain_missing, positioning, primary_root, scope_expirations)
+from app.engine.options_positioning import (DEALER_SIDE, air_pockets, FLIP_SYMBOLS, MEASURES, SCOPES, GammaFlip, MaxPain, Positioning, StrikeRow,
+                                            chart_levels, gamma_flip, max_pain, max_pain_missing, positioning, primary_root, scope_expirations,
+                                            unexpired, years_left)
 
 log = logging.getLogger(__name__)
 
@@ -56,8 +57,9 @@ PER_PASS = 6
 PER_MINUTE = 24  # of the options budget's 30, leaving room for the nightly recorder's catch-up run
 PACING = "Option reads are pacing to stay within their data allowance; the rest load on the next refresh."
 RETRY_SECONDS = 30
-KEEP_SYMBOLS = 8
+KEEP_SYMBOLS = 20  # the chart's names and the desk's unusual-options names (desk_unusual.MAX_SYMBOLS, three expiries each)
 LADDER_STRIKES = 25  # strikes shown on each side of the price
+PRESSURE_NODES = 3  # the largest net gamma strikes near the price added to the pressure levels
 FLIP_DRIFT = 0.01  # a flip computed within 1% of the current price, on the same chains, is reused
 SOURCE = "Tradier option chains"
 # Range bands (C2.7): a straddle is captured this many minutes after the regular open, once its quotes have settled.
@@ -209,20 +211,54 @@ class OptionsFeed:
             state, reasons = "none", ["No listed expiration."]
         return levels, {**info, "state": state, "bands": bands, "message": " ".join(dict.fromkeys(reasons)) or None}
 
-    def ladder(self, symbol: str, scope: str, signed: bool, spot: float | None) -> dict:
-        """Every strike near the price for the side panel, reading what is stale first."""
-        issue = self.refresh(symbol, scope)
+    def ladder(self, symbol: str, scope: str, signed: bool, spot: float | None, expiration: date | None = None) -> dict:
+        """Every strike near the price for the side panel, reading what is stale first. ``expiration``: one listed
+        expiration instead of the scope's (the desk's Chain tab on a later expiry); an unlisted one falls back to it."""
+        issue = self.refresh(symbol, scope, only=expiration)
         now = self._now()
-        found, info, chains = self._read(symbol, scope, spot, now, issue)
+        found, info, chains = self._read(symbol, scope, spot, now, issue, only=expiration)
         if found is None:
-            return {**info, "signed": signed, "rows": [], "walls": {}, "flip": None}
+            return {**info, "signed": signed, "rows": [], "walls": {}, "flip": None, "max_pain": None,
+                    "net_gamma": None, "top_gamma": None, "expected_move": None, "touch": None,
+                    "pressure": [], "air_pockets": []}
         strikes = list(found.strikes)
         centre = min(range(len(strikes)), key=lambda i: abs(strikes[i].strike - spot)) if spot and strikes else len(strikes) // 2
         near = strikes[max(0, centre - LADDER_STRIKES):centre + LADDER_STRIKES + 1]
-        flip = self._flip(scope, found, chains, now) if signed else None
+        flip = self._flip(scope if expiration is None else expiration.isoformat(), found, chains, now) if signed else None
         walls = {f"{side}_{measure}": getattr(found.wall(measure, side), "strike", None)
                  for measure in ("oi", "volume") for side in ("call", "put")}
+        # The read: every strike in scope, signed on the assumed dealer side whatever the rows show.
+        net = [(row.strike, row.total("gamma", True)) for row in strikes]
+        net = [(strike, value) for strike, value in net if value is not None]
+        top = max(net, key=lambda pair: (abs(pair[1]), -pair[0]), default=None)
+        nearest = chains[0] if chains else None
+        move = straddle(nearest, spot, found.root) if nearest and spot else None
+        pain = max_pain(nearest, found.root) if nearest else None
+        touch, ranked = None, []
+        ready = bool(move) and move["state"] == "ready"
+        if move and nearest:
+            years = years_left(nearest.expiration, found.root, now, self._closes([nearest.expiration]))
+            iv = move.get("iv") if ready else None
+            touch = {"expiration": nearest.expiration.isoformat(),
+                     **{name: None if walls[key] is None else touch_probability(spot, walls[key], iv, years)
+                        for name, key in (("call_wall", "call_oi"), ("put_wall", "put_oi"))}}
+            # Pressure: every named level, then the largest net gamma strikes near the price.
+            nearby = sorted(((row.strike, row.total("gamma", True)) for row in near), key=lambda pair: -abs(pair[1] or 0))
+            ranked = pressure(spot, [("Call wall", walls["call_oi"]), ("Put wall", walls["put_oi"]),
+                                     ("Gamma flip", flip.price if flip else None), ("Top gamma", top[0] if top else None),
+                                     ("Max pain", pain.price if pain else None),
+                                     ("Call vol wall", walls["call_volume"]), ("Put vol wall", walls["put_volume"]),
+                                     *(("Gamma node", strike) for strike, value in nearby[:PRESSURE_NODES] if value)],
+                              iv, years, move.get("move") if ready else None)
+        # Air pockets within twice the expected move, else across the strikes shown.
+        reach = 2 * move["move"] if ready else None
+        pockets = air_pockets(((row.strike, row.total("gamma", True)) for row in near),
+                              spot - reach if reach else None, spot + reach if reach else None)
         return {**info, "signed": signed, "walls": walls, "flip": _flip_view(flip),
+                "max_pain": _pain_view(pain),
+                "net_gamma": sum(value for _, value in net) if net else None,
+                "top_gamma": top[0] if top else None, "expected_move": move, "touch": touch,
+                "pressure": ranked, "air_pockets": pockets,
                 "rows": self._rows(found, near, "gamma", signed)}
 
     def forecast(self, symbol: str, spot: float | None, earnings: dict | None) -> dict:
@@ -259,7 +295,34 @@ class OptionsFeed:
         return {**base, "state": "ready" if listed else "none", "moves": moves, "earnings_note": note,
                 "message": issue if any(m["state"] == "unavailable" for m in moves) else None}
 
-    def refresh(self, symbol: str, scope: str, limit: int = PER_PASS) -> str | None:
+    def chains(self, symbol: str, pick: Callable[[list[date]], list[date]], ttl: int = FAST_TTL) -> tuple[list[Read], str | None]:
+        """The chains of the unexpired expirations ``pick`` chooses (at most ``PER_PASS``), for a reader outside the
+        chart (the copilot's option candidates, the desk's Chain tab): one pass under the same cache and pacing, reading
+        what is older than ``ttl`` seconds first. Returns what is in memory for today and why something could not be
+        read, or None."""
+        now = self._now()
+        today = now.date()
+        with self._fetching:
+            issue = self._read_list(symbol)
+            listed = self._list(symbol)
+            if listed is None:
+                return [], issue or "Option expirations are not loaded yet."
+            live = unexpired(listed, primary_root(symbol), now, self._closes(listed[:FAST]))
+            wanted = list(dict.fromkeys(pick(live)))[:PER_PASS]
+            issue = self._read_chains(symbol, [d for d in wanted if self._chain_stale(symbol, d, ttl, today)]) or issue
+        reads = [read for d in wanted if (read := self._chain(symbol, d, today)) is not None]
+        return reads, issue if len(reads) < len(wanted) else None
+
+    def cached_contract(self, symbol: str, expiration: date, strike: float, side: str) -> dict | None:
+        """One contract's mid and when its chain was read, from the chain already in memory for today; None when it is
+        not cached or the contract is not in it. Never a provider request."""
+        read = self._chain(symbol, expiration, self._now().date())
+        found = next((c for c in read.value.contracts if c.option_type == side and abs(c.strike - strike) < 1e-6), None) if read else None
+        if found is None or found.bid is None or found.ask is None:
+            return None
+        return {"mid": round((found.bid + found.ask) / 2, 3), "fetched": read.fetched}
+
+    def refresh(self, symbol: str, scope: str, limit: int = PER_PASS, only: date | None = None) -> str | None:
         """Read the expiration list and up to ``limit`` of the scope's stale chains, nearest
         first. Returns why it could not read something, or None."""
         with self._fetching:
@@ -268,13 +331,13 @@ class OptionsFeed:
             if listed is None:
                 return issue
             now = self._now()
-            stale = [d for d, ttl in self._wanted(symbol, scope, listed, now) if self._chain_stale(symbol, d, ttl, now.date())]
+            stale = [d for d, ttl in self._wanted(symbol, scope, listed, now, only) if self._chain_stale(symbol, d, ttl, now.date())]
             return self._read_chains(symbol, stale[:limit]) or issue
 
     # ------------------------------------------------------------------ views
 
     def _read(self, symbol: str, scope: str, spot: float | None, now: datetime,
-              issue: str | None = None) -> tuple[Positioning | None, dict, list[OptionChain]]:
+              issue: str | None = None, only: date | None = None) -> tuple[Positioning | None, dict, list[OptionChain]]:
         """Positioning over the scope's chains (and the chains), once every one of them is in memory."""
         root = primary_root(symbol)
         info = {"symbol": symbol, "root": root, "scope": scope, "source": SOURCE, "spot": spot,
@@ -282,7 +345,7 @@ class OptionsFeed:
         listed = self._list(symbol)
         if listed is None:
             return None, {**info, "state": "unavailable" if info["message"] else "loading"}, []
-        wanted = [d for d, _ in self._wanted(symbol, scope, listed, now)]
+        wanted = [d for d, _ in self._wanted(symbol, scope, listed, now, only)]
         info["expirations"] = [d.isoformat() for d in wanted]
         info["scope_note"] = _scope_note(scope, wanted, now.date())
         if not wanted:
@@ -328,11 +391,13 @@ class OptionsFeed:
 
     # ------------------------------------------------------------------ cache
 
-    def _wanted(self, symbol: str, scope: str, listed: list[date], now: datetime) -> list[tuple[date, int]]:
-        """The scope's expirations, each with how long its chain stays fresh."""
+    def _wanted(self, symbol: str, scope: str, listed: list[date], now: datetime, only: date | None = None) -> list[tuple[date, int]]:
+        """The scope's expirations (or ``only``, when it is listed and unexpired), each with how long its chain stays fresh."""
         root = primary_root(symbol)
         live = scope_expirations(listed, "all", now, root, self._closes(listed[:FAST]))
         fast = set(live[:FAST])
+        if only is not None and only in unexpired(listed, root, now, self._closes(listed[:FAST])):
+            return [(only, FAST_TTL if only in fast else SLOW_TTL)]
         chosen = scope_expirations(listed, scope, now, root, self._closes(listed[:FAST]))
         return [(d, FAST_TTL if d in fast else SLOW_TTL) for d in chosen]
 

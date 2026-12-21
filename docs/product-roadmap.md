@@ -10,6 +10,118 @@ moomoo metric-source evaluation added 2026-10-10. This document records future d
 product discussion. No new feature is implemented by this document, and no
 production data was audited to write it.
 
+## End goal — October 22, 2026
+
+Isaac's statement of where TradeJournal is going. It sits above the dated
+priorities below: when they conflict, this wins.
+
+Build a personalized AI-powered trading companion that helps Isaac discover
+opportunities, make better decisions, manage positions, and continuously
+improve as a trader, with minimal manual effort.
+
+1. **Discover — Market Radar.** Proactively detect unusual activity, emerging
+   momentum, sector rotations and potential opportunities, even in stocks he is
+   not already watching. Send timely, factual alerts without waiting for AI
+   analysis.
+2. **Understand — AI research and Jo.** Help him understand what is happening,
+   why it matters, what might happen next, and which opportunities deserve
+   further investigation. Jo provides background monitoring and deeper analysis.
+3. **Decide — interactive copilot.** Bounce ideas off AI, challenge theses,
+   compare scenarios and develop a clear plan. Save the reasoning, entry
+   conditions, invalidation and decisions.
+4. **Execute and monitor — position follow-through.** Track plans and existing
+   positions, alert him when meaningful conditions change, and help manage risk
+   without constant screen time. He remains in control of trades.
+5. **Review and improve — personal trading intelligence.** Automatically connect
+   market observations, original plans, actual trades and outcomes. Identify
+   recurring strengths, mistakes and behaviors worth practicing. Use historical
+   research and prospective evidence to test what actually works.
+
+What makes it different: it knows his trading history, strategies, beliefs,
+positions and past decisions, and uses that context across one continuous loop,
+**Discover → Investigate → Plan → Monitor → Review → Improve**, rather than five
+disconnected tools. The goal is not more features, more AI activity or
+automated trading.
+
+**What comes next: prove two things first.**
+
+- Position alerts help him notice and reconsider important changes while
+  holding trades. Measured by the alert follow-up tracker and exit-habits
+  scorecard (what he did after each alert; give-back, held-past-an-hour,
+  expired and opened-while-green counts against the pre-alert baseline from the
+  [October 21 behavior audit](../backend/reports/behavior_audit_2026-10-21.md)).
+- [Radar](radar.md) identifies opportunities he otherwise might have missed,
+  early enough to investigate. Measured by the Radar pilot: his ratings, and
+  comparison with the Movers ranking and the morning brief.
+
+The `/proof` page reads both every week, with each rule and sample on screen.
+Alerts describe observed habit rates as Lower habit rates / No consistent
+decrease / Not enough data, without claiming that alerts caused a change; Radar
+retains its helping / not helping / not enough data labels. Alert feedback
+(Prompted a review / Already aware / Too late / Not useful, optional reason) is
+saved against the exact alert with a timestamp. Since 2026-11-10 both answers
+are optional: offered only where the item shows (the alert on its position's
+thread, the hit on its Radar card, the Telegram buttons) and never counted as
+waiting on the desk or in the evening ping, after 0 of 37 alerts were answered
+in 30 days; the desk's day report ("How the pings did") shows what followed each ping instead
+([the desk](copilot-lab.md#the-desk)). Proof shows response coverage
+and unanswered counts across all recorded sent or delivery-unconfirmed position
+alerts, separately from fill-derived actions and financial results. These reads
+come from `GET /analytics/exit-habits` and `GET /radar/proof`
+(`backend/app/engine/exit_habits.py`, `backend/app/engine/radar_proof.py`).
+A third card, "Do planned trades do better?" (`GET /analytics/plan-proof`,
+`backend/app/engine/plan_proof.py`), compares planned with unplanned trades
+since the plan card went live; it is a secondary read, not a third proof, and
+selection-biased (he plans the trades he is more careful about).
+
+Where the two proofs stand (November 24, 2026). Since PR #888 `/proof` leads with
+the dollars lost each week to expiries and give-backs (`exit_habits.weekly_leak`,
+12 weeks trended), the two leaks of the October 21 audit. Radar's rule flags
+tested no better than a coin flip in a registered study and were silenced, kept
+only as records ([Silent rule flags](radar.md#silent-rule-flags)); the setup-card
+lab and the four-family strategy search found no evidence either way. New idea
+sources now have to earn their phone pings on paper first: the
+[paper proving ground](copilot-lab.md#paper-proving-ground) trades each on one
+bracket, and a source graduates only when its record is too good to be luck (off until
+`PROVING_GROUND_ENABLED=true`). `/proof` displays each proving-ground source's
+progress toward those graduation bars (`GET /copilot/desk/proving-ground`).
+
+Then connect the successful workflows through a natural conversational
+experience, reusing the infrastructure already built. The conversational
+copilot (step 3) waits for both proofs. The owner-only, off-by-default
+[Copilot Lab](copilot-lab.md) is an experiment toward it, not the activated step.
+
+**Success measure:** TradeJournal becomes something he genuinely relies on
+because it helps him notice better opportunities, make deliberate decisions,
+avoid repeatable mistakes and learn what improves his trading, not simply
+because he built it.
+
+## October 23 selected work — personal Jo follow-through
+
+Isaac explicitly selected implementation of conversational follow-ups using the
+existing Jo infrastructure: discuss a real interest once, save the responsibility,
+and have Jo return with relevant developments. This advances that part of the
+conversational loop from the earlier deferred position. The [Dots delivery board](agent/dots-integration.md#personal-follow-through--october-23-2026)
+records the implementation and remaining rollout/live-use gates. It does not
+authorize broker actions or reopen unrelated roadmap work.
+
+## October 21 workflow consolidation — planning only
+
+The owner walkthrough established the daily routine: understand the market,
+investigate charts, trade/manage in Robinhood, and return when TradeJournal has
+useful information. The [workflow consolidation roadmap](workflow-consolidation-roadmap.md)
+records the full findings, Claude critique assessment, proposed order, source
+limitations and acceptance gates. It makes Dashboard orientation the next
+proposed consolidation slice after the already-local VWAP clarity fix, and
+peer confirmation the primary Charts benefit from Radar.
+
+This is a requested specification, not implementation or activation approval.
+Radar retains its separately selected ownership and contract; existing Dots
+acceptance continues. Plans/reviews remain available without assuming a new
+journaling habit. This plan replaces the old journal-first opening-screen
+assumption for future consolidation proposals; it does not remove existing
+capabilities or reopen frozen studies.
+
 ## Selected priorities — October 11, 2026
 
 The owner selected **Dots functionality as the top product priority** after
@@ -29,6 +141,27 @@ slice; the detailed contracts continue to own implementation and acceptance.
    **Update October 12, 2026:** Isaac declared the advisor done and moved the
    priority to the shadow trader ([shadow S1](agent/shadow-s1-contract.md));
    coach-in-workspace waits behind it.
+   **Bounded exception October 17, 2026:** Isaac selected
+   [prospective advisor forecast preparation](agent/advisor-forecast-preparation.md):
+   subscription-only hosted Jo, non-model infrastructure and synthetic dry run.
+   Dry run approved; exactly two development sessions await the new isolated
+   connection. Evaluation remains inactive. Shadow and production remain
+   unchanged. This does not reopen unrelated advisor features.
+   **Bounded exception October 21, 2026:** after the read-only
+   [behavior audit](../backend/reports/behavior_audit_2026-10-21.md) found exits,
+   not entries, losing the money, Isaac selected open-trade phone alerts: a long
+   option that was up gives its gain back, or is still open on its last day.
+   Alerts only, off until he enables `POSITION_ALERTS_ENABLED`. This does not
+   reopen other non-Dots work.
+   The one-hour re-decide alert followed (#411), behind its own
+   `POSITION_HOLD_ALERTS` flag as well. On October 29, 2026 a read-only review
+   of 2026's opening option trades found most of the losses in trades already
+   moving the wrong way 30 minutes in and then held for hours, so a wrong-way
+   alert at 30 minutes followed, behind its own `POSITION_WRONG_WAY_ALERTS` flag.
+   **Selected October 21, 2026:** Isaac selected [Radar](radar.md), a feed of
+   meaningful intraday market changes outside his watchlist, ahead of other new
+   feature work. In-flight Dots acceptance work continues. Radar sends no alerts
+   and records only after his separate OK.
 2. **Close the selected Research Studio work:** finish the existing event/period
    comparison and prospective MU slice ([PR #252](https://github.com/imizik/TradeJournal/pull/252),
    now merged), close its remaining activation/operational gates, and observe one
@@ -118,7 +251,7 @@ the milestone statuses here.
 | D0 | Read-only data audit and broad personal-pattern analysis | Existing journal data; explicit selection of the analysis task | future research |
 | M0 | Explore moomoo market-data endpoints and evaluate selective metric-source replacement | Phase 1 diagnostic; separately approved bounded comparisons with existing sources | Read-only diagnostics/comparisons delivered; manual Level 2 connection landed in PRs #241/#248 and was observed in market hours on 2026-10-12. On 2026-10-12 the owner chose to bring an until-stopped session and a memory-only liquidity heatmap behind the NVDA candles ahead of Dots ([contract](level2-manual-connection.md#charts-dock-panel-and-heatmap)). This is not metric-source replacement; other new expansion follows Dots |
 | J1 | Short post-trade reflection and review bookmarks | Existing trade detail; durable user-record design | future; recommended first product slice |
-| J2 | Weekly review with one commitment and a follow-up | J1; existing Daily Review and Analytics | future |
+| J2 | Weekly review with one commitment and a follow-up | J1; existing Daily Review and Analytics | First bounded slice merged #371; deployment and real-week acceptance unverified |
 | J3 | Personal setup playbook with winning and losing examples | J1; C3.4 for pre-trade template selection | future |
 | J4 | Optional planned-risk fields and a session agreement | C3.4; reliable timing and links for comparisons | future |
 | J5 | Prospective personal experiment log | J2; a precisely defined question supported by D0 or recorded observations | conditional |
@@ -219,6 +352,10 @@ and retrieval have browser evidence. Saving and failure states are explicit.
 No automatic psychology labels or score based on whether the trade won.
 
 ### J2 — Turn weekly review into one action
+
+First slice merged in #371: fixed exit-leak evidence and one saved rule at
+`/daily/week`. This does not complete the broader scope or human acceptance
+below; see [the implemented boundary](agent/weekly-review-plan.md).
 
 Extend existing Daily Review and Analytics into a weekly view with selected
 bookmarks, self-reported recurring issues, available outcome summaries, the
@@ -382,3 +519,13 @@ Track capture/review coverage only over known eligible journal records, with
 missing data disclosed. If a feature is repeatedly skipped or yields no useful
 action, simplify it or pause its expansion. Usage establishes usefulness;
 profitability and a repeatable trading edge require separate evidence.
+
+### October 22 SPY/QQQ routine — selected bounded implementation
+
+Isaac selected a Morning prep block with 2–3 scenarios total across SPY and QQQ,
+reusing Charts levels and the day journal for plans and freeze notes. It supports
+the Dots morning-usefulness outcome without new scanner rules or data grants.
+He also selected the Roth IRA SPY/QQQ-only give-back dollar-floor exception,
+retaining +10% arming and +3% notification. That exception remains disabled until
+separate owner activation approval. This selection does not change Radar's scope
+or reopen other adjacent features. Implementation is not live acceptance.

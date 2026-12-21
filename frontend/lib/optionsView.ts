@@ -22,13 +22,6 @@ export function openInterestChangeText(change: { session: string | null; previou
   const signed = (value: number | null | undefined) => value == null ? "—" : `${value > 0 ? "+" : value < 0 ? "−" : ""}${contracts(Math.abs(value))}`;
   return `Δ OI calls ${signed(change?.calls)} · puts ${signed(change?.puts)} · ${previous} → ${current}`;
 }
-export function openInterestSideText(change: { session: string | null; previous_session: string | null; calls?: number | null; puts?: number | null } | undefined, side: "calls" | "puts"): string {
-  const current = sessionDay(change?.session), previous = sessionDay(change?.previous_session);
-  if (!current || !previous) return "Δ —";
-  const value = change?.[side];
-  const amount = value == null ? "—" : `${value > 0 ? "+" : value < 0 ? "−" : ""}${contracts(Math.abs(value))}`;
-  return `Δ ${amount}`;
-}
 export function openInterestPeriodText(change: { session: string | null; previous_session: string | null } | undefined): string {
   const current = sessionDay(change?.session), previous = sessionDay(change?.previous_session);
   return current && previous ? `OI change: ${previous} → ${current}` : "OI change unavailable; two recorded sessions are needed.";
@@ -40,6 +33,16 @@ export function gammaText(value: number | null | undefined, signed: boolean): st
   const amount = `$${compact.format(Math.abs(value))} per 1%`;
   return signed ? `${value >= 0 ? "+" : "−"}${amount} net (assumed side)` : `${amount} (calculated)`;
 }
+
+/** Signed dollar gamma, short: "+$123.5M", "−$977.2M", "+$461"; under half a dollar, "$0" with no sign. */
+export function gexText(value: number | null | undefined): string {
+  if (value == null) return "—";
+  const dollars = Math.round(Math.abs(value));
+  if (dollars === 0) return "$0";
+  return `${value > 0 ? "+" : "−"}$${dollars < 1000 ? dollars : compact.format(Math.abs(value))}`;
+}
+/** A strike as the ladder prints it: "745", "257.5". */
+export const strikeText = (value: number | null | undefined) => value == null ? "—" : String(Number(value.toFixed(2)));
 
 const clock = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
 

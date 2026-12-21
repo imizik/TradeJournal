@@ -135,12 +135,13 @@ def _alpaca_get(path: str, params: dict) -> dict:
     raise RuntimeError(f"Alpaca request failed after 5 retries: {path}")
 
 
-def _fetch_all_pages(path: str, params: dict) -> dict[str, list]:
-    """Paginate a multi-symbol bars request. Returns {ticker: [bars]}."""
+def _fetch_all_pages(path: str, params: dict, fast: bool = False) -> dict[str, list]:
+    """Paginate a multi-symbol bars request. Returns {ticker: [bars]}. ``fast`` reads each page with
+    ``_alpaca_get_fast`` (no wait, no retry: a failure raises ``AlpacaFastFailure``)."""
     result: dict[str, list] = {}
     page_params = dict(params)
     while True:
-        data = _alpaca_get(path, page_params)
+        data = (_alpaca_get_fast if fast else _alpaca_get)(path, page_params)
         for ticker, bars in data.get("bars", {}).items():
             result.setdefault(ticker, []).extend(bars)
         token = data.get("next_page_token")
@@ -162,12 +163,6 @@ def _daily_cache_path(ticker: str) -> Path:
 
 def _minute_cache_path(ticker: str, day: date) -> Path:
     p = CACHE_DIR / "stocks" / "1Min" / ALPACA_DATA_FEED / ticker / f"{day.isoformat()}.json"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    return p
-
-
-def _hourly_cache_path(ticker: str) -> Path:
-    p = CACHE_DIR / "stocks" / "1Hour" / ALPACA_DATA_FEED / f"{ticker}.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -388,9 +383,12 @@ def fetch_option_bars(
     timeframe: str,
     start: date | datetime,
     end: date | datetime,
+    fast: bool = False,
 ) -> dict[str, list]:
     """
     Fetch historical option OHLC bars for option contract symbols.
+
+    ``fast`` is for request-path callers: no limiter wait and no retry, a failed read raises ``AlpacaFastFailure``.
 
     Results are cached by exact symbol/timeframe/start/end window. The API accepts
     up to 100 symbols per request, but the response limit is across all symbols,
@@ -430,6 +428,7 @@ def fetch_option_bars(
                 "limit": 10000,
                 "sort": "asc",
             },
+            fast,
         )
         for symbol in batch:
             symbol_bars = bars.get(symbol, [])

@@ -68,7 +68,8 @@ patterns that can create N+1 calls.
   corrupt history on a resync.
 - Stock `price` is per share.
 - `raw_email_id` is the dedupe key for imported fills. Manual fills use
-  `manual:` prefixes, Webull fills use `webull:{event_id}`.
+  `manual:` prefixes, Webull fills use `webull:{event_id}`, fills written from
+  Robinhood's order history use `robinhood:{order_id}` (below).
 - `fill.executed_at` is stored as a timezone-free America/New_York wall
   clock. Normalize aware Gmail and Webull source times to that clock before
   persistence; PostgreSQL otherwise converts them through its server timezone
@@ -99,6 +100,14 @@ patterns that can create N+1 calls.
   `(executed_at, opens-before-closes, str(fill.id))`. Opens must sort before
   closes at equal timestamps, or a close is orphaned and its entry lots get
   written off as expired worthless.
+- An open option is written off as expired worthless by the first rebuild at
+  or after 16:30 New York on its expiration day (`reconstructor.expiry_cutoff`,
+  read from the New York clock, never the server's date). Until that rebuild
+  runs it stays open with no loss. The level alert monitor asks for that
+  rebuild itself: every five minutes it queues one `trade_rebuild` job when an
+  open option is past its expiration and no sync job is active
+  (`LevelAlertMonitor.settle_expired`, `sync.queue_expiry_rebuild`), so a
+  Friday expiry is written off before the 16:45 week review.
 
 ### Known: same-timestamp ordering is arbitrary
 
@@ -188,6 +197,74 @@ is verifiable rather than hopeful.
   `_import_fills_from_gmail`. Messages found through history are checked by
   From/Subject headers first; anything that is not a Robinhood execution email
   is never downloaded in full.
+
+- Robinhood's two-leg email ("Option Order Executed", "2 CRWV 2-Option
+  Strategies") names no contracts and no price per leg. `optionrollorder`
+  keeps its facts, and `option_rolls.resolve_rolls` runs before each rebuild.
+  With exactly one open contract of the quantity that later sales leave unsold,
+  and one contract with no earlier fill whose later sales reach exactly the
+  quantity before any buy or next two-leg order, same account and type, it adds
+  two `roll:` fills: the old leg closes at FIFO cost and the new leg opens at cost
+  plus the debit. The total is exact; the per-contract split is not a broker
+  price. Otherwise, or if the email says "credit" next to its usual "average
+  price" wording, the order and every later
+  one on that ticker stay unresolved and the copilot's position read says so. A
+  resolved roll is not revisited and its fills are never rewritten by a rebuild, so
+  a two-leg order that was not a roll can still pair wrongly while its other
+  contract is unsold, and one unrelated orphan sale of the same
+  quantity is indistinguishable from the new leg: the email cannot tell them apart.
+  A two-leg email in any other wording is only logged as a parse failure.
+
+## Fills from Robinhood's order history
+
+Off unless `ROBINHOOD_FILLS_ENABLED` is `shadow` or `true` and the read feed is
+on ([operator note](../robinhood-order-fills.md)).
+
+- The email stays the journal's record. An order-history execution is recorded
+  once per Robinhood execution id in `robinhood_execution` and is
+  **provisional**: it never becomes a fill and never reaches FIFO, trades or
+  P&L, except where no email will ever come. Today that is only a filled
+  recurring stock buy (`placed_agent: "recurring"`), written in `true` mode as
+  one fill per order (`raw_email_id` `robinhood:{order_id}`, id
+  `uuid5("robinhood-order:{order_id}")`, the executions' volume-weighted price,
+  the last execution's New York time), and only when no journal fill already
+  pairs with it. Index options (SPXW) are not written until their order shape
+  is observed.
+- With `PROVISIONAL_FILL_ALERTS=true` (off by default), a provisional long
+  option **first buy** the journal does not hold yet may send three of the
+  owner's position pings early (`app/engine/provisional_alerts.py`): the
+  at-entry cut line, the cut-line cross and the no-exit check, each under its
+  own existing switch. Still no fill, trade or P&L is written. When the email
+  arrives, the regular sender records its own row as already sent (no second
+  ping) when that early ping was delivered for the same account and contract
+  within five minutes of the first entry fill. A restart resumes unjudged same-day cut lines, including late
+  buys still open in regular hours. Journal fills skipped because of age, closure or session have a reason.
+  A dated last trade or a one-minute bar low can establish the cross alongside the midpoint. The cross time
+  and delivery time are separate. The response window starts with delivery.
+- Pairing is per order (one email is one order): same account last four,
+  instrument, ticker, buy/sell and option contract; quantity equal to the sum of
+  the executions; price within half a cent a share of the volume-weighted
+  average; the email's minute within five minutes of the executions (a manual
+  fill: the same New York day). A working order is never paired or listed as
+  missing; identical orders pair one to one with the closest unpaired fill, and
+  a matched pair once made is kept. A fill another order already took is never
+  reused. Exact pairs are made across all orders before any near miss; a near
+  miss becomes a `mismatch` only after the order's 30-minute email grace and is
+  paired again each pass. Every written fill, whatever its age, is checked for
+  a same-day, same-quantity fill from another source (a possible duplicate).
+- A disagreement is a `mismatch` with both versions in
+  `robinhood_reconciliation`; it never changes a fill. An email with the
+  quantity of an order already written (same account, stock, side, within five
+  minutes) is not imported (no second fill): it is recorded on that order's
+  row, and the import treats its id as known. An email of another quantity is
+  another trade and is imported as usual. Two-leg orders are left to
+  the roll email.
+- One pass (record, pair, write, rebuild) is one transaction; a failure leaves
+  nothing behind. Off and shadow leave fills, trades and P&L byte-for-byte
+  unchanged. Only an account's last four digits are stored or shown.
+- Both resyncs (`POST /fills/resync-all` and the background
+  `/sync/resync-all` job) keep `robinhood:` fills, like `manual:` ones: no email
+  will re-import them.
 
 ## Enrichment
 
@@ -318,7 +395,9 @@ is verifiable rather than hopeful.
 ## Sync pipeline
 
 - The full pipeline runs Gmail sync, fill check, rebuild, Polygon, Alpaca and
-  trade-path work. It skips the rebuild step when Gmail saves 0 new fills.
+  trade-path work. It skips the rebuild step when Gmail saves 0 new fills and
+  no open option is past its expiration (only a rebuild writes an expired
+  option off, and a quiet day or a weekend brings no new fill to start one).
 - Polygon enrichment is launched in the background: pipeline success does
   **not** mean Polygon finished. Check `GET /fills/enrich/status` separately.
   Path metrics computed before it finishes lack greeks attribution; the next
@@ -338,20 +417,17 @@ is verifiable rather than hopeful.
   reports these rows as `*_incomplete`.
 - Daily review is intentionally **not** part of "Sync Everything" or the Gmail
   push pipeline. Do not re-add it. It runs on request (the Daily Review button)
-  and from its own opt-in nightly timer (`app/jobs/plan_reviews.py`), both on
-  the Claude plan through `app/ai/plan_runner.py`: never API credits, and
-  never a fallback to them. `AI_REVIEW_BACKEND=api` is the only way back to
-  the Anthropic API. The nightly run reviews only the latest trading day (when
+  and from its own opt-in nightly timer (`app/jobs/plan_reviews.py`), both through the Anthropic API (`app/ai/api_runner.py`). The nightly run reviews only the latest trading day (when
   it has no review, gained trades since, or went stale) and never backfills:
-  a past day gets a review from its own button. It stops on a sign-in other
-  than the plan token. One trade's review (`app/ai/reviewer.py`, the trade
+  a past day gets a review from its own button. It stops when no API key is
+  set. One trade's review (`app/ai/reviewer.py`, the trade
   page's button) follows the same rule and reads the same day context for the
   trade's New York open date.
 - The monthly review (`app/ai/monthly_reviewer.py`) counts a trade in the month
   it closed (New York), the dashboard's rule. The nightly run writes last
   month's review on its first run of a new month, and again later only if the
   saved one was written before the month ended or covers fewer trades than
-  have since closed in it; a month can be (re)written from its own page. It reads statistics, never fills, on the plan.
+  have since closed in it; a month can be (re)written from its own page. It reads statistics, never fills.
 - The review's day context (`app/ai/review_context.py`) is read as of the
   review day, except the trader's saved chart levels, which are their current
   levels and are labelled so to the model. Every part degrades on its own into
@@ -444,8 +520,12 @@ is verifiable rather than hopeful.
 - Chart relative volume (`chart_rvol.py`, pure) is fill context's
   `compute_rvol_time_adjusted` evaluated at every minute, and a test holds
   them equal on the same bars; change both or neither. The baseline needs all
-  20 calendar sessions before today stored on disk: until then there is none,
-  never one over fewer sessions. Only today's regular-session candles have RVol.
+  20 open market-calendar sessions before the target date stored on disk;
+  a stored empty symbol session remains in that window. At least five sessions
+  must have traded by the candle minute. Today uses its prior window; loaded
+  historical regular-session candles use their own prior window, from disk
+  only with no lookahead. Missing windows stay building, never a shorter
+  baseline. Extended-hours candles have no RVol.
 - The chart settings document belongs to the frontend, but a save never drops
   a top-level field it leaves out (`PUT /charts/settings` keeps the stored
   value). A tab still running an older build cannot erase a field a newer build
@@ -455,6 +535,9 @@ is verifiable rather than hopeful.
   minutes. The whole series is read once per symbol per New York date into
   memory (no disk copy: the provider rewrites adjusted history after each
   split) and indicators are computed over it whole, so pages are slices.
+- VIX and US10Y charts use index-native values, not equity sessions, volume or
+  split adjustment. US10Y is explicit TNX:CGI divided by ten in yield percent;
+  4h buckets retain provider hours. See [Macro boundaries](../charts-workspace.md#macro-layout-vix-and-10-year-yield).
 - Charts pass `feed=sip` explicitly on every Alpaca request and never change
   `ALPACA_DATA_FEED`; IEX bars never reach a chart.
 - Level alerts (`level_alerts.py` pure, `level_alert_monitor.py`) fire once per

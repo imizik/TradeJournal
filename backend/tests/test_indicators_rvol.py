@@ -183,3 +183,31 @@ def test_enrichment_fetches_the_rvol_history_it_compares_against(monkeypatch):
             assert session.get(FillMarketContext, fill.id).rvol_time_adjusted == 2.0
     both = frozenset({"AMD", "NVDA"})
     assert sorted(requests, key=lambda r: r[1]) == [(both, d) for d in [*_PRIOR_DAYS, _FILL_DATE]]
+
+
+def test_a_failed_minute_fetch_writes_a_row_that_is_never_current(monkeypatch):
+    # A row written while Alpaca failed is not the feed's answer: without a current version it is asked again
+    # (jobs._alpaca_fill_ids settles only current rows computed from final bars).
+    import uuid
+    from sqlmodel import Session, SQLModel, create_engine
+    from app.models import Account, Fill, FillMarketContext
+
+    def failing(tickers, day, cache_only=False):
+        if cache_only:
+            return {}
+        raise RuntimeError("503 from Alpaca")
+
+    monkeypatch.setattr(alpaca_enricher, "alpaca_configured", lambda: True)
+    monkeypatch.setattr(alpaca_enricher, "fetch_minute_bars_for_date", failing)
+    monkeypatch.setattr(alpaca_enricher, "fetch_daily_bars", lambda tickers, start, end: {
+        t: [_daily_bar(d) for d in _PRIOR_DAYS] for t in tickers})
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        account = Account(id=uuid.uuid4(), name="Roth IRA", type="roth_ira", last4="8267")
+        fill = Fill(id=uuid.uuid4(), account_id=account.id, ticker="NVDA", instrument_type="stock", side="buy",
+                    contracts=1, price=1, executed_at=_FILL_DT, raw_email_id="NVDA")
+        session.add_all([account, fill])
+        session.commit()
+        alpaca_enricher.enrich_fills_alpaca([fill], session)
+        assert session.get(FillMarketContext, fill.id).calculation_version is None

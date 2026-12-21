@@ -1,8 +1,11 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { advisorStamp } from "./AdvisorReceiptView";
+import CheckActivity from "./CheckActivity";
 
 type Verdict = "go" | "wait" | "pass" | "insufficient_data";
+type Condition = string | { description: string; level: string | null; price: number | null };
+const conditionText = (value: Condition | null) => typeof value === "string" ? value : value?.description;
 type Summary = { check_id: string; received_at: string; ticker: string; side: string; instrument: string; option_type: string | null;
   horizon: string; verdict: Verdict; model_verdict: Verdict | null; total_ms: number };
 type Listing = { schema_version: "check-owner-list-v1"; checks: Summary[]; total: number; limit: number };
@@ -15,12 +18,12 @@ type OptionInfo = { contract: string; bid: number | null; ask: number | null; mi
 type Detail = {
   schema_version: "check-owner-detail-v1"; check_id: string; received_at: string; record_sha256: string;
   idea: Record<string, string | number | null>; free_text: string | null;
-  answer: { verdict: Verdict; rules_version: string; wait_for: { condition: string | null; expires_at: string } | null;
-    reasons: { source: string; text: string }[]; would_change: string | null;
-    risk_check: { stop: number | null; note?: string; reference_price?: number; distance_pct?: number; scorer_invalidation?: string | null };
+  answer: { verdict: Verdict; rules_version: string; wait_for: { condition: Condition | null; expires_at: string } | null;
+    reasons: { source: string; text: string }[]; would_change: Condition | null;
+    risk_check: { stop: number | null; note?: string; reference_price?: number; distance_pct?: number; scorer_invalidation?: Condition | null };
     history: { as_of_ny: string; cohorts: Cohort[]; trades_used: number; available?: boolean };
     live: { price: number | null; vwap: number | null; rvol: number | null; market_state: string | null; setup_score: number | null;
-      trigger: string | null; invalidation: string | null; generated_at: string | null };
+      trigger: Condition | null; invalidation: Condition | null; generated_at: string | null };
     option?: OptionInfo | null;
     caveats: string[] };
   features: { state: string; generated_at: string | null; age_seconds: number | null };
@@ -40,13 +43,13 @@ type Grades = { schema_version: "check-owner-grades-v1"; days: number; checks: n
 
 const LABEL: Record<Verdict, string> = { go: "Go", wait: "Wait", pass: "Pass", insufficient_data: "Not enough data" };
 const TONE: Record<Verdict, string> = {
-  go: "border-emerald-600 text-emerald-700 dark:text-emerald-400", wait: "border-amber-500 text-amber-700 dark:text-amber-400",
-  pass: "border-red-600 text-red-700 dark:text-red-400", insufficient_data: "border-muted-foreground text-muted-foreground",
+  go: "border-border text-foreground", wait: "border-primary/40 text-primary",
+  pass: "border-border text-muted-foreground", insufficient_data: "border-muted-foreground text-muted-foreground",
 };
 const COHORT: Record<string, string> = { same_setup: "Same setup", same_ticker_side: "Same ticker and side" };
 
 const Pill = ({ verdict }: { verdict: Verdict }) =>
-  <span className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-xs font-medium ${TONE[verdict] ?? TONE.insufficient_data}`}>{LABEL[verdict] ?? verdict}</span>;
+  <span className={`inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-xs font-medium ${TONE[verdict] ?? TONE.insufficient_data}`}>{LABEL[verdict] ?? verdict}</span>;
 const idea = (c: { ticker: string | number | null; side: string | number | null; instrument: string | number | null; option_type?: string | number | null }) =>
   [c.ticker, c.side, c.instrument === "option" ? (c.option_type ?? "option") : c.instrument].filter(Boolean).join(" · ");
 const SESSION: Record<string, string> = { rth: "regular session", premarket: "premarket", afterhours: "after hours", closed: "market closed" };
@@ -84,7 +87,7 @@ function GradeView({ value }: { value: Grades }) {
     <h3 className="font-medium">How the checks did <span className="font-normal text-muted-foreground">last {value.days} days · {value.settled} of {value.checks} settled</span></h3>
     {grade.final_checks === 0 ? <p className="mt-1 text-muted-foreground">Nothing settled yet. A check settles after its window ends and the journal has its trades; ask Jo to review the day.</p> : <>
       <div className="mt-1 overflow-x-auto"><table className="w-full min-w-[20rem] text-sm">
-        <thead className="text-xs text-muted-foreground"><tr><th className="text-left font-normal">Rules said</th><th className="px-2 text-right font-normal">Checks</th>
+        <thead className="border-b text-xs font-medium text-muted-foreground"><tr><th className="text-left font-normal">Rules said</th><th className="px-2 text-right font-normal">Checks</th>
           <th className="px-2 text-right font-normal">Went its way</th><th className="px-2 text-right font-normal">Median move</th><th className="pl-2 text-right font-normal">You traded · P&amp;L</th></tr></thead>
         <tbody><GradeRow label="Go" group={grade.by_rules_verdict.go} /><GradeRow label="Wait" group={grade.by_rules_verdict.wait} /><GradeRow label="Pass" group={grade.by_rules_verdict.pass} /></tbody>
       </table></div>
@@ -122,20 +125,20 @@ function CohortLine({ cohort }: { cohort: Cohort }) {
   </li>;
 }
 
-function CheckDetail({ value }: { value: Detail }) {
+function CheckDetail({ value, journal }: { value: Detail; journal: boolean }) {
   const { answer } = value;
   return <div className="space-y-3 border-t pt-3" data-testid="pretrade-check-detail">
     <div className="flex flex-wrap items-center gap-2"><Pill verdict={answer.verdict} /><span className="font-medium">{idea(value.idea as never)}</span>
       <span className="text-muted-foreground">{value.idea.horizon}{value.idea.stop != null && <> · stop {value.idea.stop}</>}</span></div>
-    {answer.wait_for && <p><span className="font-medium">Wait for:</span> {answer.wait_for.condition ?? "no trigger given"} (until {advisorStamp(answer.wait_for.expires_at)})</p>}
+    {answer.wait_for && <p><span className="font-medium">Wait for:</span> {conditionText(answer.wait_for.condition) || "no trigger given"} (until {advisorStamp(answer.wait_for.expires_at)})</p>}
     {answer.reasons.length > 0 && <ul className="list-disc space-y-0.5 pl-5">{answer.reasons.map((r, i) => <li key={i} className="break-words"><span className="text-muted-foreground">{r.source}:</span> {r.text}</li>)}</ul>}
-    {answer.would_change && <p><span className="font-medium">Would change:</span> {answer.would_change}</p>}
+    {answer.would_change && <p><span className="font-medium">Would change:</span> {conditionText(answer.would_change)}</p>}
     <p><span className="font-medium">Stop:</span> {answer.risk_check.stop == null ? (answer.risk_check.note ?? "none given")
       : <>{answer.risk_check.stop}{answer.risk_check.distance_pct != null && <> · {answer.risk_check.distance_pct}% from {answer.risk_check.reference_price}</>}{answer.risk_check.note && <> · {answer.risk_check.note}</>}</>}</p>
     <section aria-label="Live data"><h4 className="font-medium">Live data</h4>
       <p>Price {num(answer.live.price)} · VWAP {num(answer.live.vwap)} · RVOL {num(answer.live.rvol)} · setup {answer.live.setup_score ?? "—"} · {SESSION[answer.live.market_state ?? ""] ?? "session unknown"}</p>
-      {answer.live.trigger && <p className="text-muted-foreground">Trigger: {answer.live.trigger}</p>}
-      {answer.live.invalidation && <p className="text-muted-foreground">Invalidation: {answer.live.invalidation}</p>}
+      {answer.live.trigger && <p className="text-muted-foreground">Trigger: {conditionText(answer.live.trigger)}</p>}
+      {answer.live.invalidation && <p className="text-muted-foreground">Invalidation: {conditionText(answer.live.invalidation)}</p>}
     </section>
     {answer.option && <section aria-label="Option"><h4 className="font-medium">Option <span className="font-normal text-muted-foreground">{answer.option.contract}{answer.option.dte != null && <> · {answer.option.dte} DTE</>}</span></h4>
       <p>Bid {num(answer.option.bid)} · ask {num(answer.option.ask)} · spread {answer.option.spread_pct == null ? "—" : `${answer.option.spread_pct}%`} · IV {answer.option.iv == null ? "—" : `${Math.round(answer.option.iv * 100)}%`} · delta {num(answer.option.delta)}</p>
@@ -148,6 +151,9 @@ function CheckDetail({ value }: { value: Detail }) {
     {answer.caveats.length > 0 && <section aria-label="Caveats"><h4 className="font-medium">Caveats</h4>
       <ul className="list-disc pl-5 text-muted-foreground">{answer.caveats.map((c, i) => <li key={i} className="break-words">{c}</li>)}</ul></section>}
     {value.result && <AfterCheck result={value.result} />}
+    {journal && <CheckActivity checkId={value.check_id} facts={{ ticker: value.idea.ticker as string | null, received_at: value.received_at,
+      instrument: value.idea.instrument as string | null, option_type: value.idea.option_type as string | null,
+      strike: value.idea.strike, expiration: value.idea.expiration as string | null }} />}
     <section aria-label="Jo's note"><h4 className="font-medium">Jo</h4>
       {value.model_verdict ? <p className="break-words"><Pill verdict={value.model_verdict.verdict} /> {value.model_verdict.summary} <span className="text-muted-foreground">({advisorStamp(value.model_verdict.received_at)})</span></p>
         : <p className="text-muted-foreground">Jo didn&apos;t attach a note.</p>}
@@ -157,7 +163,8 @@ function CheckDetail({ value }: { value: Detail }) {
   </div>;
 }
 
-export default function PretradeChecks() {
+// journal: rendered by the private journal, which adds what the journal recorded afterwards (Dots step 5).
+export default function PretradeChecks({ journal = false }: { journal?: boolean }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [grades, setGrades] = useState<Grades | null>(null);
   const [error, setError] = useState("");
@@ -206,16 +213,31 @@ export default function PretradeChecks() {
     return () => { active = false; sequence.current += 1; controller.current?.abort(); };
   }, [reload]);
 
-  if (dormant) return null;
-  return <section className="mx-auto mb-4 max-w-4xl rounded border bg-card p-3 text-sm" data-testid="pretrade-checks" aria-labelledby="pretrade-checks-heading">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 id="pretrade-checks-heading" className="font-semibold">Pre-trade checks</h2>
-      <button type="button" onClick={() => void reload()} disabled={loading} className="min-h-11 rounded border px-3 py-2 text-sm disabled:opacity-50">Refresh</button>
+  // ?check=chk_… (from a trade's page) opens that check once the list has loaded.
+  const wanted = useRef<string | null>(null);
+  useEffect(() => {
+    const value = new URLSearchParams(window.location.search).get("check");
+    if (listing && !loading && value && /^chk_[0-9a-f-]{36}$/.test(value) && wanted.current !== value) { wanted.current = value; void toggle(value); }
+  }, [listing, loading, toggle]);
+
+  if (dormant) return journal ? <section className="mx-auto mb-4 max-w-4xl rounded-lg border bg-card p-4 text-sm" data-testid="pretrade-checks-dormant">
+    <div className="-mx-4 -mt-4 flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2.5 mb-3"><h2 className="text-[13.5px] font-semibold tracking-tight">Pre-trade checks</h2></div>
+    <p className="mt-1">Saved advice isn&apos;t connected to the journal yet, so Jo&apos;s checks and what happened after them can&apos;t be shown here.</p>
+  </section> : null;
+  return <section className="mx-auto mb-4 max-w-4xl rounded-lg border bg-card p-4 text-sm" data-testid="pretrade-checks" aria-labelledby="pretrade-checks-heading">
+    <div className="-mx-4 -mt-4 flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2.5 mb-3">
+      <h2 id="pretrade-checks-heading" className="text-[13.5px] font-semibold tracking-tight">Pre-trade checks</h2>
+      <button type="button" onClick={() => void reload()} disabled={loading} className="min-h-11 rounded-md border px-3 py-2 text-sm disabled:opacity-50">Refresh</button>
     </div>
     <p className="mt-1 text-muted-foreground">What Jo asked, the rules&apos; answer and the data behind it. Saved checks never change.</p>
     {loading && <p role="status" className="mt-2">Loading saved checks…</p>}
     {error && <p role="alert" className="mt-2 break-words">{error}</p>}
     {listing && listing.checks.length === 0 && <p className="mt-2">No checks yet. Ask Jo for a pre-trade check during market hours.</p>}
+    {listing && open && !listing.checks.some(c => c.check_id === open) && <div className="border-t pb-3" data-testid="pretrade-check-linked">
+      {!detail && !detailError && <p role="status">Opening the saved check…</p>}
+      {detailError && <p role="alert" className="break-words">{detailError}</p>}
+      {detail && <CheckDetail value={detail} journal={journal} />}
+    </div>}
     {listing && listing.checks.length > 0 && <>
       <ul className="mt-2 divide-y">{listing.checks.map(c => <li key={c.check_id} data-testid="pretrade-check-row">
         <button type="button" onClick={() => void toggle(c.check_id)} aria-expanded={open === c.check_id}
@@ -228,7 +250,7 @@ export default function PretradeChecks() {
         {open === c.check_id && <div className="pb-3">
           {!detail && !detailError && <p role="status">Opening the saved check…</p>}
           {detailError && <p role="alert" className="break-words">{detailError}</p>}
-          {detail && <CheckDetail value={detail} />}
+          {detail && <CheckDetail value={detail} journal={journal} />}
         </div>}
       </li>)}</ul>
       {listing.total > listing.checks.length && <p className="mt-1 text-xs text-muted-foreground">Showing the newest {listing.checks.length} of {listing.total}.</p>}

@@ -135,6 +135,76 @@ def test_tabs_following_several_symbols_share_one_upstream_subscription(monkeypa
     assert [other_tab.get_nowait()["symbol"] for _ in range(other_tab.qsize())] == ["QQQ"]
 
 
+def test_volume_diagnostic_requests_extended_timesales_on_the_shared_socket(monkeypatch):
+    """Joining a chart with the exact same symbols still needs the richer payload."""
+    class Socket:
+        def __init__(self):
+            self.sent = asyncio.Queue()
+            self.incoming = asyncio.Queue()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def send(self, payload):
+            self.sent.put_nowait(json.loads(payload))
+
+        async def recv(self):
+            return await self.incoming.get()
+
+    async def scenario(start_on_chart):
+        now = [MARKET_TIME - 10]
+        market = chart_stream.ChartMarketStream(clock=lambda: now[0])
+        socket = Socket()
+        sessions = []
+
+        async def session():
+            sessions.append(1)
+            return "wss://test", "only-session"
+
+        original = chart_stream.trade_event
+        monkeypatch.setattr(chart_stream, "trade_event", lambda row, **kw: original(row, now=now[0], **kw))
+        monkeypatch.setattr(market, "_session", session)
+        monkeypatch.setattr(chart_stream, "connect", lambda *_args, **_kwargs: socket)
+        ordinary = {"symbols": ["MRVL"], "sessionid": "only-session",
+                    "filter": ["timesale"], "linebreak": True, "validOnly": True}
+        _, chart = market.subscribe("MRVL")
+        try:
+            if start_on_chart:
+                assert await asyncio.wait_for(socket.sent.get(), 1) == ordinary
+            probe, events = market.subscribe("MRVL")
+            sample = market.sample_sizes(probe)
+            assert sample
+            assert await asyncio.wait_for(socket.sent.get(), 1) == {**ordinary, "advancedDetails": True}
+            assert (await events.get())["state"] == "connecting"
+            assert (await asyncio.wait_for(events.get(), 1))["state"] == "connected"
+            now[0] = MARKET_TIME + 1
+            socket.incoming.put_nowait(json.dumps(event(size="25", seq=352795, flag="")))
+            while (tick := await asyncio.wait_for(chart.get(), 1))["type"] != "tick":
+                pass
+            assert tick["price"] == 264.9 and not ({"seq", "size", "provisional_size"} & tick.keys())
+            assert sample.previous("MRVL", MARKET_TIME + 65)["shares"] == 25
+            market.unsubscribe(probe)
+            # A new reader can replace the old one in the same event loop turn.
+            probe, events = market.subscribe("MRVL")
+            replacement = market.sample_sizes(probe)
+            assert replacement and replacement.previous("MRVL", MARKET_TIME + 65) is None
+            assert await asyncio.wait_for(socket.sent.get(), 1) == {**ordinary, "advancedDetails": True}
+            assert (await events.get())["state"] == "connecting"
+            assert (await asyncio.wait_for(events.get(), 1))["state"] == "connected"
+            market.unsubscribe(probe)
+            assert await asyncio.wait_for(socket.sent.get(), 1) == {**ordinary, "advancedDetails": False}
+            assert market._sample is None and len(sessions) == 1
+        finally:
+            await market.stop()
+            monkeypatch.setattr(chart_stream, "trade_event", original)
+
+    asyncio.run(scenario(False))
+    asyncio.run(scenario(True))
+
+
 def test_stream_route_accepts_chart_symbols_and_full_watchlist(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -146,10 +216,12 @@ def test_stream_route_accepts_chart_symbols_and_full_watchlist(monkeypatch):
     with TestClient(app) as client:
         for query in ("symbols=", "symbol=MRVL&symbols=../x"):
             assert client.get(f"/charts/stream?{query}").status_code == 422
-        assert client.get("/charts/stream?symbols=" + ",".join(f"S{i}" for i in range(34))).status_code == 422
-        # Three chart symbols plus all 30 watchlist symbols share this route.
-        assert client.get("/charts/stream?symbols=" + ",".join(f"S{i}" for i in range(33))).status_code == 503
+        assert client.get("/charts/stream?symbols=" + ",".join(f"S{i}" for i in range(36))).status_code == 422
+        # Five chart symbols plus all 30 watchlist symbols share this route.
+        assert client.get("/charts/stream?symbols=" + ",".join(f"S{i}" for i in range(35))).status_code == 503
         assert client.get("/charts/stream?symbols=MRVL,SPY,QQQ").status_code == 503
+        assert client.get("/charts/stream?symbols=MRVL,SPY,QQQ,NVDA&sample_volume=true").status_code == 422
+        assert client.get("/charts/stream?symbols=VIX,US10Y").status_code == 422
         assert client.get("/charts/stream?symbol=MRVL").status_code == 503
 
 
@@ -250,3 +322,159 @@ def test_quarter_second_relay_flushes_without_another_trade_and_alerts_see_every
         assert "_received_mono" not in item
         await market.stop()
     asyncio.run(scenario())
+
+
+def test_opt_in_sizes_are_private_provisional_and_not_coalesced(monkeypatch):
+    now = [MARKET_TIME]
+    market = chart_stream.ChartMarketStream(clock=lambda: now[0])
+    ordinary, probe = asyncio.Queue(), asyncio.Queue()
+    market._clients = {1: (frozenset({"MRVL"}), ordinary), 2: (frozenset({"MRVL", "QQQ"}), probe)}
+    original = chart_stream.trade_event
+    monkeypatch.setattr(chart_stream, "trade_event", lambda row, **kw: original(row, now=now[0], **kw))
+    market._cover({"MRVL", "QQQ"})
+    sample = market.sample_sizes(2)
+    assert sample and not market.sample_sizes(1)
+    market._receive("\n".join(json.dumps(row) for row in [
+        event(seq=7, size="25"), event(seq=8, size=15), event(symbol="QQQ", seq=7), event(symbol="SPY", seq=9)
+    ]))
+    market._flush()
+    assert not sample.previous("MRVL", MARKET_TIME + 59)
+    now[0] += 63
+    assert sample.previous("MRVL", now[0]) == dict(minute=MARKET_TIME, shares=40, prints=2, as_of=now[0])
+    assert sample.previous("QQQ", now[0])["shares"] == 100
+    assert sample.previous("SPY", now[0]) is None
+    assert ordinary.qsize() == 1 and "provisional_size" not in ordinary.get_nowait()
+    market._receive(json.dumps(event(seq=8)))
+    assert not sample.previous("MRVL", now[0])
+    market._cover(set())
+    assert not sample.previous("QQQ", now[0])
+    market.unsubscribe(2)
+    assert market.sample_sizes(1)
+    market.unsubscribe(1)
+    assert market._sample is None
+
+
+def test_size_sample_excludes_partial_minutes_bad_sequence_and_corrections():
+    symbol = "MRVL"
+    t = MARKET_TIME
+    sample = chart_stream.SizeSample(1, frozenset([symbol]), t + .1)
+    def send(row, now):
+        sample.observe(row, chart_stream.trade_event(row, now=now), now)
+    send(event(seq=1), t+1)
+    assert not sample.previous(symbol, t+62)
+    for i, bad in enumerate(({"correction": True}, {"cancel": True}, {"seq": None}, {"seq": 0}, {"size": 1.5})):
+        minute = t + (i+1)*60
+        send(event(at=minute, seq=2), minute)
+        send(event(at=minute+1, **bad), minute+1)
+        assert not sample.previous(symbol, minute+62)
+    for i in range(7, 110):
+        minute = t + i*60
+        send(event(at=minute, seq=10), minute)
+        assert sample.previous(symbol, minute+62)["shares"] == 100
+        assert len(sample.buckets) <= 2
+
+
+def test_correction_invalidates_only_its_symbol_until_a_full_new_minute():
+    t = MARKET_TIME
+    sample = chart_stream.SizeSample(1, frozenset(["MRVL", "QQQ"]), t)
+
+    def send(row, now):
+        sample.observe(row, chart_stream.trade_event(row, now=now), now)
+
+    send(event(seq=1), t)
+    send(event(symbol="QQQ", seq=1), t)
+    send(event(correction=True), t + 61)
+    assert sample.previous("MRVL", t + 66) is None
+    assert sample.previous("QQQ", t + 66)["shares"] == 100
+    assert sample.issue("MRVL", t + 66) == "correction"
+    send(event(at=t + 67, seq=2), t + 67)
+    assert sample.previous("MRVL", t + 126) is None
+    send(event(at=t + 127, seq=3), t + 127)
+    assert sample.previous("MRVL", t + 186)["shares"] == 100
+    assert sample.issue("MRVL", t + 186) is None
+    sample.reset(t + 187)
+    for name in sample.symbols:
+        assert sample.previous(name, t + 188) is None
+        assert sample.issue(name, t + 188) == "stream_reset"
+
+
+def test_size_issues_retain_first_rejection_and_never_publish_partial_counts():
+    t = MARKET_TIME
+    for overrides, reason in [
+        ({"seq": None}, "missing_sequence"), ({"seq": "3"}, "invalid_sequence_type"),
+        ({"seq": 2}, "repeated_sequence"), ({"seq": 1}, "decreasing_sequence"),
+        ({"seq": 3, "size": 2.5}, "invalid_size"), ({"cancel": True}, "cancel"),
+        ({"size": 0}, "invalid_trade"),
+    ]:
+        sample = chart_stream.SizeSample(1, frozenset(["MRVL"]), t)
+        assert sample.issue("MRVL", t + 5) == "partial_minute"
+        assert sample.issue("MRVL", t + 60) == "no_prints"
+        for row in (event(seq=2), event(**overrides), event(seq=4)):
+            sample.observe(row, chart_stream.trade_event(row, now=t), t)
+        assert sample.issue("MRVL", t + 65) == reason
+        assert sample.previous("MRVL", t + 65) is None
+
+
+def test_diagnostic_route_adds_previous_size_only_on_request(monkeypatch):
+    from types import SimpleNamespace
+    from app.routers import charts
+
+    async def scenario(enabled, seq=1):
+        market = chart_stream.ChartMarketStream(clock=lambda: MARKET_TIME)
+        q = asyncio.Queue()
+        market._clients[1] = (frozenset({"MRVL"}), q)
+        monkeypatch.setattr(market, "subscribe", lambda wanted: (1, q))
+        monkeypatch.setattr(charts.tradier, "tradier_configured", lambda: True)
+        monkeypatch.setattr(charts.access, "enabled", lambda: False)
+        monkeypatch.setattr(charts.owner_lock, "mode", lambda: "off")
+        monkeypatch.setattr(charts, "time", SimpleNamespace(time=lambda: MARKET_TIME + 66, monotonic=lambda: 0))
+        checks = 0
+
+        async def disconnected():
+            nonlocal checks
+            checks += 1
+            if checks > 1:
+                return True
+            if market._sample:
+                row = event(seq=seq)
+                market._sample.observe(row, chart_stream.trade_event(row, now=MARKET_TIME), MARKET_TIME)
+            q.put_nowait({"symbol": "MRVL", "type": "tick"})
+            return False
+
+        req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(chart_market_stream=market)), is_disconnected=disconnected)
+        response = await charts.stream(req, "MRVL", "", enabled)
+        events = [json.loads(item.split("data: ")[1]) async for item in response.body_iterator]
+        assert len(events) == 1
+        if enabled and seq is None:
+            assert events[0]["provisional_size"] is None
+            assert events[0]["provisional_size_issue"] == "missing_sequence"
+            assert events[0]["provisional_sequence_counts"] == {
+                "minute": MARKET_TIME, "integer": 0, "missing": 1, "other": 0}
+        elif enabled:
+            assert events[0]["provisional_size"]["shares"] == 100
+            assert "provisional_size_issue" not in events[0]
+            assert "provisional_sequence_counts" not in events[0]
+        else:
+            assert "provisional_size" not in events[0]
+            assert "provisional_size_issue" not in events[0]
+            assert "provisional_sequence_counts" not in events[0]
+        assert market._sample is None and not market._clients
+
+    asyncio.run(scenario(False))
+    asyncio.run(scenario(True))
+    asyncio.run(scenario(True, None))
+
+
+def test_missing_sequence_keeps_only_field_counts_through_minute_end():
+    t = MARKET_TIME
+    sample = chart_stream.SizeSample(1, frozenset(["MRVL", "QQQ"]), t)
+    for row in (event(seq=2), event(), event(seq="4"), event(seq=5), event(symbol="QQQ", seq=1),
+                event(at=t + 61, seq=6)):
+        sample.observe(row, chart_stream.trade_event(row, now=row["date"]/1000), row["date"]/1000)
+    assert sample.issue("MRVL", t+65) == "missing_sequence"
+    assert sample.previous("MRVL", t+65) is None
+    assert sample.sequence_counts("MRVL", t+65) == {"minute": t, "integer": 2, "missing": 1, "other": 1}
+    assert sample.previous("QQQ", t+65)["prints"] == 1
+    assert sample.sequence_counts("MRVL", t+125) == {"minute": t+60, "integer": 1, "missing": 0, "other": 0}
+    sample.reset(t+130)
+    assert sample.sequence_counts("MRVL", t+131) is None

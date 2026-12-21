@@ -11,16 +11,16 @@ exam on the locked holdout) and appends the result to `research/ledger.jsonl`.
 a brief (`app/engine/factory_brief.py`), they are judged, and the week's
 report goes to `research/reports/`; `notify` sends its summary to the phone.
 The idea model answers the brief `--dry-run` wrote, and `--answer` judges that
-answer: `scripts/factory_week.sh` has `claude -p` on the Claude plan write it
-every week, or a Claude Code session does by hand (`/factory-week`). Only
-`--use-api` asks Claude through the Anthropic API instead, on API credits.
+answer. `--use-api`, which `scripts/factory_week.sh` passes every week, asks the selected model
+through its API on API credits instead; a Claude Code session can answer
+by hand (`/factory-week`).
 See docs/strategy-factory.md.
 
 The live ledger is on branch factory/ledger, in the factory checkout
 (`scripts/factory_week.sh` runs there weekly); `run` and `week` refuse to write
 the default ledger from any other branch. Bars are Alpaca SIP minute bars from
 the local cache: `prepare` fills it and needs the Alpaca key, `week` calls
-Claude through the API only with `--use-api`, which needs the Anthropic key, `notify` needs
+the selected API only with `--use-api`, which needs its key, `notify` needs
 FACTORY_NTFY_URL, and `run` and `ledger` never touch the network.
 
 Usage:
@@ -330,48 +330,20 @@ Proposer = Callable[[str, str], tuple[dict[str, Any], str]]
 
 
 def claude_proposer(system: str, text: str) -> tuple[dict[str, Any], str]:
-    """Ask the idea model for this week's candidates through the Anthropic API,
-    on API credits (`week --use-api` only); returns its answer and a usage note."""
-    import anthropic
+    """Ask the weekly idea model through the same provider and monthly budget as journal reviews."""
+    from app.ai import api_runner
 
-    model = os.environ.get("FACTORY_MODEL", IDEA_MODEL)
-    client = anthropic.Anthropic()
     try:
-        # Streaming, because adaptive thinking on a long brief can outlast a plain request.
-        with client.beta.messages.stream(
-            model=model,
-            max_tokens=64000,
-            system=system,
-            messages=[{"role": "user", "content": text}],
-            thinking={"type": "adaptive"},
-            output_config={"effort": "high", "format": {"type": "json_schema", "schema": IDEAS_SCHEMA}},
-            # A policy decline is re-run on Anthropic's recommended fallback model.
-            betas=["server-side-fallback-2026-07-01"],
-            extra_body={"fallbacks": "default"},
-        ) as stream:
-            message = stream.get_final_message()
-    except anthropic.AuthenticationError as exc:
-        raise SystemExit(f"The Anthropic key was refused: {exc}") from exc
-    except anthropic.RateLimitError as exc:
-        raise SystemExit(f"The Anthropic API is rate-limiting this key; try again later: {exc}") from exc
-    except anthropic.APIStatusError as exc:
-        raise SystemExit(f"The Anthropic API returned {exc.status_code}: {exc}") from exc
-    except anthropic.APIConnectionError as exc:
-        raise SystemExit(f"Could not reach the Anthropic API: {exc}") from exc
-    if message.stop_reason == "refusal":
-        category = getattr(message.stop_details, "category", None) if message.stop_details else None
-        raise SystemExit(f"The idea model declined this week's brief (category {category}); nothing was run.")
-    if message.stop_reason == "max_tokens":
-        raise SystemExit("The idea model ran out of room before answering; nothing was run.")
-    answer = json.loads(next(block.text for block in message.content if block.type == "text"))
-    usage = message.usage
-    return answer, f"{message.model}, {usage.input_tokens:,} tokens in and {usage.output_tokens:,} out"
+        answer = api_runner.ask(system, text, IDEAS_SCHEMA, model=os.environ.get("FACTORY_MODEL", IDEA_MODEL),
+                                max_tokens=64000, effort="high", kind="strategy_factory", source="strategy_factory")
+    except (api_runner.ApiUnavailable, api_runner.ApiCallFailed) as exc:
+        raise SystemExit(str(exc)) from exc
+    return answer.data, f"{answer.model}, {answer.input_tokens:,} tokens in and {answer.output_tokens:,} out"
 
 
 def answer_file(path: Path, author: str) -> Proposer:
-    """The idea model's answer from a file written after reading the brief, by
-    `claude -p` on the Claude plan (scripts/factory_week.sh) or a Claude Code
-    session (`/factory-week`), instead of one asked for through the API."""
+    """The idea model's answer from a file written after reading the brief, by a
+    Claude Code session (`/factory-week`), instead of one asked for through the API."""
 
     def propose(system: str, text: str) -> tuple[dict[str, Any], str]:
         try:
@@ -648,10 +620,10 @@ def main(
     week.add_argument("--brief-out", type=Path, help="with --dry-run, write the brief to this file instead")
     week.add_argument("--schema-out", type=Path, help="with --brief-out, also write the answer's JSON schema here")
     week.add_argument("--answer", type=Path, help="the idea model's answer to the brief as JSON, written by "
-                                                  "claude -p or a Claude Code session; no API call")
+                                                  "a Claude Code session; no API call")
     week.add_argument("--answer-by", default="Claude in a Claude Code session",
                       help="who wrote --answer, for the report")
-    week.add_argument("--use-api", action="store_true", help="ask Claude through the Anthropic API instead, "
+    week.add_argument("--use-api", action="store_true", help="ask the selected API instead, "
                                                              "on API credits")
     week.add_argument("--budget", type=_at_least_one, help="candidates this run may add, in place of what is left "
                                                             "of this week's three (a run you ask for)")

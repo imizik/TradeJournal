@@ -59,6 +59,10 @@ os.environ["CAPTURE_STORAGE_DIR"] = str(Path(_TEST_DB_DIR) / "captures")
 os.environ["CAPTURE_TRANSCRIBER"] = "off"
 os.environ["CAPTURE_MODEL_DIR"] = str(Path(_TEST_DB_DIR) / "models")
 
+# Never use a developer's AI keys in tests (including those loaded later from .env).
+os.environ["OPENAI_API_KEY"] = ""
+os.environ["ANTHROPIC_API_KEY"] = ""
+
 # Keep optional integrations dormant. Each is already opt-in, but an exported
 # value from a developer shell should not change what the suite exercises.
 for _flag in (
@@ -68,6 +72,8 @@ for _flag in (
     "LEVEL_ALERTS_AUTOSTART",
     "PRACTICE_AGENT_ENABLED",
     "PRACTICE_SCHEDULE_ENABLED",
+    # Ping pictures read live minute bars; tests/test_ping_images.py turns them on with stubbed bars.
+    "PING_IMAGES_ENABLED",
 ):
     os.environ[_flag] = "false"
 
@@ -105,6 +111,12 @@ def _migrate_test_database() -> None:
 
 
 _migrate_test_database()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_ai_preference(tmp_path, monkeypatch):
+    from app.ai import providers
+    monkeypatch.setattr(providers, "PREFERENCE", tmp_path / "ai-provider")
 
 
 @pytest.fixture(autouse=True)

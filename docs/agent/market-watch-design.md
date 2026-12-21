@@ -11,6 +11,27 @@ rules, records and gates. Codex owns the shadow and check-service backend;
 selecting any slice below goes through the
 [Dots delivery board](dots-integration.md#current-delivery-board).
 
+## Full-market requirement — October 20 code change
+
+The default publisher now builds `mw-tradier-v2` from Tradier full-market
+SPY/QQQ minute candles and daily history. Jo Check serves and accepts this
+protocol, restoring live reads without IEX. VWAP, opening range and completed
+five-minute bars retain strict coverage requirements; unavailable or stale
+sources remain explicit gaps. Daily prices are provider-reported, with no
+promise of dividend adjustment. Stock-watch ATR history uses Tradier too.
+
+The frozen `mw-v1` IEX protocol and historical records remain reproducible.
+New reads start a separate per-protocol parent chain; the daily notification
+budget still spans both protocols. Owner exports default to the latest served
+protocol, with `--protocol mw-v1` available for historical exports. Evaluation
+keeps source bases separate and requires a new session revision when changing
+protocols. The older implementation/acceptance notes below describe MW-1 unless
+explicitly marked otherwise. Existing committed retries remain recoverable.
+
+These changes have fixture proof only, not deployment or live acceptance.
+The app publisher release and isolated Check credential/unit upgrade must both
+complete; see the [Check rollout](advisor-pretrade-check-contract.md#full-market-requirement--october-20-code-change).
+
 ## What Isaac wants
 
 Jo should pay attention to the market on its own, form a view of the day from
@@ -285,7 +306,7 @@ Opt-in catalog additions to the existing check service:
   call. No arbitrary URL/path/symbol/query or provider/model request.
 - `market_watch_submit(operation_id, input_id, previous_read_id?, view,
   main, alternative, invalidation, change_summary, forecasts,
-  message_intent, correction_of_read_id?, prompt_version, model_id?)`
+  message_intent, correction_of_read_id?, prompt_version, model_id?, phone_summary?)`
   → `{read_id, received_at, snapshot_id, snapshot_sha256, content_sha256,
   comparator_id, message_id?, replayed, quality_flags}`. No order, notification
   or scorer runs as a side effect. An exact retry returns the original receipt;
@@ -321,6 +342,17 @@ flags are server-derived at submission, including snapshot age, missingness,
 RTH eligibility and `independence-unverified`; stale inputs do not erase a read.
 New submissions must reference an input from the current session; old-input
 replays are not live reads. A new revision never cancels scoring of the old one.
+
+`phone_summary` is optional presentation content, normally a short string with
+a 500–700 character writing target (700 maximum for short rendering). Jo states
+the takeaway, reason, key conditions and material limitations; the renderer does
+not infer new trading states or entry triggers. Full `main`, `alternative`,
+`invalidation`, references and correction links remain saved. A missing, blank,
+overlong or malformed summary never rejects an otherwise valid submission:
+its original JSON value is preserved within the existing 16 KiB request limit,
+and the phone uses the longer saved-read fallback. Non-finite/unserializable
+JSON and oversized requests remain invalid. Exact retries must retain the same
+summary as the original request. No additional model call is used.
 
 For `update` or `correction`, submit atomically appends one message **intent**
 with the read's main text, channel `none`; `correction` requires an earlier same-actor message intent,
@@ -551,6 +583,16 @@ unproven; no trial, schedule or market-message delivery was activated.
 
 ### Selected first slice: four scheduled reads
 
+Scheduled callers pass `scheduled_slot` to `market_watch_snapshot`. Before that
+ET slot, it returns `not_due` with server time and `retry_at`, without creating
+an input receipt or declaring a missing snapshot. The task waits only if its
+host supports waiting; otherwise it records a timing gap. The ledger also
+refuses new `mw-scheduled-v1:DATE:SLOT` submissions before the named slot and
+refuses a mismatched date/slot, including callers with older prompts. Exact
+recovery of an already committed operation still precedes these checks. This
+does not change the external scheduler, refresh stale data, or prove that a
+hosted task uses the updated template; runtime/catalog/task rollout is separate.
+
 On October 14 the owner requested a scheduled market read at 09:50, 11:00,
 12:30 and 14:00 ET and a market-context exception to setup Go-only messages.
 This selects the fixed-schedule/chat-advice slice below; deterministic event
@@ -572,6 +614,21 @@ saved workflow, explicit SLOT and weekday ET times, first due October 15. The
 existing setup task's bounded exception was saved and verified after reload;
 its original source/expiry guards and shadow-first sequence remain intact.
 
+October 23 scheduled-read Gmail boundary: all four live scheduled prompts were
+read back and matched apart from SLOT. They contained the template's pending
+shadow ordering rule, with no explicit Gmail prerequisite. The live setup-email
+task separately required inbox refreshes and deferred non-shadow work when its
+delivered queue could not be read. Jo's reported Gmail-blocked scheduled reads
+are consistent with applying that email-workflow guard outside its scope; no
+cloud execution trace establishes the model's internal cause. The
+[scheduled template](../../deploy/market-watch/jo-task.md) now explicitly omits
+inbox discovery for standalone scheduled reads while preserving known pending
+shadow work, failure/expiry rules and no interleaving. Email-triggered workflows
+keep their own guards. Unknown/unseen setups can still affect the server's
+`clean_order`; this clarification neither guarantees nor repairs that flag.
+Template verification is not proof the live tasks were updated or that a
+natural scheduled run succeeded.
+
 October 15 first-session diagnosis: the 09:49 publisher packet was available
 and the 09:50 native task reached both market tools, but its submission listed
 13 supporting references against the existing maximum of 10 per list. The
@@ -580,6 +637,20 @@ now states that limit, recommends existing parent pointers, and requires a
 successful `read_id`/`received_at` receipt before reporting completion. An
 instructed late recovery is distinct from on-time scheduled execution; task
 activation and attempted calls alone do not close that acceptance gap.
+
+Market-read save recovery: the tool distinguishes confirmed `invalid_content`,
+`parent_conflict`, `input_unavailable` and `input_not_current_session` refusals
+from an already-committed `operation_conflict`, uncertain `ledger_unavailable`
+and `ledger_state_invalid`. Validation errors name server-authored fields/rules,
+never submitted values, another actor's records or raw storage exceptions.
+The scheduled template permits one corrected resubmission with the same
+operation ID after a confirmed refusal. Parent/input recovery requires a new
+snapshot and reconsideration of the view, evidence and message intent. An
+uncertain response or failed notice handoff permits only an exact retry;
+operation conflicts never authorize a replacement ID. A receipt with `read_id`
+and `received_at` confirms persistence, not delivery or on-time coverage.
+These code/template changes do not update hosted tasks or prove that a natural
+Jo run recovered. Existing task instructions must be updated separately.
 
 The optional MW-2 event/email wakes, read-notice outboxes and market-watch
 phone-push delivery remain disabled and unconfigured. A later push activation
@@ -691,7 +762,8 @@ scheduled wakes.
 
 `backend/app/engine/market_watch_wakes.py` holds the frozen `DETECTOR`
 (`mw-detect-v1`), `WAKE_POLICY` (`mw-wake-v1`) and `MESSAGE_POLICY`
-(`mw-message-v1`); their joint hash is stamped on every record. The API process
+(`mw-message-v2` for short-summary presentation; eligibility/budgets unchanged);
+their joint hash is stamped on every record. The API process
 runs one pass about every 30 seconds during the regular session, only when
 `MARKET_WATCH_ENABLED` is true and `MARKET_WATCH_SNAPSHOTS_DIR` (#315's
 publication directory) and `MARKET_WATCH_STORE` are absolute paths; a bad
@@ -748,6 +820,12 @@ reads never reach Shadow Isaac.
   existing read-only directory-open fallback. No private-parent ACL widening
   is required. Notices cover every read: scheduled, setup-context,
   event and manual.
+  Existing reads keep byte-identical `mw-read-notice-v1` notices for handoff
+  recovery. Reads submitted with `phone_summary` use `mw-read-notice-v2`, whose
+  exact field set adds that field. The consumer accepts both versions, validates
+  the seal/snapshot normally and treats summary usability only as a rendering
+  concern. Deploy the compatible app consumer before enabling summaries in
+  Check/native tasks; an old consumer cannot import v2 notices.
 - **Messages.** Channel: **phone push through the server's existing ntfy alerts**
   (`NTFY_URL`). Every committed `update` or `correction` intent gets one
   decision: `send`, `suppressed_budget` or `expired_before_send`. The check
@@ -756,9 +834,27 @@ reads never reach Shadow Isaac.
   undelivered. A correction skips the app budget when the message it corrects
   reached Isaac (`accepted` or `unknown`), once per corrected message and at
   most 3 times a session; any other correction is budgeted like an update. A
-  budget decision is final. The push carries the read's main text, the three
-  named forecast probabilities, invalidation, alternative, change summary,
-  Isaac's recorded cautions as flags, and the read ID. ntfy's reply ID is
+  budget decision is final. The push title carries the existing direction and
+  correction label plus the server's save time in Eastern time (not a quote
+  timestamp). The body uses Jo's usable `phone_summary`, populated forecasts
+  only, and source limitations/observation times from the referenced snapshot.
+  Forecasts remain probabilities of negative SPY return from the post-receipt
+  anchor, regardless of the view; they are not confidence or entry signals.
+  Generic cautions, internal IDs and the repeated alternative are omitted from
+  phone prose. Full reasoning, references, forecasts and links remain saved.
+  The renderer never derives "setup invalidated" or "conditions met" states.
+  If the summary is unusable, the fallback identifies itself and prioritizes
+  the full invalidation and main text, then change summary and available
+  forecasts. A 3,500 UTF-8-byte budget reserves data limitations; whole sections
+  that cannot fit get an explicit omission notice rather than a cut-off
+  sentence. This fallback may be longer than the short summary. Losing an
+  archived snapshot after import does not block sending: source flags remain
+  visible and observation times are labelled unavailable. Summary failure
+  does not bypass or alter any correction, budget, age or retry guard.
+  No full-read page/link is provided by this change: `/morning/market-reads`
+  remains a reliability view. Native scheduled/event/setup task instructions
+  must be updated separately after compatible consumer/producer rollout;
+  repository prompt edits alone are not live task proof. ntfy's reply ID is
   recorded as `accepted` — evidence ntfy took it, not that the phone showed it.
   Failures are retried at most 3 times within 10 minutes of the read, then
   `expired`; timeouts and interrupted sends are `unknown`.
@@ -779,6 +875,67 @@ reads never reach Shadow Isaac.
   operation ID names another workflow is never credited to a slot by time.
   Reads with neither are `unprompted`. MW-2 cannot see a scheduled run
   that saved nothing; that stays in Jo's native task history and #315's receipts.
+- **Scheduled-read reliability (owner screen).** `GET /jo/market-reads`
+  (owner-only; `/morning/market-reads`, linked from Morning) shows the last ten
+  weekdays back to the first recorded evidence; `?day=YYYY-MM-DD` returns that
+  one weekday for the Daily Review's Jo's day timeline, and `?month=YYYY-MM`
+  that month's weekdays up to today (never before the first evidence) for the
+  Daily Review calendar's Jo marks. Each session lists `messages`: Jo's reads
+  flagged for the phone, with decision, delivery (`accepted` is ntfy taking the
+  push, not the phone showing it), `decided_at` and `settled_at`. Each credited slot and
+  each read not credited to a slot carries `read`: Jo's saved `view`,
+  `main_text`, `alternative_text`, `invalidation_text`, `change_summary` and
+  `is_correction` (null when only an export without the text is known). For each 09:50, 11:00, 12:30
+  and 14:00 slot it joins the prep slot's latest #315 publisher receipt
+  (status, attempts, error code; `started` alone is an unknown outcome) with
+  the read `session_report` links to it, and reports the Check receipt time and
+  its delay from the slot in seconds. Each slot also has a `deadline` and a
+  `delivery` state: `on_time` when the Check receipt is within 15 minutes of
+  the slot, `late` after that (with `late_by_seconds`), `missing` once an
+  import of read notices that ran at least a minute after the deadline found
+  none, `pending` before the deadline, `not_expected` or `unknown`. The
+  15 minutes (`SCHEDULED_READ_DEADLINE_MINUTES`, outside the hashed policies)
+  is a **proposal of October 21, 2026, not yet confirmed by Isaac**; the reads
+  observed October 15–21 arrived 18 seconds to 12.4 minutes after their slot.
+  Delivery is judged on Check's receipt time, not on when the app imported the
+  notice; the route reports the API runner's last import (`importer`), and
+  while that is older than the deadline plus a minute a slot without a read is
+  `unknown`, never `missing`. The
+  exchange calendar marks slots on closed days or after an early close as not
+  expected; an unavailable calendar, store or receipt directory reads as
+  unknown, never as missing. The route has no outcome store, so it links by the
+  time window only: a read more than 30 minutes after its slot (or after the
+  next wake) is listed as not credited to a slot, and the slot shows no read
+  seen. Equally, a manual or setup-context read inside the window is
+  credited to the slot, since the route cannot see its operation ID. `reliability_report(..., outcome_store=...)` links exactly by operation
+  ID when an export is imported. A receipt time is not when Jo started, and a
+  slot with no read has no cause the app can see. The Daily Review shows
+  `Matched by time`, `Schedule reference matched` or `Match unknown` before
+  opening a read; both owner views explain that a time match does not verify
+  the scheduled run. Even a matching schedule reference does not establish
+  who started it. An extra read's market-alert link stays unverified because
+  this response does not expose its attribution method. Tests:
+  `backend/tests/test_market_watch_reliability.py`.
+- **Missed-read phone alert (opt-in).** `deploy/alerts.py` reads
+  `GET /jo/market-reads` every two minutes when `JO_MARKET_READ_ALERTS=true` in
+  `alerts.env` and `MARKET_WATCH_ENABLED` is on, following the [morning
+  watchdog](dots-integration.md#delivery-honesty-and-the-morning-watchdog)
+  rules: one "Jo's 11:00 AM market read is missing" push per slot and day when
+  the slot turns `missing` (no grace), naming a failed or absent packet, and one
+  "arrived" recovery if a read lands inside the 30-minute window (usually late;
+  the screen says which); "Jo's
+  market reads aren't being checked" when the import is three minutes stale or
+  has no outbox (five-minute grace, slots then stay unknown); and the status
+  read itself failing (ten-minute grace). An uncertain send is logged `unknown`
+  and never resent; notices are kept seven days in the alerts state file and
+  shown per session on the reliability screen. Limits: a manual or
+  setup-context read, or a late reply to an event wake sent before the slot,
+  inside a slot's window still counts for that slot, so it can hide a missed
+  scheduled run; a read whose notice the app refused counts as missing (the
+  refusal is in the store's `notice_refusal` records); an unavailable exchange calendar leaves slots
+  unknown without an alert of its own; and ntfy accepting a push does not prove
+  the phone showed it. Tests: the market-read cases in
+  `backend/tests/test_deployment.py`.
 
 Fixture tests: `backend/tests/test_market_watch_wakes.py`. They are not live
 proof of mail, push, Jo's triggers or the 20-session acceptance.

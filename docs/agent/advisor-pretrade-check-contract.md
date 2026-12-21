@@ -122,7 +122,13 @@ Step 2 was built October 11, 2026 and activated with step 3 on October 12 (below
   [identity/config](../../backend/cloud_mcp_check_common.py) and the
   [immutable ledger](../../backend/cloud_mcp_check_ledger.py). Scopes:
   `check:read` on every call, plus `check:run` for `pre_trade_check` and
-  `check:note` for `attach_model_verdict`. `pre_trade_check` also takes an
+  `check:note` for `attach_model_verdict`. Up to two profiles: the first is
+  the hosted connector's; a second may be bound to its own OAuth `client_id`
+  so the same subject through another connector is a separate ledger actor
+  for checks, verdicts, reviews, grades, notes, shadow decisions and plans;
+  the hosted profile's rows keep their subject key and the owner view lists
+  and grades hosted Jo's checks only
+  ([Claude Duet trial](../../deploy/duet/README.md)). `pre_trade_check` also takes an
   optional `operation_id`; reusing it with the same idea returns the saved
   check. Jo's view omits the hashed fill keys; the ledger keeps them.
 - Live data: the scalp packet's four provider reads now run concurrently, and
@@ -136,12 +142,12 @@ Step 2 was built October 11, 2026 and activated with step 3 on October 12 (below
   `history.available=false` plus a caveat; older than 36 h → used with a caveat.
 - Install: [check_control.py](../../deploy/check_control.py) `stage`/`install`
   (exact manifest approval, `--dns`, `--host-ip`), `check`, `stop`, `remove`,
-  and `upgrade` (all units stopped; replaces only the runtime code, keeps the
-  previous one, refuses a bundle with changed units or feature view);
+  and `upgrade` (all units stopped; replaces runtime and individually hash-approved units,
+  keeps backups; SQL additions require their own approval);
   units in [cloud-mcp-check](../../deploy/cloud-mcp-check/); UID-only policy in
   [check_network.py](../../deploy/check_network.py). Install writes no
   credential and starts, enables and loads nothing. Activation (step 4) adds
-  `alpaca-key-id`, `alpaca-secret-key` and `features-database-url` under
+  `alpaca-key-id`, `alpaca-secret-key`, `tradier-api-key` and `features-database-url` under
   `/etc/tradejournal-check/` (root 0600), creates role `tj_check_features`
   and applies `feature-view.sql`, runs the key unit before the service, and
   publishes the Caddy route.
@@ -209,6 +215,44 @@ identical, and refuses anything else. Positions are as fresh as the 10-minute
 publish and read as stale after 30 minutes; a stop applies only when one
 position matches; positions are treated as bought (sold options would read
 inverted).
+
+Should I add (owner decision November 24, 2026: answers come to chat, no new page). The
+November 24 edge audit found the money leaking in short-dated options held while down and
+added to below cost. `add_check(ticker?)` (`check:read`, read-only, saves nothing) reads each
+open bought option at the live mid against its average entry, its days to expiry and time
+held, flags the audit's spot (3 or fewer days, down 20% or more, held over an hour) and
+returns his closed positions with a buy below cost in the same kind of spot (same
+short/longer-dated group, then the same under/over-20% depth): how many, how many ended
+green, their P&L and the first-in-first-out P&L of the added contracts alone. `answer` is
+`no` only when at least 8 such positions exist and their added contracts lost money;
+otherwise `no_clear_record`, `not_below_cost`, `not_covered` (shares) or
+`insufficient_data`. It never says go. The record comes from one more additive view in
+[check_scope.py](../../deploy/check_scope.py) (`pretrade_add_source`: every fill of closed
+non-Webull option positions entered more than once, named by the hash of the first entry
+fill key and a replay order, no IDs), which the publisher reduces with
+[add_check.py](../../backend/app/engine/add_check.py) to an adds file beside the history
+file. Rollout is a Check upgrade with `--approve-sql <sha of add-view.sql>`; until then the
+tool answers `insufficient_data` and invents nothing. Positions bought since the last
+10-minute publish are not seen yet.
+
+Trade tags (owner choice November 26, 2026: use the Opus review tags in the checks he
+already uses, no new page). The publisher reads one more additive view from
+[check_scope.py](../../deploy/check_scope.py) (`pretrade_tag_source`: each non-Webull
+`trade_ai_tag` row's setup, mistakes, cut-rule flags and grade, named by the hash of its
+first entry fill key like the history and add rows; never the rationale, IDs or raw keys)
+and writes a tags file beside the history file; add rows now carry the same hashed key.
+Both tools take an optional `setup` (Isaac's own name for it, matched to a tag name only
+when exactly one fits) and return `setup_record` beside the answer: in `pre_trade_check`
+the record of the named setup, or of trades tagged no clear setup when he names none,
+when price is 2.5% or more past VWAP in the trade's direction, the record of his
+chase-shaped entries measured from prices at each fill (not the after-the-fact chase tag,
+which mostly marked losers) beside his other entries,
+the VWAP-reclaim record on a fresh reclaim, and how his similar entries were tagged; in
+`add_check` the named setup's record, his adds below cost on it, and how many tagged
+positions where he added below cost in the same short/longer-dated group broke the cut
+rule. The tags were written with each outcome visible, so this is history by setup, never
+a live classifier; it never changes the verdict or `answer`. Rollout is a Check upgrade
+with `--approve-sql <sha of tag-view.sql>`; until then `setup_record.available` is false.
 
 Options (advisor step 6): option checks now return the contract the scalper
 resolved (given strike/expiration, else nearest expiration at the money) with
@@ -331,21 +375,64 @@ the same request reuses its ID. Do not backfill old conversations as decisions
 made before the outcome. Measure actual check/verdict completeness on future
 sessions; acknowledging instructions is not evidence of adherence.
 
-For manual chart analysis through Jo's separate Alpaca connector:
+**Saved advice and monitoring promises (October 20, 2026).** The October 19–20
+audit found Jo's NBIS "conditional plan, not a Go" kept in chat only, and an
+"hourly checks from 10:15" promise backed by a ChatGPT task the app cannot see.
+The Check server instructions and the `pre_trade_check`/`attach_model_verdict`
+descriptions now say: actionable entry, wait or pass advice on a specific idea
+is saved as a check with its model verdict, so it reopens through
+`review_checks`; a failed save is disclosed as unrecorded advice. A monitoring
+promise must name a mechanism TradeJournal can see: a saved
+[conditional plan](../../deploy/market-watch/jo-conditional-plans.md), and only
+while that feature is enabled in Check. Otherwise Jo says "I can't monitor
+this". Tasks or reminders Jo creates in ChatGPT are invisible to TradeJournal
+and never count as monitoring. These instructions improve compliance; they
+cannot guarantee every chat reply is saved, and only saved checks and plans are
+evidence. They reach Jo after a Check deploy and a refresh of the Check tool
+metadata in ChatGPT.
 
-- Set explicit timezone-aware start/end, feed, timeframe, sort and limit.
-  Read one symbol at a time, at most 60 recent one-minute bars with descending
-  sort, then interpret them chronologically. Use the already authorized IEX
-  route and disclose that it is not consolidated full-market data; do not
-  silently switch feeds or change credentials/subscriptions.
-- Record actual first/last timestamps, gaps and whether the requested interval
-  was covered. A fresh quote does not make old candles fresh. Exclude bars
-  whose start plus timeframe exceeds the analysis cutoff; an inclusive end
-  can return the still-forming bar. A limit-sized response is not proof that
-  a larger interval is complete.
-- After a transport timeout, make at most one shorter-window retry. Stop on
-  authentication or rate-limit errors. If candle evidence is still missing,
-  report that limitation rather than infer structure from isolated prices.
+### Full-market requirement — October 20 code change
+
+Jo's live checks use Tradier full-market quotes, completed daily history and
+completed intraday candles through the bounded `tradier_stock_data.py` reader.
+Pre-trade, position and preopen analysis share this source; RVOL uses Tradier
+history and never the old Alpaca minute cache. Post-check price measurements
+also use Tradier. Daily OHLC is provider-reported, without a guarantee of dividend
+adjustment. Saved checks and immutable retries retain their original evidence.
+Invalid OHLCV or duplicate dated daily rows are quarantined. Daily consumers use
+only the valid suffix after the latest rejected date, preserving recent history
+without bridging a known gap in indicators or RVOL. Pre-trade caveats name the
+rejected dates and usable count; rolling lookbacks remain unavailable when too
+short. Exponential indicators retain their existing initialization semantics.
+Unparseable dates still fail the symbol's daily batch closed because the gap
+cannot be placed. This does not relax minute validation or add an IEX fallback.
+
+The manual candle tool first reads fresh scanner files, then directly refreshes
+Tradier if those files are absent, invalid or stale. Same-key requests coalesce;
+short caches, a 30-request/minute per-process budget, five-second error backoff
+and a 60-second 429 cooldown bound provider load. Independent symbol failures do
+not discard healthy symbols. Provider failure or genuinely stale data still
+returns explicit missing evidence; neither IEX nor delayed SIP is a live backup.
+This code change does not establish live acceptance or activate a service.
+
+Rollout requires a separately authorized isolated Check upgrade as well as the
+app release. Provision `/etc/tradejournal-check/tradier-api-key` as root-owned
+0600 from the existing production Tradier credential using a private transfer
+that never prints the token or places it in command arguments. Do not grant the
+Check UID access to `backend.env`. Stage the reviewed bundle, stop all Check
+units, and pass its exact manifest hash plus `--approve-unit <sha256>` for each
+changed service unit to `check_control.py upgrade`. The main unit receives the
+key through `LoadCredential`; key-refresh and feature units cannot read it.
+A failed upgrade restores the previous runtime and unit files; nothing starts
+automatically. Verify credentials, restart only with rollout authorization, and
+check actual pre-trade/candle responses and the next scheduled Market Watch
+publication. Keep old runtime/unit backups for rollback. The existing publisher
+already receives the production Tradier key; it now publishes `mw-tradier-v2`.
+
+The isolated provider also refuses stock requests without explicit `feed=sip`.
+This is scoped to Jo's Check process; unrelated journal/research adapters are
+unchanged. Deployment and updating external Jo task instructions are not proven
+by the PR or local fixture tests.
 
 Read-only diagnosis on October 13: an explicit IEX NVDA one-minute request
 from 10:00 through 10:13 Eastern returned 14 bars including the 10:13 bar;
@@ -363,6 +450,97 @@ co-pilot calls, both independence labels and its source/freshness guards.
 No extra candle reads may be inserted before that shadow commit. Scanner
 rules, universe and task schedule are unchanged. Natural SH-6 acceptance
 remains governed by the [S1 contract](shadow-s1-contract.md#acceptance).
+
+## Saved advice links to later journal activity — October 20, 2026
+
+Dots reliability step 5. The October 19–20 audit found Jo's NBIS advice
+("conditional plan, not a Go") was never tied to the NBIS Oct 23 $180 call
+lifecycle the journal recorded afterwards. The private journal now shows, in
+each saved check on `/advisor-review` (section "Journal afterwards") and on
+each trade page ("Saved advice"):
+
+- **Linked by you:** explicit owner links in the new additive `check_link`
+  table ([check_links.py](../../backend/app/engine/check_links.py)), in the
+  `CaptureLink` style: anchored on a fill's source identity (account plus
+  `raw_email_id`), either a whole trade (its first entry) or one fill, resolved
+  to the current trade on every read. Unlink stamps `unlinked_at`; the row and
+  its history stay. The check in the Check ledger is never copied or edited.
+- **Later activity — review needed:** trades in the approved scope (Webull
+  excluded, as for Jo's history), same underlying, entered after the check
+  (an entry in the check's own minute, or a time-less entry on its day, is
+  flagged "order unclear") within five New York calendar days, matching every contract field the check named. A possible
+  match is never labelled followed or overrode, never marks advice outdated,
+  and is never linked automatically. A position opened before the check is not
+  listed even if it was managed afterwards.
+- P&L shown is the engine's `trade.realized_pnl`; nothing is recomputed.
+- A check without a ticker or time (redacted or incomplete) shows no matches;
+  a check the reader can't return shows no journal section. A trade page's
+  link opens its check even when it is older than the newest 50 listed.
+
+The journal page supplies the check's facts from the saved check it displays;
+the journal backend never reads the Check ledger. Out of scope: automatic
+reassessment, any new Jo or assistant access (`position_check` unchanged),
+followed-versus-overrode grading of links, notifications and assumed links.
+
+**Activation (owner decision; nothing is switched on by the merge).** Until
+then both surfaces say "Saved advice isn't connected to the journal yet". The
+production private frontend runs the `private_legacy` profile (no
+`/etc/tradejournal/access-owner.env`, read-only check October 20, 2026).
+
+The journal gets **its own reader instance and socket**:
+`tradejournal-check-journal.socket` (`/run/tradejournal-check-journal/owner.sock`,
+root, group `tradejournal`, mode 0660) and `tradejournal-check-journal.service`,
+the owner reader's exact sandbox as `tj-check` with its own bound config
+`/etc/tradejournal-check/journal/config.json`. The trial's owner socket, group
+and config are untouched, and neither frontend account joins the other's group
+(the Check and trial controllers both refuse that as drift).
+
+1. **Check runtime upgrade.** Stage the reviewed bundle, run
+   `check_control.py stop`, then `check_control.py upgrade` with the exact
+   manifest hash and `--approve-unit <sha256>` for each of the two new units.
+   The upgrade adds the units and a **disabled** journal config (`peer_uid` =
+   the `tradejournal` account); nothing starts or is enabled. A failure
+   removes both and restores the previous runtime. Start the existing Check
+   units again as usual.
+2. **The grant:** set `"enabled": true` in
+   `/etc/tradejournal-check/journal/config.json` (keep root:tj-check 0640) and
+   start `tradejournal-check-journal.socket`. This makes the private journal a
+   read-only reader of saved checks. The `tradejournal` account is shared by the
+   private API, workers and sync jobs, so all of them can read through this
+   socket; it stays GET-only over owner data.
+3. In a drop-in for `tradejournal-frontend.service` (not `access-owner.env`,
+   which would switch the profile to `owner` and hide the journal section) set
+   `TJ_CHECK_OWNER_ENABLED=true`, `TJ_CHECK_OWNER_JOURNAL=true`,
+   `TJ_CHECK_OWNER_SOCKET=/run/tradejournal-check-journal/owner.sock` and
+   `TJ_CHECK_OWNER_SOCKET_UID=0`, then restart the frontend. Without
+   `TJ_CHECK_OWNER_JOURNAL` a `private_legacy` frontend never reads checks;
+   assistant profiles stay refused.
+4. The `check_link` table is already created by the app deploy's migration.
+5. Verify: `/advisor-review` lists checks in the journal, one real check shows
+   its later activity, a link and unlink round-trip, and the trade page shows
+   the link.
+
+Turning it off: remove the frontend drop-in and restart the frontend (the
+journal shows "isn't connected" again), then stop
+`tradejournal-check-journal.socket` and its service and set the journal config
+back to `"enabled": false` to withdraw the grant. The trial owner page is
+unchanged throughout, and saved links stay in `check_link`.
+
+**Operational activation — October 20, 2026.** With the owner's authorization,
+Check was upgraded to `f95559e7` and the normal private journal's separate reader
+was enabled. All prior active Check units were restored and existing Check
+configuration files remained byte-identical. Live list/detail/grades reads and
+the page returned successfully; 50 saved checks loaded. The socket's expected
+UID/group/mode, other-peer and POST refusals, and continued trial-owner reads
+were checked. Stopping the optional journal reader left the frontend active;
+reads resumed after restarting its socket. The frontend drop-in uses `Wants=`
+and `After=` for socket startup without propagating optional-reader shutdown.
+
+The live UI list was observed, but expanding a structured trigger/invalidation
+exposed a pre-existing React rendering crash. PR #365 repairs that rendering
+and omits isolated invented-demo panels from the normal journal page. Those UI
+repairs still require merge/deployment. Real journal link/unlink acceptance was
+not performed; no link or fill was changed during activation.
 
 ## Acceptance
 

@@ -1,3 +1,6 @@
+import type { MorningMonth } from "./joMorning";
+import type { MarketReadsView } from "./marketReads";
+import type { PlansView } from "./conditionalPlans";
 export const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080";
 
 /** Relative browser requests stay on the private frontend origin. Server-side
@@ -8,6 +11,34 @@ export function apiUrl(path: string): string {
     : API;
   return `${base}${path}`;
 }
+
+/** How Robinhood's order history pairs with the journal's fills (docs/robinhood-order-fills.md). Accounts masked. */
+export type RobinhoodReconciliationRow = {
+  outcome: "pending" | "matched" | "order_only" | "email_only" | "mismatch";
+  action: "none" | "wrote_fill" | "would_write_fill";
+  mode: string;
+  note: string | null;
+  account: { label: string; masked: string | null };
+  ticker: string;
+  instrument: "option" | "stock";
+  side: "buy" | "sell";
+  option_type: string | null;
+  strike: number | null;
+  expiration: string | null;
+  recurring: boolean;
+  order: { ref: string; contracts: number | null; price: number | null; first_at: string | null; last_at: string | null } | null;
+  journal: { source: string; contracts: number | null; price: number | null; at: string | null; fill_id: string | null } | null;
+  updated_at: string | null;
+};
+
+export type RobinhoodReconciliation = {
+  mode: "off" | "shadow" | "on";
+  feed: "on" | "off";
+  last_pass: { at: number | null; state: string; written?: number; new_executions?: number };
+  days: number;
+  counts: Partial<Record<RobinhoodReconciliationRow["outcome"], number>>;
+  rows: RobinhoodReconciliationRow[];
+};
 
 export type Fill = {
   id: string;
@@ -206,6 +237,7 @@ export type FillWriteInput = {
 
 export type DailyReview = {
   source_data_stale?: boolean;
+  source_data_stale_reason?: string;
   summary: string;
   day_grade: string;
   key_takeaways: string[];
@@ -229,12 +261,55 @@ export type DailyReview = {
   market_read?: string;
   plan_vs_execution?: PlanCheck[];
   generated_by?: string;
+  expectation_checks?: {
+    entry_id: string;
+    expected: string;
+    observed: string;
+    assessment: "supported" | "invalidated" | "mixed" | "unresolved";
+    evidence: string;
+  }[];
+};
+
+export type DayJournalEntry = {
+  id: string;
+  operation_id: string;
+  day: string;
+  kind: "outlook" | "update" | "idea" | "reflection" | "decision" | "horizon" | "plan_ask" | "plan_done" | "follow";
+  text: string;
+  symbol: string | null;
+  not_traded: boolean;
+  created_at: string;
+  actor: "owner";
+};
+export type DayTradePlan = {
+  captured_at: string;
+  underlying?: string | null;
+  side?: string | null;
+  setup?: string | null;
+  plan?: string | null;
+  note?: string | null;
+  later_notes?: { text: string; created_at: string; kind?: string | null }[];
+  marked_not_taken?: boolean;
+  [key: string]: unknown;
+};
+export type DayTradePlans = { by_trade?: Record<string, DayTradePlan[]>; not_traded?: DayTradePlan[] };
+/** Notes he wrote on the desk about a trade with no plan (a plan's own notes are its ``later_notes``). */
+export type DayTradeNotes = { trade_id: string; contract: string; notes: { id: string; text: string; at: number | null }[] };
+export type DayJournal = { day: string; entries: DayJournalEntry[]; trade_plans: DayTradePlans; trade_notes?: DayTradeNotes[] };
+export type DayJournalWrite = {
+  operation_id: string;
+  kind: DayJournalEntry["kind"];
+  text: string;
+  symbol?: string | null;
+  not_traded?: boolean;
+  /** Keep holding on the ping card: ping again after this many minutes if the pinged position is still open. */
+  check_in?: { minutes: 15 | 30; alert?: string | null; interrupt?: string | null } | null;
 };
 
 export type RuleCheck = { rule: string; set_on: string; result: "kept" | "broken" | "partly" | "not_tested"; evidence: string };
 export type PlanCheck = { ticker: string; planned: string; did: string; result: "followed" | "deviated" | "partly" | "no_plan" };
 
-/** The nightly reviews on the Claude plan (backend app/jobs/plan_reviews.py): the last run's status file. */
+/** The nightly reviews (backend app/jobs/plan_reviews.py): the last run's status file. */
 export type PlanRunnerStatus = {
   configured: boolean;
   status: null | {
@@ -262,6 +337,32 @@ export type MonthlyReview = {
 };
 export type MonthlyReviewResponse = { month: string; review: MonthlyReview; generated_at: string | null; trade_count: number };
 export type MonthlyReviewIndexItem = { month: string; closed_trades: number; saved: boolean; grade: string | null; generated_at: string | null };
+
+export type WeeklyRuleKey = "winner_to_red" | "held_hour_red" | "expiry_day";
+export type WeeklyResult = "kept" | "partly" | "broken" | "not_enough";
+export type WeeklyTradeRow = {
+  trade_id: string | null; contract: string; opened_at: number | null; closed_at: number | null; status: string;
+  realized_pnl: number | null; state: "kept" | "broke" | "unmeasured" | null;
+};
+export type WeeklyRule = {
+  week_start: string; rule_key: WeeklyRuleKey | null; rule_text: string | null; label: string | null; params: Record<string, number>;
+  note: string | null; chosen_at: number | null; result: WeeklyResult | null; result_source: "suggested" | "changed" | null;
+};
+export type WeeklyRuleCheck = {
+  entered: number; closed: number; tested: number; broke: number; kept: number; unmeasured: number; order_unclear: number;
+  suggested: WeeklyResult; trades: WeeklyTradeRow[]; still_open: WeeklyTradeRow[]; frozen: boolean; checked_at?: number | null;
+};
+export type WeeklyLeak = { key: WeeklyRuleKey; label: string; rule_text: string; count: number; pnl: number; unmeasured: number; trades: WeeklyTradeRow[] };
+export type WeeklyReview = {
+  week_start: string; week_end: string; in_progress: boolean;
+  summary: { trades: number; pnl: number; wins: number; losses: number };
+  coverage: { trades: number; with_path: number; accounts: string[] };
+  leaks: WeeklyLeak[];
+  previous: (WeeklyRule & { check?: WeeklyRuleCheck }) | null;
+  chosen: WeeklyRule | null;
+  history: WeeklyRule[];
+  rules: { key: WeeklyRuleKey; label: string; rule_text: string }[];
+};
 
 export type DailyReviewResponse = {
   day: string;
@@ -409,6 +510,10 @@ export type JobStatus = {
   finished_at?: string | null;
   updated_at?: string | null;
 };
+
+/** One open-trade phone alert, as `GET /trades/{id}/phone-alerts` lists it (the trade page reads the rest). */
+export type TradePhoneAlert = { id: string; kind: "giveback" | "expiry_first" | "expiry_final" | "hold_hour" | "wrong_way" | "no_exit" | "same_day_1pm" | "ratchet" | "no_stop"; detected_at: number;
+  contracts: number; gain: number | null; gain_pct: number | null; peak_gain: number | null; peak_gain_pct: number | null };
 
 export type SyncJob = {
   job_type: string;
@@ -717,7 +822,17 @@ export type ScannerCandidateRow = {
   status: "no_contract" | "pending_entry" | "open" | "exiting" | "exit" | "unresolved";
   shadow: ScannerShadowRow;
   isaac: ScannerIsaacRow;
+  // The latest the rules paper trade exits: its 60-minute time stop, or flat-by-close when earlier.
+  paper_deadline: { at: string; kind: "time_stop" | "flat" } | null;
   events: Record<string, ScannerEventRow>;
+};
+
+export type ScannerMonitoring = {
+  state: "off" | "not_running" | "market_closed" | "calendar_unknown" | "outside_window" | "fresh" | "stale";
+  checked_at: string;
+  last_judged_bar_end: string | null;
+  symbols_judged: number;
+  symbols_selected: number;
 };
 
 export type ScannerSettings = { symbols: string[]; revision: number; max_symbols: number };
@@ -739,6 +854,8 @@ export type ScannerDay = {
   };
   scorecard: { day: ScannerScorecard; cumulative: ScannerScorecard };
   candidates: ScannerCandidateRow[];
+  session: "open" | "closed" | "unknown";
+  monitoring: ScannerMonitoring;
 };
 
 export type TradingViewAlert = {
@@ -854,6 +971,11 @@ async function buildApiError(path: string, res: Response): Promise<Error> {
 }
 
 return {
+  /** Whether the owner's Copilot Lab is on (its desk is then the owner's home). */
+  /** Time-boxed so a stalled backend never holds the owner's home page; a failed or slow read counts as off. */
+  copilotOn: () => fetcher(apiUrl("/copilot/status"), { cache: "no-store", signal: AbortSignal.timeout(2500) })
+    .then(res => res.ok ? res.json() as Promise<{ enabled?: boolean }> : null)
+    .then(status => status?.enabled === true, () => false),
   practiceRuns: () => get<{ runs: { id: string; day: string }[] }>("/practice/runs"),
   decisions: () => get<{ decisions: DecisionRecord[] }>("/decisions"),
   decision: (id: string) => get<DecisionRecord>(`/decisions/${encodeURIComponent(id)}`),
@@ -869,6 +991,7 @@ return {
   bulkTradeFills: (ids: string[]) => get<Record<string, Fill[]>>(`/trades/fills/bulk?ids=${ids.join(",")}`),
   fills: () => get<Fill[]>("/fills"),
   fill: (id: string) => get<Fill>(`/fills/${id}`),
+  robinhoodReconciliation: (days = 7) => get<RobinhoodReconciliation>(`/fills/robinhood/reconciliation?days=${days}`),
   stats: (params?: string) => get<Stats>(`/stats${params ? `?${params}` : ""}`),
   analytics: (params?: string) => get<Analytics>(`/stats/analytics${params ? `?${params}` : ""}`),
   createFill: (body: FillWriteInput) => post<{ fill: Fill; trades_rebuilt: number; anomalies: string[] }>("/fills", body),
@@ -883,9 +1006,18 @@ return {
   dailyReviews: () => get<DailyReviewIndexItem[]>("/daily-review"),
   planRunner: () => get<PlanRunnerStatus>("/daily-review/runner"),
   dailyReview: (day: string) => get<DailyReviewResponse | null>(`/daily-review/${day}`),
+  dayJournal: (day: string) => get<DayJournal>(`/day-journal/${day}`),
+  addDayJournalEntry: (day: string, body: DayJournalWrite) => post<DayJournalEntry>(`/day-journal/${day}/entries`, body),
   monthlyReviews: () => get<MonthlyReviewIndexItem[]>("/monthly-review"),
+  joMorningMonth: (month: string) => get<MorningMonth>(`/jo/morning?month=${encodeURIComponent(month)}`),
+  joMarketReadsMonth: (month: string) => get<MarketReadsView>(`/jo/market-reads?month=${encodeURIComponent(month)}`),
+  joPlans: () => get<PlansView>("/jo/conditional-plans"),
   monthlyReview: (month: string) => get<MonthlyReviewResponse | null>(`/monthly-review/${month}`),
   reviewMonth: (month: string) => post<MonthlyReviewResponse>("/monthly-review", { month }),
+  weeklyReview: (week: string) => get<WeeklyReview>(`/weekly-review/${week}`),
+  chooseWeeklyRule: (week: string, rule_key: WeeklyRuleKey | null, note: string | null) =>
+    put<WeeklyReview>(`/weekly-review/${week}`, { rule_key, note }),
+  confirmWeeklyResult: (week: string, result: WeeklyResult) => put<WeeklyReview>(`/weekly-review/${week}/result`, { result }),
   reviewDay: (body: { day: string; trade_ids: string[] }) =>
     post<DailyReviewResponse>("/daily-review", body),
   positionQuotes: (positions: { ticker: string; expiration: string; strike: number; option_type: string }[]) =>
@@ -907,6 +1039,7 @@ return {
   gmailHealth: () => get<GmailHealth>("/gmail/health"),
   syncJobs: () => get<SyncJob[]>("/sync/jobs"),
   levelAlerts: () => get<import("./alerts").AlertsPayload>("/charts/alerts"),
+  tradePhoneAlerts: (tradeId: string) => get<{ alerts: TradePhoneAlert[] }>(`/trades/${encodeURIComponent(tradeId)}/phone-alerts`),
   symbolEvents: (symbol: string) => get<import("./symbolInfo").SymbolEvents>(`/charts/symbol/${encodeURIComponent(symbol)}/events`),
   syncRuns: () => get<SyncRun[]>("/sync/runs"),
   runSyncPipeline: () => post<{ pipeline_run_id: string }>("/sync/pipeline/run"),

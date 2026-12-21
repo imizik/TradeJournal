@@ -1,15 +1,14 @@
-"""The nightly daily reviews on the Claude plan (``tradejournal-plan-reviews.timer``).
+"""The nightly daily reviews through the selected API (``tradejournal-plan-reviews.timer``).
 
 Finite: one run reviews the latest trading day only (and, on its first run in
 a new month, last month as a whole: app.ai.monthly_reviewer), asking Claude through
-Claude Code on the owner's plan (``app.ai.plan_runner``), saves it as the Daily
+the API (``app.ai.api_runner``), saves it as the Daily
 Review button would, and writes a status file. The latest day is reviewed when
 it has no review, when trades were added after its review (one written
 mid-session), or when its review is marked stale. Older days are never
 backfilled: a past day gets a review only from its own Daily Review button.
 
-A sign-in other than the plan stops the run before any question. It never falls
-back to API credits.
+A missing API key stops the run before any question.
 
 The status file is ``TJ_PLAN_REVIEW_DIR/status.json`` (production:
 ``/var/lib/tradejournal/plan-reviews``). ``GET /daily-review/runner`` serves it.
@@ -145,7 +144,7 @@ def plan_month(session: Session, today: date) -> str | None:
 
 
 def run(session: Session, dry_run: bool = False, today: date | None = None) -> dict:
-    from app.ai import daily_review_service, monthly_reviewer, plan_runner
+    from app.ai import api_runner, daily_review_service, monthly_reviewer
 
     started = time.time()
     picked: list[tuple[date | str, str]] = list(plan(session))
@@ -160,7 +159,7 @@ def run(session: Session, dry_run: bool = False, today: date | None = None) -> d
         "usage": {"input_tokens": 0, "output_tokens": 0, "api_equivalent_usd": 0.0}, "model": None,
     }
     if dry_run:
-        status.update(state="dry_run", message=f"{len(picked)} review(s) would be written.")
+        status.update(state="dry_run", message=f"{len(picked)} review{'' if len(picked) == 1 else 's'} would be written.")
         return status
     if not picked:
         status.update(state="nothing", message="The latest trading day and last month already have current reviews.")
@@ -168,18 +167,17 @@ def run(session: Session, dry_run: bool = False, today: date | None = None) -> d
     _write_status(status)
     for key, reason in picked:
         try:
-            # Always the plan, whatever AI_REVIEW_BACKEND says: the nightly run never bills API credits.
             if isinstance(key, str):
-                _, review = monthly_reviewer.generate(session, key, backend="plan")
+                _, review = monthly_reviewer.generate(session, key)
             else:
-                _, review = daily_review_service.generate(session, key, backend="plan")
-        except plan_runner.PlanUnavailable as exc:
+                _, review = daily_review_service.generate(session, key)
+        except api_runner.ApiUnavailable as exc:
             status["failed"].append({"day": _label(key), "reason": reason, "error": str(exc)})
-            status.update(state="failed", message=f"The Claude plan is not available: {exc}")
+            status.update(state="failed", message=f"The selected API is not available: {exc}")
             break
         except LookupError:
             continue
-        except Exception as exc:  # e.g. the plan's usage limit: recorded, and the next run tries again
+        except Exception as exc:  # e.g. the API's rate limit: recorded, and the next run tries again
             session.rollback()
             status["failed"].append({"day": _label(key), "reason": reason, "error": str(exc)[:300]})
             continue
@@ -192,13 +190,13 @@ def run(session: Session, dry_run: bool = False, today: date | None = None) -> d
     if status["state"] != "failed":
         status["state"] = "failed" if status["failed"] else "ok"
         if not status["message"]:
-            status["message"] = f"{len(status['written'])} review(s) written" + (f", {len(status['failed'])} failed" if status["failed"] else "") + "."
+            status["message"] = f"{len(status['written'])} review{'' if len(status['written']) == 1 else 's'} written" + (f", {len(status['failed'])} failed" if status["failed"] else "") + "."
     status["finished_at"] = datetime.now(timezone.utc).isoformat()
     return status
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Write the nightly daily reviews on the Claude plan.")
+    parser = argparse.ArgumentParser(description="Write the nightly daily reviews.")
     parser.add_argument("--dry-run", action="store_true", help="say whether it would review the latest day and stop")
     args = parser.parse_args(argv)
     from app.database import engine

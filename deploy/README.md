@@ -28,9 +28,12 @@ installation, grants, ingress and startup require separate owner approval.
 | Legacy TradingView configuration | Existing `/etc/tradejournal/tradingview.env` is preserved but unused |
 | Offsite backup credentials | `/etc/tradejournal/offsite.env` and `restic-password`; root owned, mode 0600 |
 | Phone alert settings | `/etc/tradejournal/alerts.env`; root owned, mode 0600 |
+| Owner lock (sign-in for the private app) | `/etc/tradejournal/owner-lock.env`; root owned, mode 0600; absent or `off` by default ([owner lock](../docs/owner-lock.md)) |
 
-The frontend proxy has the same authority as the unauthenticated private API.
-Keep **both** services behind private access. Restrict the Tailscale access
+The frontend proxy has the same authority as the unauthenticated private API
+unless the optional [owner lock](../docs/owner-lock.md) is on, which then asks
+every browser for the owner passphrase while server processes on loopback keep
+working. Either way, keep **both** services behind private access. Restrict the Tailscale access
 policy to the journal owner's devices/identity. Do not use Funnel, a public
 reverse proxy, public port forwarding, or expose 3000/8080 in the firewall.
 C5.2 retires the public TradingView webhook receiver. The frontend and API
@@ -290,9 +293,9 @@ The release installs five timers:
   open interest cannot be captured after 20:00, so if the job cannot be queued
   within ten minutes the unit fails and the phone alert says so.
 - `tradejournal-rvol-history.timer` queues the relative-volume history at
-  06:00 New York on weekdays, with an 08:40 catch-up: it stores the 20 SIP
-  sessions before today for each chart watchlist name, so chart RVol is ready
-  at the open. A stored session is never fetched again. If the job cannot be
+  06:00 New York on weekdays, with an 08:40 catch-up: it stores the 40 SIP
+  sessions before today for each chart watchlist name, today's 20 first, so
+  chart RVol is ready at the open and the last 20 sessions have their own. A stored session is never fetched again. If the job cannot be
   queued within ten minutes the run is skipped, not failed: RVol waits for the
   next slot.
 - `tradejournal-market-context.timer` queues the earnings and VIX refresh for
@@ -479,6 +482,26 @@ clears. It never repeats an alert.
 | *Job* failed | the newest finished run of a job type failed; listeners are excluded, and Gmail jobs wait 10 min and stay quiet while the Gmail alert is active | — |
 | Nightly backup, Offsite backup, Scheduled Sync Everything, Options snapshot or Relative volume history failed | its systemd service is `failed` | — |
 | *Schedule* is switched off | the backup, offsite, Sync Everything, Gmail-check, options-snapshot or relative-volume-history timer is not active | 15 min |
+| Server disk is *N*% full | the disk holding `/`, PostgreSQL or the backups is at least 80% used (as `df` reports) | 30 min |
+| Server disk is *N*% full (critical) | that disk is at least 90% used; the 80% warning keeps its state meanwhile | — |
+| Jo's morning brief is missing / arrived late | opt-in (`JO_MORNING_ALERTS=true`): no brief on the scheduled packet was in the journal by the deadline; one recovery when it arrives | — |
+| Jo's morning packet wasn't published | opt-in: no scheduled packet after publication time on an open session | 5 min |
+| Morning brief automation stopped / can't load its settings | opt-in: the API's morning runner hasn't completed a pass for three minutes, or its configuration fails to load | 5 min |
+| A Jo submission is waiting to be imported / can't be read | opt-in: a submission has no receipt after two minutes, or an outbox file can never import | — |
+| Market calendar unavailable for the morning brief | opt-in: the runner can't confirm a weekday session, so it publishes nothing | 15 min |
+| Morning brief status unreadable | opt-in: `GET /jo/morning` fails while the rest of the API answers | 10 min |
+| Jo's *11:00 AM* market read is missing / arrived | opt-in (`JO_MARKET_READ_ALERTS=true`): no read for a scheduled 09:50/11:00/12:30/14:00 slot was received 15 minutes after it, once the app has imported reads past that deadline; one recovery when a read arrives inside the 30-minute window | — |
+| Jo's market reads aren't being checked | opt-in: market watch is on but the API's read import hasn't run for three minutes (or has no outbox), so missing reads can't be judged | 5 min |
+| Market read status unreadable | opt-in: `GET /jo/market-reads` fails while the rest of the API answers | 10 min |
+
+The morning rows read `GET /jo/morning`; see [delivery honesty and the morning
+watchdog](../docs/agent/dots-integration.md#delivery-honesty-and-the-morning-watchdog).
+The market-read rows read `GET /jo/market-reads`; see [scheduled-read
+reliability](../docs/agent/market-watch-design.md#mw-2-implementation-and-activation-boundary).
+They are off while `MARKET_WATCH_ENABLED` is off, and closed days and slots after an
+early close are not expected.
+A morning or market-read send whose outcome is unknown (a timeout while waiting for ntfy's
+reply) is recorded and not resent; a connect timeout is a failure and is retried.
 
 Failures that finished before the first check are history and never alerted.
 A reboot clears systemd's failed state; only a later successful run counts as
@@ -489,9 +512,58 @@ carry only a title and the first line of an error, never fills or P&L.
 [Automatic deployment](#automatic-deployment) reports each deploy, hold and
 failure to the same topic.
 
+The API's own copilot-side pings (open-position alerts, plan nudges and link
+pings, plan time stops, a plan's entry and invalidation alerts, pre-market prep,
+research results) pass one [notification policy](../docs/copilot-lab.md#phone-ping-policy)
+before ntfy: `ALERT_POLICY_ENABLED` (default `true`, since it only reduces
+pings), `PING_DAILY_CAP` (default 12 a New York day; last-day final,
+invalidation, give-back and the evening review are never over it), a budget per
+low-priority kind (`PING_BUDGET_<KIND>`, e.g. `PING_BUDGET_RADAR_EVENT=4`),
+`PING_PREOPEN_ALLOWANCE` (default 2 before 09:30 New York; one is kept for the
+morning brief until it is decided while `PREMARKET_PREP_ENABLED=true`) and
+`PING_QUIET_MINUTES` (default 10, per position). Each sender's own switch below still decides whether it runs
+at all; Jo's senders are not gated. Held pings are recorded, never lost silently.
+Only pings about money at risk in a held position make a sound (give-back,
+a short-dated option deep red an hour in, the expiry countdown, no exit order,
+the green-day walk-away, plan stops and levels); every other ping arrives
+silent (ntfy priority 2). Since the November 25, 2026 ping review some rules are
+recorded but never sent, whatever their switch says: the one-hour alert outside
+that case, the 90-minute last-day alert, the wrong-way alert, the daily loss
+lock, and every Radar ping until Radar setups graduate on the paper proving
+ground ([the list](../docs/copilot-lab.md#phone-ping-policy)).
+
 Level alerts set on the charts (Charts C5.1) go to the same topic: the API
 service reads `alerts.env` too (optional, as above) and sends each firing
 itself, with the symbol, the level, the price and the time.
+
+Open-position phone alerts are separate and remain off unless
+`POSITION_ALERTS_ENABLED=true` is configured. Within them the one-hour,
+wrong-way, no-exit-order, cut-line-cross and breakeven-stop pings each need their own switch as well
+(`POSITION_HOLD_ALERTS`, `POSITION_WRONG_WAY_ALERTS`, `POSITION_NO_EXIT_ALERTS`,
+`POSITION_CUT_LINE_ALERTS`, `POSITION_RATCHET_PING`, `POSITION_NO_STOP_ALERTS`, all default off), and the real-money day lock is `DAY_LOCK_ALERTS` (default
+off). `PROVISIONAL_FILL_ALERTS` (default off) sends the cut-line, cut-line-cross and no-exit pings a minute after a
+new option buy from Robinhood's order history instead of after the fill email; it needs `ROBINHOOD_FILLS_ENABLED`
+(`shadow` is enough) and each ping's own switch ([early pings](../docs/robinhood-order-fills.md#early-pings-provisional_fill_alerts)). The new exception is separately
+disabled when `POSITION_ALERTS_FLOORLESS_ACCOUNT_ID` is empty. Only after owner
+approval, verify the running database with `GET /health`, inspect `GET /accounts`,
+and copy the intended Roth IRA UUID into that setting.
+That optional exception removes the +$50 arming floor only for SPY and QQQ long
+options in that exact account; the +10% arming and +3% firing thresholds and
+quote freshness/spread checks still apply. Other accounts and symbols retain
+the +$50 floor. Keep the account UUID only in the private root-owned
+`/etc/tradejournal/alerts.env`; do not add it to the example or repository.
+After an explicitly approved activation, restart `tradejournal-api.service`.
+Clearing this setting restores the dollar floor for future arming; already-armed
+watches retain their normal give-back coverage. Existing position-alert enablement
+and delivery settings must be preserved when applying this optional setting.
+
+Radar phone alerts (two digests a session plus single pings for strong events) are separate too and
+remain off unless `RADAR_ALERTS_ENABLED=true` is in `backend.env`; see
+[Radar phone alerts](../docs/radar.md#phone-alerts-off-by-default).
+Radar setup cards (`RADAR_SETUP_CARDS`, [section](../docs/radar.md#setup-cards-off-by-default))
+and the paper proving ground that trades them and other idea sources on paper
+(`PROVING_GROUND_ENABLED`, [section](../docs/copilot-lab.md#paper-proving-ground))
+are off by default as well; switching either on is the owner's call.
 
 Create `/etc/tradejournal/alerts.env` from `deploy/alerts.env.example` (root
 owned, mode 0600). Anyone who knows a topic on ntfy.sh can read it, so use a
@@ -516,6 +588,80 @@ outside dead-man's switch, such as a free healthchecks.io check with a
 five-minute period and ten-minute grace that notifies the same ntfy topic.
 Every check pings it, or pings `/fail` when a notification could not be
 delivered, and the outside service alerts when the pings stop.
+
+### Background-job health check
+
+`deploy/alerts.py` sees a job that fails; it cannot see one that succeeds and
+produces nothing. With `JOB_HEALTH_ENABLED=true` in
+`/etc/tradejournal/backend.env`, the API looks for every switched-on job's
+output at 10:45 and 19:00 New York and sends one Telegram ping listing what is
+missing (see [the output health check](../docs/agent/background-jobs.md#output-health-check)).
+After a deploy, check it by hand without sending anything. `systemd-run` reads
+the env files as the API service does (they are root-only, and bash cannot
+source every line of them):
+
+```bash
+sudo systemd-run --quiet --pipe --wait -p User=tradejournal -p EnvironmentFile=/etc/tradejournal/backend.env -p EnvironmentFile=-/etc/tradejournal/alerts.env -p WorkingDirectory=/opt/tradejournal/current/backend /opt/tradejournal/current/backend/.venv/bin/python -m app.engine.job_health
+```
+
+### Telegram
+
+The API's own trading pings (position alerts, Radar, the morning prep, the
+evening review, plan nudges, time stops, level and plan alerts, thesis watch,
+the week review, Watch your day, research results) can go to a Telegram bot
+instead of ntfy, with reply buttons whose answers are saved in the app
+(position alerts: Prompted review, Already aware, Too late, Not useful and
+Why?; Radar singles: Useful, Already knew, Too late, Not useful and Why?; more
+than three buttons sit two to a row, Why? on the last; `backend/app/engine/telegram.py`,
+`phone.py`, `telegram_replies.py`). ntfy keeps its two answer links. A message
+typed to the bot is a question for copilot, answered in the chat (one copilot
+turn at a time, within Copilot Lab's daily budget; with the Lab off the bot says
+so) with Helped and Didn't under the answer, which rate it on the desk as the
+desk's own buttons do (a second tap on the chosen one clears it); typed as a
+reply to a ping, that ping is its context. The
+health, deploy and watchdog alerts in this section stay on ntfy. Telegram is
+used only when both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are set; nothing
+changes until then. The API only calls out to `api.telegram.org`: it reads the
+button taps and messages by long polling, so no webhook or inbound port is
+opened and the private API stays private. Only taps and messages from that one
+chat are acted on.
+
+Owner steps (nothing here is switched on by the code):
+
+1. In Telegram, open `@BotFather`, send `/newbot`, pick a name, and copy the
+   token it gives you. Do not set a webhook for this bot: the API polls.
+2. Open the new bot and send it any message (for example `hi`).
+3. Read your chat id from that message, before the API is polling (the poll
+   only asks for button taps). On the server, run the two commands below,
+   paste the token at the silent prompt (so it stays out of the shell
+   history), and copy `"chat":{"id":...}` from the output. Use your private
+   chat with the bot: taps are accepted only from that chat's own id.
+
+   ```bash
+   read -rs TOKEN
+   ```
+
+   ```bash
+   curl -s "https://api.telegram.org/bot$TOKEN/getUpdates"; unset TOKEN
+   ```
+
+4. Add both to `/etc/tradejournal/alerts.env` (root owned, mode 0600) and keep
+   `ALERT_APP_URL` set, so each message gets an Open button:
+
+   ```bash
+   TELEGRAM_BOT_TOKEN=123456:REPLACE
+   TELEGRAM_CHAT_ID=REPLACE
+   ```
+
+5. Restart the API so it reads them:
+
+   ```bash
+   sudo systemctl restart tradejournal-api.service
+   ```
+
+To go back to ntfy, empty either value and restart `tradejournal-api.service`.
+The token gives control of the bot: keep it only in `alerts.env`, and revoke it
+with `@BotFather` (`/revoke`) if it leaks.
 
 ## Retired TradingView webhook ingress
 
@@ -571,9 +717,11 @@ start; use a forward fix or an explicitly planned database restore. Shared
 runtime state and configuration do not roll back with code. Retain known-good
 artifacts off the VPS. Do not delete the shared job-lock directory or files.
 
-Each release is about 1 GB on the disk PostgreSQL shares, and nothing but
+Each release is about 1.7 GB on the disk PostgreSQL shares, and nothing but
 `prune` removes one. Automatic deployment prunes after every successful
-switch; `prune` never removes the current or previous release, and an older
+switch; after a manual install and activation, run
+`sudo /usr/local/sbin/tradejournal-deploy prune --keep 2` yourself. `prune`
+never removes the current or previous release, and an older
 build can be reinstalled from its GitHub release or Actions artifact. A
 controller command that finds another one holding the deployment lock exits
 with status 75 instead of waiting.
@@ -648,8 +796,20 @@ To pause it, set `AUTODEPLOY_ENABLED=false`. Manual `migrate`, `activate` and
 `rollback` stop the timer while they run, and a rollback stays rolled back.
 The deployer runs as root because the controller it calls needs root; its
 unit uses `KillMode=process`, so a controller it started always finishes a
-release switch. Its decisions are kept in
-`/var/lib/tradejournal/autodeploy/state.json`.
+release switch. Its decisions, run lock and checksum-verified downloads stay
+in `/var/lib/tradejournal-autodeploy`, a root-owned 0700 directory outside
+the app account's `/var/lib/tradejournal`, whose owner could otherwise swap a
+subdirectory there for one of its own. Each pass refuses to run unless that
+directory and its parent are owned by root and writable by nobody else. A
+server upgraded from the old `/var/lib/tradejournal/autodeploy/state.json`
+copies it over once, only if root wrote that file; the old copy is left in
+place, unused, for an operator to delete. A release from before this move
+reads only that old copy, so set `AUTODEPLOY_ENABLED=false` before rolling
+back to one: it would not remember a build the newer deployer saw fail.
+The last 30 decisions and the latest check are copied, readable, to
+`/var/lib/tradejournal/autodeploy.json`. The app's **Deploys** page
+(`/deploys`, owner only) shows that copy alongside the running release and
+the releases still installed.
 
 ## Verification boundaries
 
@@ -664,7 +824,8 @@ stops and starts the entire service set. The upgrade polls a local stand-in
 for GitHub's releases API; the live Release workflow and the VPS polling
 GitHub are exercised only after a merge. `backend/tests/test_autodeploy.py`
 covers the decisions: market hours and `deploy-now`, ancestry, busy jobs,
-optional schema migrations, fresh backups, checksums, and notifications sent
+optional schema migrations, fresh backups, checksums, the root-only state
+directory and its one-time move, and notifications sent
 once per build. It checks boot enablement; it does not verify public DNS/ACME certificates, reboot
 a VPS, enroll Tailscale, exercise Neon networking, or contact live providers;
 the Gmail listener runs there disabled, and its Pub/Sub path is covered by
@@ -677,50 +838,35 @@ The frontend packaging follows Next's
 [standalone output documentation](https://nextjs.org/docs/app/api-reference/config/next-config-js/output)
 and [rewrite proxy documentation](https://nextjs.org/docs/app/api-reference/config/next-config-js/rewrites).
 
-### Nightly reviews on the Claude plan (opt-in)
+### Nightly reviews (opt-in)
 
 `tradejournal-plan-reviews.timer` writes the Daily Review for the latest
 trading day at 20:10 New York (after Sync Everything, enrichment, the options
-catch-up and the day's final minute bars), with Claude Code on the owner's Claude plan, never API
-credits. It reviews that day when it has no review, gained trades since its
-review, or went stale; it never backfills older days, which get a review from
-their own Daily Review button. On its first run of a new month it also writes
-last month's monthly review. The buttons use the same plan. The release
-carries Claude Code at the version `deploy/claude-code/package.json` pins, as
-`bin/claude`; its state is under `/var/lib/tradejournal/claude` and the last
-run's status in `/var/lib/tradejournal/plan-reviews/status.json`, which the
-Daily Review calendar shows. A failed run, or the enabled timer being off,
-reaches the phone through the alert check.
+catch-up and the day's final minute bars), through the Anthropic API with
+`ANTHROPIC_API_KEY` from `backend.env`. It reviews that day when it has no review,
+gained trades since its review, or went stale; it never backfills older days,
+which get a review from their own Daily Review button. On its first run of a new
+month it also writes last month's monthly review. The buttons use the same API
+path. The last run's status is in `/var/lib/tradejournal/plan-reviews/status.json`,
+which the Daily Review calendar shows. A failed run, or the enabled timer being
+off, reaches the phone through the alert check.
 
-Turn it on once, after a release that contains it:
+Turn it on once, after a release that contains it: run it by hand, then enable the schedule:
 
-1. On a computer signed in to the Claude plan, run `claude setup-token` and
-   copy the token it prints.
-2. On the VPS, create the token file. `read -rs` waits for the token without
-   showing it; paste it and press Enter:
-
-   ```bash
-   sudo install -m 600 -o root -g root /dev/null /etc/tradejournal/claude-plan.env
-   read -rs TOKEN && printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$TOKEN" | sudo tee /etc/tradejournal/claude-plan.env > /dev/null; unset TOKEN
-   sudo systemctl restart tradejournal-api
-   ```
-
-3. Try one run by hand, then enable the schedule:
-
-   ```bash
-   sudo systemctl start tradejournal-plan-reviews.service
-   sudo journalctl -u tradejournal-plan-reviews.service -n 40
-   sudo systemctl enable --now tradejournal-plan-reviews.timer
-   ```
+```bash
+sudo systemctl start tradejournal-plan-reviews.service
+sudo journalctl -u tradejournal-plan-reviews.service -n 40
+sudo systemctl enable --now tradejournal-plan-reviews.timer
+```
 
 An enabled timer survives releases; a release never enables it. A rollback to
 a release from before this feature removes the units, so after rolling forward
 again, enable the timer once more. To stop the
 nightly reviews, `sudo systemctl disable --now tradejournal-plan-reviews.timer`.
-The run uses the plan's usage like any Claude Code session, about one review a
-trading day; a failed call (for example the plan's limit) is recorded and the
-next run tries again. `claude-plan.env.example` lists the optional model,
-timeout and budget.
+A failed call is recorded and the next run tries again. `TJ_PLAN_REVIEW_MODEL`
+(`claude-sonnet-5-5`) and `TJ_PLAN_REVIEW_TIMEOUT` (300 seconds) are optional.
+Rolling back to a release before the API move needs `/etc/tradejournal/claude-plan.env`,
+so keep that file for a while.
 
 ### A3 Practice preparation (opt-in, disabled)
 
@@ -744,6 +890,18 @@ Do not enable the timer or paid runtime merely because these units are packaged.
 A3 deployment requires separate approval and migration/Ubuntu CI verification.
 Three real sessions with actual morning-plus-review timings are still required
 for [live acceptance](../docs/agent/a3-implementation-contract.md).
+
+## Owner lock (off by default)
+
+The [owner lock](../docs/owner-lock.md) puts one passphrase sign-in in front of
+the private app. It is separate from the assistant authentication below and
+needs no other setting. `deploy/owner_lock_config.py` (run with `sudo` and the
+release's Python) makes the passphrase and switches between `off`, `report`
+and `on`, restarting the API and frontend; both units load
+`/etc/tradejournal/owner-lock.env` last. The deploy health check passes the
+lock with the server's local key from that file. Turning it off again, or
+deleting the file and restarting, is the break-glass. A rollback to a release
+from before the lock removes it.
 
 ## Optional browser authentication (disabled by default)
 
@@ -969,3 +1127,38 @@ required. Restart the verifiers together after any mode or identity change.
 Do not repoint the synthetic account, change production configuration or copy
 provider/model credentials. Historical replay is available only in the browser.
 Activation and real Jo/restart acceptance remain a separate manual demo step.
+
+## 9:40 ET paper shortlist
+
+The private owner app can run the November 4–December 2, 2026 study independently
+of Codex. The release packages three **opt-in** timers. On the 20 study dates
+they prepare same-feed opening-volume history at 08:50 ET, capture the live
+slate at 09:40:03 ET, and build the full-market recap at 10:20 ET. The timer
+for a live slate skips missed starts. A release or installation does not
+enable the timers.
+
+After an approved release and activation, enable these units on the private
+app host before the first warmup. They use the existing backend Alpaca
+market-data credentials and persistent backend data directory.
+
+```sh
+sudo systemctl enable --now tradejournal-scalp-shortlist-warmup.timer tradejournal-scalp-shortlist-live.timer tradejournal-scalp-shortlist-recap.timer
+systemctl list-timers 'tradejournal-scalp-shortlist-*' --all
+```
+
+Check the corresponding `tradejournal-scalp-shortlist@warmup.service`,
+`@live.service`, and `@recap.service` journals for collection failures. To
+recover a missed baseline or recap for a study date, run the same CLI as the
+service with `warmup --day YYYY-MM-DD` followed by `recap --day YYYY-MM-DD`
+once the recap is due, using the service user, backend directory and environment.
+A live slate must be recorded in its real window.
+
+The app reads and writes `backend/data/scalp_shortlist` (or the shared absolute
+`SCALP_SHORTLIST_DIR` configured for both API and collector). It stores market
+receipts and paper decisions independently of fills and account records.
+The morning card labels its feed. When recent SIP bars are unavailable under
+the existing entitlement, the IEX preview uses IEX history. The recap shows
+the signed stock move between the 09:41 and 09:51 opening prints for each
+displayed name and the separate full-market SIP picks and Movers. A missing
+price stays unavailable. Percentages are before execution costs. Chat and
+in-app paper decisions are independent.

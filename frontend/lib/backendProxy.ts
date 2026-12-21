@@ -1,13 +1,13 @@
 import "server-only";
 import { accessConfig, upstreamHeaders } from "./accessServer";
 
-const ROOTS = new Set(["health", "accounts", "fills", "trades", "stats", "rebuild", "quotes", "charts", "daily-review", "market-context", "sync", "webull", "gmail", "packets", "practice", "decisions", "tradingview", "research", "research-studio", "strategy-lab", "auth", "advisor-shadow", "scanner"]);
+const ROOTS = new Set(["scalp-shortlist", "company-research", "health", "accounts", "fills", "trades", "stats", "rebuild", "quotes", "charts", "daily-review", "day-journal", "weekly-review", "market-context", "sync", "webull", "gmail", "packets", "practice", "decisions", "tradingview", "research", "research-studio", "strategy-lab", "auth", "advisor-shadow", "scanner", "jo", "radar", "analytics", "copilot", "today", "replay", "deploys"]);
 const ACCESS = new Set(["challenge", "login", "logout", "me", "assistants", "audit"]);
 
 export async function forward(request: Request, segments: string[], accessRoute = false) {
   try {
     const config = accessConfig();
-    if (!accessRoute && ["advisor-shadow", "research-studio", "scanner"].includes(segments[0]) && config.profile === "assistant") return Response.json({ detail: "Not permitted" }, { status: 403 });
+    if (!accessRoute && ["scalp-shortlist", "company-research", "advisor-shadow", "research-studio", "scanner", "jo", "day-journal", "weekly-review", "radar", "analytics", "copilot", "today", "replay", "deploys"].includes(segments[0]) && config.profile === "assistant") return Response.json({ detail: "Not permitted" }, { status: 403 });
     if (!segments.length || segments.some((value, index) => {
       const symbolPath = !accessRoute && segments[0] === "charts" && ["symbol", "options"].includes(segments[1]) && index === 2;
       const valid = symbolPath ? /^[A-Za-z0-9_.:-]+(?:\/[A-Za-z0-9_.:-]+)*$/.test(value) : /^[A-Za-z0-9_.:-]+$/.test(value);
@@ -59,7 +59,7 @@ export async function forward(request: Request, segments: string[], accessRoute 
     if (accessRoute && response.status >= 400) return Response.json({ detail: response.status === 429 ? "Try again later" : "Authentication request rejected" }, { status: response.status });
     if (config.profile === "assistant" && response.status >= 500) return Response.json({ detail: "App or market data unavailable" }, { status: response.status });
     const selected = new Headers({ "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-    for (const name of ["content-type", "x-accel-buffering", "retry-after"]) { const value = response.headers.get(name); if (value) selected.set(name, value); }
+    for (const name of ["content-type", "x-accel-buffering", "retry-after", "server-timing"]) { const value = response.headers.get(name); if (value) selected.set(name, value); }
     if (accessRoute) for (const cookie of response.headers.getSetCookie()) selected.append("set-cookie", cookie);
     return new Response(response.body, { status: response.status, headers: selected });
   } catch {

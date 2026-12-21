@@ -26,27 +26,30 @@
     --radius: 0.5rem;
   }
 
+  /* The Copilot desk's look, app-wide: warm graphite surfaces, text and borders, and amber as the one accent
+     (components/copilot/CopilotLab.module.css restates the same values). Amber means "needs you", so a primary
+     button is the screen's one next step, not every button. */
   .dark {
-    --background: 222 20% 9%;
-    --foreground: 210 20% 90%;
-    --card: 222 20% 12%;
-    --card-foreground: 210 20% 90%;
-    --popover: 222 20% 12%;
-    --popover-foreground: 210 20% 90%;
-    --primary: 210 40% 70%;
-    --primary-foreground: 222 20% 9%;
-    --secondary: 222 20% 16%;
-    --secondary-foreground: 210 20% 90%;
-    --muted: 222 20% 16%;
-    --muted-foreground: 215 16% 55%;
-    --accent: 222 20% 16%;
-    --accent-foreground: 210 20% 90%;
+    --background: 240 6% 6%;
+    --foreground: 240 5% 93%;
+    --card: 240 5% 8%;
+    --card-foreground: 240 5% 93%;
+    --popover: 240 5% 8%;
+    --popover-foreground: 240 5% 93%;
+    --primary: 36 88% 59%;
+    --primary-foreground: 36 68% 6%;
+    --secondary: 240 5% 11%;
+    --secondary-foreground: 240 5% 93%;
+    --muted: 240 5% 11%;
+    --muted-foreground: 240 4% 57%;
+    --accent: 240 5% 11%;
+    --accent-foreground: 240 5% 93%;
     --destructive: 0 72% 51%;
     --destructive-foreground: 210 40% 98%;
-    --border: 222 20% 18%;
-    --input: 222 20% 18%;
-    --ring: 210 40% 70%;
-    --radius: 0.5rem;
+    --border: 240 4% 16%;
+    --input: 240 4% 16%;
+    --ring: 36 88% 59%;
+    --radius: 0.625rem;
   }
 }
 
@@ -56,6 +59,49 @@
   }
   body {
     @apply bg-background text-foreground;
+  }
+  /* Native checkboxes and radios take the app's accent, not the browser's default blue. */
+  input[type="checkbox"], input[type="radio"] {
+    accent-color: hsl(var(--primary));
+  }
+  /* A keyboard focus ring takes the app's ring colour too; a control that styles its own focus (outline-none, an
+     outline or ring utility) keeps it, since utilities come after this layer. */
+  :focus-visible {
+    outline-color: hsl(var(--ring));
+  }
+  /* Every number set in tabular-nums is in Plex Mono, as on the desk. A table or box that carries the class for its
+     digit alignment keeps the text face; its number cells opt in on their own. */
+  .tabular-nums:not(table):not(div) {
+    @apply font-mono;
+    letter-spacing: -0.01em;
+  }
+}
+
+@layer components {
+  /* The journal shares the desk palette. Give captions a little more contrast
+     against filled surfaces, without changing the full-screen chart canvas. */
+  .journal-shell {
+    --muted-foreground: 240 4% 66%;
+  }
+  .journal-shell :is(input[type="date"], select) {
+    color-scheme: dark;
+  }
+  .journal-title {
+    @apply text-2xl font-semibold leading-tight tracking-tight text-foreground md:text-3xl;
+  }
+  .journal-caption {
+    @apply text-xs font-medium text-muted-foreground;
+  }
+  .journal-action {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border bg-card px-3 text-sm font-medium text-foreground transition-colors hover:bg-secondary md:min-h-9;
+  }
+  .journal-control {
+    @apply mt-1 block min-h-11 w-full min-w-0 rounded-lg border bg-card px-3 text-sm text-foreground focus-visible:ring-1 focus-visible:ring-ring md:min-h-10;
+  }
+  @media (max-width: 767px) {
+    .journal-shell :where([id]) {
+      scroll-margin-top: calc(3.5rem + env(safe-area-inset-top));
+    }
   }
 }
 
@@ -68,4 +114,22 @@
   [data-quiet-chrome]:hover [data-quiet-controls],
   [data-quiet-chrome]:focus-within [data-quiet-controls],
   [data-quiet-controls]:has([aria-expanded="true"]) { opacity: 1; }
+}
+
+/* A wide table inside a card: a soft edge shadow shows on whichever side still has columns hidden. */
+@layer components {
+  .scroll-shadow-x {
+    background:
+      linear-gradient(to right, hsl(var(--card)) 30%, transparent) left center / 40px 100% no-repeat local,
+      linear-gradient(to left, hsl(var(--card)) 30%, transparent) right center / 40px 100% no-repeat local,
+      linear-gradient(to right, hsl(var(--foreground) / 0.18), transparent) left center / 14px 100% no-repeat scroll,
+      linear-gradient(to left, hsl(var(--foreground) / 0.18), transparent) right center / 14px 100% no-repeat scroll;
+  }
+}
+
+/* A phone's browser zooms the page when a field under 16px takes focus (iOS Safari), and the page stays zoomed. */
+@media (max-width: 767px) and (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), select, textarea {
+    font-size: 16px !important;
+  }
 }

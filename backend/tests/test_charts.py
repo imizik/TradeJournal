@@ -1,6 +1,9 @@
 """Chart data integrity, request sharing, and private journal marker boundaries."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
+import time
 from datetime import date, datetime, time as wall_time, timedelta, timezone
 from uuid import UUID
 
@@ -179,7 +182,7 @@ def provider(monkeypatch):
                                                 "week_52_high": 120, "week_52_low": 80}}}
         return httpx.Response(status[0], json=payload, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(feed_module.httpx, "get", get)
+    monkeypatch.setattr(feed_module.market_http, "get", get)
     return ChartFeed(), calls, clock, status
 
 
@@ -307,6 +310,105 @@ def test_provider_timeout_backs_off_only_that_request(provider):
     assert len(calls) == 3
 
 
+def _held(monkeypatch, status=200):
+    """A provider that holds each request until released: ``(inside, release, calls)``."""
+    inside, release, calls = threading.Semaphore(0), threading.Event(), []
+
+    def get(url, params, headers, timeout):
+        calls.append((url, params))
+        inside.release()
+        assert release.wait(5)
+        return httpx.Response(status, json={"quotes": {"quote": {"symbol": params.get("symbols"), "last": 1}}},
+                              request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(feed_module.market_http, "get", get)
+    return inside, release, calls
+
+
+def test_different_requests_are_read_side_by_side(provider, monkeypatch):
+    """A copilot round's reads, the alert monitors and the Charts tab ask for different things at once: none of them
+    waits for another's provider call (one lock across every call used to queue them one behind the other)."""
+    feed, _, _, _ = provider
+    inside, release, calls = _held(monkeypatch)
+    with ThreadPoolExecutor(2) as pool:
+        reads = [pool.submit(feed.read, "/v1/markets/quotes", {"symbols": s}, 15) for s in ("SPY", "NBIS")]
+        assert inside.acquire(timeout=2) and inside.acquire(timeout=2)  # both requests are with the provider together
+        release.set()
+        assert [r.result(timeout=2)[0]["quotes"]["quote"]["symbol"] for r in reads] == ["SPY", "NBIS"]
+    assert len(calls) == 2
+
+
+def test_at_most_four_provider_calls_go_out_at_once(provider, monkeypatch):
+    """The connection pool (eight) is shared with the alert monitors' quote reads: the feed never takes more than half."""
+    feed, _, _, _ = provider
+    inside, release, calls = _held(monkeypatch)
+    symbols = [f"S{i}" for i in range(feed_module.PROVIDER_SLOTS + 1)]
+    with ThreadPoolExecutor(len(symbols)) as pool:
+        reads = [pool.submit(feed.read, "/v1/markets/quotes", {"symbols": s}, 15) for s in symbols]
+        for _ in range(feed_module.PROVIDER_SLOTS):
+            assert inside.acquire(timeout=2)
+        assert not inside.acquire(timeout=0.2) and len(calls) == feed_module.PROVIDER_SLOTS  # the fifth waits for a slot
+        release.set()
+        assert [r.result(timeout=2)[0]["quotes"]["quote"]["symbol"] for r in reads] == symbols
+    assert len(calls) == len(symbols)
+
+
+def test_a_read_that_waited_for_a_slot_counts_its_backoff_from_its_own_call(provider, monkeypatch):
+    feed, _, clock, _ = provider
+    inside, release, calls = _held(monkeypatch, status=504)
+    symbols = [f"S{i}" for i in range(feed_module.PROVIDER_SLOTS + 1)]
+    with ThreadPoolExecutor(len(symbols)) as pool:
+        reads = [pool.submit(feed.read, "/v1/markets/quotes", {"symbols": s}, 15) for s in symbols]
+        for _ in range(feed_module.PROVIDER_SLOTS):
+            assert inside.acquire(timeout=2)
+        time.sleep(0.1)  # the fifth has reserved its call and waits for a slot
+        clock[0] += 20  # longer than the 15 s backoff
+        release.set()
+        for read in reads:
+            with pytest.raises(ChartFeedError, match="could not load"):
+                read.result(timeout=2)
+    waited = calls[-1][1]["symbols"]
+    with pytest.raises(ChartFeedError, match="unavailable"):  # still inside its own backoff, so not sent again
+        feed.read("/v1/markets/quotes", {"symbols": waited}, 15)
+    assert len(calls) == len(symbols)
+
+
+def test_a_request_already_in_flight_is_joined_not_sent_twice(provider, monkeypatch):
+    from app.engine.chart_timing import collected
+    feed, _, _, _ = provider
+    inside, release, calls = _held(monkeypatch)
+
+    def second():
+        with collected() as parts:
+            return feed.read("/v1/markets/quotes", {"symbols": "SPY"}, 15), parts
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(feed.read, "/v1/markets/quotes", {"symbols": "SPY"}, 15)
+        assert inside.acquire(timeout=2)
+        joined = pool.submit(second)
+        time.sleep(0.2)
+        release.set()
+        (data, stamp, issue), parts = joined.result(timeout=2)
+        assert (data, stamp, issue) == first.result(timeout=2)
+    assert len(calls) == 1 and parts["tradier_queue"] >= 100  # it waited for the read in flight, then took its result
+
+
+def test_a_joined_request_that_fails_reports_the_failure_without_sending_again(provider, monkeypatch):
+    feed, _, clock, _ = provider
+    inside, release, calls = _held(monkeypatch, status=504)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(feed.read, "/v1/markets/quotes", {"symbols": "SPY"}, 15)
+        assert inside.acquire(timeout=2)
+        joined = pool.submit(feed.read, "/v1/markets/quotes", {"symbols": "SPY"}, 15)
+        time.sleep(0.2)
+        release.set()
+        with pytest.raises(ChartFeedError, match="could not load"):
+            first.result(timeout=2)
+        with pytest.raises(ChartFeedError, match="unavailable"):  # the request's backoff, as a read after it would see
+            joined.result(timeout=2)
+    assert len(calls) == 1 and not feed._flights
+
+
 def test_chart_budget_bounds_rapid_symbol_changes_and_recovers(provider):
     feed, calls, clock, _ = provider
     for index in range(60):
@@ -376,6 +478,21 @@ def test_fill_markers_use_new_york_time_and_preserve_option_identity(route_clien
     assert "put" in markers[0]["label"] and "price" not in markers[0]
 
 
+def test_workspace_json_matches_fastapi_encoding_and_keeps_opt_in_timing(route_client, monkeypatch):
+    # Serialized in the worker thread, not by FastAPI on the event loop: same JSON.
+    odd = {"id": UUID(int=7), "at": datetime(2026, 9, 29, 9, 30), "pair": (1.5, None), "name": "Café"}
+    bars = chart_bars([minute("2026-09-29T09:30")], [], "5m", "regular")
+    monkeypatch.setattr(charts.chart_feed, "workspace", lambda *_, **__: {"panels": {"5m": {"bars": bars, "markers": []}}, "odd": odd})
+    response = route_client.get("/charts/workspace?symbol=MRVL&intervals=5m&session=regular&timing=1")
+    assert response.status_code == 200 and response.headers["content-type"] == "application/json"
+    assert "total;dur=" in response.headers["server-timing"]
+    assert response.json()["odd"] == {"id": str(UUID(int=7)), "at": "2026-09-29T09:30:00", "pair": [1.5, None], "name": "Café"}
+    assert response.json()["panels"]["5m"]["bars"] == json.loads(json.dumps(bars))
+    assert "server-timing" not in route_client.get("/charts/workspace?symbol=MRVL&intervals=5m&session=regular").headers
+    monkeypatch.setattr(charts.chart_feed, "workspace", lambda *_, **__: {"panels": {"5m": {"bars": bars, "markers": []}}, "odd": {UUID(int=8): 1}})
+    assert route_client.get("/charts/workspace?symbol=MRVL&intervals=5m&session=regular").json()["odd"] == {str(UUID(int=8)): 1}
+
+
 def test_history_route_identifies_window_and_returns_bounded_old_markers(route_client, monkeypatch):
     bars = chart_bars([minute("2026-09-29T09:30"), minute("2026-09-29T10:00")], [], "5m", "regular")
     before = bars[-1]["end_time"] + 1
@@ -437,8 +554,8 @@ def test_held_symbol_discloses_when_its_fill_markers_are_capped(route_client, mo
     assert data["extras"]["QQQ"]["panels"]["5m"]["markers"]  # the newest 1,000 are still drawn
 
 
-@pytest.mark.parametrize("extras", ["SPY:5m,QQQ:5m,IWM:5m", "MRVL:5m", "SPY:", "SPY:2m", "SPY:5m.15m.1h.4h.1D.1m", "../x:5m"])
-def test_workspace_route_refuses_more_than_three_symbols_or_bad_held_panels(route_client, extras):
+@pytest.mark.parametrize("extras", ["SPY:5m,QQQ:5m,IWM:5m,AAPL:5m,NVDA:5m", "MRVL:5m", "SPY:", "SPY:2m", "SPY:5m.15m.1h.4h.1D.1m", "../x:5m"])
+def test_workspace_route_refuses_more_than_five_symbols_or_bad_held_panels(route_client, extras):
     assert route_client.get(f"/charts/workspace?symbol=MRVL&intervals=5m&extras={extras}").status_code == 422
 
 
@@ -634,3 +751,131 @@ def test_ladder_route_checks_its_scope_and_passes_the_price(route_client, monkey
     assert route_client.get("/charts/options/BRK%2FB/ladder").status_code == 200  # a class share's slash
     assert route_client.get("/charts/options/SPY/ladder?scope=month").status_code == 422
     assert route_client.get("/charts/options/SPY/ladder?spot=-1").status_code == 422
+
+
+def test_macro_route_accepts_five_symbols_and_skips_index_journal(route_client, monkeypatch):
+    calls = []
+    def workspace(symbol, intervals, watchlist, session, **kwargs):
+        calls.append(symbol)
+        return {"symbol": symbol, "panels": {i: {"bars": [], "markers": []} for i in intervals}, "issues": [],
+                "fetched_at": {}, "intraday_as_of": None, "adjustment": None}
+    monkeypatch.setattr(charts.chart_feed, "workspace", workspace)
+    markers, positions = charts._markers, charts.chart_journal.positions
+    def mark(db, symbol, panels):
+        assert symbol not in ("VIX", "US10Y")
+        return markers(db, symbol, panels)
+    def position(db, symbol):
+        assert symbol not in ("VIX", "US10Y")
+        return positions(db, symbol)
+    monkeypatch.setattr(charts, "_markers", mark)
+    monkeypatch.setattr(charts.chart_journal, "positions", position)
+    response = route_client.get("/charts/workspace?symbol=SPY&intervals=4h&extras=QQQ:4h,IWM:4h,VIX:4h,US10Y:4h")
+    assert response.status_code == 200
+    assert calls == ["SPY", "QQQ", "IWM", "VIX", "US10Y"]
+    assert response.json()["extras"]["US10Y"]["positions"] == []
+
+
+def test_index_main_keeps_independent_equity_calendar(route_client, monkeypatch):
+    market = {"date": "2026-10-21", "status": "open", "sessions": [{"part": "regular", "start": 1, "end": 2}]}
+    def workspace(symbol, intervals, watchlist, session, **kwargs):
+        return {"symbol": symbol, "panels": {}, "issues": [], "fetched_at": {}, "intraday_as_of": None,
+                "adjustment": None, "market": market if symbol == "SPY" else {"sessions": []}}
+    monkeypatch.setattr(charts.chart_feed, "workspace", workspace)
+    monkeypatch.setattr(charts.chart_calendar, "hours", lambda day: {"status": "open", "open": 570, "close": 960, "source": "tradier"})
+    data = route_client.get("/charts/workspace?symbol=US10Y&intervals=4h&watchlist=SPY&extras=SPY:4h").json()
+    assert data["market"]["sessions"] == []
+    assert data["equity_market"]["sessions"][1]["part"] == "regular"
+    assert data["extras"]["SPY"]["market"] == market
+
+def test_workspace_timing_is_opt_in_and_does_not_change_payload(route_client):
+    url = '/charts/workspace?symbol=SPY&intervals=5m&session=regular'
+    plain = route_client.get(url)
+    timed = route_client.get(url + '&timing=true')
+    assert plain.status_code == timed.status_code == 200
+    assert 'server-timing' not in plain.headers
+    assert 'total;dur=' in timed.headers['server-timing']
+    assert plain.json() == timed.json()
+
+
+def test_prices_phase_defers_context_and_preserves_access(route_client, monkeypatch):
+    calls = []
+    original = charts.chart_feed.workspace
+
+    def read(*args, **kwargs):
+        calls.append((args, kwargs))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(charts.chart_feed, "workspace", read)
+    monkeypatch.setattr(charts, "_markers", lambda *a, **k: pytest.fail("prices must not read the journal"))
+    response = route_client.get("/charts/workspace?symbol=SPY&intervals=5m&phase=prices&extras=QQQ:1h&options=oi.week.0")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["context_pending"] is True
+    assert data["extras"] == {} and data["positions"] == [] and data["fills"] == []
+    assert len(calls) == 1
+    assert calls[0][0][0:3] == ("SPY", ["5m"], [])
+    assert calls[0][1]["auto"] is False
+    assert "stored_session" not in calls[0][1]
+    assert route_client.get("/charts/workspace?phase=unknown").status_code == 422
+
+
+def test_first_prices_match_full_candles_without_duplicate_minute_download(provider):
+    feed, calls, _, _ = provider
+    first = feed.workspace("SPY", ["5m"], [], "extended", quotes=False, auto=False)
+    assert len(calls) == 1 and "timesales" in calls[0][0]
+    full = feed.workspace("SPY", ["5m", "1D"], ["SPY", "QQQ"], "extended")
+    assert first["panels"]["5m"] == full["panels"]["5m"]
+    assert first["fetched_at"]["intraday"] == full["fetched_at"]["intraday"]
+    assert first["adjustment"] == full["adjustment"]
+    assert sum("timesales" in url for url, _ in calls) == 1
+
+
+def test_workspace_uses_delayed_sip_and_pages_same_daily_feed_when_tradier_denies_access(route_client, monkeypatch):
+    from app.engine import chart_fallback
+    from app.engine.chart_splits import UNAVAILABLE
+
+    today = datetime.now(ET).date()
+    previous = today - timedelta(days=1)
+    calls = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.combine(today, wall_time(11), ET).astimezone(tz)
+
+    def denied(*args, **kwargs):
+        raise ChartFeedError("Tradier refused access.", "access_denied")
+
+    def read(path, params, ttl):
+        calls.append((path, params))
+        if path.endswith("/snapshots"):
+            assert params == {"symbols": "QQQ,SPY", "feed": "delayed_sip"}
+            return {"SPY": {"latestTrade": {"t": f"{today}T10:44:00-05:00", "p": 101}}}, 10, None
+        if params["timeframe"] == "1Min":
+            assert datetime.fromisoformat(params["end"]).time() == wall_time(10, 44)
+            stamp = datetime.combine(today, wall_time(10, 43), ET)
+            assert params["adjustment"] == "raw"
+        else:
+            assert params["adjustment"] == "split"
+            stamp = datetime.combine(previous, wall_time(), ET)
+        assert params["feed"] == "sip"
+        return {"symbol": "SPY", "bars": [{"t": stamp.isoformat(), "o": 100, "h": 102, "l": 99, "c": 101, "v": 9}]}, 10, None
+
+    monkeypatch.setattr(charts.alpaca, "alpaca_configured", lambda: True)
+    monkeypatch.setattr(charts.chart_feed, "workspace", denied)
+    monkeypatch.setattr(charts.chart_feed.splits, "get", lambda symbol: UNAVAILABLE)
+    monkeypatch.setattr(charts.chart_calendar, "hours", lambda day: HALF_HOURS)
+    monkeypatch.setattr(chart_fallback, "datetime", Clock)
+    monkeypatch.setattr(chart_fallback.feed, "read", read)
+    result = route_client.get("/charts/workspace?symbol=SPY&intervals=5m,1D,1W&watchlist=QQQ")
+    assert result.status_code == 200
+    data = result.json()
+    assert data["provider"] == "Alpaca SIP" and data["delayed"]
+    assert not data["issues"]
+    assert all(panel["bars"][0]["source"] == "alpaca_sip" for panel in data["panels"].values())
+    assert data["quotes"][0]["last"] == 101 and data["quotes"][0]["source"] == "Alpaca SIP"
+    assert len(calls) == 3
+    before = int(datetime.combine(today, wall_time(), ET).timestamp())
+    page = route_client.get(f"/charts/history?symbol=SPY&interval=1D&session=extended&before={before}&provider=alpaca_sip")
+    assert page.status_code == 200
+    assert page.json()["bars"] == data["panels"]["1D"]["bars"]

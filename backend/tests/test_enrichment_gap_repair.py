@@ -63,9 +63,11 @@ def test_polygon_reselects_fills_with_empty_indicators_inside_the_history_window
 
     selected = set(_polygon_fill_ids(session, "all", force=False))
 
-    assert {same_day_run.id, failed_daily_fetch.id, never_enriched.id, too_old_never_enriched.id} <= selected
+    assert {same_day_run.id, failed_daily_fetch.id, never_enriched.id} <= selected
     assert complete.id not in selected
     assert too_old_for_indicators.id not in selected
+    assert too_old_never_enriched.id not in selected  # Polygon has no bars that old: asking was a 403 twice a day
+    assert too_old_never_enriched.id in set(_polygon_fill_ids(session, "all", force=True))
 
 
 def test_alpaca_reselects_rows_written_before_minute_bars_were_final(session):
@@ -225,3 +227,19 @@ def test_path_metrics_use_the_fill_underlying_price_when_context_has_none(sessio
 
     assert metrics.underlying_mfe_pct == pytest.approx(2.9)
     assert metrics.underlying_mae_pct == pytest.approx(0.5)
+
+
+def test_alpaca_stops_asking_once_final_bars_left_the_same_gap(session):
+    from app.engine.metric_versions import CONTEXT_VERSION
+    old = _fill(session, executed_at=datetime.utcnow() - timedelta(days=400))
+    fresh = _fill(session, executed_at=datetime.utcnow() - timedelta(hours=3))
+    for fill in (old, fresh):
+        session.add(FillMarketContext(fill_id=fill.id, data_source="alpaca_iex", fetched_at=datetime.utcnow(),
+                                      calculation_version=CONTEXT_VERSION, entry_underlying_price=100, entry_vwap=None))
+    session.commit()
+
+    selected = set(_alpaca_fill_ids(session, "all", force=False))
+
+    assert old.id not in selected  # computed from final bars: the gap is the feed's, asking again changes nothing
+    assert fresh.id in selected  # computed before its bars were final: asked again
+    assert old.id in set(_alpaca_fill_ids(session, "all", force=True))

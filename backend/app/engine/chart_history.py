@@ -9,6 +9,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as wall_time, timedelta, timezone
 import json
+import math
 from pathlib import Path
 import re
 import threading
@@ -17,9 +18,11 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
+from app.engine import market_http
 
+from app.engine.chart_timing import measured, measured_lock
 from app.engine import alpaca, chart_rvol
-from app.engine.chart_adjust import BASIS, adjust_minutes, describe, suspect_gaps
+from app.engine.chart_adjust import BASIS, adjust_minutes, describe, factor_before, suspect_gaps
 from app.engine.chart_calendar import ChartCalendar, chart_calendar
 from app.engine.chart_splits import UNAVAILABLE, ChartSplits, chart_splits
 from app.engine.chart_math import CLOCK_NOTE, ET, chart_bars, indicators, normalize_bars
@@ -48,6 +51,8 @@ class Work:
     candidate: list[dict] = field(default_factory=list)
     touched: float = field(default_factory=time.monotonic)
     clock_days: set[date] = field(default_factory=set)  # sessions resampled without the calendar
+    batch_sessions: int = 1
+    batch_start: date | None = None  # fixed across provider pagination/continuations
 
 
 class ChartHistory:
@@ -60,6 +65,8 @@ class ChartHistory:
         self._cooldown = 0.0
         self._work: dict[str, Work] = {}
         self._profiles: OrderedDict[tuple[str, date], chart_rvol.Profile] = OrderedDict()
+        # Older sessions' ready RVol baselines (C2.6), by symbol, date and splits.
+        self._baselines: OrderedDict[tuple, tuple[dict, chart_rvol.Profile]] = OrderedDict()
         self._profile_lock = threading.Lock()  # never the history lock: a workspace refresh must not wait on Alpaca
 
     def _path(self, symbol: str, day: date) -> Path:
@@ -132,7 +139,7 @@ class ChartHistory:
         and ``pending`` carry ``retry_at``. Same budget, batch bounds and lock as a page."""
         if not SYMBOL.fullmatch(symbol):
             raise HistoryError("Invalid chart symbol.", "invalid_request")
-        with self._lock:
+        with measured_lock(self._lock, "history_queue"):
             work = Work((symbol, "1m", "extended", 0, 0), day)
             return self._session(symbol, day, work, time.monotonic() + 10, [0])
 
@@ -151,7 +158,8 @@ class ChartHistory:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def _attempt(self, symbol: str, day: date, token: str | None, deadline: float, attempts: list[int]) -> dict:
+    def _attempt(self, symbol: str, day: date, token: str | None, deadline: float, attempts: list[int],
+                 start_day: date | None = None) -> dict:
         now = time.monotonic()
         while self._calls and self._calls[0] <= now - 60:
             self._calls.popleft()
@@ -162,7 +170,8 @@ class ChartHistory:
             raise HistoryError("History is still loading.", "pending", int(time.time() + 1))
         if not alpaca.ALPACA_API_KEY or not alpaca.ALPACA_API_SECRET:
             raise HistoryError("Alpaca historical SIP credentials are not configured.", "not_configured")
-        start, end = self._bounds(day)
+        start, _ = self._bounds(start_day or day)
+        _, end = self._bounds(day)
         # Even at NY midnight, never ask for the restricted latest 15 minutes.
         if day >= datetime.now(ET).date():
             raise HistoryError("Only completed New York sessions are historical.", "invalid_request")
@@ -176,10 +185,11 @@ class ChartHistory:
         attempts[0] += 1
         self._calls.append(now)
         try:
-            response = httpx.get(f"{alpaca.DATA_URL}/v2/stocks/{quote(symbol, safe='')}/bars", params=params,
-                                 headers={"APCA-API-KEY-ID": alpaca.ALPACA_API_KEY,
-                                          "APCA-API-SECRET-KEY": alpaca.ALPACA_API_SECRET},
-                                 timeout=max(0.05, min(10, deadline - now)))
+            with measured("history_provider"):
+                response = market_http.get(f"{alpaca.DATA_URL}/v2/stocks/{quote(symbol, safe='')}/bars", params=params,
+                                     headers={"APCA-API-KEY-ID": alpaca.ALPACA_API_KEY,
+                                              "APCA-API-SECRET-KEY": alpaca.ALPACA_API_SECRET},
+                                     timeout=max(0.05, min(10, deadline - now)))
         except httpx.HTTPError as exc:
             raise HistoryError("Alpaca history connection failed; retry this page.") from exc
         if response.status_code == 429:
@@ -208,12 +218,29 @@ class ChartHistory:
         return body
 
     def _session(self, symbol: str, day: date, work: Work, deadline: float, attempts: list[int]) -> list[dict]:
-        cached = self._cached(symbol, day)
+        with measured("history_cache"):
+            cached = self._cached(symbol, day)
         if cached is not None:
+            work.candidate, work.token, work.batch_start = [], None, None
             return cached
-        start, end = self._bounds(day)
+        if work.batch_start is None:
+            first, count = day, 1
+            # At most five sessions / seven calendar days in one provider range.
+            # Stop before any existing file: immutable caches are never refreshed,
+            # and a corrupt file must still fail when the page reaches it.
+            for offset in range(1, 7):
+                earlier = day - timedelta(days=offset)
+                if count >= work.batch_sessions or earlier < FLOOR or self._path(symbol, earlier).exists():
+                    break
+                hours = self.calendar.hours(earlier) if self.calendar and earlier.weekday() < 5 else None
+                if earlier.weekday() < 5 and (hours is None or hours["status"] != "closed"):
+                    first = earlier
+                    count += 1
+            work.batch_start = first
+        start, _ = self._bounds(work.batch_start)
+        _, end = self._bounds(day)
         while True:
-            body = self._attempt(symbol, day, work.token, deadline, attempts)
+            body = self._attempt(symbol, day, work.token, deadline, attempts, work.batch_start)
             rows = []
             for raw in body["bars"]:
                 if not isinstance(raw, dict):
@@ -223,7 +250,8 @@ class ChartHistory:
                     row = {"timestamp": stamp, "open": raw["o"], "high": raw["h"], "low": raw["l"], "close": raw["c"], "volume": raw["v"]}
                 except (KeyError, TypeError, ValueError, OverflowError) as exc:
                     raise HistoryError("Alpaca returned malformed history data.", "malformed") from exc
-                if start.timestamp() <= stamp < end.timestamp():
+                local = datetime.fromtimestamp(stamp, ET)
+                if start.timestamp() <= stamp < end.timestamp() and wall_time(4) <= local.time() < wall_time(20):
                     rows.append(row)
             normalized = normalize_bars(rows, source="alpaca_sip")
             if len(normalized) != len(rows):
@@ -235,16 +263,38 @@ class ChartHistory:
             work.token = next_token
             if not next_token:
                 minutes = sorted({b["time"]: b for b in work.candidate}.values(), key=lambda b: b["time"])
-                self._publish(symbol, day, minutes)
+                days: dict[date, list[dict]] = {}
+                for bar in minutes:
+                    days.setdefault(datetime.fromtimestamp(bar["time"], ET).date(), []).append(bar)
+                # Publish only after every provider page has validated. Empty days
+                # inside a multi-session range are not evidence of a complete session.
+                for stored_day, bars in days.items():
+                    existing = self._cached(symbol, stored_day)
+                    if existing is None:
+                        self._publish(symbol, stored_day, bars)
+                    else:
+                        # Another panel may have filled an older day between this
+                        # batch's continuations. Its completed snapshot wins.
+                        days[stored_day] = existing
+                if day not in days:
+                    if work.batch_start != day:
+                        work.candidate, work.token, work.batch_start = [], None, None
+                        # A missing endpoint in a range is not a single-session
+                        # answer. Verify it under the same attempt/deadline budget:
+                        # a successful [] advances; no_data/errors stay explicit.
+                        work.batch_sessions = 1
+                        return self._session(symbol, day, work, deadline, attempts)
+                    self._publish(symbol, day, [])
                 work.candidate = []
-                return minutes
+                work.batch_start = None
+                return days.get(day, [])
 
     def page(self, symbol: str, interval: str, session: str, before: int, limit: int = PAGE,
              continuation: str | None = None) -> dict:
         if not SYMBOL.fullmatch(symbol) or interval not in ("1m", "3m", "5m", "15m", "30m", "1h", "4h") or session not in ("regular", "extended") or limit < 1 or limit > PAGE or before <= 0 or before > time.time() + 60:
             raise HistoryError("Invalid chart history request.", "invalid_request")
         identity = (symbol, interval, session, before, limit)
-        with self._lock:
+        with measured_lock(self._lock, "history_queue"):
             now = time.monotonic()
             self._work = {k: v for k, v in self._work.items() if now - v.touched < 600}
             if len(self._work) > 64:
@@ -275,10 +325,14 @@ class ChartHistory:
                         continue
                     if hours is None:
                         work.clock_days.add(work.day)
+                    minutes_per_bar = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240}[interval]
+                    bars_per_session = math.ceil((390 if session == "regular" else 960) / minutes_per_bar)
+                    work.batch_sessions = min(5, math.ceil((limit + WARMUP - len(work.bars)) / bars_per_session))
                     # The cache stays raw; the display basis is applied to a copy.
                     minutes = adjust_minutes(self._session(symbol, work.day, work, deadline, attempts), work.day, info["splits"])
                     # Each session resamples with its own date's hours (half days end at 13:00).
-                    day_bars = [b for b in chart_bars(minutes, [], interval, session, {work.day: hours}) if b["time"] < before]
+                    with measured("history_resample"):
+                        day_bars = [b for b in chart_bars(minutes, [], interval, session, {work.day: hours}) if b["time"] < before]
                     # Full-day resampling supplies VWAP and complete buckets.
                     work.bars = (day_bars + work.bars)[-(limit + WARMUP):]
                     work.day -= timedelta(days=1)
@@ -289,7 +343,7 @@ class ChartHistory:
                     raise
                 if exc.code != "pending":
                     # Failed candidates never become complete files or reusable work.
-                    work.candidate, work.token = [], None
+                    work.candidate, work.token, work.batch_start = [], None, None
                 issue = {"code": exc.code, "message": str(exc), "retry_at": exc.retry_at or int(time.time() + 15)}
             exhausted = work.day < FLOOR
             eligible = [b for b in work.bars if b["time"] < before]
@@ -298,7 +352,8 @@ class ChartHistory:
             warmed = len(prefix) >= WARMUP
             ready = (warmed and len(eligible) >= limit) or exhausted
             if ready:
-                computed = indicators((prefix + visible)[- (WARMUP + limit):])
+                with measured("history_indicators"):
+                    computed = indicators((prefix + visible)[- (WARMUP + limit):])
                 visible = computed[-len(visible):] if visible else []
                 if not warmed:
                     visible = [{**b, **{f"ema{n}": None for n in (9, 20, 50, 200)}, "rsi": None} for b in visible]
@@ -310,13 +365,50 @@ class ChartHistory:
             if ready:
                 self._work.pop(key, None)
             shown = {datetime.fromtimestamp(b["time"], ET).date() for b in visible}
-            return {"symbol": symbol, "interval": interval, "session": session, "before": before,
+            page = {"symbol": symbol, "interval": interval, "session": session, "before": before,
                     "limit": limit, "bars": visible, "older_cursor": visible[0]["time"] if visible else (int(datetime.combine(work.day, wall_time(20), ET).timestamp()) if not exhausted else None),
                     "exhausted": exhausted and len(eligible) <= limit, "continuation": None if ready else key,
                     "warmup": "ready" if warmed else "insufficient" if exhausted else "pending",
                     "source": "alpaca_sip", "price_basis": BASIS, "issue": issue,
                     "adjustment": describe(info, suspects=suspect_gaps(visible)),
                     "calendar_note": CLOCK_NOTE if shown & work.clock_days else None}
+        # RVol (C2.6) reads only stored sessions and changes no time, so it runs after the history lock is released.
+        page["bars"], page["rvol"] = self._past_rvol(symbol, page["bars"], info)
+        return page
+
+    def _past_rvol(self, symbol: str, bars: list[dict], info: dict) -> tuple[list[dict], dict[str, dict]]:
+        """Each shown session's regular-session candles with their RVol (C2.6), against that
+        session's own 20 sessions before it, and what the chart says about each baseline, by
+        date. From disk only, like today's (C2.4): a session whose window is not stored yet has
+        candles with ``rvol`` None and a ``building`` baseline, never a fetch."""
+        hours = self.calendar.hours if self.calendar else None
+        days: dict[date, list[dict]] = {}
+        for bar in bars:
+            if not bar.get("extended"):
+                days.setdefault(datetime.fromtimestamp(bar["time"], ET).date(), []).append(bar)
+        splits = tuple((split["ex_date"], split["ratio"]) for split in info["splits"])
+        states, values = {}, {}
+        for day, day_bars in days.items():
+            # A past session's ready baseline never changes on the same splits: kept, so long 1h and 4h pages stay cheap.
+            key = (symbol, day, splits)
+            with self._profile_lock:
+                kept = self._baselines.get(key)
+                if kept:
+                    self._baselines.move_to_end(key)
+            state, average = kept or chart_rvol.day_baseline(day, hours(day) if hours else None, hours, lambda d: self.volume_profile(symbol, d),
+                                                             lambda d: factor_before(info["splits"], d), past=True)
+            if average and not kept:
+                with self._profile_lock:
+                    self._baselines[key] = (state, average)
+                    while len(self._baselines) > PROFILES:
+                        self._baselines.popitem(last=False)
+            if state is None:
+                continue
+            states[day.isoformat()] = state
+            session = self.volume_profile(symbol, day) if average else None
+            found = chart_rvol.session_rvol(day_bars, session, average, factor_before(info["splits"], day)) if session else [None] * len(day_bars)
+            values.update({bar["time"]: value for bar, value in zip(day_bars, found)})
+        return [{**bar, "rvol": values[bar["time"]]} if bar["time"] in values else bar for bar in bars], states
 
 
 chart_history = ChartHistory(calendar=chart_calendar, splits=chart_splits)

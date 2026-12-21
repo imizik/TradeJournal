@@ -32,11 +32,12 @@ AUTOMATION_SERVICES = ["tradejournal-backup", "tradejournal-offsite-backup", "tr
 AUTODEPLOY = "tradejournal-autodeploy"
 TIMERS = [*[f"{name}.timer" for name in AUTOMATION_SERVICES], f"{AUTODEPLOY}.timer"]
 PRACTICE_UNITS = ["tradejournal-practice.service", "tradejournal-practice.timer"]
-# The nightly daily reviews on the Claude plan: opt-in like practice, enabled
-# once by the owner after /etc/tradejournal/claude-plan.env holds the token.
+# The nightly daily reviews through the Anthropic API: opt-in like practice, enabled
+# once by the owner.
 PLAN_REVIEW_UNITS = ["tradejournal-plan-reviews.service", "tradejournal-plan-reviews.timer"]
-OPT_IN_TIMERS = ["tradejournal-practice.timer", "tradejournal-plan-reviews.timer"]
-OPTIONAL_UNITS = ["tradejournal-assistant.service", *PRACTICE_UNITS, *PLAN_REVIEW_UNITS, *[f"{name}.service" for name in AUTOMATION_SERVICES], *TIMERS, f"{AUTODEPLOY}.service"]
+COMPANY_RESEARCH_UNITS = ["tradejournal-company-research.service", "tradejournal-company-research.timer"]
+OPT_IN_TIMERS = ["tradejournal-practice.timer", "tradejournal-plan-reviews.timer", "tradejournal-company-research.timer"]
+OPTIONAL_UNITS = ["tradejournal-assistant.service", *PRACTICE_UNITS, *PLAN_REVIEW_UNITS, *COMPANY_RESEARCH_UNITS, *[f"{name}.service" for name in AUTOMATION_SERVICES], *TIMERS, f"{AUTODEPLOY}.service"]
 # The manual market-depth bridge is installed with releases but remains disabled
 # unless an operator provisions its config and enables it explicitly.
 MOOMOO_SERVICE = "tradejournal-moomoo.service"
@@ -48,6 +49,12 @@ DEPTH_RECORDER = "tradejournal-depth-recorder.service"
 DEPTH_UPLOAD_UNITS = ["tradejournal-depth-upload.service", "tradejournal-depth-upload.timer"]
 OPTIONAL_UNITS.extend([DEPTH_RECORDER, *DEPTH_UPLOAD_UNITS])
 OPT_IN_TIMERS.append("tradejournal-depth-upload.timer")
+# The finite study has independent, explicitly enabled morning clocks.
+SHORTLIST_PHASES = ("warmup", "live", "recap")
+SHORTLIST_TIMERS = [f"tradejournal-scalp-shortlist-{phase}.timer" for phase in SHORTLIST_PHASES]
+SHORTLIST_SERVICES = [f"tradejournal-scalp-shortlist@{phase}.service" for phase in SHORTLIST_PHASES]
+OPTIONAL_UNITS.extend(["tradejournal-scalp-shortlist@.service", *SHORTLIST_TIMERS])
+OPT_IN_TIMERS.extend(SHORTLIST_TIMERS)
 # Retired units stay listed until upgrades have removed their installed copies.
 RETIRED_SERVICES = ["tradejournal-ingress"]
 # The alert check keeps running through a deployment, so a release that fails
@@ -196,7 +203,7 @@ def stop_services() -> None:
     # Missing units on first install are harmless; a failed stop is not.
     # The bridge owns a provider socket and must stop before its frontend and
     # release target are replaced, including when rolling back old releases.
-    for service in [DEPTH_RECORDER, *DEPTH_UPLOAD_UNITS, MOOMOO_SERVICE, "tradejournal-assistant.service", *RETIRED_SERVICES, *PRACTICE_UNITS, *PLAN_REVIEW_UNITS, *TIMERS, *[f"{name}.service" for name in AUTOMATION_SERVICES], *SERVICES]:
+    for service in [DEPTH_RECORDER, *DEPTH_UPLOAD_UNITS, MOOMOO_SERVICE, "tradejournal-assistant.service", *SHORTLIST_TIMERS, *SHORTLIST_SERVICES, *RETIRED_SERVICES, *PRACTICE_UNITS, *PLAN_REVIEW_UNITS, *COMPANY_RESEARCH_UNITS, *TIMERS, *[f"{name}.service" for name in AUTOMATION_SERVICES], *SERVICES]:
         if service in ALERT_UNITS:
             continue
         result = subprocess.run(["systemctl", "show", service, "--property=LoadState", "--value"], capture_output=True, text=True, check=False)
@@ -216,15 +223,27 @@ def _monitor_headers():
     raise ValueError("Monitor credential is not configured")
 
 
+def _lock_headers():
+    """With the owner lock on, the frontend admits this check by the server's local key."""
+    path = CONFIG / "owner-lock.env"
+    if not path.exists():
+        return {}
+    for line in path.read_text().splitlines():
+        if line.startswith("TJ_OWNER_LOCK_LOCAL_KEY="):
+            value = line.split("=", 1)[1].strip()
+            return {"x-tj-lock-local": value} if len(value) >= 32 else {}
+    return {}
+
+
 def health(release: Path, confirmation: str, timeout: float = 60) -> None:
     deadline = time.monotonic() + timeout
     while True:
         try:
             with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8080/health", headers=_monitor_headers()), timeout=3) as response:
                 backend = json.load(response)
-            with urllib.request.urlopen("http://127.0.0.1:3000/deployment.json", timeout=3) as response:
+            with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:3000/deployment.json", headers=_lock_headers()), timeout=3) as response:
                 frontend = json.load(response)
-            with urllib.request.urlopen("http://127.0.0.1:3000/api/backend/health", timeout=3) as response:
+            with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:3000/api/backend/health", headers=_lock_headers()), timeout=3) as response:
                 proxied = json.load(response)
             if backend["environment"]["identity"] != confirmation or proxied["environment"]["identity"] != confirmation:
                 raise ValueError("Running API targets a different database")
@@ -233,7 +252,7 @@ def health(release: Path, confirmation: str, timeout: float = 60) -> None:
             if backend.get("release") != release.name:
                 raise ValueError("API is serving a different release")
             # Liveness alone does not prove the application can query its DB.
-            with urllib.request.urlopen("http://127.0.0.1:3000/api/backend/sync/summary", timeout=3) as response:
+            with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:3000/api/backend/sync/summary", headers=_lock_headers()), timeout=3) as response:
                 json.load(response)
             return
         except (OSError, KeyError, ValueError) as exc:

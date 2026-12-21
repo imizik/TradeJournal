@@ -33,7 +33,8 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from app.engine import level_alerts, ntfy
+from app.engine import day_call, day_lock, day_plan, hold_check_ins, expression_recorder, fill_interrupts, intraday_momentum_book, level_alerts, notification_policy, overnight_book, phone, ping_images, practice_goal, provisional_alerts
+from app.engine import position_alerts
 from app.engine.chart_feed import ChartFeedError
 from app.engine.chart_math import ET, chart_bars, normalize_bars, session_windows
 from app.models import LevelAlert, LevelAlertEvent
@@ -46,6 +47,7 @@ EXPIRE_SECONDS = 6 * 3600
 BACKOFF = (30, 60, 120, 300, 900)
 UNCONFIGURED_RETRY = 300
 STREAM_HOURS = (4 * 60 - 5, 20 * 60 + 5)  # New York minutes when trades can print, with a margin
+EXPIRY_REBUILD_SECONDS = 5 * 60  # how often an option left open past its expiration is looked for
 
 
 def _utc(stamp: float) -> datetime:
@@ -65,10 +67,58 @@ def _span(day: date, windows: list[tuple[str, int, int]], session: str) -> tuple
 
 class LevelAlertMonitor:
     def __init__(self, engine, stream=None, *, feed=None, calendar=None, splits=None,
-                 clock: Callable[[], float] = time.time, sweep_seconds: float = SWEEP_SECONDS, paper=None, scanner=None):
+                 clock: Callable[[], float] = time.time, sweep_seconds: float = SWEEP_SECONDS, paper=None, scanner=None,
+                 positions=None, nudges=None, time_stops=None, prep=None, week_review=None, day_replay=None, evening_review=None,
+                 follow_ups=None, interrupts=None, expressions=None, paper_review=None, overnight=None, momentum=None,
+                 day_locks=None, day_plans=None, check_ins=None, day_calls=None, provisional=None):
         self.engine = engine
         self.paper = paper  # Practice paper plans (A2), judged on the same pass and the same feed
-        self.scanner = scanner  # Setup scanner S1 (off unless SETUP_SCANNER_ENABLED), same pass and feed
+        self.scanner = scanner  # Paper S1 and/or stock-only awareness; each retains its own enable flag.
+        self.positions = positions  # Open-trade give-back and expiry alerts, when POSITION_ALERTS_ENABLED
+        self.nudges = nudges  # Unplanned-entry plan nudges, when PLAN_NUDGE_ENABLED
+        self.time_stops = time_stops  # Copilot plans' time stops, when PLAN_TIME_STOPS_ENABLED
+        if interrupts is None and fill_interrupts.active():
+            interrupts = fill_interrupts.FillInterrupts(engine, calendar, clock=clock)
+        self.interrupts = interrupts  # Fill-time pattern interrupts and the size guard, when FILL_INTERRUPTS_ENABLED or SIZE_GUARD_ENABLED
+        if day_locks is None and day_lock.enabled():
+            day_locks = day_lock.DayLock(engine, calendar, clock=clock)
+        self.day_locks = day_locks  # The real-money daily loss lock and green walk-away pings, when DAY_LOCK_ALERTS
+        if day_plans is None and day_plan.enabled():
+            day_plans = day_plan.DayPlanPings(engine, calendar, clock=clock)
+        self.day_plans = day_plans  # The pre-market plan's max-size and exit-time pings, when DAY_PLAN_ALERTS
+        if day_calls is None and day_call.enabled():
+            day_calls = day_call.DayCalls(calendar, feed, clock=clock)
+        self.day_calls = day_calls  # Claude's risk-on/off day call and its flip checks, when DAY_CALL_ENABLED
+        if check_ins is None and hold_check_ins.enabled():
+            check_ins = hold_check_ins.HoldCheckIns(engine, calendar, clock=clock)
+        self.check_ins = check_ins  # The ping card's Keep holding check-in pings, when HOLD_CHECK_IN_PINGS
+        if provisional is None and provisional_alerts.enabled():
+            provisional = provisional_alerts.ProvisionalAlerts(engine, calendar, clock=clock)
+        self.provisional = provisional  # Cut-line, cross and no-exit pings from Robinhood's order history, when PROVISIONAL_FILL_ALERTS
+        if expressions is None and expression_recorder.enabled():
+            try:
+                expressions = expression_recorder.ExpressionRecorder(engine, calendar, clock=clock)
+            except Exception:  # an unusable EXPRESSION_RECORDER_PATH turns off this stage, not the monitor
+                log.exception("Expression recorder could not open its file; it stays off")
+        self.expressions = expressions  # Alternative expressions quoted at each option fill, when EXPRESSION_RECORDER_ENABLED
+        if overnight is None and overnight_book.enabled():
+            try:
+                overnight = overnight_book.OvernightBook(calendar, clock=clock)
+            except Exception:  # an unusable OVERNIGHT_BOOK_PATH turns off this stage, not the monitor
+                log.exception("Overnight book could not open its file; it stays off")
+        self.overnight = overnight  # The QQQ overnight paper book, when OVERNIGHT_BOOK_ENABLED
+        if momentum is None and intraday_momentum_book.enabled():
+            try:
+                momentum = intraday_momentum_book.IntradayMomentumBook(calendar, feed, clock=clock)
+            except Exception:  # an unusable INTRADAY_MOMENTUM_BOOK_PATH turns off this stage, not the monitor
+                log.exception("Intraday momentum book could not open its file; it stays off")
+        self.momentum = momentum  # The QQQ intraday momentum paper book, when INTRADAY_MOMENTUM_BOOK_ENABLED
+        self.follow_ups = follow_ups  # notification_policy.FollowUps: what the owner did after each ping
+        self.prep = prep  # The copilot's pre-market prep ping, when PREMARKET_PREP_ENABLED
+        self.week_review = week_review  # The automatic week review ping, when WEEK_REVIEW_AUTO_ENABLED
+        self.day_replay = day_replay  # Watch your day's clips and ping at the close, when DAY_REPLAY_ENABLED
+        self.evening_review = evening_review  # The evening review ping, when EVENING_REVIEW_PING_ENABLED
+        self.paper_review = paper_review  # The Friday paper review and its ping, while the copilot lab is on
         self.stream = stream
         self.feed = feed
         self.calendar = calendar
@@ -82,6 +132,7 @@ class LevelAlertMonitor:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._wake: asyncio.Event | None = None
         self._task: asyncio.Task | None = None
+        self._expiry_checked = 0.0
 
     # ------------------------------------------------------------ lifecycle
 
@@ -130,8 +181,120 @@ class LevelAlertMonitor:
                     finally:
                         await asyncio.to_thread(self.paper.deliver)
             finally:
-                if self.scanner is not None:
-                    await asyncio.to_thread(self.scanner.run)
+                try:
+                    if self.scanner is not None:
+                        await asyncio.to_thread(self.scanner.run)
+                finally:
+                    cut_first = self.interrupts is not None and fill_interrupts.cut_line_enabled() and position_alerts.cut_cross_enabled()
+                    try:
+                        try:
+                            # Send the entry line before a recovered cross can hold it in the quiet window.
+                            if cut_first:
+                                await self._run_interrupts()
+                        finally:
+                            if self.positions is not None:
+                                try:
+                                    await asyncio.to_thread(self.positions.run)
+                                finally:
+                                    await asyncio.to_thread(self.positions.deliver)
+                    finally:
+                        try:
+                            if self.nudges is not None:
+                                try:
+                                    await asyncio.to_thread(self.nudges.run)
+                                finally:
+                                    await asyncio.to_thread(self.nudges.deliver)
+                        finally:
+                            try:
+                                if self.time_stops is not None:
+                                    try:
+                                        await asyncio.to_thread(self.time_stops.run)
+                                    finally:
+                                        await asyncio.to_thread(self.time_stops.deliver)
+                            finally:
+                                try:
+                                    if self.prep is not None:
+                                        try:
+                                            await asyncio.to_thread(self.prep.run)  # claims only; the prep runs on its own thread
+                                        finally:
+                                            await asyncio.to_thread(self.prep.deliver)
+                                finally:
+                                    try:
+                                        if self.week_review is not None:
+                                            try:
+                                                await asyncio.to_thread(self.week_review.run)  # claims only, as the prep
+                                            finally:
+                                                await asyncio.to_thread(self.week_review.deliver)
+                                    finally:
+                                        try:
+                                            if self.day_replay is not None:
+                                                try:
+                                                    await asyncio.to_thread(self.day_replay.run)  # claims only; builds on its own thread
+                                                finally:
+                                                    await asyncio.to_thread(self.day_replay.deliver)
+                                        finally:
+                                            try:
+                                                try:
+                                                    if self.evening_review is not None:
+                                                        try:
+                                                            await asyncio.to_thread(self.evening_review.run)
+                                                        finally:
+                                                            await asyncio.to_thread(self.evening_review.deliver)
+                                                finally:
+                                                    if self.paper_review is not None:
+                                                        try:
+                                                            await asyncio.to_thread(self.paper_review.run)  # writes on its own thread
+                                                        finally:
+                                                            await asyncio.to_thread(self.paper_review.deliver)
+                                            finally:
+                                                try:
+                                                    if self.interrupts is not None and not cut_first:
+                                                        await self._run_interrupts()
+                                                finally:
+                                                    try:
+                                                        if self.expressions is not None:
+                                                            await asyncio.to_thread(self.expressions.run)
+                                                    finally:
+                                                        if self.overnight is not None:
+                                                            await asyncio.to_thread(self.overnight.run)  # never raises
+                                                        if self.momentum is not None:
+                                                            await asyncio.to_thread(self.momentum.run)  # never raises
+                                                        if self.day_locks is not None:
+                                                            await asyncio.to_thread(self.day_locks.run)  # never raises
+                                                        if self.day_plans is not None:
+                                                            await asyncio.to_thread(self.day_plans.run)  # never raises
+                                                        if self.day_calls is not None:
+                                                            await asyncio.to_thread(self.day_calls.run)  # never raises; asks on its own thread
+                                                        if self.check_ins is not None:
+                                                            await asyncio.to_thread(self.check_ins.run)  # never raises
+                                                        if self.provisional is not None:
+                                                            await asyncio.to_thread(self.provisional.run)  # never raises
+                                                        if self.follow_ups is not None:
+                                                            await asyncio.to_thread(self.follow_ups.run)
+                                                        await asyncio.to_thread(self.settle_expired)  # never raises
+
+    async def _run_interrupts(self):
+        try:
+            await asyncio.to_thread(self.interrupts.run)
+        finally:
+            await asyncio.to_thread(self.interrupts.deliver)
+
+    def settle_expired(self) -> None:
+        """Every ``EXPIRY_REBUILD_SECONDS``: when an option is still open past its expiration (from 16:30 New York on
+        its last day, ``reconstructor.expiry_cutoff``), queue the trade rebuild that writes it off
+        (``sync.queue_expiry_rebuild``). Without it the journal shows the position as held, with no loss, until the
+        next fill or scheduled sync, which the Friday week review (16:45) and that evening's reads come before."""
+        now = self.clock()
+        if now - self._expiry_checked < EXPIRY_REBUILD_SECONDS:
+            return
+        self._expiry_checked = now
+        try:
+            from app.routers import sync  # the job queue lives with the Sync Center's routes
+            with Session(self.engine) as db:
+                if sync.queue_expiry_rebuild(db) is not None:
+                    log.info("Queued a trade rebuild to write off expired options")
+        except Exception:  # noqa: BLE001 - one bad pass never stops the monitor
+            log.exception("Expired-option rebuild check failed")
 
     async def _run_alerts(self) -> None:
         await self._record_found()
@@ -349,19 +512,47 @@ class LevelAlertMonitor:
                 event.delivery, event.last_error = "expired", "Not delivered within six hours, so it was not sent late."
                 db.commit()
                 return
-            if not ntfy.configured():
+            if not phone.configured():
                 event.delivery, event.next_attempt_at = "pending", _utc(now + UNCONFIGURED_RETRY)
                 event.last_error = "Phone alerts are not set up on this server (NTFY_URL is not set)."
                 db.commit()
                 return
-            title, body = level_alerts.message(
-                {"symbol": alert.symbol, "condition": alert.condition, "interval": alert.interval, "direction": alert.direction, "label": alert.label},
-                {"level": event.level, "price": event.price, "event_at": _epoch(event.event_at), "source": event.source,
-                 "bar_time": event.bar_time, "detected_at": _epoch(event.detected_at)})
+            fired = {"level": event.level, "price": event.price, "event_at": _epoch(event.event_at), "source": event.source,
+                     "bar_time": event.bar_time, "detected_at": _epoch(event.detected_at)}
+            investigation = _uuid(alert.source_id) if alert.source_kind == "copilot" else None
+            ticket = None
+            if investigation and alert.plan_role in level_alerts.PLAN_ROLES:
+                # One of a confirmed plan's levels: the message names the plan, and the tap opens its investigation
+                # with the question ready (never sent on its own). The notification policy may hold it (the daily cap,
+                # or a ping for the same position moments earlier); an invalidation is never over the cap.
+                title, body, path = level_alerts.plan_message(alert.symbol, alert.plan_role, investigation, fired)
+                practice = practice_line(db, alert.plan_role, fired["event_at"])
+                body += f"\n{practice}" if practice else ""
+                anchor, trade_id = notification_policy.symbol_anchor(db, alert.symbol)
+                ticket = notification_policy.decide(db, sender="level_alerts", source_id=str(event.id), kind=alert.plan_role, title=title,
+                                                    body=body, now=now, anchor=anchor, symbol=alert.symbol, trade_id=trade_id)
+                if ticket.held:
+                    event.delivery, event.last_error = "held", ticket.reason
+                    db.commit()
+                    return
+                body += ticket.append
+            else:
+                title, body = level_alerts.message(
+                    {"symbol": alert.symbol, "condition": alert.condition, "interval": alert.interval, "direction": alert.direction, "label": alert.label},
+                    fired)
+                # Confirmed in the Copilot Lab: a tap opens the investigation it came from.
+                path = f"/copilot-lab?investigation={investigation}" if investigation else None
+            # A plan's level carries its chart (the last 90 minutes, the plan's levels and any fill); other alerts are text.
+            image = (ping_images.picture(ping_images.prepare(db, _picture, alert, event, title, now))
+                     if ticket is not None and event.attempts == 0 else None)  # a retry goes as text
+            image_state = "none"
             event.attempts += 1
             try:
-                ntfy.publish(title, body, path="/charts")
-            except ntfy.NtfyError as exc:
+                if path:
+                    _, image_state = phone.send(title, body, kind=alert.plan_role or "level_alert", image=image, path=path, direct_click=True)
+                else:
+                    phone.send(title, body, kind="level_alert", path=phone.desk_link("/charts", symbol=alert.symbol))
+            except phone.SendError as exc:
                 event.delivery = "pending"
                 event.next_attempt_at = _utc(now + BACKOFF[min(event.attempts, len(BACKOFF)) - 1])
                 event.last_error = str(exc)
@@ -369,7 +560,24 @@ class LevelAlertMonitor:
                 log.warning("Level alert delivery failed (attempt %d): %s", event.attempts, exc)
                 return
             event.delivery, event.delivered_at, event.last_error = "sent", _utc(self.clock()), None
+            if ticket is not None:
+                notification_policy.delivered(db, ticket, now)
+                ping_images.record(db, ticket, image_state)
             db.commit()
+
+
+def _picture(db: Session, alert: LevelAlert, event: LevelAlertEvent, title: str, now: float):
+    levels = ping_images.plan_levels(db, alert.source_id) or ((alert.plan_role, event.level),)
+    _, trade_id = notification_policy.symbol_anchor(db, alert.symbol)
+    return ping_images.plan_level(title, alert.symbol, levels, _epoch(event.event_at), ping_images.entry_fills(db, trade_id), now)
+
+
+def _uuid(value: str | None) -> str | None:
+    """The canonical id when ``value`` is a UUID, else None: nothing else is put into a notification's link."""
+    try:
+        return str(uuid.UUID(value or ""))
+    except ValueError:
+        return None
 
 
 def alert_rows(db: Session, limit: int = 50) -> list[dict]:
@@ -390,7 +598,7 @@ def alert_rows(db: Session, limit: int = 50) -> list[dict]:
         rows.append({
             "id": str(alert.id), "symbol": alert.symbol, "price": alert.price, "created_on": alert.created_on.isoformat(),
             "condition": alert.condition, "interval": alert.interval, "session": alert.session, "direction": alert.direction,
-            "source_kind": alert.source_kind, "source_id": alert.source_id, "label": alert.label, "state": alert.state,
+            "source_kind": alert.source_kind, "source_id": alert.source_id, "label": alert.label, "plan_role": alert.plan_role, "state": alert.state,
             "armed_at": int(_epoch(alert.armed_at)),
             "event": None if event is None else {
                 "level": event.level, "price": event.price, "source": event.source, "event_at": int(_epoch(event.event_at)),
@@ -402,7 +610,7 @@ def alert_rows(db: Session, limit: int = 50) -> list[dict]:
 
 
 def create_alert(db: Session, *, symbol: str, price: float, reference: float, condition: str, interval: str | None,
-                 session: str, source_kind: str, source_id: str | None, label: str, now: float) -> LevelAlert:
+                 session: str, source_kind: str, source_id: str | None, label: str, now: float, plan_role: str | None = None) -> LevelAlert:
     """Validate and save one alert. Raises ValueError with what the user should read."""
     way = level_alerts.direction(reference, price)
     if way is None:
@@ -424,7 +632,7 @@ def create_alert(db: Session, *, symbol: str, price: float, reference: float, co
         if (other.symbol, other.condition, other.interval, other.created_on) == (symbol, condition, interval, today) and abs(other.price - price) < 1e-6:
             raise ValueError("This alert is already set.")
     alert = LevelAlert(symbol=symbol, price=price, created_on=today, condition=condition, interval=interval, session=session,
-                       direction=way, source_kind=source_kind, source_id=source_id, label=label[:level_alerts.LABEL_MAX],
+                       direction=way, source_kind=source_kind, source_id=source_id, label=label[:level_alerts.LABEL_MAX], plan_role=plan_role,
                        created_at=_utc(now), armed_at=_utc(now))
     db.add(alert)
     db.commit()
@@ -444,3 +652,15 @@ def rearm_alert(db: Session, alert: LevelAlert, *, price: float, reference: floa
     db.refresh(alert)
     return alert
 
+
+
+def practice_line(db: Session, role: str | None, event_at: float) -> str | None:
+    """The practice goal's sentence on a plan's invalidation ping while the goal is exiting at the invalidation
+    (``practice_goal.ping_line``, as of the break's day); None, never an error, otherwise."""
+    if role != "invalidation":
+        return None
+    try:
+        return practice_goal.ping_line(db, "exit_at_invalidation", datetime.fromtimestamp(event_at, ET).date())
+    except Exception:  # noqa: BLE001 - the ping matters more than its extras
+        log.warning("Practice line skipped", exc_info=True)
+        return None

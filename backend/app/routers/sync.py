@@ -30,7 +30,8 @@ from app.engine.job_runtime import execute_job, in_sync_worker, submit_job
 from app.engine.enricher import polygon_calls_per_minute
 from app.engine.options_recorder import record as record_option_snapshots
 from app.engine.rvol_history import store as store_rvol_history
-from app.models import Fill, JobRun
+from app.engine.reconstructor import expiry_cutoff
+from app.models import Fill, JobRun, Trade
 from app.environment import require_destructive_confirmation
 from app.routers.fills import (
     DestructiveConfirmation,
@@ -51,6 +52,7 @@ JOB_RESYNC_ALL = "resync_all"
 JOB_OPTIONS_SNAPSHOT = "options_snapshot"
 JOB_RVOL_HISTORY = "rvol_history"
 JOB_MARKET_CONTEXT = "market_context"
+JOB_OUTCOMES = "compute_outcomes"
 
 JOB_CONFIG: list[dict[str, Any]] = [
     {"job_type": JOB_GMAIL_SYNC, "label": "Gmail email sync", "description": "Poll Robinhood execution emails and save new fills.", "advanced": False, "progress_unit": "step"},
@@ -62,14 +64,15 @@ JOB_CONFIG: list[dict[str, Any]] = [
     {"job_type": JOB_GMAIL_PUSH, "label": "Gmail push ingest", "description": "React to Gmail Pub/Sub notifications and run import/rebuild/enrichment.", "advanced": False, "progress_unit": "step"},
     {"job_type": JOB_OPTIONS_SNAPSHOT, "label": "Options positioning snapshot", "description": "Keep today's option open interest and volume for SPY, QQQ, SPX, open positions and watchlist names (16:15-20:00 New York).", "advanced": False, "progress_unit": "underlying", "api_provider": "Tradier", "rate_limit_per_minute": 30.0},
     {"job_type": JOB_MARKET_CONTEXT, "label": "Earnings and VIX for Jo", "description": "Read the next earnings date for each held, recently traded or watched name and a live VIX quote, for the pre-trade check.", "advanced": True, "progress_unit": "symbol", "api_provider": "Tradier", "rate_limit_per_minute": 10.0},
-    {"job_type": JOB_RVOL_HISTORY, "label": "Relative volume history", "description": "Store the 20 sessions before today for each chart watchlist name, so the charts' relative volume is ready at the open.", "advanced": False, "progress_unit": "symbol", "api_provider": "Alpaca", "rate_limit_per_minute": 30.0},
+    {"job_type": JOB_OUTCOMES, "label": "Outcomes", "description": "Record what price and you did 1 hour, 1 day and 5 trading days after each ping, plan, Radar event, Jo research record and Shadow decision, from stored bars and fills (no price provider or model call).", "advanced": False, "progress_unit": "subject"},
+    {"job_type": JOB_RVOL_HISTORY, "label": "Relative volume history", "description": "Store the 40 sessions before today for each chart watchlist name, so the charts' relative volume is ready at the open and older sessions have their own.", "advanced": False, "progress_unit": "symbol", "api_provider": "Alpaca", "rate_limit_per_minute": 30.0},
 ]
 
 _EXTRA_JOB_CONFIG: dict[str, dict[str, Any]] = {
     JOB_FULL_PIPELINE: {
         "job_type": JOB_FULL_PIPELINE,
         "label": "Full sync pipeline",
-        "description": "Import, rebuild, enrich, and calculate path metrics.",
+        "description": "Import, rebuild, enrich, calculate path metrics and record outcomes.",
         "advanced": False,
         "progress_unit": "step",
     },
@@ -101,6 +104,10 @@ _JOB_CONFIG_BY_TYPE.update(_EXTRA_JOB_CONFIG)
 
 def _now() -> datetime:
     return datetime.utcnow()
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
 
 
 def _utc_iso(value: datetime | None) -> str | None:
@@ -204,21 +211,21 @@ def _create_run(session: Session, job_type: str, message: str, *, params: dict |
 def _run_gmail_sync(session: Session, _job_id: uuid.UUID) -> tuple[int, str]:
     result = _import_fills_from_gmail(session, start_enrichment=False)
     processed = int(result["saved"]) + int(result["skipped"])
-    return processed, f"Imported {result['saved']} new fill(s), skipped {result['skipped']}."
+    return processed, f"Imported {_count(result['saved'], 'new fill')}, skipped {result['skipped']}."
 
 
 def _run_fill_check(session: Session, _job_id: uuid.UUID) -> tuple[int, str]:
     total = session.exec(select(func.count(Fill.id))).one()
     manual = session.exec(select(func.count(Fill.id)).where(Fill.raw_email_id.like("manual:%"))).one()
     imported = max(0, total - manual)
-    return total, f"{total} fill(s): {imported} imported, {manual} manual."
+    return total, f"{_count(total, 'fill')}: {imported} imported, {manual} manual."
 
 
 def _run_trade_rebuild(session: Session, _job_id: uuid.UUID) -> tuple[int, str]:
     rebuilt, anomalies = _rebuild_trades(session, anomalies_label="/sync/rebuild")
     session.commit()
     suffix = f" {len(anomalies)} anomaly/anomalies logged." if anomalies else ""
-    return rebuilt, f"Rebuilt {rebuilt} trade(s).{suffix}"
+    return rebuilt, f"Rebuilt {_count(rebuilt, 'trade')}.{suffix}"
 
 
 def _run_options_snapshot(session: Session, job_id: uuid.UUID) -> tuple[int, str]:
@@ -229,6 +236,11 @@ def _run_options_snapshot(session: Session, job_id: uuid.UUID) -> tuple[int, str
 def _run_market_context(session: Session, job_id: uuid.UUID) -> tuple[int, str]:
     from app.engine.market_context import refresh
     return refresh(session)
+
+
+def _run_outcomes(session: Session, _job_id: uuid.UUID) -> tuple[int, str]:
+    from app.engine import outcomes
+    return outcomes.run(session)
 
 
 def _run_rvol_history(session: Session, job_id: uuid.UUID) -> tuple[int, str]:
@@ -270,6 +282,30 @@ def _wait_for_job(job_id: uuid.UUID) -> JobRun:
         time.sleep(1)
 
 
+PIPELINE_STEPS = 7
+
+
+def _expired_still_open(session: Session | None = None) -> bool:
+    """An option trade still open after its expiration (``reconstructor.expiry_cutoff``): the journal shows it as
+    held, with no loss, until a rebuild writes it off."""
+    if session is None:
+        with Session(engine) as own:
+            return _expired_still_open(own)
+    return session.exec(select(Trade.id).where(Trade.status == "open", Trade.instrument_type == "option",
+                                               Trade.expiration < expiry_cutoff()).limit(1)).first() is not None
+
+
+def queue_expiry_rebuild(session: Session) -> JobRun | None:
+    """Queue one trade rebuild when an open option is past its expiration, so it is written off soon after its last
+    session settles instead of at the next fill or scheduled sync. Nothing is queued while another sync or enrichment
+    job is queued or running (that includes a rebuild this already asked for); the caller asks again later."""
+    if not _expired_still_open(session) or _active_job(session):
+        return None
+    job = _create_run(session, JOB_TRADE_REBUILD, "Queued to write off expired options")
+    submit_job(job.id)
+    return job
+
+
 def _run_pipeline(pipeline_id: uuid.UUID) -> None:
     try:
         _set_job(pipeline_id, status="running", phase="starting", started_at=_now(), current="Starting full sync pipeline")
@@ -281,7 +317,7 @@ def _run_pipeline(pipeline_id: uuid.UUID) -> None:
             import_result["saved"] = int(result["saved"])
             import_result["skipped"] = int(result["skipped"])
             done = import_result["saved"] + import_result["skipped"]
-            return done, f"Imported {result['saved']} new fill(s), skipped {result['skipped']}."
+            return done, f"Imported {_count(result['saved'], 'new fill')}, skipped {result['skipped']}."
 
         processed = 0
 
@@ -291,7 +327,7 @@ def _run_pipeline(pipeline_id: uuid.UUID) -> None:
             _set_job(
                 pipeline_id,
                 done=index - 1,
-                total=6,
+                total=PIPELINE_STEPS,
                 phase="pipeline_step",
                 current=f"Running {step_config.get('label', job_type)}",
             )
@@ -306,16 +342,18 @@ def _run_pipeline(pipeline_id: uuid.UUID) -> None:
 
         _run_step(1, JOB_GMAIL_SYNC, _gmail_step)
         _run_step(2, JOB_FILL_CHECK, _run_fill_check)
-        if import_result.get("saved", 0) > 0:
+        if import_result.get("saved", 0) > 0 or _expired_still_open():
             _run_step(3, JOB_TRADE_REBUILD, _run_trade_rebuild)
-        # No new fills → derived trades already match the fill history, so the
-        # full clear+rebuild is skipped. Fill edits rebuild inline in their own
-        # endpoint, and the Sync Center still offers rebuild as a manual job.
+        # No new fills and no option past its expiration → derived trades already
+        # match the fill history, so the full clear+rebuild is skipped. An expired
+        # option is only written off by a rebuild, and a quiet day (a weekend most
+        # of all) brings no new fill to start one. Fill edits rebuild inline in their
+        # own endpoint, and the Sync Center still offers rebuild as a manual job.
         # Enrichment steps below always run: they self-select missing work
         # (e.g. yesterday's fills whose bars only became available today) and
         # no-op instantly when there is nothing to do.
 
-        _set_job(pipeline_id, done=3, total=6, phase="pipeline_step", current="Running market enrichment")
+        _set_job(pipeline_id, done=3, total=PIPELINE_STEPS, phase="pipeline_step", current="Running market enrichment")
         # Polygon's free tier is rate-limited to ~5 req/min, so a full enrich can
         # take many minutes. Launch it but do NOT block the pipeline on it — it
         # runs in the Polygon execution lane and the UI polls /fills/enrich/status. Path
@@ -326,10 +364,17 @@ def _run_pipeline(pipeline_id: uuid.UUID) -> None:
         if alpaca.total:
             _wait_for_job(alpaca.id)
 
-        _set_job(pipeline_id, done=5, total=6, phase="pipeline_step", current="Calculating path metrics")
+        _set_job(pipeline_id, done=5, total=PIPELINE_STEPS, phase="pipeline_step", current="Calculating path metrics")
         path = _run_existing_enrichment(JOB_TRADE_PATH, "all", False)
         if path.total:
             _wait_for_job(path.id)
+
+        # Last, once the fills and their enrichment are in: stored bars and the journal only, no provider call. Its
+        # own run row records a failure; the sync above still succeeded (Gmail health reads this pipeline's success).
+        try:
+            _run_step(7, JOB_OUTCOMES, _run_outcomes)
+        except RuntimeError:
+            pass
 
         # Daily review is intentionally NOT part of "Sync Everything". It is only
         # generated on explicit request: from the daily page, or by running the
@@ -337,8 +382,8 @@ def _run_pipeline(pipeline_id: uuid.UUID) -> None:
         _set_job(
             pipeline_id,
             status="succeeded",
-            done=6,
-            total=6,
+            done=PIPELINE_STEPS,
+            total=PIPELINE_STEPS,
             enriched=processed,
             phase="complete",
             current="Full sync pipeline completed",
@@ -423,7 +468,7 @@ def _run_gmail_push_pipeline(job_id: uuid.UUID) -> None:
             return
 
         if saved > 0:
-            _set_job(job_id, done=1, phase="pipeline_step", current=f"Rebuilding trades after {saved} new fill(s)")
+            _set_job(job_id, done=1, phase="pipeline_step", current=f"Rebuilding trades after {_count(saved, 'new fill')}")
             with Session(engine) as session:
                 rebuilt, anomalies = _rebuild_trades(session, anomalies_label="/sync/gmail-push")
                 session.commit()
@@ -435,7 +480,7 @@ def _run_gmail_push_pipeline(job_id: uuid.UUID) -> None:
             # Another execution email is already waiting. Import it first; the
             # queued run enriches both, so a burst of fills is not held behind
             # provider-paced enrichment.
-            message = f"Gmail push imported {saved} fill(s) and rebuilt {rebuilt} trade(s); enrichment deferred to the next queued push."
+            message = f"Gmail push imported {_count(saved, 'fill')} and rebuilt {_count(rebuilt, 'trade')}; enrichment deferred to the next queued push."
             _set_job(job_id, status="succeeded", done=5, total=5, enriched=processed, phase="complete", current=message, finished_at=_now())
             return
 
@@ -452,7 +497,7 @@ def _run_gmail_push_pipeline(job_id: uuid.UUID) -> None:
         if path.total:
             processed += _wait_for_job(path.id).enriched
 
-        message = f"Gmail push imported {saved} fill(s), rebuilt {rebuilt} trade(s), and refreshed enrichment."
+        message = f"Gmail push imported {_count(saved, 'fill')}, rebuilt {_count(rebuilt, 'trade')}, and refreshed enrichment."
         if anomalies:
             message += f" {len(anomalies)} anomaly/anomalies logged."
         _set_job(
@@ -579,7 +624,7 @@ async def list_sync_runs(limit: int = 50, session: Session = Depends(get_session
 async def run_sync_pipeline(session: Session = Depends(get_session)):
     if _active_job(session):
         raise HTTPException(status_code=409, detail="A sync or enrichment job is already running")
-    job = _create_run(session, JOB_FULL_PIPELINE, "Queued full sync pipeline", total=6)
+    job = _create_run(session, JOB_FULL_PIPELINE, "Queued full sync pipeline", total=PIPELINE_STEPS)
     submit_job(job.id)
     return {"pipeline_run_id": str(job.id)}
 
@@ -600,6 +645,7 @@ async def run_sync_job(job_type: str, range: str = "week", force: bool = False, 
         JOB_OPTIONS_SNAPSHOT: _run_options_snapshot,
         JOB_RVOL_HISTORY: _run_rvol_history,
         JOB_MARKET_CONTEXT: _run_market_context,
+        JOB_OUTCOMES: _run_outcomes,
     }
     runner = runners.get(job_type)
     if not runner:
@@ -648,12 +694,13 @@ def _run_resync_all(session: Session, job_id: uuid.UUID) -> tuple[int, str]:
         raise RuntimeError("Resync has no recorded database confirmation; submit a new request.")
     require_destructive_confirmation(confirmation, "background resync-all")
     _clear_derived_trade_data(session)
-    session.exec(delete(Fill).where(not_(Fill.raw_email_id.like("manual:%"))))
+    # Manual fills and fills written from Robinhood's order history stay: no email will re-import them.
+    session.exec(delete(Fill).where(not_(Fill.raw_email_id.like("manual:%")), not_(Fill.raw_email_id.like("robinhood:%"))))
     session.commit()
     result = _import_fills_from_gmail(session, start_enrichment=False)
     rebuilt, anomalies = _persist_rebuild(session, anomalies_label="/sync/resync-all")
     session.commit()
-    message = f"Resynced {result['saved']} fill(s), rebuilt {rebuilt} trade(s)."
+    message = f"Resynced {_count(result['saved'], 'fill')}, rebuilt {_count(rebuilt, 'trade')}."
     if anomalies:
         message += f" {len(anomalies)} anomaly/anomalies logged."
     return result["saved"], message
@@ -675,6 +722,7 @@ def execute_sync_job(job: JobRun) -> None:
             JOB_OPTIONS_SNAPSHOT: _run_options_snapshot,
             JOB_RVOL_HISTORY: _run_rvol_history,
             JOB_MARKET_CONTEXT: _run_market_context,
+            JOB_OUTCOMES: _run_outcomes,
         }
         runner = runners.get(job.job_type)
         if runner is None:

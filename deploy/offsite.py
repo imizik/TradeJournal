@@ -80,7 +80,9 @@ def latest_backup() -> Path:
 def backup_offsite(environment: dict[str, str]) -> None:
     directory = latest_backup()
     restic(environment, "backup", "--tag", "tradejournal", str(directory))
-    restic(environment, "forget", "--keep-daily", "30", "--prune")
+    # Each day backs up a new dated path, and restic groups by host and paths by default: every snapshot was its own
+    # group of one, so nothing was ever forgotten (76 snapshots, 21 GB by Dec 3, 2026). Group by the tag instead.
+    restic(environment, "forget", "--group-by", "host,tags", "--tag", "tradejournal", "--keep-daily", "30", "--prune")
     restic(environment, "check")
     print(f"Encrypted offsite backup verified: {directory.name}")
 

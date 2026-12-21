@@ -48,7 +48,16 @@ CONFIG = Path("/etc/tradejournal/autodeploy.env")
 # Phone alerts' ntfy settings, used unless autodeploy.env names its own topic.
 ALERTS_CONFIG = Path("/etc/tradejournal/alerts.env")
 NTFY_KEYS = ("NTFY_URL", "NTFY_TOKEN", "NTFY_IPV4_ONLY", "ALERT_APP_URL")
-STATE = Path("/var/lib/tradejournal/autodeploy")
+# Root's own: what it holds decides, downloads and runs as root. Not under
+# /var/lib/tradejournal, whose owner (the app's account) could swap a
+# subdirectory there for one of its own.
+STATE = Path("/var/lib/tradejournal-autodeploy")
+# Where the state lived before; read once into STATE, never written.
+LEGACY_STATE = Path("/var/lib/tradejournal/autodeploy/state.json")
+# A world-readable copy of the state for the app's Deploys page; nothing here reads it back.
+PUBLIC = Path("/var/lib/tradejournal/autodeploy.json")
+# Decisions kept for that page, newest last.
+HISTORY = 30
 CONTROLLER = Path("/usr/local/sbin/tradejournal-deploy")
 BACKUPS = Path("/var/backups/tradejournal")
 API = "http://127.0.0.1:8080"
@@ -296,25 +305,97 @@ def release_commit(link: Path) -> str | None:
         return None
 
 
+def _owned(info: os.stat_result) -> bool:
+    # Root in production; the test runner's account under pytest.
+    return info.st_uid == os.geteuid() and not stat.S_IMODE(info.st_mode) & 0o022
+
+
+def legacy_state() -> dict:
+    """The old state.json, only if root wrote it: its directory is not root's."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    try:
+        parent = os.open(LEGACY_STATE.parent.parent, flags | os.O_DIRECTORY)
+    except OSError:
+        return {}
+    try:
+        directory = os.open(LEGACY_STATE.parent.name, flags | os.O_DIRECTORY, dir_fd=parent)
+        try:
+            descriptor = os.open(LEGACY_STATE.name, flags | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+    except OSError:
+        return {}
+    finally:
+        os.close(parent)
+    with os.fdopen(descriptor, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or not _owned(info) or info.st_size > 1 << 20:
+            print(f"Not migrating {LEGACY_STATE}: it is not a root-written file", flush=True)
+            return {}
+        try:
+            state = json.loads(handle.read())
+        except ValueError:
+            return {}
+    return state if isinstance(state, dict) else {}
+
+
+def state_dir() -> Path:
+    """STATE, created if missing and refused unless only root can change it."""
+    try:
+        STATE.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    for path in (STATE.parent, STATE):
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or not _owned(info):
+            raise RuntimeError(f"Expected a root-owned directory nobody else can write: {path}")
+    if stat.S_IMODE(STATE.lstat().st_mode) != 0o700:
+        raise RuntimeError(f"Expected mode 0700: {STATE}")
+    if not (STATE / "state.json").exists() and (migrated := legacy_state()):
+        _write_state(migrated)
+        print(f"Moved the deployer's state from {LEGACY_STATE} to {STATE}", flush=True)
+    return STATE
+
+
 def load_state() -> dict:
     try:
-        return json.loads((STATE / "state.json").read_text())
+        return json.loads((state_dir() / "state.json").read_text())
     except FileNotFoundError:
         return {}
 
 
 def save_state(state: dict) -> None:
-    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    state_dir()
+    _write_state(state)
+
+
+def _write_state(state: dict) -> None:
     pending = STATE / "state.json.new"
     pending.write_text(json.dumps(state, indent=2) + "\n")
     pending.replace(STATE / "state.json")
+    # The app's user owns PUBLIC's directory, so never write through a name it
+    # could have planted: a fresh, exclusively created file, renamed into place.
+    pending = None
+    try:
+        descriptor, pending = tempfile.mkstemp(dir=PUBLIC.parent, prefix=f".{PUBLIC.name}.")
+        with os.fdopen(descriptor, "w") as handle:
+            os.fchmod(handle.fileno(), 0o644)
+            handle.write(json.dumps(state, indent=2) + "\n")
+        os.replace(pending, PUBLIC)
+    except OSError as exc:
+        print(f"Deploys page status not written: {exc}", flush=True)
+        if pending:
+            Path(pending).unlink(missing_ok=True)
 
 
 def record(settings: Settings, state: dict, build: Build, outcome: str, detail: str, *, title: str) -> None:
     """Remember a decision about a build; notify only the first time it is made."""
+    at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     if (state.get("commit"), state.get("outcome")) != (build.commit, outcome):
         notify(settings, title, detail, good_news=outcome == "deployed")
-    state.update(commit=build.commit, release=build.release_id, outcome=outcome, detail=detail, at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        history = state.get("history", []) + [{"at": at, "commit": build.commit, "release": build.release_id, "title": build.title, "outcome": outcome, "detail": detail}]
+        state["history"] = history[-HISTORY:]
+    state.update(commit=build.commit, release=build.release_id, outcome=outcome, detail=detail, at=at)
     if outcome == "deployed":
         state["deployed"] = build.commit
     save_state(state)
@@ -349,11 +430,10 @@ def deploy(settings: Settings, *, now: datetime, ignore_hold: bool = False, allo
     if job_running():
         raise Waiting("A sync or enrichment job is running")
 
-    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     release = ROOT / "releases" / build.release_id
     if not release.exists():
         try:
-            with tempfile.TemporaryDirectory(dir=STATE) as scratch:
+            with tempfile.TemporaryDirectory(dir=state_dir()) as scratch:
                 archive, source, digest = download(build, Path(scratch))
                 install_controller(source)
                 controller("install", archive, "--sha256", digest)
@@ -416,8 +496,17 @@ def status(settings: Settings) -> None:
     except Waiting as exc:
         print(f"Newest verified build: unknown; {exc}")
     state = load_state()
-    if state:
+    if "outcome" in state:
         print(f"Last decision: {state['outcome']} for {state['commit'][:12]} at {state['at']}\n  {state['detail']}")
+
+
+def note_check(settings: Settings, result: str) -> None:
+    """Remember what the latest pass concluded, for the Deploys page."""
+    state = load_state()
+    hold = None if settings.hold is None else f"{settings.hold[0]:%H:%M}-{settings.hold[1]:%H:%M}"
+    state["checked"] = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "result": result, "enabled": settings.enabled,
+                        "hold": hold, "auto_migrate": settings.auto_migrate, "repository": settings.repository}
+    save_state(state)
 
 
 def main() -> None:
@@ -437,22 +526,25 @@ def main() -> None:
     if args.action == "status":
         status(settings)
         return
-    if not settings.enabled:
-        print("Automatic deployment is off (AUTODEPLOY_ENABLED is not true)")
-        return
-    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (STATE / "run.lock").open("a+b") as lock:
+    with (state_dir() / "run.lock").open("a+b") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print("Another automatic deployment run is active")
             return
+        if not settings.enabled:
+            print("Automatic deployment is off (AUTODEPLOY_ENABLED is not true)")
+            note_check(settings, "Automatic deployment is off")
+            return
         try:
-            print(deploy(settings, now=datetime.now(timezone.utc), ignore_hold=args.now, allow_migration=args.allow_migration), flush=True)
+            result = deploy(settings, now=datetime.now(timezone.utc), ignore_hold=args.now, allow_migration=args.allow_migration)
         except Waiting as exc:
-            print(f"Waiting: {exc}", flush=True)
+            result = f"Waiting: {exc}"
         except Failed as exc:
+            note_check(settings, f"Failed: {exc}")
             raise SystemExit(str(exc)) from None
+        print(result, flush=True)
+        note_check(settings, result)
 
 
 if __name__ == "__main__":

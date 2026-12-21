@@ -1,0 +1,67 @@
+name: Sync Repo Context to Google Drive
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: sync-drive-context
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  sync-drive-context:
+    name: Export and sync Drive context bundles
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Drive sync configuration
+        id: config
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          if [ -z "$RCLONE_CONF" ]; then
+            echo "::notice::RCLONE_CONF secret is not configured yet. Skipping Google Drive sync. See docs/google-drive-context-sync.md."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout main
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build curated Markdown context bundles
+        if: steps.config.outputs.configured == 'true'
+        run: python3 scripts/export_drive_context.py --out /tmp/tradejournal-context
+
+      - name: Install rclone
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          curl -fsSL https://rclone.org/install.sh | sudo bash
+
+      - name: Sync bundles to Google Drive
+        if: steps.config.outputs.configured == 'true'
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          GDRIVE_CONTEXT_FOLDER: ${{ vars.GDRIVE_CONTEXT_FOLDER }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
+          chmod 600 ~/.config/rclone/rclone.conf
+
+          TARGET_FOLDER="${GDRIVE_CONTEXT_FOLDER:-TradeJournal-Context}"
+          rclone sync /tmp/tradejournal-context "gdrive:${TARGET_FOLDER}" \
+            --include "*.md" \
+            --fast-list \
+            --stats-one-line \
+            -v

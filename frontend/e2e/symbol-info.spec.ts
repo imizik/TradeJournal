@@ -110,7 +110,9 @@ test("You renders seeded completed results, account-separated open trades and an
   const tradeLink = info.getByRole("link").first();
   await expect(tradeLink).toHaveAttribute("href", /\/trades\/[0-9a-f-]+$/);
   await expect(info).toContainText("No open positions");
-  expect(reads).toHaveLength(1);
+  // Each settled symbol: its journal, and one overview read for the price card's 30-day average volume.
+  await expect.poll(() => reads.length).toBe(2);
+  expect(reads.filter((url) => url.endsWith("/overview"))).toHaveLength(1);
   // Dense journal content scrolls inside the dock, preserving C7.3's shell.
   expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -120,13 +122,13 @@ test("You renders seeded completed results, account-separated open trades and an
   await expect(info).toContainText("8267");
   await expect(info).toContainText("1113");
   await expect(info.locator("dl")).not.toContainText("$400.00"); // partial exit excluded from completed P&L
-  expect(reads).toHaveLength(2);
+  await expect.poll(() => reads.length).toBe(4);
   await choose(page, "TSLA");
   await expect(info.locator("dl")).toContainText("-$300.00");
   await expect(info.locator("dl")).toContainText("0.0%");
   await choose(page, "SPY");
   await expect(info).toContainText("No trades on this symbol");
-  expect(reads).toHaveLength(4);
+  await expect.poll(() => reads.length).toBe(8);
 });
 
 test("Overview persists per device and rapid symbol steps fetch only the settled symbol", async ({ page }) => {
@@ -156,8 +158,9 @@ test("Overview persists per device and rapid symbol steps fetch only the settled
   await choose(page, "AMD");
   await page.clock.runFor(301);
   await expect(info).toContainText("No trades on this symbol");
-  expect(reads).toHaveLength(4);
-  expect(reads[3]).toContain("/AMD/you");
+  // The price card and the Overview tab share one overview read; SPY, stepped past, reads nothing.
+  await expect.poll(() => reads.length).toBe(5);
+  expect(reads.slice(3).map((url) => url.split("/").slice(-2).join("/")).sort()).toEqual(["AMD/overview", "AMD/you"]);
 });
 
 test("a failed journal request retries without replacing charts", async ({ page }) => {
@@ -693,18 +696,13 @@ test("Overview is compact at the dock's width: one source line, one row per fact
   expect(cut).toEqual([]);
   expect(await info.evaluate((root) => root.scrollWidth <= root.clientWidth)).toBe(true);
   expect((await info.boundingBox())!.width).toBeLessThan(300);
-  // Seven tabs share one row at this width; the open one is marked.
-  const tops = await info.getByRole("tab").evaluateAll((tabs) => tabs.map((tab) => Math.round(tab.getBoundingClientRect().top)));
-  expect(new Set(tops).size).toBe(1);
-  expect(tops).toHaveLength(7);
-  await expect(info.getByRole("tab", { name: "Overview", exact: true })).toHaveAttribute("aria-selected", "true");
-  // A tab that scrolled out of the row is brought back when it is chosen.
-  await info.getByRole("tab", { name: "You", exact: true }).click();
-  const inRow = await info.getByRole("tab", { name: "You", exact: true }).evaluate((tab) => {
+  // Seven tabs, all in sight: the row wraps at this width rather than scrolling; the open one is marked.
+  const tabs = await info.getByRole("tab").evaluateAll((tabs) => tabs.map((tab) => {
     const row = tab.parentElement!.getBoundingClientRect(), box = tab.getBoundingClientRect();
     return box.left >= row.left - 1 && box.right <= row.right + 1;
-  });
-  expect(inRow).toBe(true);
+  }));
+  expect(tabs).toEqual(Array(7).fill(true));
+  await expect(info.getByRole("tab", { name: "Overview", exact: true })).toHaveAttribute("aria-selected", "true");
   await info.getByRole("tab", { name: "Overview", exact: true }).click();
   await expect(ownership).toBeVisible();
   await page.setViewportSize({ width: 1440, height: 2200 }); // the whole tab in one picture
@@ -752,7 +750,7 @@ test("Overview blocks are edged and foldable, Peers sit last and stay folded, an
   await expect(info.getByRole("group", { name: "Peers" }).getByRole("button", { name: "Peer WDC" })).toBeVisible();
   // Every block has its own edged header; Peers is the last block, after Ownership, above the one source line.
   const order = await info.getByRole("tabpanel").evaluate((tab) => [...tab.querySelectorAll("section[aria-label]")].map((section) => section.getAttribute("aria-label")));
-  expect(order).toEqual(["Price and range", "Company", "Key statistics", "Valuation", "Ownership", "Peers"]);
+  expect(order).toEqual(["Holding context", "Price and range", "Company", "Key statistics", "Valuation", "Ownership", "Peers"]);
   const peersBox = (await info.getByRole("region", { name: "Peers" }).boundingBox())!;
   expect(peersBox.y).toBeGreaterThan((await info.getByRole("region", { name: "Ownership" }).boundingBox())!.y);
   expect(peersBox.y).toBeLessThan((await info.locator("[data-source-footer]").boundingBox())!.y);
@@ -785,20 +783,20 @@ test("Overview blocks are edged and foldable, Peers sit last and stay folded, an
   expect(await info.evaluate((root) => root.scrollWidth <= root.clientWidth)).toBe(true);
 });
 
-test("a mouse wheel over the tab row scrolls it sideways, then hands back to the dock at the end", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.route("**/api/backend/charts/symbol/*/overview", (route) => route.fulfill({ json: overview("NVDA") }));
-  await page.goto("/charts");
-  const row = panel(page).getByRole("tablist", { name: "Symbol info tabs" });
-  await row.getByRole("tab", { name: "Overview", exact: true }).click();
-  const left = () => row.evaluate((list) => list.scrollLeft);
-  expect(await row.evaluate((list) => list.scrollWidth > list.clientWidth)).toBe(true); // the dock is narrower than the row
-  await row.hover();
-  await page.mouse.wheel(0, 100);
-  await expect.poll(left).toBeGreaterThan(0);
-  await page.mouse.wheel(0, 2000);
-  const end = await row.evaluate((list) => list.scrollWidth - list.clientWidth);
-  await expect.poll(left).toBeGreaterThanOrEqual(end - 1);
-  await page.mouse.wheel(0, -2000);
-  await expect.poll(left).toBe(0);
-});
+for (const [width, height] of [[1440, 900], [1280, 800]]) {
+  test(`every tab name is in sight in the narrow dock at ${width}px, with the last tab open`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.route("**/api/backend/charts/symbol/*/overview", (route) => route.fulfill({ json: overview("NVDA") }));
+    await page.goto("/charts");
+    const row = panel(page).getByRole("tablist", { name: "Symbol info tabs" });
+    await row.getByRole("tab", { name: "You", exact: true }).click();
+    // The row wraps, so nothing scrolls out of sight and every tab sits inside it.
+    await expect.poll(() => row.evaluate((list) => {
+      const box = list.getBoundingClientRect();
+      return list.scrollWidth <= list.clientWidth && [...list.children].every((tab) => {
+        const tabBox = tab.getBoundingClientRect();
+        return tabBox.left >= box.left - 1 && tabBox.right <= box.right + 1;
+      });
+    })).toBe(true);
+  });
+}

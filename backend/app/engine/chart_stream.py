@@ -1,6 +1,7 @@
 """One Tradier market WebSocket shared by private chart viewers and level alerts.
 
-Only validated trade prices cross the browser-facing event stream. REST candles
+Regular clients receive validated trade prices. An explicit diagnostic can also
+measure the previous minute’s provisional trade size. REST candles
 remain the authority for volume, studies, and recovery after a missed event.
 Level alerts (C5.1) add their symbols to the same subscription and see every
 validated trade before the 250 ms coalescing; the stream records when it
@@ -75,6 +76,94 @@ def merge_ticks(first: dict, last: dict) -> dict:
     return merged
 
 
+class SizeSample:
+    """One voluntary subscriber, up to three symbols. No additional upstream requests.
+
+    Report provisional sums only, never feed charts, alerts or forecasts. Sequence
+    semantics and trade eligibility must be checked against completed REST bars.
+    """
+
+    def __init__(self, client_id: int, symbols: frozenset[str], start: float):
+        self.client_id = client_id
+        self.symbols = symbols
+        self.buckets: dict[tuple[str, int], dict] = {}
+        self.reset(start, "partial_minute")
+
+    def reset(self, now: float, reason: str = "stream_reset"):
+        self.starts = dict.fromkeys(self.symbols, (now, reason))
+        self.buckets.clear()
+
+    def _invalidate(self, symbol: str, now: float, reason: str):
+        # Discard both the previous and current buckets for this symbol. A
+        # correction may refer to an earlier trade, even across a boundary.
+        self.starts[symbol] = ((int(now // 60) + 1) * 60, reason)
+        self.buckets = {k: v for k, v in self.buckets.items() if k[0] != symbol}
+
+    def observe(self, row: dict, tick: dict | None, now: float):
+        symbol = row.get("symbol")
+        if row.get("type") != "timesale" or not isinstance(symbol, str) or symbol not in self.symbols:
+            return
+        if tick is None:
+            reason = next((key for key in ("cancel", "correction")
+                           if str(row.get(key)).lower() == "true"), "invalid_trade")
+            self._invalidate(symbol, now, reason)
+            return
+        minute = tick["minute"]
+        if minute < self.starts[symbol][0]:
+            return
+        if (symbol, minute) not in self.buckets:
+            current = int(now // 60) * 60
+            self.buckets = {k: v for k, v in self.buckets.items() if current-60 <= k[1] <= current}
+            if not current-60 <= minute <= current:
+                self._invalidate(symbol, now, "minute_outside_window")
+                return
+            self.buckets[symbol, minute] = {"shares": 0, "prints": 0, "last": -1, "issue": None,
+                                            "sequence": {"integer": 0, "missing": 0, "other": 0}}
+        bucket = self.buckets[symbol, minute]
+        # Keep counting field presence after the first rejection, never the
+        # rejected minute's volume. One bad print and a missing feed field
+        # otherwise look identical. No raw sequence values leave the sampler.
+        seq = row.get("seq")
+        bucket["sequence"]["integer" if type(seq) is int else "missing" if seq is None else "other"] += 1
+        if bucket["issue"]:
+            return
+        size = float(row["size"])  # already checked by trade_event
+        if type(seq) is not int:
+            bucket["issue"] = "missing_sequence" if seq is None else "invalid_sequence_type"
+            return
+        if seq <= bucket["last"]:
+            bucket["issue"] = "repeated_sequence" if seq == bucket["last"] else "decreasing_sequence"
+            return
+        if not size.is_integer() or isinstance(row["size"], bool) or size > 1_000_000_000:
+            bucket["issue"] = "invalid_size"
+            return
+        bucket["last"] = seq
+        bucket["shares"] += int(size)
+        bucket["prints"] += 1
+
+    def issue(self, symbol: str, now: float) -> str | None:
+        minute = int(now // 60) * 60 - 60
+        if symbol not in self.starts:
+            return "not_sampled"
+        start, reason = self.starts[symbol]
+        if minute < start:
+            return reason
+        bucket = self.buckets.get((symbol, minute))
+        return bucket["issue"] if bucket else "no_prints"
+
+    def previous(self, symbol: str, now: float) -> dict | None:
+        if self.issue(symbol, now):
+            return None
+        minute = int(now // 60) * 60 - 60
+        bucket = self.buckets[symbol, minute]
+        return {"minute": minute, "shares": bucket["shares"], "prints": bucket["prints"], "as_of": now}
+
+    def sequence_counts(self, symbol: str, now: float) -> dict | None:
+        minute = int(now // 60) * 60 - 60
+        bucket = self.buckets.get((symbol, minute))
+        return {"minute": minute, **bucket["sequence"]} if bucket else None
+
+
 class ChartMarketStream:
     """Demand-driven single connection, fan-out and bounded reconnects."""
 
@@ -83,6 +172,7 @@ class ChartMarketStream:
         self._clock = clock
         # Level alerts (C5.1): symbols() to subscribe, on_tick() for each validated trade.
         self._alerts = None
+        self._sample: SizeSample | None = None
         # Per symbol, when the subscription carried it: [start, end or None while it does].
         self._coverage: dict[str, list[list]] = {}
         # Each client (one browser tab) follows up to three symbols; the one
@@ -104,7 +194,16 @@ class ChartMarketStream:
             self._task = asyncio.create_task(self._run())
         return self._next_id, queue
 
+    def sample_sizes(self, client_id: int) -> SizeSample | None:
+        symbols, _ = self._clients[client_id]
+        if self._sample is not None or not 1 <= len(symbols) <= 3:
+            return None
+        self._sample = SizeSample(client_id, symbols, self._clock())
+        return self._sample
+
     def unsubscribe(self, client_id: int) -> None:
+        if self._sample is not None and self._sample.client_id == client_id:
+            self._sample = None
         self._clients.pop(client_id, None)
 
     def attach(self, alerts) -> None:
@@ -122,6 +221,8 @@ class ChartMarketStream:
 
     def _cover(self, subscribed: set[str]) -> None:
         now = self._clock()
+        if self._sample is not None:
+            self._sample.reset(now)
         for symbol, spans in self._coverage.items():
             if spans and spans[-1][1] is None and symbol not in subscribed:
                 spans[-1][1] = now
@@ -138,6 +239,7 @@ class ChartMarketStream:
     async def stop(self) -> None:
         self._stopping = True
         self._clients.clear()
+        self._sample = None
         if self._task is not None:
             self._task.cancel()
             try:
@@ -185,12 +287,16 @@ class ChartMarketStream:
             try:
                 row = json.loads(line)
             except ValueError:
-                continue
+                row = None
             if not isinstance(row, dict):
+                if self._sample is not None:
+                    self._sample.reset(self._clock(), "malformed_message")
                 continue
             if row.get("error"):
                 raise ValueError("Tradier rejected the market-stream subscription")
             tick = trade_event(row, calendar=self._calendar)
+            if self._sample is not None:
+                self._sample.observe(row, tick, self._clock())
             if tick is None or tick["symbol"] not in wanted:
                 continue
             symbol = tick["symbol"]
@@ -244,6 +350,7 @@ class ChartMarketStream:
                     url, session_id = await self._session()
                     async with connect(url, compression=None, proxy=None, open_timeout=10, ping_interval=20) as socket:
                         subscribed: set[str] = set()
+                        detailed_for = None
                         session_started = time.monotonic()
                         last_flush = session_started
                         delay = 1
@@ -251,12 +358,19 @@ class ChartMarketStream:
                             wanted = self._wanted()
                             if not wanted:
                                 break
-                            if wanted != subscribed:
+                            probe = self._sample.client_id if self._sample else None
+                            if wanted != subscribed or probe != detailed_for:
                                 if subscribed and time.monotonic() - session_started > 240:
                                     break  # Renew the short-lived session before changing symbols.
-                                await socket.send(json.dumps({"symbols": sorted(wanted), "filter": ["timesale"],
-                                                              "sessionid": session_id, "linebreak": True, "validOnly": True}))
+                                payload = {"symbols": sorted(wanted), "filter": ["timesale"],
+                                           "sessionid": session_id, "linebreak": True, "validOnly": True}
+                                # Tradier defaults to basic timesales. Request extended
+                                # fields for the diagnostic even on an unchanged watchlist.
+                                if probe is not None or detailed_for is not None:
+                                    payload["advancedDetails"] = probe is not None
+                                await socket.send(json.dumps(payload))
                                 subscribed = wanted
+                                detailed_for = probe
                                 self._cover(subscribed)
                                 self._publish({"type": "status", "state": "connected"})
                             try:

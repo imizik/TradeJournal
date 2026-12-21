@@ -1,7 +1,7 @@
 "use client";
 
 import { startTransition, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   CheckCircle2,
@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { api, SyncJob, SyncRun, SyncSummary } from "@/lib/api";
+import { timeET } from "@/lib/format";
 
 type EnrichRange = "day" | "week" | "month" | "all";
 type Tab = "jobs" | "history" | "advanced";
@@ -35,12 +36,7 @@ function fmtRelative(value: string | null | undefined) {
 
 function fmtTime(value: string | null | undefined) {
   if (!value) return "-";
-  return new Date(value).toLocaleString([], {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return timeET(value);
 }
 
 function fmtDuration(seconds: number | null) {
@@ -82,7 +78,7 @@ function waitDescription(job: SyncJob) {
 }
 
 function statusClass(status: string) {
-  if (status === "running" || status === "queued") return "border-sky-500/30 bg-sky-500/10 text-sky-300";
+  if (status === "running" || status === "queued") return "border-border bg-secondary text-foreground";
   if (status === "waiting_api") return "border-amber-500/30 bg-amber-500/10 text-amber-200";
   if (status === "succeeded") return "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
   if (status === "failed") return "border-red-500/30 bg-red-500/10 text-red-300";
@@ -129,7 +125,7 @@ function SyncStatusIndicator({ summary }: { summary: SyncSummary | null }) {
       );
     }
     return (
-      <span className="hidden max-w-[320px] items-center gap-1.5 rounded border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-xs text-sky-300 sm:inline-flex">
+      <span className="hidden max-w-[320px] items-center gap-1.5 rounded border border-border bg-secondary px-2.5 py-1.5 text-xs text-foreground sm:inline-flex">
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
         <span className="truncate">{job.label}{pct == null ? "" : ` · ${pct}%`}</span>
       </span>
@@ -138,7 +134,9 @@ function SyncStatusIndicator({ summary }: { summary: SyncSummary | null }) {
 
   return (
     <span className="hidden items-center gap-1.5 rounded border border-border px-2.5 py-1.5 text-xs text-muted-foreground sm:inline-flex">
-      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+      {summary.last_success_at
+        ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+        : <Clock3 className="h-3.5 w-3.5" />}
       {fmtRelative(summary.last_success_at)}
     </span>
   );
@@ -147,6 +145,8 @@ function SyncStatusIndicator({ summary }: { summary: SyncSummary | null }) {
 export default function DashboardActions() {
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [initialJob, setInitialJob] = useState<string | null>(null);
+  const search = useSearchParams();
   const [summary, setSummary] = useState<SyncSummary | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const refreshAfterSyncRef = useRef(false);
@@ -165,10 +165,12 @@ export default function DashboardActions() {
   useEffect(() => {
     const url = new URL(window.location.href);
     if (url.searchParams.get("sync") !== "open") return;
+    setInitialJob(url.searchParams.get("job"));
     setOpen(true);
     url.searchParams.delete("sync");
+    url.searchParams.delete("job");
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
-  }, []);
+  }, [search]);
 
   async function refreshSummary() {
     try {
@@ -198,14 +200,16 @@ export default function DashboardActions() {
         onClick={() => setOpen(true)}
         aria-label="Sync / Update Data"
         title="Open the Sync Center to update data now"
-        className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        className="inline-flex min-h-11 items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium text-muted-foreground md:min-h-0 transition-colors hover:bg-secondary hover:text-foreground"
       >
         <RefreshCw className="h-3.5 w-3.5" />
         Sync
       </button>
       <SyncCenterDrawer
+        key={initialJob ?? "sync"}
+        initialJob={initialJob}
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => { setOpen(false); setInitialJob(null); }}
         onSummaryChange={handleSummaryChange}
         onSyncQueued={() => {
           refreshAfterSyncRef.current = true;
@@ -215,12 +219,42 @@ export default function DashboardActions() {
   );
 }
 
+const SYNC_OPEN_EVENT = "desk-sync-open";
+/** Opens the desk's Sync Center (Data health's "Data sync", ⌘K's "Data sync"). */
+export const openSyncCenter = () => window.dispatchEvent(new Event(SYNC_OPEN_EVENT));
+
+/**
+ * The same Data Sync Center drawer the Dashboard opens, mounted once on the desk and opened by ``openSyncCenter``. Every
+ * action and confirmation is the drawer's own: Rebuild All and Resync All still ask first, and Resync All still asks
+ * for the database's name where the backend requires it.
+ */
+export function DeskSyncCenter() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener(SYNC_OPEN_EVENT, show);
+    return () => window.removeEventListener(SYNC_OPEN_EVENT, show);
+  }, []);
+  // Over the desk: focus moves into the drawer, and Escape closes it before any desk key sees it.
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => document.querySelector<HTMLElement>('[aria-label="Close Sync Center"]')?.focus());
+    // A native dialog opened above it (⌘K's palette) keeps its own Escape.
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape" && !document.querySelector("dialog[open], [data-testid=desk-journal]")) { event.stopImmediatePropagation(); event.preventDefault(); setOpen(false); } };
+    window.addEventListener("keydown", key, true);
+    return () => { cancelAnimationFrame(frame); window.removeEventListener("keydown", key, true); };
+  }, [open]);
+  // Only while open, so the desk carries no hidden drawer.
+  return open ? <SyncCenterDrawer initialJob={null} open onClose={() => setOpen(false)} onSummaryChange={() => undefined} onSyncQueued={() => undefined} /> : null;
+}
+
 function SyncCenterDrawer({
-  open,
+  initialJob, open,
   onClose,
   onSummaryChange,
   onSyncQueued,
 }: {
+  initialJob: string | null;
   open: boolean;
   onClose: () => void;
   onSummaryChange: (summary: SyncSummary) => void;
@@ -232,7 +266,8 @@ function SyncCenterDrawer({
   const [summary, setSummary] = useState<SyncSummary | null>(null);
   const [range, setRange] = useState<EnrichRange>("week");
   const [forceAll, setForceAll] = useState(false);
-  const [details, setDetails] = useState<string | null>(null);
+  const [details, setDetails] = useState<string | null>(initialJob);
+  const jobToReveal = useRef(initialJob);
   const [message, setMessage] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -266,6 +301,14 @@ function SyncCenterDrawer({
       pollRef.current = null;
     };
   }, [open, tab, running]);
+
+  useEffect(() => {
+    if (!open || !jobToReveal.current || !jobs.length) return;
+    const row = document.getElementById(`sync-job-${jobToReveal.current}`);
+    row?.scrollIntoView({ block: "center" });
+    row?.focus({ preventScroll: true });
+    jobToReveal.current = null;
+  }, [jobs, open]);
 
   async function runPipeline() {
     setBusyAction("pipeline");
@@ -383,7 +426,7 @@ function SyncCenterDrawer({
             </div>
             <button
               onClick={onClose}
-              className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground md:min-h-0 md:min-w-0"
               aria-label="Close Sync Center"
             >
               <X className="h-4 w-4" />
@@ -395,7 +438,7 @@ function SyncCenterDrawer({
             <button
               onClick={runPipeline}
               disabled={!!busyAction || !!running}
-              className="inline-flex items-center gap-2 rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-emerald-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
+              className="inline-flex min-h-11 items-center gap-2 rounded bg-emerald-500 px-3 py-1.5 md:min-h-0 text-xs font-semibold text-emerald-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
             >
               {busyAction === "pipeline" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
               Sync Everything
@@ -409,10 +452,10 @@ function SyncCenterDrawer({
           )}
 
           {summary?.running && summary.active_job && (
-            <div className="mt-3 rounded-lg border border-sky-500/20 bg-sky-500/5 p-3">
+            <div className="mt-3 rounded-lg border bg-secondary p-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-[10px] font-semibold uppercase tracking-wider text-sky-300/80">Active now</p>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Active now</p>
                   <p className="mt-0.5 truncate text-sm font-medium text-foreground">{summary.active_job.label}</p>
                   {summary.active_job.message && (
                     <p className="mt-1 truncate text-xs text-muted-foreground">{summary.active_job.message}</p>
@@ -448,14 +491,14 @@ function SyncCenterDrawer({
                       value={range}
                       onChange={(e) => setRange(e.target.value as EnrichRange)}
                       suppressHydrationWarning
-                      className="appearance-none rounded border border-border bg-background py-1 pl-2 pr-7 text-xs text-foreground focus:outline-none"
+                      className="min-h-11 appearance-none rounded border border-border bg-background py-1 pl-2 pr-7 text-xs md:min-h-0 text-foreground focus:outline-none"
                     >
                       <option value="day">1d</option>
                       <option value="week">1w</option>
                       <option value="month">1mo</option>
                       <option value="all">All</option>
                     </select>
-                    <ChevronDown className="pointer-events-none absolute right-1.5 top-1.5 h-3 w-3 text-muted-foreground" />
+                    <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
                   </span>
                 </label>
                 <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -463,7 +506,7 @@ function SyncCenterDrawer({
                     type="checkbox"
                     checked={forceAll}
                     onChange={(e) => setForceAll(e.target.checked)}
-                    className="accent-emerald-500"
+                    className="h-5 w-5 accent-emerald-500 md:h-auto md:w-auto"
                     suppressHydrationWarning
                   />
                   Force re-run existing enrichment/path metrics
@@ -471,7 +514,7 @@ function SyncCenterDrawer({
                 <button
                   onClick={connectGmail}
                   disabled={!!busyAction}
-                  className="inline-flex items-center gap-1.5 rounded border border-border px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded border border-border px-2.5 py-1 text-xs text-muted-foreground md:min-h-0 transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
                 >
                   {busyAction === "gmail_auth" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
                   Connect Gmail
@@ -548,7 +591,7 @@ function JobProgress({ job, compact = false }: { job: SyncJob; compact?: boolean
   const failed = job.status === "failed";
   const complete = job.status === "succeeded";
   const waiting = waitSeconds != null;
-  const barColor = failed ? "bg-red-500" : waiting ? "bg-amber-400" : complete ? "bg-emerald-500" : "bg-sky-500";
+  const barColor = failed ? "bg-red-500" : waiting ? "bg-amber-400" : complete ? "bg-emerald-500" : "bg-muted-foreground";
 
   return (
     <div className={compact ? "mt-2" : "mt-3"}>
@@ -580,7 +623,7 @@ function JobProgress({ job, compact = false }: { job: SyncJob; compact?: boolean
             style={{ width: `${pct}%` }}
           />
         ) : job.running ? (
-          <div className="h-full w-1/3 animate-pulse rounded-full bg-sky-500" />
+          <div className="h-full w-1/3 animate-pulse rounded-full bg-muted-foreground" />
         ) : null}
       </div>
 
@@ -631,7 +674,7 @@ function SyncJobRow({
   const waiting = activeWaitSeconds(job) != null;
 
   return (
-    <section className="rounded-lg border border-border bg-card p-3">
+    <section id={`sync-job-${job.job_type}`} tabIndex={-1} className="rounded-lg border border-border bg-card p-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">

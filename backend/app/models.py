@@ -10,6 +10,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    JSON,
     Numeric,
     String,
     Text,
@@ -79,6 +80,17 @@ class Account(SQLModel, table=True):
 
     fills: list["Fill"] = Relationship(back_populates="account")
     trades: list["Trade"] = Relationship(back_populates="account")
+
+
+class OptionRollOrder(SQLModel, table=True):
+    """A two-leg order's email: quantity and net price only. ``option_rolls`` derives its two fills."""
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    raw_email_id: str = Field(index=True, unique=True)
+    ticker: str
+    contracts: float = Field(sa_column=Column(DECIMAL_18_6, nullable=False))
+    net_per_contract: float = Field(sa_column=Column(DECIMAL_18_6, nullable=False))  # dollars, premium x 100
+    credit_mentioned: bool = False  # never seen yet; such an order stays unresolved rather than be read as a debit
+    executed_at: datetime  # naive America/New_York wall clock
 
 
 class Fill(SQLModel, table=True):
@@ -191,6 +203,69 @@ class Trade(SQLModel, table=True):
     trade_tags: list["TradeTag"] = Relationship(back_populates="trade")
 
 
+class JoMemoryRevision(SQLModel, table=True):
+    """Owner-managed memory history, separate from trades and Shadow inputs."""
+
+    __tablename__ = "jo_memory_revision"
+    __table_args__ = (UniqueConstraint("memory_id", "revision", name="uq_jo_memory_revision"),)
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    memory_id: uuid.UUID = Field(index=True)
+    revision: int
+    operation_id: str = Field(unique=True)
+    request_sha256: str
+    status: str
+    symbol: Optional[str] = Field(default=None, index=True)
+    body_json: str = Field(sa_column=Column(Text, nullable=False))
+    created_at: datetime = Field(default_factory=utc_now_naive)
+    redacted_at: Optional[datetime] = None
+
+
+class MorningBriefingPacket(SQLModel, table=True):
+    """Frozen, explicitly supplied evidence; collection is a separate operation."""
+
+    __tablename__ = "morning_briefing_packet"
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    operation_id: str = Field(unique=True)
+    request_sha256: str
+    day: date = Field(index=True)
+    body_json: str = Field(sa_column=Column(Text, nullable=False))
+    created_at: datetime = Field(default_factory=utc_now_naive)
+    redacted_at: Optional[datetime] = None
+
+
+class MorningBriefingRecord(SQLModel, table=True):
+    """Immutable saved output bound to its packet, not a daily overwrite."""
+
+    __tablename__ = "morning_briefing_record"
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    packet_id: uuid.UUID = Field(foreign_key="morning_briefing_packet.id", index=True)
+    operation_id: str = Field(unique=True)
+    request_sha256: str
+    body_json: str = Field(sa_column=Column(Text, nullable=False))
+    created_at: datetime = Field(default_factory=utc_now_naive)
+    redacted_at: Optional[datetime] = None
+
+
+class MorningBriefingSubmission(SQLModel, table=True):
+    """When Check received an imported briefing; the record's created_at is when the journal had it.
+
+    A separate table keeps saved records immutable. No row means unknown: owner saves and
+    records imported before this table existed.
+    """
+    __tablename__ = "morning_briefing_submission"
+    briefing_id: uuid.UUID = Field(foreign_key="morning_briefing_record.id", primary_key=True)
+    submitted_at: datetime
+
+
+class MorningBriefingFeedback(SQLModel, table=True):
+    """Owner feedback and first-open evidence; never edits generated briefing text."""
+    __tablename__ = "morning_briefing_feedback"
+    briefing_id: uuid.UUID = Field(foreign_key="morning_briefing_record.id", primary_key=True)
+    first_opened_at: Optional[datetime] = None
+    rating: Optional[str] = None
+    updated_at: datetime = Field(default_factory=utc_now_naive)
+
+
 class DailyReviewRecord(SQLModel, table=True):
     __tablename__ = "dailyreview"
 
@@ -202,6 +277,25 @@ class DailyReviewRecord(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class DayJournalEntry(SQLModel, table=True):
+    """Immutable owner-authored thought saved for a New York calendar day."""
+    __tablename__ = "day_journal_entry"
+    __table_args__ = (UniqueConstraint("operation_id", name="uq_day_journal_entry_operation_id"),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    operation_id: str = Field(max_length=100)
+    day: date = Field(index=True)
+    kind: str = Field(max_length=16)
+    text: str = Field(sa_column=Column(Text, nullable=False))
+    symbol: Optional[str] = Field(default=None, max_length=16)
+    not_traded: bool = False
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    actor: str = Field(default="owner", max_length=16)
+    # A note sent to the Telegram bot (``telegram_replies``): JSON with its source, the word it began with, the tickers
+    # it names, the symbols open when it was sent and, as a reply to a ping, that ping's message id and kind.
+    context_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
 class MonthlyReviewRecord(SQLModel, table=True):
     """One calendar month's review across all its trades (app/ai/monthly_reviewer.py)."""
     __tablename__ = "monthly_review"
@@ -210,6 +304,28 @@ class MonthlyReviewRecord(SQLModel, table=True):
     month: str = Field(index=True, unique=True)  # "YYYY-MM", New York calendar
     review_json: str = Field(sa_column=Column(Text, nullable=False))
     trade_count: int = 0
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class WeeklyReviewRecord(SQLModel, table=True):
+    """One reviewed week (app/engine/weekly_review.py): the exit rule Isaac chose
+    to practise the following week, and later how it went. ``result`` is
+    written by the next week's review; ``evidence_json`` freezes the trades it
+    was judged on by their source identity (account plus the first entry
+    fill's ``raw_email_id``), so a rebuild never moves the evidence."""
+    __tablename__ = "weekly_review"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    week_start: date = Field(index=True, unique=True)  # New York Monday of the reviewed week
+    rule_key: Optional[str] = None  # winner_to_red | held_hour_red | expiry_day; None = skipped
+    rule_params_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))  # frozen thresholds
+    note: Optional[str] = None
+    chosen_at: datetime = Field(default_factory=datetime.utcnow)  # UTC; the practice window starts here
+    result: Optional[str] = None  # kept | partly | broken | not_enough
+    result_source: Optional[str] = None  # suggested | changed
+    evidence_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    checked_at: Optional[datetime] = None  # UTC
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
@@ -296,12 +412,27 @@ class DecisionEvent(SQLModel, table=True):
     source: str  # where the bars came from, e.g. tradier_timesales_1min
     reconstructed: bool = False  # judged well after it happened, e.g. after a restart
     data_json: str = Field(sa_column=Column(Text, nullable=False))
-    delivery: str = Field(default="none", index=True)  # none | pending | sending | sent | expired
+    delivery: str = Field(default="none", index=True)  # none | pending | sending | sent | expired | unknown
     attempts: int = 0
     next_attempt_at: Optional[datetime] = None
     claimed_at: Optional[datetime] = None
     delivered_at: Optional[datetime] = None
     last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+class PracticeReplayAttempt(SQLModel, table=True):
+    """Durable personal replay state; sealed fixture material is server-only JSON."""
+
+    __tablename__ = "practice_replay_attempt"
+    __table_args__ = (UniqueConstraint("operation_id", name="uq_practice_replay_operation_id"),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    operation_id: uuid.UUID = Field(index=True)
+    scenario_id: str = Field(index=True)
+    state_json: str = Field(sa_column=Column(Text, nullable=False))
+    revision: int = Field(default=0)
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 
 class ChartSettingsRecord(SQLModel, table=True):
@@ -383,6 +514,7 @@ class LevelAlert(SQLModel, table=True):
     source_kind: str  # level | drawing | auto
     source_id: Optional[str] = None
     label: str = ""
+    plan_role: Optional[str] = None  # entry | invalidation: one of a confirmed copilot plan's levels (source_kind copilot)
     state: str = Field(default="active", index=True)  # active | fired
     generation: int = 1
     created_at: datetime = Field(default_factory=datetime.utcnow)
@@ -418,6 +550,541 @@ class LevelAlertEvent(SQLModel, table=True):
     claimed_at: Optional[datetime] = None
     delivered_at: Optional[datetime] = None
     last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+class PositionWatch(SQLModel, table=True):
+    """What the open-trade alerts remember about one open option position, so a
+    restart keeps its peak. Anchored like CheckLink in the first entry fill's
+    source identity (account plus ``raw_email_id``), which survives trade
+    rebuilds. ``generation`` counts armings: a new cost basis (buying more, or a
+    first-in-first-out sale that leaves differently priced lots) starts a new one
+    with a fresh peak; a sale that leaves the basis unchanged only lowers ``contracts``."""
+
+    __tablename__ = "position_watch"
+    __table_args__ = (UniqueConstraint("account_id", "source_key", name="uq_position_watch_position"),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    account_id: uuid.UUID
+    source_key: str
+    generation: int = 0
+    contracts: float  # still open, as last seen
+    avg_cost: float  # per contract, of what is still open: the basis this generation is judged on
+    peak_mark: Optional[float] = None  # per contract: the best midpoint seen this generation
+    peak_at: Optional[datetime] = None  # UTC
+    armed_at: Optional[datetime] = None  # UTC: the gain first reached the arming threshold this generation
+    cut_bars_checked_at: Optional[datetime] = None  # UTC, including failed reads
+    cut_bars_issue: Optional[str] = None
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class CutUnpricedInterval(SQLModel, table=True):
+    """Observed regular-session time without a usable midpoint while waiting for a cut cross."""
+    __tablename__ = "cut_unpriced_interval"
+    __table_args__ = (Index("ix_cut_interval_position", "account_id", "source_key", "started_at", unique=True),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    account_id: uuid.UUID
+    source_key: str
+    started_at: datetime  # UTC
+    ended_at: datetime  # last observation, or the first usable quote
+    reason: str
+    resolved: bool = False
+
+
+class PositionAlert(SQLModel, table=True):
+    """One open-trade phone alert (give-back, held an hour, or last-day expiry), written once:
+    the unique (position, kind, generation) keeps a restart or a second process
+    from recording it twice. Delivery is an outbox on the same row; a send that
+    may have reached ntfy is recorded ``unknown`` and never resent."""
+
+    __tablename__ = "position_alert"
+    __table_args__ = (
+        UniqueConstraint("account_id", "source_key", "kind", "generation", name="uq_position_alert_firing"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    account_id: uuid.UUID
+    source_key: str = Field(index=True)
+    kind: str  # giveback | expiry_first | expiry_final | expiry_eve | hold_hour | wrong_way | no_exit | same_day_1pm | cut_cross | ratchet | no_stop
+    generation: int  # the give-back arming (hold_hour: the one current when it fired); 0 for expiry alerts
+    trade_id: uuid.UUID  # the trade when it fired, for the notification's link (trades are rebuilt; read by source_key)
+    contract: str  # e.g. "SNDK 9/18/26 230C"
+    contracts: float
+    avg_cost: float  # per contract, of what was still open
+    mark: Optional[float] = None  # per contract: the bid/ask midpoint judged
+    bid: Optional[float] = None  # per contract
+    gain: Optional[float] = None  # dollars at the mark
+    gain_pct: Optional[float] = None
+    peak_gain: Optional[float] = None
+    peak_gain_pct: Optional[float] = None
+    quoted_at: Optional[datetime] = None  # UTC, Tradier's bid time
+    detected_at: datetime = Field(default_factory=datetime.utcnow)
+    cross_source: Optional[str] = None  # quote | last_trade | minute_bar
+    crossed_at: Optional[datetime] = None  # UTC, evidence time
+    cross_price: Optional[float] = None  # dollars per contract, separate from the quote at detection
+    # Frozen optional Radar context at detection; legacy alerts remain null.
+    context_snapshot_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    delivery: str = Field(default="pending", index=True)  # pending | sending | sent | expired | unknown | held (notification policy)
+    attempts: int = 0
+    next_attempt_at: Optional[datetime] = None
+    claimed_at: Optional[datetime] = None
+    delivered_at: Optional[datetime] = None
+    last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+class PaperCutObservation(SQLModel, table=True):
+    """The paper auto-exit (``engine/paper_cut.py``): the first moment an open long option with 0-3 days to expiry,
+    held an hour or more since its first entry, was marked 20% or more under its remaining cost. Written once per
+    position, never changed, never sent anywhere; what selling at that bid would have fetched is scored against what the
+    owner actually did (``paper_cut.summary``). Anchored like a position alert, in the account and the position's first
+    entry fill, so a trade rebuild keeps it."""
+
+    __tablename__ = "paper_cut_observation"
+    __table_args__ = (UniqueConstraint("account_id", "source_key", name="uq_paper_cut_position"),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    account_id: uuid.UUID
+    source_key: str  # the position's first entry fill (``position_alerts.anchor``)
+    trade_id: uuid.UUID  # the trade when it was recorded (trades are rebuilt; read by source_key)
+    contract: str  # e.g. "SPY 11/30/26 590C"
+    expiration: date
+    opened_at: datetime  # the first entry fill, naive New York wall clock like every fill time
+    contracts: float  # still held when recorded
+    avg_cost: float  # per contract, of what was still held
+    mark: float  # per contract: the bid/ask midpoint that tripped the rule
+    bid: float  # per contract: the paper sale price
+    gain_pct: float
+    sold_before: float = 0.0  # contracts the position had already sold when recorded: its later sales are the outcome
+    quoted_at: Optional[datetime] = None  # UTC, Tradier's bid time
+    detected_at: datetime = Field(default_factory=datetime.utcnow, index=True)  # UTC
+
+
+class PositionAlertFeedback(SQLModel, table=True):
+    """Owner-reported usefulness, independent of delivery, fills and habit verdicts.
+
+    The alert identity survives journal rebuilds. One current response per alert;
+    version guards edits and makes a lost-response retry safe.
+    """
+
+    __tablename__ = "position_alert_feedback"
+
+    alert_id: uuid.UUID = Field(foreign_key="position_alert.id", primary_key=True)
+    rating: str  # prompted_review | already_aware | too_late | not_useful
+    reason: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    version: int = 1
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class RadarAlert(SQLModel, table=True):
+    """One Radar phone ping (``engine/radar_alerts.py``) for a newly detected Radar event, written
+    once per event: the unique event id keeps a restart or a second process from recording it twice.
+    The Radar file itself stays append-only and alert-free; this outbox lives in the journal database
+    so ``/radar/proof`` can count alerted events apart from events merely seen in the feed. Delivery
+    is at-most-once, as position alerts are; a capped event is written ``skipped`` and never sent."""
+
+    __tablename__ = "radar_alert"
+    __table_args__ = (
+        UniqueConstraint("event_id", name="uq_radar_alert_event"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    event_id: str = Field(index=True)  # the Radar event, e.g. rv0-2026-10-22-spy-lad-up-1
+    session_date: str = Field(index=True)
+    rule_version: str
+    kind: str  # relative_to_spy | relative_to_sector | group_move | dip_turn | gap_reversal
+    subject: str = Field(index=True)  # the stock, or the group name: the hourly cap's key
+    title: str  # e.g. "Radar: LAD +5.3% vs SPY +0.1%"
+    body: str  # the feed's summary and the time
+    first_seen_at: datetime  # UTC, the event's first sighting
+    detected_at: datetime = Field(default_factory=datetime.utcnow)
+    delivery: str = Field(default="pending", index=True)  # pending | sending | sent | expired | unknown | skipped | held (notification policy)
+    attempts: int = 0
+    next_attempt_at: Optional[datetime] = None
+    claimed_at: Optional[datetime] = None
+    delivered_at: Optional[datetime] = None
+    last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+class RadarSetup(SQLModel, table=True):
+    """One Radar setup card (``engine/radar_setup.py``): what a setup-kind Radar event (``dip_turn``,
+    ``gap_reversal``) looked like as a trade idea the minute it was first seen, frozen once per event. The
+    levels, the candidate contract and the owner's record line are what the phone ping showed; ``plan_*`` is
+    the owner's Plan it tap (``engine/radar_setup_plan.py``) and ``paper_*`` the paper result every card gets
+    (``engine/radar_setup_paper.py``). Advice only: nothing here places, changes or suggests an order.
+    Additive; the Radar file stays append-only and nothing here touches fills, trades or accounts."""
+
+    __tablename__ = "radar_setup"
+    __table_args__ = (
+        UniqueConstraint("event_id", name="uq_radar_setup_event"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    event_id: str = Field(index=True)  # the Radar event, e.g. rd0-2026-11-10-dip-nbis-up-1
+    session_date: str = Field(index=True)  # New York trading day
+    rule_version: str
+    kind: str  # dip_turn | gap_reversal
+    symbol: str = Field(index=True)
+    direction: str  # up | down
+    entry: float  # the stock's last at the first sighting
+    invalidation: float  # the session low (up) or high (down) the setup is built on
+    contract_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))  # the candidate contract as quoted then; None when no liquid one
+    record_text: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))  # the owner's record line shown
+    created_at: datetime = Field(default_factory=datetime.utcnow)  # UTC
+    plan_state: str = Field(default="none", sa_column_kwargs={"server_default": "none"})  # none | planned | refused
+    planned_at: Optional[datetime] = None  # UTC
+    investigation_id: Optional[str] = None  # the plan's desk thread
+    plan_note: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))  # why a tap was refused
+    paper_state: str = Field(default="none", index=True, sa_column_kwargs={"server_default": "none"})  # none | pending | open | closed | unresolved
+    paper_entry_price: Optional[float] = None  # the contract's ask at the first fresh quote after the card
+    paper_entry_at: Optional[datetime] = None  # UTC
+    paper_exit_price: Optional[float] = None  # the bid at the first fresh quote after the exit condition
+    paper_exit_at: Optional[datetime] = None  # UTC
+    paper_exit_reason: Optional[str] = None  # invalidation | time_stop | session_close
+    paper_pnl: Optional[float] = None  # dollars per contract, after commissions
+    paper_note: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))  # why it is unresolved
+
+
+class CallCheck(SQLModel, table=True):
+    """One checked call (``engine/call_check.py``): a trade call the owner shared from Discord (Telegram or the desk's
+    Check a call tab), what the copilot read from it, the card it gave, and the underlying's price and the contract's
+    quote at the moment he checked, so a later report can score it from that price, never from the posted one.
+    ``outcome`` is his Pass; a plan he saved from it is the pre-trade plan whose origin is ``checked_call:<id>``.
+    Advice only: nothing here places, sizes or suggests an order. Additive; touches no fills, trades or accounts."""
+
+    __tablename__ = "call_check"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    checked_at: datetime = Field(default_factory=datetime.utcnow, index=True)  # UTC
+    day: date = Field(index=True)  # New York day
+    source: str  # desk | telegram
+    raw_text: str = Field(sa_column=Column(Text, nullable=False))  # the shared message as sent ("(screenshot)" for an image)
+    symbol: Optional[str] = Field(default=None, index=True)  # the ticker read, None when none could be read
+    reading_json: str = Field(sa_column=Column(Text, nullable=False))  # ticker, expiry, strike, side, entry, stop, target
+    verdict: Optional[str] = None  # Pass | Wait | Draft; None when nothing could be checked
+    card_json: str = Field(sa_column=Column(Text, nullable=False))  # headline, tiles, against, changes_if, others, note
+    underlying_price: Optional[float] = None  # the underlying's last at the check
+    quote_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))  # underlying and contract quote then
+    outcome: Optional[str] = None  # passed; None until he answers
+    outcome_at: Optional[datetime] = None  # UTC
+    turn_id: Optional[str] = None  # its copilot_turn row
+
+
+class PlanNudge(SQLModel, table=True):
+    """One plan phone ping for a new position (``engine/plan_nudges.py``): the
+    unplanned-entry nudge, or the one-tap link ping when a saved plan is suggested
+    for it. Written once per position: the unique position anchor keeps a restart or a second process from
+    recording it twice. Delivery is an outbox on the same row, as position alerts are."""
+
+    __tablename__ = "plan_nudge"
+    __table_args__ = (
+        UniqueConstraint("account_id", "source_key", name="uq_plan_nudge_position"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    account_id: uuid.UUID
+    source_key: str = Field(index=True)  # the first entry fill's source identity
+    trade_id: uuid.UUID  # the trade when it fired (trades are rebuilt; read by source_key)
+    # no_plan: plan it now; link: a saved plan is suggested for it, tap to link (the owner's tap is the link)
+    kind: str = Field(default="no_plan", sa_column_kwargs={"server_default": "no_plan"})
+    ticker: str
+    contract: str  # e.g. "NBIS 11/21/26 100C"
+    side: str  # the first entry's opening side
+    contracts: float  # entered so far
+    price: float  # share-weighted entry price, in the fill's units (per contract for options)
+    opened_at: datetime  # the first entry fill, a New York wall clock
+    detected_at: datetime = Field(default_factory=datetime.utcnow)
+    delivery: str = Field(default="pending", index=True)  # pending | sending | sent | expired | unknown | skipped | held
+    attempts: int = 0
+    next_attempt_at: Optional[datetime] = None
+    claimed_at: Optional[datetime] = None
+    delivered_at: Optional[datetime] = None
+    last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+class FillInterrupt(SQLModel, table=True):
+    """One judged entry fill (``engine/fill_interrupts.py``): the habit rules it fired, if any, and the phone
+    message's outbox. Written once per fill: the unique fill anchor (its source identity, never the fill or trade
+    UUID, which a re-import or rebuild replaces) keeps a rebuild, restart or second process from judging it twice.
+    A fill that fired nothing is kept as ``none`` so it is never judged again."""
+
+    __tablename__ = "fill_interrupt"
+    __table_args__ = (
+        UniqueConstraint("account_id", "fill_key", name="uq_fill_interrupt_fill"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    account_id: uuid.UUID
+    fill_key: str = Field(index=True)  # the judged entry fill's source identity
+    position_key: str = Field(index=True)  # the position's first entry fill's source identity (the policy anchor)
+    trade_id: uuid.UUID  # the trade when it fired (trades are rebuilt; read by position_key)
+    ticker: str
+    contract: str  # e.g. "NBIS 11/21/26 160C"
+    kinds: str  # comma-separated rules fired, newest-first order (fill_interrupts.KINDS, after ``cut_line`` when it has the cut line); empty when none
+    title: str
+    body: str = Field(sa_column=Column(Text, nullable=False))
+    executed_at: datetime  # the fill, a New York wall clock
+    detected_at: datetime = Field(default_factory=datetime.utcnow)
+    delivery: str = Field(default="pending", index=True)  # none | pending | sending | sent | expired | unknown | held
+    attempts: int = 0
+    next_attempt_at: Optional[datetime] = None
+    claimed_at: Optional[datetime] = None
+    delivered_at: Optional[datetime] = None
+    last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    late_reason: Optional[str] = None
+    noted_at: Optional[datetime] = None  # the owner tapped Noted
+
+
+class PositionCompanion(SQLModel, table=True):
+    """One unplanned long option the copilot adopted (``engine/position_companion.py``): its saved investigation, the
+    provisional plan (``plan_json``), the Telegram thread's root message and each update (``updates_json``). Written once
+    per position: the unique position anchor keeps a trade rebuild, a restart or a second process from adopting it twice."""
+
+    __tablename__ = "position_companion"
+    __table_args__ = (
+        UniqueConstraint("account_id", "source_key", name="uq_position_companion_position"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    account_id: uuid.UUID
+    source_key: str = Field(index=True)  # the first entry fill's source identity
+    trade_id: uuid.UUID  # the trade when it was adopted (trades are rebuilt; read by source_key)
+    ticker: str
+    contract: str  # e.g. "NBIS 11/21/26 160C"
+    option_type: str  # call | put
+    expiration: date
+    opened_at: datetime  # the first entry fill, a New York wall clock
+    detected_at: datetime = Field(default_factory=datetime.utcnow)
+    # adopting (the turn is running) | draft | armed (Confirm armed the invalidation) | ignored | closed | failed |
+    # not_followed (a ticker hidden on the desk: never adopted, no turn; claimed again once it is followed)
+    state: str = Field(default="adopting", index=True)
+    watched: bool = True  # False: adopt-only, past COMPANION_MAX_POSITIONS (the newest win)
+    investigation_id: Optional[uuid.UUID] = None
+    plan_json: str = Field(default="{}", sa_column=Column(Text, nullable=False))
+    alert_id: Optional[uuid.UUID] = None  # the invalidation level alert Confirm armed
+    message_id: Optional[str] = None  # the adopt message's Telegram id: every later message replies to it
+    delivery: str = Field(default="pending")  # the adopt ping: pending | sent | held | unknown | failed | off
+    updates_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+    last_update_at: Optional[datetime] = None  # the adopt or the last update (UTC): triggers count after it
+    last_underlying: Optional[float] = None  # the underlying then, for the move trigger
+    decided_at: Optional[datetime] = None  # the Confirm or Ignore tap
+    closed_at: Optional[datetime] = None
+    last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+
+class PlanTimeStop(SQLModel, table=True):
+    """A confirmed copilot plan's time stop (``engine/plan_time_stops.py``): one
+    phone ping at ``due_at`` if a position in ``symbol`` opened after the plan is
+    still open then, else recorded ``skipped``. ``client_id`` is minted once per
+    plan card, so a retried Confirm returns the first row. Delivery is an outbox
+    on the same row, at most once, as plan nudges are."""
+
+    __tablename__ = "plan_time_stop"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    client_id: str = Field(unique=True)
+    investigation_id: str = Field(index=True)  # the copilot investigation the plan came from
+    symbol: str
+    text: str  # the owner's words, e.g. "out by 15:30"
+    due_at: datetime  # UTC
+    created_at: datetime = Field(default_factory=datetime.utcnow)  # UTC: the plan's Confirm
+    delivery: str = Field(default="scheduled", index=True)  # scheduled | pending | sending | sent | skipped | expired | unknown | held
+    trade_id: Optional[uuid.UUID] = None  # the open position it pinged about
+    detected_at: Optional[datetime] = None  # UTC: when it came due and was judged
+    attempts: int = 0
+    next_attempt_at: Optional[datetime] = None
+    claimed_at: Optional[datetime] = None
+    delivered_at: Optional[datetime] = None
+    last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+class PremarketPrep(SQLModel, table=True):
+    """One trading morning's pre-market prep (``engine/premarket_prep.py``): the
+    copilot's short prep, saved as an investigation, and its single phone ping.
+    The unique ``day`` (New York) is the once-a-day guard: a restart or a second
+    process cannot prepare or send a second one. Delivery is an outbox on the same
+    row, at most once, as plan nudges are."""
+
+    __tablename__ = "premarket_prep"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    day: date = Field(unique=True)
+    detected_at: datetime = Field(default_factory=datetime.utcnow)  # UTC: when the day's prep was claimed
+    investigation_id: Optional[str] = None  # the saved copilot investigation the ping opens
+    fallback: bool = False  # the copilot turn failed: the ping carries the raw facts
+    body: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    delivery: str = Field(default="preparing", index=True)  # preparing | pending | sending | sent | expired | unknown | held
+    attempts: int = 0
+    next_attempt_at: Optional[datetime] = None
+    claimed_at: Optional[datetime] = None
+    delivered_at: Optional[datetime] = None
+    last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+class WeekReviewAuto(SQLModel, table=True):
+    """One week's automatic Review my week (``engine/week_review_auto.py``): the
+    copilot's review, saved as an investigation, the practice it proposed (shown
+    as a card when the owner opens it) and its single phone ping. The unique
+    ``week_start`` (a Monday) is the once-a-week guard; a week with no closed
+    trade is recorded ``skipped``. Delivery is an outbox on the same row, at most
+    once, as the pre-market prep's."""
+
+    __tablename__ = "week_review_auto"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    week_start: date = Field(unique=True)
+    detected_at: datetime = Field(default_factory=datetime.utcnow)  # UTC: when the week's review was claimed
+    investigation_id: Optional[str] = None  # the saved copilot investigation the ping opens
+    fallback: bool = False  # the copilot turn failed: the ping carries the week's facts
+    title: Optional[str] = None
+    body: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    proposal_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))  # the practice card, if proposed
+    delivery: str = Field(default="preparing", index=True)  # preparing | skipped | pending | sending | sent | expired | unknown | held
+    attempts: int = 0
+    next_attempt_at: Optional[datetime] = None
+    claimed_at: Optional[datetime] = None
+    delivered_at: Optional[datetime] = None
+    last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+class DayReplay(SQLModel, table=True):
+    """One trading day's Watch your day (``engine/day_replay.py``): the replay
+    clips of each symbol traded, built at the close and kept as private files,
+    and the single phone ping that opens them. The unique ``day`` is the
+    once-a-day guard; a day with no fill is recorded ``skipped``. Delivery is an
+    outbox on the same row, at most once, as the week review's."""
+
+    __tablename__ = "day_replay"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    day: date = Field(unique=True)  # New York trading day
+    detected_at: datetime = Field(default_factory=datetime.utcnow)  # UTC: when the day was claimed
+    symbols: Optional[str] = None  # comma separated, the clips built
+    fills: int = 0
+    pings: int = 0
+    title: Optional[str] = None
+    body: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    delivery: str = Field(default="preparing", index=True)  # preparing | skipped | pending | sending | sent | expired | unknown | held
+    attempts: int = 0
+    next_attempt_at: Optional[datetime] = None
+    claimed_at: Optional[datetime] = None
+    delivered_at: Optional[datetime] = None
+    last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+class EveningReview(SQLModel, table=True):
+    """One trading day's evening review ping (``engine/evening_review.py``): what the desk had waiting for review
+    after the close and the single ping that opens Close the day. The unique ``day`` is the once-a-day guard; a day
+    with nothing waiting is recorded ``skipped``. Delivery is an outbox on the same row, at most once."""
+
+    __tablename__ = "evening_review"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    day: date = Field(unique=True)  # New York trading day
+    detected_at: datetime = Field(default_factory=datetime.utcnow)  # UTC: when the day was counted
+    review: int = 0  # symbols still asking their close question
+    alerts: int = 0  # retired 2026-11-10: ratings are no longer counted as waiting; kept 0 (no migration)
+    radar: int = 0  # retired 2026-11-10, as ``alerts``
+    fills: int = 0  # fills waiting to link
+    body: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    delivery: str = Field(default="pending", index=True)  # skipped | pending | sending | sent | expired | unknown | held
+    attempts: int = 0
+    next_attempt_at: Optional[datetime] = None
+    claimed_at: Optional[datetime] = None
+    delivered_at: Optional[datetime] = None
+    last_error: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+class CopilotTurn(SQLModel, table=True):
+    """One copilot turn's model and cost (``ai/copilot_spend.py``): what answered, rounds, tokens and the estimated
+    USD, so the day's API spend can be capped and shown. Additive; it keeps no prompt or answer text."""
+
+    __tablename__ = "copilot_turn"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    started_at: datetime = Field(default_factory=utc_now_naive, index=True)
+    backend: str  # anthropic | plan | fake
+    billing: str  # api | api_background | claude_plan (before the API move) | none
+    model: Optional[str] = None
+    symbol: Optional[str] = None
+    rounds: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cost_usd: float = Field(default=0.0, sa_column=Column(DECIMAL_18_6, nullable=False))
+    total_ms: Optional[int] = None
+    # Measurement (docs/copilot-lab.md § Measuring the copilot); null on rows written before it.
+    kind: Optional[str] = Field(default=None, index=True)  # ask | plan | review | week_review | moment | changes | compare | pushback | briefing | prep | companion | shadow
+    source: Optional[str] = None  # desk | charts | radar | panel | telegram | prep | week_review | companion | shadow
+    investigation_id: Optional[uuid.UUID] = Field(default=None, index=True)  # the saved conversation, linked when it is saved
+    tool_names: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))  # JSON list, the owner-context read left out
+    first_text_ms: Optional[int] = None
+    max_silence_ms: Optional[int] = None
+    cache_creation_input_tokens: Optional[int] = None
+    error: Optional[str] = None  # the turn's error code, "stopped" when the owner stopped it, a refusal code when none ran
+    effort: Optional[str] = None
+    evidence: Optional[str] = None  # live | fixture | replay
+    # Where the owner's wait went (docs/copilot-lab.md § What every turn records): JSON with the owner context read, each
+    # round's model and tool time, and each tool call's time and split. Null on rows written before it.
+    timings: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+class PhonePing(SQLModel, table=True):
+    """One copilot-side phone ping as the notification policy judged it
+    (``engine/notification_policy.py``): the sender's own row (``sender`` plus
+    ``source_id``, unique, so a retry reuses the record), the position it is
+    anchored to, the decision (``sent`` means handed to the sender to send;
+    ``merged``, ``suppressed`` and ``over_cap`` were held) and, once the fills
+    arrive, what the owner did next (``then``). Additive: every sender keeps its
+    own outbox row; this is the one place every ping and every hold is listed."""
+
+    __tablename__ = "phone_ping"
+    __table_args__ = (
+        UniqueConstraint("sender", "source_id", name="uq_phone_ping_source"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    sender: str  # position_alerts | plan_nudges | plan_time_stops | level_alerts | research | premarket_prep
+    source_id: str  # the sender's own row id
+    kind: str  # expiry_final | invalidation | giveback | expiry_first | time_stop | entry | hold_hour | wrong_way | nudge | link | prep | research
+    rank: int  # the kind's place in the priority order, 0 first
+    symbol: Optional[str] = None
+    anchor: Optional[str] = Field(default=None, index=True)  # the position: "<account id>:<first entry fill's source key>"
+    trade_id: Optional[uuid.UUID] = None  # the trade when it was judged (trades are rebuilt; the anchor is the identity)
+    decision: str = Field(index=True)  # sent | merged | suppressed | over_cap
+    reason: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    title: str
+    body: str = Field(sa_column=Column(Text, nullable=False))
+    merged_into: Optional[uuid.UUID] = None  # the earlier ping this one's text rides with
+    decided_at: datetime = Field(default_factory=datetime.utcnow, index=True)  # UTC
+    delivered_at: Optional[datetime] = None  # UTC: ntfy accepted it (or the send may have reached the phone)
+    then: Optional[str] = None  # entered | no_entry | closed | trimmed | held | linked | not_linked | unmatched
+    then_minutes: Optional[int] = None  # minutes from the ping to the fill or link that answered it
+    image: Optional[str] = None  # attached | none (sent as text alone) | off (PING_IMAGES_ENABLED=false); engine/ping_images.py
+    cut_details: Optional[dict] = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))
+    judged_at: Optional[datetime] = None  # UTC: when ``then`` was decided from the fills
+
+
+class PracticeGoal(SQLModel, table=True):
+    """The one thing the owner chose to practice (``engine/practice_goal.py``):
+    proposed by Review my week, edited and confirmed on its card. ``measure`` is
+    one the app can score from existing data; ``target`` is a share (0-1) or,
+    for ``max_trades_per_day``, the daily cap. One ``active`` goal at a time: a
+    new Confirm ends the last one (``scored`` once its first week is over,
+    ``dropped`` before). Additive; nothing else reads or changes it."""
+
+    __tablename__ = "practice_goal"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    text: str = Field(sa_column=Column(Text, nullable=False))
+    measure: str  # plan_before_entry | exit_at_invalidation | respond_to_giveback_15m | no_trade_after_hour_red | no_opening_while_green | max_trades_per_day
+    target: Optional[float] = None
+    week_start: date  # the Monday (New York) of the first week it is practiced
+    investigation_id: Optional[str] = None  # the review conversation it came from, when saved
+    status: str = Field(default="active", index=True)  # active | scored | dropped
+    created_at: datetime = Field(default_factory=datetime.utcnow)  # UTC
+    ended_at: Optional[datetime] = None  # UTC: when a newer goal replaced it
 
 
 class CaptureTemplate(SQLModel, table=True):
@@ -485,6 +1152,8 @@ class TradeCapture(SQLModel, table=True):
     strike: Optional[float] = None
     expiration: Optional[date] = None
     quantity: Optional[float] = None
+    # A plan's optional profit target: the underlying's price it aims for (a copilot plan card's Target). None: no target.
+    target_price: Optional[float] = None
     context_state: str  # captured | unavailable
     context_json: str = Field(default="{}", sa_column=Column(Text, nullable=False))
     image_state: str  # pending | saved | unavailable
@@ -503,6 +1172,11 @@ class TradeCapture(SQLModel, table=True):
     transcribed_at: Optional[datetime] = None
     transcript_job_id: Optional[uuid.UUID] = None
     not_taken_at: Optional[datetime] = None  # "Did not take trade"
+    # What prompted the plan (docs/copilot-lab.md § Origin): radar_event | thesis_watch | premarket_prep | chart |
+    # dashboard | copilot | manual; the Radar event, thesis-watch trigger or investigation id; and the context line.
+    origin_kind: Optional[str] = Field(default=None, index=True)
+    origin_ref: Optional[str] = Field(default=None, index=True)
+    origin_text: Optional[str] = None
 
 
 class CaptureLink(SQLModel, table=True):
@@ -532,17 +1206,82 @@ class CaptureLink(SQLModel, table=True):
     unlinked_at: Optional[datetime] = None  # UTC
 
 
+class CheckLink(SQLModel, table=True):
+    """A saved Jo check (the Check service's ``chk_…`` ID) linked by the owner to
+    the journal activity that followed it, in the CaptureLink style: anchored in
+    a fill's source identity (account plus ``raw_email_id``), resolved to its
+    current trade on every read. ``target`` says whether the owner chose the
+    whole trade (its first entry fill) or one fill. The check itself lives in
+    the Check ledger and is never copied or edited here; a link asserts nothing
+    about whether the advice was followed. Unlinking stamps ``unlinked_at``."""
+
+    __tablename__ = "check_link"
+    __table_args__ = (
+        Index("uq_check_link_active", "check_id", "account_id", "source_key", unique=True,
+              sqlite_where=text("unlinked_at IS NULL"), postgresql_where=text("unlinked_at IS NULL")),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    check_id: str = Field(index=True)
+    account_id: uuid.UUID
+    source_key: str = Field(index=True)  # Fill.raw_email_id of the anchor fill
+    target: str  # trade | fill
+    method: str  # possible_match | manual
+    linked_at: datetime = Field(default_factory=datetime.utcnow)  # UTC
+    unlinked_at: Optional[datetime] = None  # UTC
+
+
 class TradeCaptureNote(SQLModel, table=True):
     """Something added to a capture later, never replacing it: a transcript
-    correction or a reflection. Always shown as written after the capture."""
+    correction or a reflection. Always shown as written after the capture.
+
+    A note written on the desk about a trade (``engine/trade_notes.py``) also
+    carries that trade's anchor, as a ``CaptureLink`` does: the account and the
+    ``raw_email_id`` of its first entry fill, resolved through that fill on every
+    read. Its ``capture_id`` is the trade's linked plan when it has one, and
+    empty when it has none: a note is never a plan."""
 
     __tablename__ = "trade_capture_note"
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
-    capture_id: uuid.UUID = Field(sa_column=Column(Uuid, ForeignKey("trade_capture.id"), nullable=False, index=True))
+    capture_id: Optional[uuid.UUID] = Field(default=None, sa_column=Column(Uuid, ForeignKey("trade_capture.id"), nullable=True, index=True))
     kind: str  # transcript_correction | note
     text: str = Field(sa_column=Column(Text, nullable=False))
     created_at: datetime = Field(default_factory=datetime.utcnow)
+    account_id: Optional[uuid.UUID] = None  # a desk note's trade anchor (with source_key); None on a plan's own note
+    source_key: Optional[str] = Field(default=None, index=True)  # Fill.raw_email_id of the trade's first entry
+    # The voice journal's read of a desk note (engine/voice_journal.py): setup, mistakes, cut_rule, why_out, lesson, or
+    # its error; None while unread.
+    tags_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+class TradeAiTag(SQLModel, table=True):
+    """One model-written review tag per closed long option trade: its setup, its mistakes and whether it broke the cut
+    rule (held a 0-3 DTE option down 20%+ past an hour, or added below cost). Written by a one-off batch
+    (``scripts/load_trade_ai_tags.py``), read by ``engine/trade_ai_tags.py``. Anchored like a desk note, in the
+    account and the ``raw_email_id`` of the trade's first entry fill, so a trade rebuild keeps its tag. Never changes a
+    trade, fill or money value. ``rule_broken_computed`` is the deterministic check from fills and minute bars;
+    ``broke_cut_rule`` is the model's reading of the same rule."""
+
+    __tablename__ = "trade_ai_tag"
+    __table_args__ = (UniqueConstraint("account_id", "source_key", name="uq_trade_ai_tag_anchor"),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    account_id: uuid.UUID = Field(index=True)
+    source_key: str = Field(index=True)  # Fill.raw_email_id of the trade's first entry
+    trade_id_at_tagging: Optional[uuid.UUID] = None  # informational: trade ids change on rebuild
+    setup: str
+    mistakes_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+    primary_mistake: str = "none"
+    broke_cut_rule: bool = False
+    rule_broken_computed: bool = False
+    grade: Optional[str] = None
+    confidence: Optional[float] = None
+    rationale: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    facts_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    model: str
+    batch_id: Optional[str] = None
+    tagged_at: datetime = Field(default_factory=datetime.utcnow)  # UTC
 
 
 class StrategyDefinition(SQLModel, table=True):
@@ -1398,6 +2137,129 @@ class ScannerEvent(SQLModel, table=True):
     data_json: str = Field(sa_column=Column(Text, nullable=False))
 
 
+class ShadowBookDecision(SQLModel, table=True):
+    """One shadow-book decision on one Radar event (``engine/shadow_book.py``): the copilot's own paper book, never
+    the owner's. The unique ``radar_event_id`` is the one-decision-per-event guard, claimed (``deciding``) before the
+    turn starts, so a restart never decides an event twice. ``plan_json`` is the frozen plan; the position's economics
+    are the fold of its ``ShadowBookEvent`` rows. Additive; nothing here touches fills, trades, accounts or alerts."""
+
+    __tablename__ = "shadow_book_decision"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    radar_event_id: str = Field(unique=True)
+    session_date: date = Field(index=True)  # New York trading day
+    symbol: Optional[str] = None  # the plan's symbol, else the event's first
+    event_json: str = Field(sa_column=Column(Text, nullable=False))  # the Radar event as the turn saw it
+    status: str  # deciding | plan | skip | error | not_decided | filtered
+    reason: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))  # skip, error or not-decided reason
+    plan_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    model: Optional[str] = None
+    claimed_at: datetime = Field(default_factory=utc_now_naive)  # UTC
+    decided_at: Optional[datetime] = None  # UTC: when the answer was stored, the entry's decision time
+
+
+class ShadowBookEvent(SQLModel, table=True):
+    """One append-only paper fact for a shadow-book plan: entry, exit_intent, exit or unresolved. The position is the
+    fold of these rows; the unique (decision, event_type) pair keeps a retry or restart from recording a fact twice."""
+
+    __tablename__ = "shadow_book_event"
+    __table_args__ = (UniqueConstraint("decision_id", "event_type", name="uq_shadow_book_event_type"),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    decision_id: uuid.UUID = Field(foreign_key="shadow_book_decision.id", index=True)
+    event_type: str  # entry | exit_intent | exit | unresolved
+    effective_at: datetime  # UTC: the quote or market moment the event is about
+    recorded_at: datetime  # UTC: when this server stored it
+    data_json: str = Field(sa_column=Column(Text, nullable=False))
+
+
+class PaperRun(SQLModel, table=True):
+    """One run of the owner's own paper account (``engine/paper_book.py``): its starting cash and when it started. A
+    reset adds a new run; the newest is the current one and every older run keeps its history. Insert-only. Separate
+    from fills, trades, accounts and the copilot's shadow book."""
+
+    __tablename__ = "paper_run"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    starting_cash: float
+    started_at: datetime = Field(default_factory=utc_now_naive, index=True)  # UTC
+    # ``live`` (the paper account, ``paper_book``) or ``replay`` (one practice run on a past day, ``paper_replay``):
+    # the two never mix. ``replay_day`` is the New York day a replay run plays.
+    kind: str = Field(default="live", sa_column_kwargs={"server_default": "live"})
+    replay_day: date | None = None
+
+
+class PaperEvent(SQLModel, table=True):
+    """One append-only fact of the owner's paper book: a position opened, closed (in part or whole) or settled at
+    expiry. A position is the fold of its rows; ``order_key`` (the order's own key, or ``expire:<position>``) is unique,
+    so a double tap or a second settle never records a fact twice. Never touches fills, trades, accounts or P&L."""
+
+    __tablename__ = "paper_event"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    run_id: uuid.UUID = Field(foreign_key="paper_run.id", index=True)
+    position_id: uuid.UUID = Field(index=True)
+    kind: str  # open | close | expire; the orders' and switches' own: order | cancel | lapse | auto | touch | trigger | levels | cut
+    order_key: str = Field(unique=True)
+    effective_at: datetime  # UTC: the quote (or the expiry's close) the fill priced from
+    recorded_at: datetime = Field(default_factory=utc_now_naive)  # UTC
+    data_json: str = Field(sa_column=Column(Text, nullable=False))
+
+
+class PaperEquity(SQLModel, table=True):
+    """The paper account's value once a minute in the regular session (``engine/paper_equity.py``): cash plus every open
+    position at the prices the paper runner judged with, for the Paper home's portfolio graph. ``equity`` is None when a
+    held leg had no price (never a zero); ``prices_at`` is the oldest of those prices' times. Insert-only, one row per
+    run and minute (the recorder checks the minute; the constraint stops an exact twin); never touches fills, trades, accounts or P&L."""
+
+    __tablename__ = "paper_equity"
+    __table_args__ = (UniqueConstraint("run_id", "at", name="uq_paper_equity_minute"),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    run_id: uuid.UUID = Field(foreign_key="paper_run.id", index=True)
+    at: datetime  # UTC: when the minute's point was taken
+    equity: float | None = None
+    cash: float
+    prices_at: datetime | None = None  # UTC
+    open_positions: int = 0
+
+
+class TradingRuleRecord(SQLModel, table=True):
+    """His own trading rules and the checklists of real orders he copied (``engine/trading_rules.py``). Insert-only:
+    ``kind`` ``rules`` is one saved list (the newest is the list); ``ticket`` is one real order's checklist, kept when he
+    copied it from the Ticket, keyed to its saved plan (``investigation_id``); ``goals`` is one saved list of his weekly
+    goals (``engine/weekly_goals.py``; the newest is the list). A paper entry's checklist lives in its own paper event
+    instead. Never touches fills, trades, accounts or P&L."""
+
+    __tablename__ = "trading_rule_record"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    kind: str = Field(index=True)  # rules | ticket | goals
+    record_key: str = Field(unique=True)
+    investigation_id: Optional[str] = Field(default=None, index=True)
+    recorded_at: datetime = Field(default_factory=utc_now_naive, index=True)  # UTC
+    data_json: str = Field(sa_column=Column(Text, nullable=False))
+
+
+class DeskUseDay(SQLModel, table=True):
+    """How much he used each piece of the copilot desk on one New York day, on one device size (``engine/desk_use.py``):
+    opens, taps and seconds on screen (15-second buckets), summed per day. Only piece ids from the desk's own catalog
+    (``frontend/lib/deskUse.ts``): no keystrokes, no message text, no tickers. Stays in this database; never touches
+    fills, trades, accounts or P&L."""
+
+    __tablename__ = "desk_use_day"
+    __table_args__ = (UniqueConstraint("day", "size", "piece", name="uq_desk_use_day_piece"),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    day: date = Field(index=True)  # New York
+    size: str  # desk | phone
+    piece: str
+    opens: int = Field(default=0)
+    taps: int = Field(default=0)
+    seen_s: int = Field(default=0)
+    updated_at: datetime = Field(default_factory=utc_now_naive)  # UTC
+
+
 class MarketContextItem(SQLModel, table=True):
     """External market context for the pre-trade check (advisor step 9): each
     tracked symbol's next earnings date and a live VIX quote, from Tradier.
@@ -1419,3 +2281,308 @@ class MarketContextItem(SQLModel, table=True):
     observed_at: Optional[datetime] = None   # vix: provider trade time (UTC)
     fetched_at: datetime                     # UTC, when the provider data was read (a cached calendar keeps its age)
     source: str
+
+
+class CopilotCarry(SQLModel, table=True):
+    """The evidence one copilot turn kept for the conversation's next (``app/ai/copilot.py`` § carry): its tool results,
+    clipped, as the "Earlier evidence" block. Kept here as well as in the process so a follow-up after a restart or a
+    reload reads none of it again; found by its ``carry_id`` (the id the panel sends back) or, after a reload, by the
+    conversation's investigation. Rows older than the carry's TTL are pruned on write."""
+
+    __tablename__ = "copilot_carry"
+
+    carry_id: str = Field(primary_key=True, max_length=32)
+    investigation_id: Optional[uuid.UUID] = Field(default=None, index=True)
+    mode: str = Field(max_length=16)  # live | replay | fixture: evidence never crosses modes
+    items_json: str = Field(sa_column=Column(Text, nullable=False))
+    saved_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+
+
+class CopilotInvestigation(SQLModel, table=True):
+    """A saved Copilot Lab conversation or background research result
+    (docs/copilot-lab.md; app/engine/copilot_investigations.py). Text only: the
+    transcript holds role/content pairs, the evidence list holds references
+    (tool name, as-of time, provenance kind, which answer used it), never the
+    data, and findings hold a research job's cited summary. Links to
+    follow-ups, plans or decisions are deliberately absent."""
+
+    __tablename__ = "copilot_investigation"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)  # UUID: the app role has no sequence grants.
+    main_day: Optional[date] = Field(default=None, index=True)  # New York calendar day of a Main chat segment
+    source: str = Field(default="copilot", index=True)  # "copilot" | "research_job" | "jo"
+    title: str
+    symbol: Optional[str] = Field(default=None, index=True)
+    status: str = Field(default="open")      # "open" | "closed"
+    conclusion: Optional[str] = None         # optional one line
+    transcript_json: str = Field(sa_column=Column(Text, nullable=False))
+    evidence_json: str = Field(sa_column=Column(Text, nullable=False))
+    findings_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))  # validated Findings
+    revision: int = Field(default=1)         # bumped on every save; a stale save is refused
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+
+
+class JoRedTeamRequest(SQLModel, table=True):
+    """The owner's request that Jo argue against one confirmed copilot plan (docs/agent/dots-integration.md § Jo
+    research role). The plan's fields are copied at request time; the copilot's answer text never is. Jo's answer is a
+    saved research record (``answer_investigation_id``, source ``jo``) shown on the plan card."""
+
+    __tablename__ = "jo_red_team_request"
+    __table_args__ = (UniqueConstraint("investigation_id", "proposal_id"),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    investigation_id: str = Field(index=True)  # the plan's thread (the plan id on the Plans board)
+    proposal_id: str                            # the confirmed plan card within it
+    symbol: str
+    direction: str                              # "long" | "short"
+    instrument: str                             # "stock" | "calls" | "puts"
+    contract: Optional[str] = None
+    thesis: str
+    entry: str
+    invalidation: str
+    time_stop: Optional[str] = None
+    status: str = Field(default="pending", index=True)  # "pending" | "answered"
+    created_at: datetime = Field(default_factory=utc_now_naive)
+    answered_at: Optional[datetime] = None
+    answer_investigation_id: Optional[uuid.UUID] = None
+
+
+class JoResearchImport(SQLModel, table=True):
+    """One imported Jo research submission, committed with the research record it became, so a re-run of the
+    importer after a lost receipt finds it instead of saving it twice."""
+
+    __tablename__ = "jo_research_import"
+
+    submission_key: str = Field(primary_key=True)  # the Check operation key (64 hex)
+    kind: str
+    investigation_id: uuid.UUID
+    request_id: Optional[uuid.UUID] = None
+    imported_at: datetime = Field(default_factory=utc_now_naive)
+
+
+class ResearchJob(SQLModel, table=True):
+    """One queued background research job (docs/copilot-lab.md § Research queue;
+    app/engine/research_queue.py). The input is a question, a Radar event id or a
+    saved investigation to reassess; the result is a saved investigation. The
+    dedupe key is unique so a trigger cannot queue the same work twice."""
+
+    __tablename__ = "research_job"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)  # UUID: the app role has no sequence grants.
+    kind: str                                   # "question" | "radar_event" | "reassess"
+    input_json: str = Field(sa_column=Column(Text, nullable=False))  # {question, symbols} | {event_id} | {investigation_id}
+    status: str = Field(default="queued", index=True)  # queued | running | done | failed | cancelled
+    dedupe_key: str = Field(sa_column=Column(String, nullable=False, unique=True))
+    attempts: int = Field(default=0)
+    error: Optional[str] = None                 # last failure, short text
+    cost_usd: Optional[float] = None            # summed over attempts
+    # One entry per attempt, {at, usd, estimated}: the attempt's budget is charged when it starts and replaced by the
+    # real cost once known, so the daily cap counts retries, timeouts, cancels and restarts.
+    spend_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+    # Set when a job finishes done: {material_change, material_reason, status: sent|sending|skipped|failed, reason,
+    # investigation_id, day (ET), at, message_id}. At most one phone ping per job (app/engine/research_queue.py).
+    notify_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    investigation_id: Optional[uuid.UUID] = None  # the saved result
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    next_attempt_at: datetime = Field(default_factory=datetime.utcnow)
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+
+
+class ThesisWatchTrigger(SQLModel, table=True):
+    """One thesis-watch trigger (``engine/thesis_watch.py``, docs/copilot-lab.md § Thesis watch): a new headline, a
+    move since an investigation's evidence or the prior close, or earnings within two trading days, for a symbol the
+    owner has a thesis on. Written once per dedupe key, so a restart never fires it twice; delivery is an outbox on
+    the same row (``sending`` before the ping goes out, then ``sent``, ``failed``, ``skipped`` or ``held`` with a reason)."""
+
+    __tablename__ = "thesis_watch_trigger"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)  # UUID: the app role has no sequence grants.
+    symbol: str = Field(index=True)
+    kind: str  # news | move | earnings
+    dedupe_key: str = Field(sa_column=Column(String, nullable=False, unique=True))
+    investigation_id: Optional[uuid.UUID] = Field(default=None, index=True)  # the open investigation it re-checks
+    memory_id: Optional[uuid.UUID] = None  # the thesis memory, when there is no investigation
+    held: bool = Field(default=False)  # the symbol was an open position when it fired
+    day: str = Field(index=True)  # New York date it fired on
+    fired_at: datetime = Field(default_factory=utc_now_naive)
+    text: str  # the ping's body: the headline, the move or the earnings date; third-party text is data only
+    detail_json: str = Field(default="{}", sa_column=Column(Text, nullable=False))  # url, pct, reference, basis, date
+    path: str  # the deep link the ping opens
+    delivery: str = Field(default="skipped", index=True)  # sending | sent | failed | skipped | held (notification policy)
+    reason: Optional[str] = None  # why skipped or failed
+    message_id: Optional[str] = None  # ntfy's receipt: accepted, not shown
+    reassess_job_id: Optional[uuid.UUID] = None  # the research_job queued for it, when the queue is on
+
+
+class Outcome(SQLModel, table=True):
+    """What followed one output of the app (``engine/outcomes.py``, docs/analytics.md § Outcomes): the underlying's
+    price 1 hour, 1 trading day and 5 trading days after it, what the owner did in the fills, and the dollars against
+    the obvious alternative. Filled in by the sync pipeline (08:00 and 17:00 New York) from stored bars and the journal, no
+    model or price provider call; a row with a window still open stays ``complete`` false and is recomputed next run. Additive: one
+    row per (``subject_kind``, ``subject_id``), nothing else reads or writes the sources through it."""
+
+    __tablename__ = "outcome"
+    __table_args__ = (UniqueConstraint("subject_kind", "subject_id", name="uq_outcome_subject"),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)  # UUID: the app role has no sequence grants.
+    subject_kind: str = Field(index=True)  # ping | plan | radar_event | research | shadow_decision | companion_update (reserved)
+    subject_id: str  # the source row's id (research: "<investigation id>:<symbol>")
+    source_kind: Optional[str] = None  # the source's own kind: the ping's kind, the Radar rule, the plan's setup, …
+    held: bool = Field(default=False)  # a ping the notification policy held (merged, suppressed, over cap): a control
+    symbol: Optional[str] = Field(default=None, index=True)
+    trade_id: Optional[uuid.UUID] = None  # the trade when computed (trades are rebuilt)
+    anchored_at: datetime = Field(index=True)  # UTC: the output's moment
+    reference_price: Optional[float] = None  # the underlying at that moment: the source's own price, else the nearest stored bar
+    h1: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))  # JSON {price, pct, high, low, complete}
+    d1: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    d5: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    action: Optional[str] = None  # closed | trimmed | added | held | entered | none | unknown; None while its window is open
+    alt_usd: Optional[float] = None  # $ against the obvious alternative (pings: closing at the mark; Radar: one share)
+    complete: bool = Field(default=False, index=True)  # every window and the action are final
+    computed_at: datetime = Field(default_factory=utc_now_naive)
+    version: int = 1
+
+
+
+# Company research records share the existing pure model registry.
+class ResearchCompany(SQLModel, table=True):
+    __tablename__ = "company_research_company"
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    symbol: str = Field(unique=True, index=True)
+    name: str = ""
+    cik: str | None = None
+    followed: bool = True
+    revision: int = 0
+    thesis: str = ""
+    assumptions_json: str = "[]"
+    created_at: datetime = Field(default_factory=utc_now_naive)
+    updated_at: datetime = Field(default_factory=utc_now_naive)
+
+
+class ResearchSnapshot(SQLModel, table=True):
+    __tablename__ = "company_research_snapshot"
+    __table_args__ = (UniqueConstraint("company_id", "component", "operation_id"),)
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    company_id: uuid.UUID = Field(index=True)
+    component: str
+    operation_id: str
+    provider: str
+    state: str = "ready"
+    observed_at: datetime = Field(default_factory=utc_now_naive)
+    payload_json: str
+    digest: str
+
+
+class ResearchAssignment(SQLModel, table=True):
+    __tablename__ = "company_research_assignment"
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    company_id: uuid.UUID = Field(index=True)
+    question: str
+    actor: str = "manual"
+    context_json: str
+    context_hash: str
+    status: str = "queued"
+    created_at: datetime = Field(default_factory=utc_now_naive)
+    expires_at: datetime
+
+
+class ResearchFinding(SQLModel, table=True):
+    __tablename__ = "company_research_finding"
+    __table_args__ = (UniqueConstraint("assignment_id", "operation_id"),)
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    company_id: uuid.UUID = Field(index=True)
+    assignment_id: uuid.UUID
+    operation_id: str
+    actor: str
+    payload_json: str
+    digest: str
+    disposition: str = "proposed"
+    created_at: datetime = Field(default_factory=utc_now_naive)
+
+
+class RobinhoodExecution(SQLModel, table=True):
+    """One execution Robinhood's order history reported (``engine/robinhood_fills.py``, docs/robinhood-order-fills.md).
+    The source fact, recorded once per Robinhood execution id: polling twice, a restart or a re-read of a week of
+    history finds the same id and adds nothing. Not a fill: nothing here reaches FIFO or trades. Only the account's last
+    four digits are kept, never its number. ``price`` follows the journal's convention (an option's dollars per
+    contract, a stock's per share); ``executed_at`` is a New York wall clock like ``fill.executed_at``."""
+
+    __tablename__ = "robinhood_execution"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    execution_id: str = Field(unique=True, index=True)
+    order_id: str = Field(index=True)
+    account_last4: str
+    instrument_type: str  # option | stock
+    ticker: str
+    side: str  # the journal's words: buy | sell | buy_to_open | sell_to_close | sell_to_open | buy_to_close
+    option_type: Optional[str] = None
+    strike: Optional[Decimal] = Field(default=None, sa_column=Column(DECIMAL_18_6, nullable=True))
+    expiration: Optional[date] = None
+    contracts: Decimal = Field(sa_column=Column(DECIMAL_18_6, nullable=False))
+    price: Decimal = Field(sa_column=Column(DECIMAL_18_6, nullable=False))
+    executed_at: datetime = Field(index=True)  # naive America/New_York wall clock
+    order_state: str  # Robinhood's order state at the last read (filled, partially_filled, cancelled, ...)
+    placed_agent: Optional[str] = None  # user | recurring | ... as Robinhood reports it
+    legs: int = 1  # the order's leg count; a two-leg order (a roll) is never matched or written here
+    first_seen_at: datetime = Field(default_factory=utc_now_naive)  # UTC
+
+
+class RobinhoodReconciliation(SQLModel, table=True):
+    """The outcome of pairing one Robinhood order with the journal's fills, or one email fill no order explains
+    (``engine/robinhood_fills.py``). ``key`` is ``order:<order id>`` or ``fill:<fill id>``. ``outcome``: pending (seen,
+    its email not yet due), matched, order_only, email_only or mismatch; ``action``: none, wrote_fill (a fill no email
+    will ever bring, written from the order) or would_write_fill (shadow mode's record of the same). Both versions are
+    kept on a mismatch; nothing here changes a fill. ``fill_id`` has no foreign key on purpose: a destructive resync
+    re-imports fills with new ids, and the next pass pairs again."""
+
+    __tablename__ = "robinhood_reconciliation"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    key: str = Field(unique=True, index=True)
+    order_id: Optional[str] = Field(default=None, index=True)
+    fill_id: Optional[uuid.UUID] = Field(default=None, index=True)
+    outcome: str
+    action: str = "none"
+    mode: str  # shadow | on, at the pass that last wrote this row
+    account_last4: str
+    instrument_type: str
+    ticker: str
+    side: str  # buy | sell
+    option_type: Optional[str] = None
+    strike: Optional[Decimal] = Field(default=None, sa_column=Column(DECIMAL_18_6, nullable=True))
+    expiration: Optional[date] = None
+    placed_agent: Optional[str] = None
+    rh_contracts: Optional[Decimal] = Field(default=None, sa_column=Column(DECIMAL_18_6, nullable=True))
+    rh_price: Optional[Decimal] = Field(default=None, sa_column=Column(DECIMAL_18_6, nullable=True))
+    rh_first_at: Optional[datetime] = None  # New York wall clock
+    rh_last_at: Optional[datetime] = None
+    journal_source: Optional[str] = None  # email | manual | roll | robinhood
+    journal_contracts: Optional[Decimal] = Field(default=None, sa_column=Column(DECIMAL_18_6, nullable=True))
+    journal_price: Optional[Decimal] = Field(default=None, sa_column=Column(DECIMAL_18_6, nullable=True))
+    journal_at: Optional[datetime] = None
+    journal_email_id: Optional[str] = Field(default=None, index=True)  # an email that arrived for an order already written
+    note: Optional[str] = None
+    created_at: datetime = Field(default_factory=utc_now_naive)
+    updated_at: datetime = Field(default_factory=utc_now_naive)
+
+
+class DeskAccountValue(SQLModel, table=True):
+    """One account's total value at one reading of the desk's live account feed (``engine/desk_value_line.py``): the
+    desk's line of account value through the day. Written only from the feed's snapshots the desk already reads (no
+    read of its own); kept a week. Display only and additive: nothing here touches fills, trades or P&L. The account
+    is its label and its number masked to the last four, never the number."""
+
+    __tablename__ = "desk_account_value"
+    __table_args__ = (
+        UniqueConstraint("at", "masked", name="uq_desk_account_value_reading"),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    day: str = Field(index=True)  # New York date of the reading
+    at: int = Field(index=True)  # the reading's time, epoch seconds
+    masked: str  # ••8267
+    label: str
+    total_value: Optional[float] = None  # None: the feed read no value for this account at this reading

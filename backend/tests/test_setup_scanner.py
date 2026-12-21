@@ -363,7 +363,7 @@ def test_default_quote_does_not_sleep_and_recovers_on_next_pass(engine, monkeypa
         pytest.fail("Scanner quote reads must not sleep between attempts")
 
     monkeypatch.setattr(setup_scanner.tradier, "TRADIER_API_KEY", "test-token")
-    monkeypatch.setattr(setup_scanner.tradier.httpx, "post", post)
+    monkeypatch.setattr(setup_scanner.tradier.market_http, "post", post)
     monkeypatch.setattr(setup_scanner.tradier.time, "sleep", refuse_sleep)
     clock = Clock(at(9, 50, 35))
     watch = setup_scanner.SetupScanner(engine, Feed(), Calendar(), Options(), clock)
@@ -545,20 +545,22 @@ def test_a_sent_setup_email_also_pushes_once_and_a_failed_push_does_not_block_it
     watch, clock = scanner(engine, at(9, 50, 35))
     breakout_day(watch.feed)
     watch.run()
-    assert rows(engine)[1]["email"] == {"status": "sent", "push": "off"}  # no NTFY_URL
+    assert rows(engine)[1]["email"] == {"status": "sent", "push": "off"}  # no phone transport set up
 
-    monkeypatch.setenv("NTFY_URL", "https://ntfy.example/topic")
-    monkeypatch.setattr(setup_scanner.ntfy, "publish", lambda title, message, path: pushes.append((title, message, path)))
+    # Through phone.send as kind setup_scanner, so the app's notifications (Web Push) carry it too.
+    monkeypatch.setattr(setup_scanner.phone, "configured", lambda: True)
+    monkeypatch.setattr(setup_scanner.phone, "send",
+                        lambda title, message, *, kind, path, **_: pushes.append((title, message, path, kind)) or (None, "off"))
     candidate = rows(engine)[0][0]
     title, message = setup_scanner.setup_push(candidate)
     assert title == "Setup: SPY CALL opening-range break 09:50 ET"
     assert "2026-10-07 101.0 call" in message and "Stale after 10:00 ET" in message
-    assert setup_scanner._push(candidate) == "sent" and pushes == [(title, message, "/scanner")]
+    assert setup_scanner._push(candidate) == "sent" and pushes == [(title, message, "/scanner", "setup_scanner")]
 
     def down(*args, **kwargs):
         raise setup_scanner.ntfy.NtfyError("down")
 
-    monkeypatch.setattr(setup_scanner.ntfy, "publish", down)
+    monkeypatch.setattr(setup_scanner.phone, "send", down)
     assert setup_scanner._push(candidate) == "failed"
 
 
@@ -1132,3 +1134,60 @@ def test_rolling_does_not_promote_cached_partial_minute(engine, monkeypatch, tmp
     watch._minutes('SPY', DAY)
     watch.publish_candles(DAY, SimpleNamespace(open_at=OPEN, close_at=CLOSE))
     assert json.loads((rolling / 'SPY.json').read_text())['1m'][-1]['end_time'] == at(9, 51)
+
+
+# ------------------------------------------------------------------ owner page timing and freshness
+
+
+def test_day_route_shows_paper_deadline_session_and_monitoring_freshness(scanner_client, engine, monkeypatch):
+    monkeypatch.setenv("SETUP_SCANNER_ENABLED", "true")
+    monkeypatch.setattr(routes, "chart_calendar", Calendar())
+    watch, _ = scanner(engine, at(9, 50, 35))
+    breakout_day(watch.feed)
+    watch.run()
+    scanner_client.app.state.level_alerts = SimpleNamespace(scanner=watch)
+
+    def day_at(now, day=DAY.isoformat()):
+        monkeypatch.setattr(routes, "time", SimpleNamespace(time=lambda: now))
+        return scanner_client.get("/scanner/day", params={"day": day}).json()
+
+    body = day_at(at(9, 51))
+    row = body["candidates"][0]
+    # The setup bar closed at 09:50; the paper entry is the later quote, and its time stop is entry + 60 minutes.
+    assert row["bar_end"].startswith("2026-10-07T13:50:00") and row["events"]["entry"]["at"] == "2026-10-07T13:50:35Z"
+    assert row["paper_deadline"] == {"at": "2026-10-07T14:50:35Z", "kind": "time_stop"}
+    assert body["session"] == "open"
+    assert body["monitoring"] == {"state": "fresh", "checked_at": "2026-10-07T13:51:00Z", "last_judged_bar_end": "2026-10-07T13:50:00Z",
+                                  "symbols_judged": 1, "symbols_selected": 1}
+    # A reloaded page is not fresh monitoring: no bar judged since 09:50 is stale by 10:00.
+    assert day_at(at(10, 0))["monitoring"]["state"] == "stale"
+    assert day_at(at(9, 0))["monitoring"]["state"] == "outside_window"
+    scanner_client.app.state.level_alerts = None
+    assert day_at(at(9, 51))["monitoring"]["state"] == "not_running"
+    monkeypatch.setenv("SETUP_SCANNER_ENABLED", "false")
+    assert day_at(at(9, 51))["monitoring"]["state"] == "off"
+
+    # A weekend reads as closed even without a calendar; an unknown weekday stays unknown.
+    monkeypatch.setattr(routes, "chart_calendar", SimpleNamespace(hours=lambda day: None))
+    assert day_at(at(9, 51), "2026-10-10")["session"] == "closed"
+    assert day_at(at(9, 51), "2026-10-07")["session"] == "unknown"
+
+
+def test_paper_deadline_is_flat_by_close_when_earlier_than_the_time_stop(engine):
+    watch, _ = scanner(engine, at(9, 50, 35))
+    breakout_day(watch.feed)
+    watch.run()
+    candidate = rows(engine)[0][0]
+    session = setup_scanner.regular_session(DAY, Calendar().hours(DAY))
+    late_entry = {"entry": {"at": at(15, 0)}}
+    assert setup_scanner._paper_deadline(candidate, late_entry, session) == {"at": "2026-10-07T19:45:00Z", "kind": "flat"}
+    assert setup_scanner._paper_deadline(candidate, late_entry, None)["kind"] == "time_stop"
+    assert setup_scanner._paper_deadline(candidate, {}, session) is None
+
+
+def test_the_push_opens_the_desk_feed_on_its_candidate_or_the_scanner_page_while_the_copilot_is_off(monkeypatch):
+    candidate = SimpleNamespace(symbol="NBIS", id="c0ffee00-0000-4000-8000-000000000001")
+    monkeypatch.delenv("COPILOT_ENABLED", raising=False)
+    assert setup_scanner.push_path(candidate) == "/scanner"
+    monkeypatch.setenv("COPILOT_ENABLED", "true")
+    assert setup_scanner.push_path(candidate) == "/copilot-lab?symbol=NBIS&feed=scanner%3Ac0ffee00-0000-4000-8000-000000000001"

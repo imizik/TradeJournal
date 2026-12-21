@@ -264,3 +264,144 @@ Operator commands are `backend/scripts/scanner_replay_capture.py` for private
 capture and `backend/scripts/scanner_replay_operator.py` for prepare/report/abandon
 on the marked isolated database. Live scanner/shadow ledgers, SC-0, production
 journal access, VPS activation, options pricing and paid inference are unchanged.
+
+## Factory opportunity pilot — isolated replay connection
+
+Isaac authorized connecting the frozen Mac opportunity pilot on October 15,
+2026. This is **discovery development**, not a scanner tuning pass, exam,
+options-performance claim or production task change. The Mac generates and
+scores the frozen candidate continuations; the isolated server imports them
+without factory execution, provider reads or model calls. Existing S1 scanner
+parameters, production shadow exchange and Jo's production task remain unchanged.
+
+The stdlib-only `backend/scripts/opportunity_replay_export.py` exports the
+unchanged private pilot manifest and committed outcomes to an exclusive owned
+0600 handoff. `scanner_replay_operator.py prepare-opportunities` applies the
+existing marked-SQLite isolation guard **before app/database imports**, then
+validates the source policy, sealed outcomes, exact card/outcome binding,
+causal cutoff candles, chronology, supported families/features, fixed geometry,
+unknown option eligibility, quotas and discovery date bound (through September
+2024). Invalid input rolls back; exact retries preserve the original batch.
+
+For an explicitly authorized prompt comparison, `prepare-opportunities` also
+accepts paired `--assessment-file` and `--assessment-version` arguments. The
+owned 0600 UTF-8 rubric (at most 16,000 characters) is appended to the unchanged
+practice-boundary prompt. Its distinct version and exact text are committed to
+the new run identity and manifest before any choice. Omitting both preserves
+existing default identities and prompts. A changed rubric/version requires a
+fresh actor; existing assignments cannot be repointed. Receipts retain the
+frozen prompt version and policy hash. This changes no score, execution rule,
+grant, sequential-reveal gate or production prompt; importing and activating
+each comparison assignment remain separate authorized operator actions.
+
+The new assignment uses a **fresh actor** and the explicit `opportunity_feed`
+subtype alongside the existing scanner/historical/market grants, with no
+journal or ordinary writer/replay grant. It permits at most 18 fixed factory
+symbols, and the grant must exactly match the frozen manifest's actual symbols
+and complete run set. Ordinary scanner grants retain their 12-symbol S1 bound;
+a legacy grant cannot open an opportunity run and a new subtype cannot repoint
+an old scanner actor. No new OAuth scope or new model-call capability is added.
+
+All five sessions are one sequential practice run, using existing
+`list_practice_runs`, `get_practice_run`, `get_practice_choice` and
+`record_practice_choice` tools. Only the next chronological setup is served;
+an immutable choice is required before the next context. Context and outcome
+commitments, exact retries, resume markers, revocation and actor boundaries
+remain enforced by the existing replay interface. Neither operator abandonment
+nor completion of only one historical session reveals a partial batch.
+
+After all choices commit, the report compares Jo TAKEs with take-all, the fixed
+`day_move >= 0 AND trend >= 0` filter, and seeded count-matched random selections
+per session/spec. R is imported factory underlying execution/cost evidence;
+delayed-entry outcomes and dollar/option returns are not modeled. Dataset
+freeze time is explicitly distinct from unknown provider retrieval time.
+Historical corrections, minute completeness, option liquidity and model memory
+remain unverified. Five correlated discovery sessions cannot establish skill.
+
+Activation must preserve the existing isolated demo's identities, assignments,
+receipts and independent production services. Use the reviewed source bundle,
+a fresh actor-bound assignment, and the existing current connection checks.
+Merging does not activate or rebind the isolated demo. Required proof includes
+signed actual-tool sequential reads/writes, no future-card or partial-result
+leakage, immutable retries/restart/resume, actor/subtype/refusal cases, guarded
+operator import and rollback. Actual Jo completing the 90-card batch remains
+separate from fixtures, private export and successful installation.
+
+The marked isolated runtime excludes optional monthly journal-review and live
+scanner settings routers, and skips the live market-watch startup hook before
+importing it. These modules/models are outside the retained replay overlay.
+Normal application routes and market-watch startup remain unchanged.
+
+## Offline Jo decision auditor
+
+`backend/scripts/jo_decision_audit.py` makes saved opportunity decisions reviewable
+without running Jo or changing a study. It uses only the standard library and
+never imports the application database, chooses a card, reveals a seal, calls a
+provider/model, or activates a service. Reports are private standalone HTML with
+optional machine-readable JSON; this is an operator tool, not a new app page.
+
+From the repository root (replace absolute paths and run IDs):
+
+```sh
+PYTHONPATH=backend python backend/scripts/jo_decision_audit.py export \
+  --trial-root /absolute/marked/sample \
+  --run-id 00000000-0000-0000-0000-000000000001 \
+  --output /absolute/private/evidence.json
+PYTHONPATH=backend python backend/scripts/jo_decision_audit.py audit \
+  --input /absolute/private/evidence.json \
+  --output /absolute/private/evidence.html \
+  --json-output /absolute/private/audit.json
+PYTHONPATH=backend python backend/scripts/jo_decision_audit.py compare \
+  --input /absolute/private/already-revealed-comparison.json \
+  --expected-arm control --expected-arm structured --expected-arm context \
+  --output /absolute/private/comparison.html
+```
+
+Export explicitly targets `<trial-root>/data/trial.db`, requires a canonical
+`.sample-installation` root and exclusively seeded sample fills, and opens SQLite
+in read-only/query-only mode within one read transaction. It queries the named
+runs' brief/manifest and saved actor-bound receipts/evidence, never the sealed
+calendar. No environment database default or remote connection is provided.
+Partial runs are allowed for factual checks and labeled as saved-decision
+coverage, not proof that a whole run finished. JSON inputs must be owned regular
+0600 files (20 MiB maximum); report destinations must be fresh. Outputs are 0600.
+When both output paths are requested, a filesystem failure can leave the first
+complete report written; the CLI does not overwrite it on retry.
+
+The factual audit binds manifest, actor, policy, prompt version, receipt and
+causal packet hashes; rejects future/overlapping candles and mismatched timing;
+and binds each source card to its deterministic candidate/opportunity UUIDs. It
+compares only explicitly labeled literals. Supported claims are
+`C=[day_move,trend; category]`, entry, stop, risk in dollars, cost in R, rvol,
+vol_ratio, and `V=[Nx]` relative to the preceding five candle volumes. It honors
+quoted rounding precision within finite numeric precision bounds. Scalar labels
+require a delimiter/end after the number (or supported USD/dollar unit; cost
+requires R). Free prose after the number, unsupported units and ranges stay
+unverified rather than being interpreted. Volume brackets must be complete and
+contain only the scalar, optional `preceding-five median`, and optional `; rvol N`
+suffix; unknown bracket syntax remains unverified. Missing evidence, ambiguous claims and unparsed prose
+are **unverified**, never passes. `vol_ratio` is daily ATR5/ATR20, not trading
+volume; a suspicious phrase is a review warning, not an automatic error. Take/skip
+contrast pairs share symbol/family/side/context category but differ in time and
+possibly other conditions; they do not prove inconsistency. Saved reasons are
+recorded rationale, not private reasoning traces.
+
+Comparison accepts the existing study scorer's already-revealed export format
+(`revealed_at`, `arms`, each with `assignment` and `rows`). The operator must list
+**every frozen study arm**. It requires distinct runs, complete assigned card
+counts, identical card sets/source/scoring policy and market/outcome facts, and
+consistent saved receipts bound to each source card through deterministic UUIDs.
+It cannot discover an arm omitted from both the input
+and command, independently attest the study registration, or verify outcome
+seals; it is not a replacement for the owning study's reveal gate. Never feed it
+sealed/unfinished study data or use it to select a rubric against a holdout.
+
+Comparison sums the existing scorer's supplied R values; it does not simulate
+exits or alter scoring. Complete totals remain unknown if a selected outcome is
+unresolved. Paired differences use added minus removed selections, so an
+unresolved changed selection makes the difference unknown; unchanged unresolved
+selections cancel. It includes daily breakdowns, changed-card reasons, take-all
+and the fixed nonnegative day/trend reference. These are descriptive correlated
+underlying-card results, not options returns, executable portfolio results,
+statistical significance, or evidence that a prompt has improved trading skill.
+Original scoring reports and frozen experiments remain owned by their study.

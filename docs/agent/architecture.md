@@ -103,9 +103,7 @@ service and reads shadow decisions back through two one-way file directories
 ([shadow S1 interfaces](shadow-s1-contract.md#interfaces)).
 
 The nightly daily reviews run on the server itself
-(`tradejournal-plan-reviews.timer`, opt-in): Claude Code, pinned in the release
-as `bin/claude`, asks Claude on the owner's Claude plan token, never API
-credits, and the reviews are saved to the production database
+(`tradejournal-plan-reviews.timer`, opt-in): they use the [selected AI provider](../copilot-lab.md#choosing-the-ai-provider), and the reviews are saved to the production database
 (`app/jobs/plan_reviews.py`, `deploy/README.md`).
 
 The following off-server workflows do not touch a database. Activation notes
@@ -113,10 +111,9 @@ are historical records, not a current scheduler-health check:
 
 - The strategy factory's weekly run (`scripts/factory_week.sh`, in a checkout
   on branch `factory/ledger`). It reads the local market-data cache, calls
-  Alpaca and ntfy, has Claude (`claude -p`, no tools) answer the week's brief
-  on the Claude plan token, never API credits, and writes only to that
-  branch, which is never merged (`docs/strategy-factory.md`). The direct
-  Anthropic API call remains only behind an explicit `--use-api`.
+  Alpaca and ntfy, has its selected API (no tools) answer the week's brief
+  on API credits, and writes only to that
+  branch, which is never merged (`docs/strategy-factory.md`).
 - The research-only continuous supervisor (`backend/scripts/factory_search.py`)
   runs in the Mac `factory/ledger` checkout, sharing writer locks with the weekly
   run. It reserves each attempt before starting a bounded worker; all distinct
@@ -126,9 +123,9 @@ are historical records, not a current scheduler-health check:
   [continuous search](../../research/CONTINUOUS_SEARCH.md). The offline
   [opportunity pilot](../../research/OPPORTUNITY_FEED.md) uses sealed sequential
   cards and a separate local choice record; it is not a Factory pass or live S1.
-- The weekly documentation drift pass, a Claude Code routine in Anthropic's
-  cloud on the Claude plan (claude.ai/code/routines, "Weekly docs drift
-  pass"), started every Saturday from a fresh clone of `main`. Once 20 code
+- The daily documentation drift pass, a Claude Code routine in Anthropic's
+  cloud on the Claude plan (claude.ai/code/routines, "Daily docs drift
+  pass"), started every day at 13:00 UTC from a fresh clone of `main`. Once 20 code
   commits have landed since the docs were reconciled, it runs the
   `docs-drift` skill, editing only documentation, runs the docs tests and
   opens a pull request on `claude/docs-drift-<date>` for review. It never
@@ -174,6 +171,15 @@ These domains share persistence infrastructure, with explicit boundaries. Do not
    and shared benchmarks never enter journal fills/FIFO or factory ledgers.
    A3 preparation uses `JobRun` infrastructure in its own lane; its timer and
    paid adapter are disabled by default.
+5. **Personal Jo** — versioned memories and frozen morning packets/briefings in
+   the journal database (`app/engine/jo_briefing.py`, `jo_morning.py`), with
+   bounded publication and receipt import through the existing Check connection.
+   Saved checks remain in Check's separate ledger. The private journal's own
+   read-only Unix reader exposes them; explicit `check_link` records associate
+   later journal activity without changing checks or fills. Personal memories
+   stay outside Shadow's frozen packet; a shared Jo context still leaves
+   independence unverified. [The delivery board](dots-integration.md) owns scope
+   and activation evidence.
 
 ## Persistence
 
@@ -258,7 +264,7 @@ assessment, including why Tradier is not a candidate for the historical side.
 
 ## Frontend
 
-The private Charts workspace (`/charts`) reads today's Tradier candles and
+For stocks and ETFs, the private Charts workspace (`/charts`) reads today's Tradier candles and
 batched watchlist quotes through `/charts/workspace`. Completed New York
 intraday sessions load on scroll through `/charts/history` from explicit
 Alpaca SIP/raw minute requests and a persistent complete-session file cache,
@@ -269,14 +275,19 @@ per symbol, refreshed daily) and are applied to copies at display time, so the
 raw caches never change. Session hours, holidays and early closes come from Tradier's market calendar,
 kept on disk per completed month. One API-owned Tradier WebSocket
 fans out valid trade prices through private `/charts/stream` SSE to visible tabs,
-each following up to three symbols (the main one and two held by panels).
+each following up to five stock symbols (the main one and four held by panels),
+plus its watchlist. VIX and US10Y are separate index observations from Tradier,
+not stock trades: `chart_indices.py` supplies 4h/1D, TNX/10 yield-percent
+conversion, finite intraday history and no stock split/volume semantics. They
+do not join the stream; see [Macro data boundaries](../charts-workspace.md#macro-layout-vix-and-10-year-yield).
 The 15-second REST refresh reconciles candles, volume and studies and remains
 the fallback when streaming is unavailable. Level alerts (`level_alert`,
 `level_alert_event`) are judged in the same API process by
 `level_alert_monitor.py`, with or without a tab open. It adds alerted symbols
 to that one stream, reads 1-minute bars through the chart feed's budget for
-closed candles and stream gaps, and sends phone messages through the ntfy
-topic in `/etc/tradejournal/alerts.env`. Every chart is on one
+closed candles and stream gaps, and sends phone messages through `phone.py`:
+the Telegram bot when it is configured, otherwise the ntfy topic in
+`/etc/tradejournal/alerts.env`. Every stock/ETF chart is on one
 split-adjusted price basis: Alpaca corporate actions (one small cached file per
 symbol, refetched once per New York date) say which splits happened, and
 `chart_adjust.py` adjusts copies of bars at display time, so the raw history

@@ -20,6 +20,8 @@ import { cleanDrawings, cleanToolStyles, DRAWING_KINDS, MAX_DRAWINGS } from "@/l
  */
 export type SharedSettings = Omit<ChartSettings, "symbol" | "recent">;
 export type SyncState = "loading" | "saving" | "saved" | "offline";
+/** Another part of the page saved the settings (a copilot card drew a level): every copy reads them again now. */
+export const CHART_SETTINGS_SAVED = "tradejournal:chart-settings-saved";
 type ServerCopy = { revision: number; data: unknown };
 type Meta = { revision: number; base: SharedSettings };
 
@@ -29,7 +31,7 @@ const json = (value: unknown) => JSON.stringify(value);
 
 /** The shared part of the settings in a canonical key order, so equal settings compare equal. */
 export function shared(settings: ChartSettings): SharedSettings {
-  const { intervals, panelSymbols, watchlist, session, layout, indicators, indicatorColors, levels, drawings, toolStyles, magnet, hiddenGroups, studiesHidden, autoLevelsHidden, optionsLayer, rangeBandsHidden, newsHidden, fillLabels, newsOnSmall, panelStudies, linkRange, smallSize, immersiveWatchlist, layouts, proportions, layoutProportions } = settings;
+  const { intervals, panelSymbols, watchlist, session, layout, indicators, indicatorColors, levels, drawings, toolStyles, magnet, hiddenGroups, studiesHidden, autoLevelsHidden, optionsLayer, rangeBandsHidden, vwapBandsHidden, newsHidden, fillLabels, newsOnSmall, volumeCandles, panelStudies, linkRange, smallSize, immersiveWatchlist, layouts, proportions, layoutProportions } = settings;
   const kept = layouts.map(({ id, name, ...arrangement }) => ({ id, name, ...layoutKeys(arrangement) }));
   const sizes = cleanLayoutProportions(layoutProportions, kept);
   return { intervals, panelSymbols, watchlist, session, layout, indicators, linkRange, smallSize, immersiveWatchlist,
@@ -44,10 +46,11 @@ export function shared(settings: ChartSettings): SharedSettings {
     optionsLayer: cleanOptionsLayer(optionsLayer),
     // Likewise for C2.7's range bands.
     rangeBandsHidden,
+    vwapBandsHidden,
     // And for T3.5's news markers.
     newsHidden,
     // And for the fill labels and the small charts' news.
-    fillLabels: cleanFillLabels(fillLabels), newsOnSmall,
+    fillLabels: cleanFillLabels(fillLabels), newsOnSmall, volumeCandles,
     // And for each smaller chart's own studies.
     panelStudies: cleanPanelStudies(panelStudies),
     // Always sent, even empty, so resetting the colors clears what the server kept.
@@ -88,7 +91,7 @@ function mergeKeys<T>(base: Record<string, T>, mine: Record<string, T>, theirs: 
  */
 export function rebase(base: SharedSettings, mine: SharedSettings, theirs: SharedSettings): SharedSettings {
   const out: SharedSettings = { ...theirs, indicators: { ...theirs.indicators } };
-  const scalars = ["intervals", "panelSymbols", "session", "layout", "linkRange", "smallSize", "immersiveWatchlist", "magnet", "studiesHidden", "autoLevelsHidden", "optionsLayer", "rangeBandsHidden", "newsHidden", "fillLabels", "newsOnSmall", "proportions"] as const;
+  const scalars = ["intervals", "panelSymbols", "session", "layout", "linkRange", "smallSize", "immersiveWatchlist", "magnet", "studiesHidden", "autoLevelsHidden", "optionsLayer", "rangeBandsHidden", "vwapBandsHidden", "newsHidden", "fillLabels", "newsOnSmall", "volumeCandles", "proportions"] as const;
   for (const key of scalars) if (json(mine[key]) !== json(base[key])) Object.assign(out, { [key]: mine[key] });
   for (const key of Object.keys(mine.indicators) as (keyof Indicators)[])
     if (mine.indicators[key] !== base.indicators[key]) out.indicators[key] = mine.indicators[key];
@@ -123,8 +126,15 @@ class Conflict extends Error {
 
 async function fetchSettings(): Promise<ServerCopy> {
   const response = await fetch(apiUrl("/charts/settings"), { cache: "no-store", signal: AbortSignal.timeout(5000) });
-  if (!response.ok) throw new Error("Chart settings are unavailable.");
+  // A refused read is read to its end too, so the connection is free again.
+  if (!response.ok) { await response.text().catch(() => ""); throw new Error("Chart settings are unavailable."); }
   return response.json();
+}
+
+/** The server's chart settings as the workspace would read them, for a page that only shows the levels and drawings
+ * (the desk's Grid); null when they cannot be read. Nothing is saved. */
+export async function readChartSettings(): Promise<SharedSettings | null> {
+  try { const server = await fetchSettings(); return server.data ? fromServer(server.data) : shared(DEFAULT_SETTINGS); } catch { return null; }
 }
 
 async function saveSettings(baseRevision: number, data: SharedSettings): Promise<ServerCopy> {
@@ -164,12 +174,20 @@ function writeLocal(settings: ChartSettings, meta: Meta): boolean {
  * before the server kept them), saved there shortly after each change, and
  * refreshed when the page regains focus or every 30 seconds while visible.
  */
-export function useChartSettings() {
+export function useChartSettings(initialSymbol?: string, { borrowed = false }: {
+  /** Another page (the desk) shows and edits the shared settings: it keeps the symbol and recent list this browser
+   * stored for Charts, so Charts opens where it was left. */
+  borrowed?: boolean;
+} = {}) {
   const { owner, grants } = useAppAccess();
   const localOnly = !owner;
   const allowedSymbols = (grants.symbols ?? []).join(",");
-  const [settings, setSettings] = useState<ChartSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<ChartSettings>(() => ({ ...DEFAULT_SETTINGS, ...(initialSymbol && validSymbol(initialSymbol) ? { symbol: initialSymbol } : {}) }));
   const [ready, setReady] = useState(false);
+  // This browser's copy is on screen while the server's loads: charts may read with it.
+  // Saving still waits for `ready`, so nothing is written against an unknown revision.
+  const [localReady, setLocalReady] = useState(false);
+  const [previousSymbol, setPreviousSymbol] = useState(DEFAULT_SETTINGS.symbol);
   const [sync, setSync] = useState<SyncState>("loading");
   const [stored, setStored] = useState(true);
   // Set when a save was refused and merged; cleared by this device's next change.
@@ -180,6 +198,11 @@ export function useChartSettings() {
   const saving = useRef(false);
   const edits = useRef(0);
   const pending = useRef<number | undefined>(undefined);
+  const own = useCallback((next: ChartSettings): ChartSettings => {
+    if (!borrowed) return next;
+    const kept = readLocal().settings;
+    return kept ? { ...next, symbol: kept.symbol, recent: kept.recent } : next;
+  }, [borrowed]);
 
   const push = useCallback(async function push() {
     if (localOnly) return;
@@ -206,7 +229,7 @@ export function useChartSettings() {
       } else saved = "offline";
     }
     saving.current = false;
-    setStored(writeLocal(latest.current, { revision: revision.current, base: confirmed.current }));
+    setStored(writeLocal(own(latest.current), { revision: revision.current, base: confirmed.current }));
     const stillDirty = acknowledged && !same(shared(latest.current), confirmed.current);
     setSync(stillDirty ? "saving" : saved);
     // Undo may have returned to the old confirmed copy while this save was in
@@ -216,7 +239,7 @@ export function useChartSettings() {
       window.clearTimeout(pending.current);
       pending.current = window.setTimeout(() => void push(), 400);
     }
-  }, [localOnly]);
+  }, [localOnly, own]);
 
   useEffect(() => {
     let alive = true;
@@ -225,14 +248,18 @@ export function useChartSettings() {
       const allowed = allowedSymbols.split(",").filter(Boolean);
       const saved = local.settings ?? DEFAULT_SETTINGS;
       const safe = { ...saved, watchlist: allowed, symbol: allowed.includes(saved.symbol) ? saved.symbol : allowed[0] ?? "SPY", recent: [], levels: {}, drawings: {} };
-      queueMicrotask(() => { if (alive) { setSettings(safe); setReady(true); setSync("saved"); } });
+      queueMicrotask(() => { if (alive) { setPreviousSymbol(safe.symbol); setSettings(safe); setReady(true); setSync("saved"); } });
       return () => { alive = false; };
     }
     const base = local.meta?.base ?? shared(DEFAULT_SETTINGS);
     // This browser's copy shows while the server's loads (read after hydration,
     // so the server render matches). Anything changed meanwhile is part of this
     // device's changes, merged in below.
-    queueMicrotask(() => { if (alive && local.settings) setSettings(local.settings); });
+    queueMicrotask(() => { if (alive && local.settings) {
+      setPreviousSymbol(local.settings.symbol);
+      setSettings({ ...local.settings, ...(initialSymbol && validSymbol(initialSymbol) ? { symbol: initialSymbol } : {}) });
+      setLocalReady(true);
+    } });
     fetchSettings().then((server) => {
       if (!alive) return;
       const theirs = server.data ? fromServer(server.data) : shared(DEFAULT_SETTINGS);
@@ -252,20 +279,20 @@ export function useChartSettings() {
       setSync("offline");
     }).finally(() => { if (alive) setReady(true); });
     return () => { alive = false; };
-  }, [localOnly, allowedSymbols]);
+  }, [localOnly, allowedSymbols, initialSymbol]);
 
   useEffect(() => {
     latest.current = settings;
     if (!ready) return;
     edits.current += 1;
-    setStored(writeLocal(settings, { revision: revision.current, base: confirmed.current }));
+    setStored(writeLocal(own(settings), { revision: revision.current, base: confirmed.current }));
     window.clearTimeout(pending.current);
     if (localOnly || same(shared(settings), confirmed.current)) return;
     setSync((state) => state === "saved" ? "saving" : state);
     // A change made while a save is in flight waits for it, then saves on top.
     const attempt = () => { if (saving.current) pending.current = window.setTimeout(attempt, 250); else void push(); };
     pending.current = window.setTimeout(attempt, 400);
-  }, [settings, ready, push, localOnly]);
+  }, [settings, ready, push, localOnly, own]);
 
   useEffect(() => {
     if (!ready || localOnly) return;
@@ -289,11 +316,12 @@ export function useChartSettings() {
     const timer = window.setInterval(() => void refresh(), REFRESH_MS);
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);
-    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); window.removeEventListener("focus", onVisible); };
+    window.addEventListener(CHART_SETTINGS_SAVED, onVisible);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); window.removeEventListener("focus", onVisible); window.removeEventListener(CHART_SETTINGS_SAVED, onVisible); };
   }, [ready, push, localOnly]);
 
   useEffect(() => () => window.clearTimeout(pending.current), []);
 
   const update = useCallback((action: SetStateAction<ChartSettings>) => { setMerged(false); setSettings(action); }, []);
-  return { settings, setSettings: update, ready, sync, merged, stored };
+  return { settings, setSettings: update, ready, localReady, sync, merged, stored, previousSymbol };
 }

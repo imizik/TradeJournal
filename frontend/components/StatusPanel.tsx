@@ -21,7 +21,7 @@ const JOB_LABELS: Record<keyof Jobs, string> = {
 };
 
 const JOB_COLORS: Record<keyof Jobs, { bar: string; dot: string }> = {
-  polygon: { bar: "bg-sky-500", dot: "bg-sky-400" },
+  polygon: { bar: "bg-muted-foreground", dot: "bg-muted-foreground" },
   alpaca:  { bar: "bg-violet-500", dot: "bg-violet-400" },
   path:    { bar: "bg-teal-500", dot: "bg-teal-400" },
 };
@@ -221,7 +221,8 @@ export default function StatusPanel({ open, onClose }: Props) {
           </div>
           <button
             onClick={onClose}
-            className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            aria-label="Close background jobs"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md p-1.5 text-muted-foreground md:min-h-0 md:min-w-0 transition-colors hover:bg-secondary hover:text-foreground"
           >
             <X className="h-4 w-4" />
           </button>
@@ -295,7 +296,7 @@ export default function StatusPanel({ open, onClose }: Props) {
                       done={coverage.fills.polygon_enriched}
                       total={coverage.fills.total}
                       missing={coverage.fills.polygon_missing}
-                      color="bg-sky-500"
+                      color="bg-muted-foreground"
                     />
                     <CoverageRow
                       label="Alpaca Context"
@@ -354,11 +355,12 @@ export function useAnyJobRunning(enabled = true): boolean {
       setRunning(results.some((r) => r.status === "fulfilled" && r.value.running));
     }
     check();
-    // 30s idle cadence + skip hidden tabs: this poll runs for the whole app
-    // session and every request is metered egress on hosted Postgres.
+    // A minute's idle cadence + skip hidden tabs: this poll runs for the whole
+    // app session, three requests a time, for a dot that changes when a job
+    // starts or ends (a job takes minutes).
     const id = setInterval(() => {
       if (!document.hidden) check();
-    }, 30000);
+    }, 60000);
     return () => { mounted = false; clearInterval(id); };
   }, [enabled]);
 

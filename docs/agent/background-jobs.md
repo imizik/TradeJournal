@@ -5,6 +5,39 @@ separate workers execute them. This supports a single Linux or macOS host with
 SQLite or a hosted PostgreSQL, including the VPS database production now uses.
 It does not change database credentials or move the database.
 
+## Output health check
+
+A job that runs without error can still produce nothing: on December 3, 2026 an
+audit found the Friday week review held by a shared budget 5 weeks of 5, the
+desk's futures line always empty, every outside-list checkpoint `unavailable`
+and the desk value line saving nothing, all with green tests and switches on.
+`backend/app/engine/job_health.py` (`JOB_HEALTH_ENABLED=true`) looks at each
+job's output at 10:45 and 19:00 New York: outbox rows sent or skipped, dated
+files present and `ok`, Radar passes usable, timer jobs succeeded since their
+slot, the API's background loops still running, loops that are alive but were
+found failing at every five-minute look for 15 minutes (`PASS_ERRORS` and the Robinhood fills
+poller), the Level 2 depth recorder's public heartbeat (its newest written
+row must be within 15 minutes of the sweep, or of the regular close for a
+sweep after it), and CPU, memory and disk. New
+problems go to the phone in one `job_health` ping; a clean sweep is silent and
+Sunday evening adds a one-line weekly summary. `python -m app.engine.job_health`
+prints today's due checks without sending anything.
+
+**Every new background job registers here.** Add it to `COVERAGE` in that
+module with the `Check` that proves its output (or a reason it has none);
+`backend/tests/test_job_health.py` fails for any `_maybe_start_*` starter or
+loop in `app/main.py`, or timer in `deploy/systemd`, that is not listed.
+
+A service that is "active" proves nothing: on December 10, 2026 the depth
+recorder had been refused by its provider for a month while systemd showed it
+running and each nightly upload succeeded with nothing to move. A long-running
+service outside the API needs an output check too; when its files are private
+to another user, it publishes a small heartbeat the API can read, as the
+recorder does (`/run/tradejournal-depth-status/heartbeat.json`). Jobs still
+covered only by the loop check are those that owe nothing on a given day and
+keep no record of a pass that found nothing (the Sunday leak bill and notes
+digest, the morning glance, the voice journal, thesis watch, market watch).
+
 ## Ownership and recovery
 
 `backend/app/engine/job_runtime.py` claims a queued row atomically and records
@@ -25,7 +58,7 @@ Six execution lanes have separate locks:
 
 | Lane | Work |
 |---|---|
-| `sync` | Gmail import/push, Gmail watch renewal, fill check, rebuild, pipelines, Alpaca, path metrics, requested daily review, confirmed resync, the after-close options snapshot and the morning relative-volume history |
+| `sync` | Gmail import/push, Gmail watch renewal, fill check, rebuild, pipelines, Alpaca, path metrics, outcomes, requested daily review, confirmed resync, the after-close options snapshot, the morning relative-volume history and Company Research refreshes (`company_research_refresh`) |
 | `polygon` | Polygon enrichment, which can continue after a pipeline completes |
 | `webull` | The persistent Webull listener |
 | `gmail` | The persistent Gmail Pub/Sub listener, which only queues `gmail_push` and `gmail_watch_renew` work for `sync` |
@@ -45,6 +78,16 @@ history (06:00 and 08:40 New York) holds the lane for about a minute each
 morning; its first run, 20 sessions for each watchlist name at 30 requests a
 minute, stops after ten minutes and the next run continues.
 
+The full sync pipeline (Sync Everything, and the `tradejournal-sync-pipeline`
+timer at 08:00 and 17:00 New York) runs seven steps: Gmail import, the fill check, the trade
+rebuild (only when the import saved new fills), Polygon enrichment (queued, not
+waited on), Alpaca enrichment, path metrics, then `compute_outcomes`
+(`app/engine/outcomes.py`, [definitions](../analytics.md#outcomes)). The last
+step reads only the journal, the Radar file, stored minute sessions and the
+cached market calendar: no price provider or model call, nothing sent. It computes at most 400 new or incomplete
+subjects a run, new ones first, and a failure there is recorded on its own run
+row without failing the pipeline. The Sync Center can also run it alone.
+
 On worker startup and each idle poll:
 
 - Queued requests remain eligible, including requests committed just before an
@@ -60,7 +103,11 @@ On worker startup and each idle poll:
 After an interrupted import or pipeline, inspect the failed run. Import again
 if needed, then explicitly **Rebuild trades / FIFO matching** before enrichment:
 fills may have committed before the interrupted pipeline reached its rebuild.
-An ordinary pipeline skips rebuilding when its own import saves no new fills.
+An ordinary pipeline skips rebuilding when its own import saves no new fills
+and no open option is past its expiration.
+The API's level alert monitor also queues a `trade_rebuild` by itself, at most
+one at a time, when an open option is past its expiration (from 16:30 New York
+on its last day).
 Existing fill dedupe keys and FIFO rules are unchanged. A destructive resync
 requires a new confirmed request; it is not a generic retry operation. Daily
 reviews may already have incurred provider charges before an interruption.
@@ -159,7 +206,20 @@ asyncio task beside the chart stream, not a job: its durable state is the
 `level_alert` and `level_alert_event` rows (progress, one row per firing, and
 a delivery outbox claimed by an update), so an API restart resumes it without
 a `job_run`. `LEVEL_ALERTS_AUTOSTART=false` keeps it off, as the test suite
-does. TradingView already has its own database claim/recovery
+does. Copilot Lab's research queue (`research_queue.QueueRunner`, off unless
+`RESEARCH_QUEUE_ENABLED=true`) is likewise an API-owned asyncio task, not a
+job: its state is the `research_job` rows, and a job left running by a
+shutdown or crash goes back to the queue when the runner starts again
+([research queue](../copilot-lab.md#research-queue)). Thesis watch
+(`thesis_watch.ThesisWatch`, off unless `THESIS_WATCH_ENABLED=true`) is another
+API-owned asyncio task: its dedupe state is the `thesis_watch_trigger` rows, so
+a restart never fires a trigger twice ([thesis watch](../copilot-lab.md#thesis-watch)). The shadow book
+(`shadow_book.ShadowBook`, off unless `SHADOW_BOOK_ENABLED=true`) is another: its state is the
+`shadow_book_decision` and `shadow_book_event` rows, and a turn cut off by a restart is recorded as an error, never
+retried ([shadow book](../radar.md#shadow-book-off-by-default)). The desk Feed's chatter reader
+(`chatter.Chatter`, started only when `CHATTER_WSB_SOURCE` or `CHATTER_NYT_ENABLED` is set up) is another: it
+reads ApeWisdom's r/wallstreetbets counts and NYT every 15 minutes and keeps its state in `backend/data/chatter/*.json`, no table
+([chatter](../copilot-lab.md#chatter)). TradingView already has its own database claim/recovery
 mechanism, separate from `job_run`. Direct request-time review/import endpoints
 also remain request-time operations. The [Ubuntu deployment package](../../deploy/README.md)
 now provides systemd services for the six lanes and the private API/frontend.
@@ -183,8 +243,8 @@ only the latest trading day (and, on its first run of a month, last month as
 a whole) and writes its review rows directly, holds
 its own file lock in `TJ_PLAN_REVIEW_DIR` so two runs never overlap, and
 records its outcome in a status file in that directory
-(`GET /daily-review/runner`). It calls Claude only through
-`app.ai.plan_runner` (the Claude plan token); after a failed or interrupted
+(`GET /daily-review/runner`). It uses the [selected API](../copilot-lab.md#choosing-the-ai-provider) through
+`app.ai.api_runner`. After a failed or interrupted
 run, the next run tries that day again.
 
 ## A3 finite daily preparation
@@ -202,3 +262,20 @@ reservation survives model timeout/process death; uncertain completion is not
 retried. Interrupted jobs retain contexts and require an explicit linked
 assisted revision. Neither job failure nor disabled preparation changes the
 API-owned A2 watcher. See [the A3 contract](a3-implementation-contract.md).
+
+### SPY/QQQ first-pullback phone alert
+
+Set `FIRST_PULLBACK_ALERTS_ENABLED=true` on the private backend and restart it to
+enable this watcher. It uses the shared live Tradier chart feed, exchange
+calendar and configured Telegram or ntfy destination. With the flag off it
+performs no reads. It runs independently of an open chart or position.
+
+The watcher checks the first trend and pullback per ETF using the
+[frozen signal rules](../../research/notes/spy-qqq-scalp-v1/spec.md).
+It can notify on either ETF, including both if both confirm. It checks fresh
+completed candles from 09:47 to 10:59 New York time, allowing 30 seconds for
+the bar to settle. Each alert identifies CALL or PUT, the trigger close, the ETF
+stop at the pullback extreme, and a 1.5R target measured from the trigger close.
+The actual entry and option premium are unknown. Expired signals are skipped.
+The phone policy records a unique claim per ETF/day before sending. A crash
+after the claim or an uncertain send can lose a ping but cannot repeat it.

@@ -10,8 +10,76 @@ The private `/charts` page is a stock/ETF chart workspace backed by Tradier for
 today and Alpaca historical SIP for completed intraday sessions.
 It uses TradingView's Apache-licensed Lightweight Charts, not the restricted
 Advanced Charts library. No TradingView subscription or paid data upgrade is
-required by this feature. The Tradier account still needs production market-data
+required by this feature. The live Tradier feed requires production market-data
 access. Keys remain on the private backend.
+
+## Temporary Alpaca equity fallback
+
+When Tradier cannot serve a stock or ETF workspace and Alpaca credentials
+are configured, Charts can poll consolidated Alpaca SIP candles and delayed
+snapshots. The chart labels the roughly 15-minute delay and disables the live
+trade stream while using this feed. Today's intraday request ends at least
+16 minutes ago. Daily and weekly views use completed split-adjusted Alpaca
+sessions from 2016 onward, with older pages selected from the same provider.
+Completed intraday scrollback keeps the existing raw SIP cache. Chart session
+hours use the existing calendar or its disclosed clock fallback. The Alpaca
+fallback does not supply options layers, automatic levels, or relative volume.
+VIX and US10Y continue to use their dedicated index adapter. This fallback
+applies to the chart display only.
+
+## Macro layout: VIX and 10-year yield
+
+The desktop **Macro** button (or **Layouts → Macro** on a phone) opens the existing five
+slots: SPY above QQQ, IWM, VIX and US10Y, all at 4h. The lower row starts at the
+balanced size and remains resizable. **Tech** restores the main symbol,
+intervals, held symbols, linked-range choice and proportions from before Macro.
+That return snapshot is local to this browser, survives reload, and does not
+replace a named layout. Existing named layouts still leave the main ticker
+unchanged. Unsupported index intervals are mapped to 4h for display and data
+requests, including URL/reload and saved-layout entry; the saved stock
+arrangement itself is preserved. Five distinct symbols now fit; no extra chart slots were added.
+
+`chart_indices.py` uses the existing Tradier chart cache, budget and failure
+handling. VIX is an index in points. **US10Y** maps to **TNX:CGI**, the Cboe
+10-year Treasury yield index, divided by ten: 51.46 becomes **5.146%**; a raw
+change of 0.29 becomes **+2.9 basis points**. This is a yield index, not a bond
+ETF, futures price or a guaranteed match to another vendor's US10Y series.
+The scale is explicit, never inferred from a value's size; see
+[TradingView's TNX unit explanation](https://www.tradingview.com/support/solutions/43000483455-prices-for-cboe-tnx-fvx-and-tyx-are-10-times-higher-than-normal/).
+
+Only **4h and 1D** are supported for these two instruments. Daily OHLC comes
+from Tradier history, with completed history cached for 24h and a short tail
+for 60s. Four-hour candles aggregate 15-minute observations into clock buckets
+starting at New York midnight, including provider observation hours. They do
+not use equities' premarket/RTH/postmarket boundaries. The request is bounded
+to 20 calendar days; actual retained history can be shorter. Paging slices the
+same series and ends there, without an Alpaca stock fallback. Invalid OHLC and
+conflicting daily dates are omitted and disclosed, never reconstructed; EMA
+and RSI use the remaining valid observations. No SMA was added.
+
+Index panels show their latest observation time (or daily date), separate from
+request time, and label yield percent/index points. Candles use a 60-second
+cache even while stock panels refresh every 15 seconds. VIX and US10Y never
+join the stock trade stream. They have no traded volume, VWAP/RVol, equity
+split adjustment, automatic/options levels, earnings, stock fundamentals,
+journal fills or trade-planning controls. Saved stock studies remain intact.
+Equity calendar metadata remains independent when an index is focused, so
+held stock countdowns and watchlist session-change references keep working.
+Index observations can stop at different hours; the screen does not infer an
+NYSE close or describe an old observation as live.
+
+Read-only provider probes on October 21, 2026 verified these identifiers,
+quotes and daily/recent intraday responses with the configured production
+Tradier entitlement. TNX returned no intraday observations with `open` but did
+with `all`; the implementation uses `all`. A malformed TNX daily row on March
+19 was observed and is omitted rather than repaired. These probes do not prove
+this feature is deployed or a production chart has passed human acceptance.
+No new subscription is required under the tested entitlement. Tradier's
+[120 market requests/minute allowance](https://docs.tradier.com/docs/rate-limiting)
+is shared with other app users of that token; Charts retains its own 60/minute
+budget. The two 4h index panels add two cold reads and at most two reads/minute
+while warm; adding daily panels adds a full-history read per symbol/date and
+a tail read/minute. Quote batching remains shared with the workspace.
 
 ## Symbol info panel
 
@@ -148,6 +216,36 @@ kept on the device. Key numbers (52-week range, market cap, enterprise value,
 shares, institutional ownership, average volume and the valuation ratios) have
 a dotted label: a tap shows what the number means and what it is usually
 compared with, as general context rather than a verdict on the symbol.
+
+The owner-only **Group movement** section inside Peers compares the
+selected stock, a selectable Radar group, QQQ and SPY using two shared recorded
+passes. The **15 min** / **Session** / **From low** toggle compares the recent move with the
+move since the first usable recorded sample of the same session. Session starts
+at its displayed timestamp, not necessarily market open; it is not recovery
+from the low or a sustained-trend verdict. **From low** instead anchors all rows
+to the selected stock's lowest eligible sampled price in that recorded session.
+It shows the sampled-low price/time, full search coverage and common endpoint
+window; switching stocks recalculates the anchor. Peers do not use their own
+separate lows. A newly recorded low has no rebound window yet; returning to an
+earlier equal low says no net rebound. Gaps and between-sample lows prevent any
+claim to the true session low or sustained recovery. Day-change chips stay labeled separately. Window/date, unavailable rows,
+recording gaps and per-row observation times stay visible; no data is presented
+as a buy signal. Group choice carries across member navigation. The comparison
+uses the existing Overview refresh lifecycle and makes no quote/history reads.
+See [Radar group movement](radar.md#charts-group-movement) for eligibility,
+version, session and activation boundaries. This view is independent of chart
+interval/crosshair and historical event context.
+
+Radar Movers group links open Overview/Peers on Session with the chosen group.
+A dismissible Radar-origin note preserves the originating ticker, date and pass
+time; candles and peer values remain fresh reads, not a replay of that pass.
+The selected group is validated by the existing comparison API, with unavailable
+groups shown as unavailable. Back to Radar restores its selected date, expanded
+group list and group location. Plain Movers ticker links carry origin without
+assuming a group. Event-detail chart links carry the event's first-seen time,
+original ticker, session and identity through the same origin note. Back to Radar
+reopens that event in its recorded session, including after chart symbol changes.
+Ordinary chart and historical trade links keep their behavior.
 
 A **Peers** block (T3.4) is the last block of the **Overview** tab: the
 active symbol's peers as chips, each with today's percent change, from
@@ -289,18 +387,35 @@ cd backend
 - One main chart and four smaller linked charts, or one focused chart.
 - **Workspace shell (C7.3).** On a screen at least 1024px wide `/charts` fills
   the browser window like TradingView: no page padding and no page scrolling.
-  The journal navigation is an icon rail (`frontend/components/Nav.tsx`; each
-  page a named link with an immediate hover/keyboard-focus label, sync state and the Sync drawer at the
-  bottom) that **Expand navigation** widens to the full sidebar, remembered on
-  the device; other pages keep the sidebar and their padding
+  The journal navigation is an icon rail (`frontend/components/Nav.tsx`; the
+  primary pages as named links with an immediate hover/keyboard-focus label, a More button that opens
+  the menu drawer with the other pages, sync state and the Sync drawer at the bottom) that **Expand navigation** widens to the full sidebar, remembered on
+  the device. Journal pages remember their own sidebar width and keep their padding
   (`frontend/components/AppMain.tsx`), and an actionable Gmail banner still
   sits above the charts. One toolbar row holds the symbol field, the quote,
   the main chart's intervals, the session, **Indicators** (a menu of the
   studies and fill arrows), **Layouts**, Focus, **Link time ranges**, pause,
   refresh, shortcuts, full screen, and the dock's two tabs, **Watchlist** and
-  **Layers**; below about 1280px it wraps to a
-  second row rather than hiding anything. Undo, redo and the drawing tools
-  are a slim rail left of the charts. The dock on the right shows one panel at
+  **Layers**. Below 1800px the text beside Indicators, Layouts, Focus, Link
+  time ranges, Plan trade and Pause stays only as their names and Extended
+  hours reads **ETH**, so the toolbar keeps to one row down to about 1300px;
+  below that it wraps to a second row rather than hiding anything. Undo, redo
+  and the drawing tools are a slim rail left of the charts; the pencil
+  button in the toolbar hides or shows the rail for a wider chart, remembered
+  on the device, and a tool chosen by hotkey brings it out until it is put
+  away. From a tablet's width each chart's title line (symbol, interval and
+  buttons) and its candle values row sit over the top of the candles, like
+  TradingView's legend, on a faint backdrop so they stay readable, and only
+  their text takes the pointer; a phone keeps them stacked above the candles.
+  Like TradingView, the volume bars carry the latest candle's volume as a tag
+  on the price scale. The watchlist reads Last, Chg% and Vol (today's volume
+  from the Tradier quote), and the dollar Chg too once the dock is at least
+  300px wide. Above the symbol info a price card shows the regular session's
+  price large with its change, a premarket or after-hours price on its own
+  line, and today's volume against Tradier's 30-day average with a bar; that
+  average is one overview read per settled symbol, shared for a minute with
+  the Overview tab (`frontend/lib/symbolInfo.ts`).
+  The dock on the right shows one panel at
   a time: the watchlist with the symbol info panel, the main symbol's levels
   and latest fills under it, or the layers panel. Those three sections are
   one-line folds with their counts ("MU levels 0/30", "Alerts 0/20 active",
@@ -308,7 +423,14 @@ cd backend
   opens the form; levels open when the symbol has any, alerts when one is
   waiting or a phone message failed, the journal when it has fills, and the
   person's own fold is remembered on the device. The "Phone alerts are not set
-  up" warning shows even when alerts are folded. Pressing the open tab's
+  up" warning shows even when alerts are folded. The owner's **Copilot** tab
+  (while the Copilot Lab is on) puts the same kind of folds above its
+  conversation for the main symbol: its open position, armed plans and what is
+  new since the owner looked (position open by default and forced open when its
+  invalidation is hit or give-back fired, plans folded, new open; empty ones
+  left out), with a **Plan a trade** button that fills the message box with the
+  interval, last price and nearest automatic level each side; see
+  [Copilot Lab § What runs](copilot-lab.md#what-runs). Pressing the open tab's
   button closes the dock;
   whether it is open, and on which tab, is remembered on the device (a device
   that had left the C1.4 layers panel open opens it on Layers). A status strip
@@ -398,10 +520,10 @@ cd backend
   automatic levels, and the strike ladder (C4.5) in the dock (see
   [Options levels](#options-levels-c44) and [Strike ladder](#strike-ladder-c45)),
   with max pain (C4.7).
-- Range bands (C2.7), off until shown from Layers: today's and Friday's
-  expected move from the at-the-money straddle, priced five minutes after the
-  open and fixed for the session, and VWAP ±1σ/±2σ (see
-  [Range bands](#range-bands-c27)).
+- Expected move (C2.7), off until shown from Layers: today's and Friday's
+  at-the-money straddle, priced five minutes after the open and fixed for the
+  session. VWAP ±1σ has its own **VWAP bands** control in Indicators and
+  Layers (see [Range bands](#range-bands-c27)).
 - Extended-session shading, one flat band per run of premarket or after-hours
   candles (`frontend/lib/sessionShade.ts`), and regular/extended hours
   selection: the toolbar's **Extended hours** toggle is lit while those candles
@@ -477,6 +599,24 @@ cd backend
   never drops a field it leaves out, so an open tab on an older build cannot
   erase drawings. Like levels, each drawing keeps the date it was drawn and
   moves with a later split.
+- **Draw the plan.** The last two price levels drawn or selected on the main
+  chart (a saved level, a horizontal ray, or a zone by its edge nearest the
+  last price; trend lines and notes do not count) can become a copilot plan,
+  owner-only while the lab is on: **Plan this** in the drawing tools, in the
+  item's right-click menu, and as a chip under the selection bar while one of
+  the two is selected (44 px with its swap on a phone). The level nearer the
+  last price is the entry trigger and the other the invalidation, so a pair
+  around the price breaks toward its nearer side, both below is a long off
+  support and both above a short into resistance; the chip's swap trades the
+  roles. One level offers **Plan this as invalidation**: a long below the
+  price, a short above it. Pressing it opens the dock's Copilot tab in place
+  with the message prefilled and unsent and the prices passed to the plan
+  card (`frontend/lib/drawPlan.ts`, `frontend/components/charts/PlanFromDrawing.tsx`;
+  [Copilot Lab](copilot-lab.md#what-runs)). When that plan card is
+  confirmed, the drawn level at each plan price is relabelled "Entry
+  trigger" or "Invalidation" (a level the draft moved is moved to the plan's
+  price; a ray or zone gets a labelled level beside it), one undo step, and
+  the plan's alerts are read at once so their bells show.
 - **Context menu (C1.3).** Right-click a chart, or hold a finger still on it
   for half a second, for its menu (`frontend/components/charts/ChartMenu.tsx`).
   A mouse opens it at the pointer; a finger opens it as a bottom sheet with
@@ -487,8 +627,12 @@ cd backend
   magnet applies, as it does to a placed level), **Reset chart scale** for that
   chart alone, and **Layers**: show or hide My levels, Drawings, Auto levels,
   News markers, My fills and each study on every chart, plus a **Show** for each of the symbol's items
-  hidden one by one. On a price scale, a time scale or the RSI pane there is no
-  price, so only the reset and Layers appear. On a level or drawing it selects
+  hidden one by one. With the Copilot Lab on, the main chart's menu also offers
+  **Explain this candle** for the candle under the pointer (any interval but
+  1W): the dock's Copilot tab opens with that candle's time, OHLC, volume and
+  RVol as its line, nothing sent, and its Send attaches the chart
+  ([the lab doc](copilot-lab.md#explain-this-candle)). On a price scale, a time scale or the RSI pane there is no
+  price or candle, so only the reset and Layers appear. On a level or drawing it selects
   the item and offers its label (a level's name, a note's text) and color
   inline, **Lock**, **Hide**, **Duplicate** and **Delete**. A locked item still
   selects, restyles, hides and deletes, but never drags: a press on it pans
@@ -608,7 +752,7 @@ cd backend
   A slow client’s bounded queue merges identical minute buckets; if distinct
   buckets exceed capacity it reports a recovery gap rather than silently
   discarding extremes. The browser requests a REST recovery snapshot. Symbol changes update that
-  single upstream subscription. It carries up to three chart symbols plus the
+  single upstream subscription. It carries up to five chart symbols plus the
   30-symbol watchlist, so watchlist prices update without per-symbol streams or
   extra REST polling. A watchlist tick is shown as live for at most 45 seconds;
   its source and age appear on hover, and pausing keeps the last trade marked
@@ -621,12 +765,25 @@ cd backend
   shown until a newer one arrives) by its session's rule, and a quote by the
   same rule in pre- and postmarket, otherwise its last regular-session price
   against the previous close (after the close, the day's closing change).
+  Before the open, until a premarket trade streams in, the row shows a dash and
+  the hover says no premarket trade is seen yet: Tradier's quote has no
+  premarket trade and its `prevclose` has already rolled to that same last
+  regular price, so it would read 0.00%. A phone's headline names the session
+  as Pre or AH. The Desk bar's SPY and QQQ read the last premarket minute
+  against the previous close before the open, a dash until one trades.
   Hidden or paused tabs disconnect; the stream reconnects after provider or
   network failures.
 - The 15-second visible-tab REST refresh remains the source of truth for volume,
   indicators, fill markers, and recovery after missed stream events. Live prices
   move the selected intraday candles between refreshes; volume and studies may
   lag by up to one refresh. Daily and weekly candles stay on REST history.
+- The optional `sample_volume=true` diagnostic on the private stream supports
+  one reader with up to three symbols. Its ticks include `provisional_size`
+  for the previous minute. A null value carries a `provisional_size_issue`
+  code for missing prints, invalid trades, size or sequence problems, partial
+  coverage or a reset. A cancelled, corrected or invalid trade clears only its
+  symbol until a fresh full minute. Subscription changes and malformed messages
+  invalidate the whole sample. These diagnostics never supply chart or alert volume.
 - Streamed trades and the one-second clock stay out of the workspace's React
   state. `frontend/lib/chartStore.ts` holds per-symbol minute buckets across
   symbol switches and batches notifications to one browser frame. Watchlist
@@ -637,6 +794,10 @@ cd backend
   candles it moved, plus the quote. The countdowns, the status dot and the
   price age read a shared one-second clock themselves, so a second passing
   re-renders those labels and no chart.
+- The crosshair's candle also stays out of React state: a move, or a linked
+  chart following it, re-renders only that chart's candle values row, never
+  the chart. The fill and news marker layer places its marks once per paint or
+  hit test, not on every one of the library's per-update view requests.
 - Each panel creates its chart once. A new symbol, interval, session or RSI
   setting swaps data and panes on the same chart. Until a new symbol's or
   session's candles arrive, every chart keeps its previous frame, dimmed and
@@ -648,9 +809,8 @@ cd backend
   survives the move.
 - Each smaller chart follows the main symbol or holds its own: click its
   symbol to pick one from the symbol search, or to follow again. A pin marks a
-  held symbol and a link icon a follower. Charts show three symbols at most
-  (the main one and two held), so SPY, QQQ and the traded name fit side by
-  side; a fourth is refused with a message. Switching the main symbol moves
+  held symbol and a link icon a follower. Charts show five symbols at most
+  (the main one and four held). Switching the main symbol moves
   only the followers. **Focus** on a chart holding SPY makes SPY the main
   symbol and leaves that panel holding the previous one. Held symbols are part
   of the saved layout, shared across devices; the main symbol stays per device.
@@ -704,9 +864,21 @@ cd backend
   chart, 65 on a smaller one, compact or not) — none before 04:00, on weekends and holidays; a
   few early in the day; and always on 15m and coarser, whose whole session is
   64 candles or fewer — the panel loads the latest completed SIP sessions at
-  once instead of waiting for a pan. Completed sessions come from the disk cache,
-  so only a symbol's first cold read costs Alpaca requests (a 1h or 4h first
-  page spans months of sessions because of the 1,400-candle warmup). A chart
+  once instead of waiting for a pan. Opening requests return 210 candles on the
+  main chart or 165 on a smaller one: the opening range plus the 100-candle
+  scroll-prefetch margin. They retain the full 1,400 preceding candles for
+  indicator warmup; scroll-back and historical-trade navigation still request
+  1,200-candle pages. Continuations and manual retries keep the original window
+  and limit, including after a partial page or failed request. When opening
+  history redraws the chart, pending scroll-prefetch work for the old view is
+  canceled so it cannot immediately trigger another full page; one that fires
+  after the history arrives but before the chart redraws is dropped too.
+  Completed sessions come from the disk cache,
+  so only missing sessions cost Alpaca requests. Cold page reads group up to
+  five sessions within seven calendar days per request; validated sessions are
+  still stored individually, with the same provider budget, source and split
+  adjustment. A 1h or 4h first page still spans months of sessions because of
+  the 1,400-candle warmup. A chart
   always opens at that width even before older candles arrive, so a few
   premarket candles sit at the right instead of stretching across the chart; a
   series that is genuinely shorter (a recent listing) stays right-aligned with
@@ -793,15 +965,38 @@ fills in the requested history are returned, with truncation disclosed.
 Private `GET /charts/stream` holds an SSE response. Only the backend uses the
 Tradier token and upstream WebSocket. There is one upstream market connection
 per API process; the supported deployment runs one API process. The stream is
-demand-driven; each tab may request up to three chart symbols and 30 watchlist
+demand-driven; each tab may request up to five chart symbols and 30 watchlist
 symbols over that connection.
+
+For manual volume diagnostics only, add `sample_volume=true` to the existing SSE request
+with up to three symbols. One diagnostic client per process can request this at a time.
+Only that response carries `provisional_size` on ticks. It is an absolute snapshot of
+the prior clock minute at send time, never a delta. It can change with late prints.
+While the reader is attached, the shared WebSocket requests Tradier’s
+[`advancedDetails`](https://docs.tradier.com/brokerage-api/streaming/websocket-market-data-streaming)
+for timesales, with the same symbols, filter and valid-trade requirement.
+The provider may still omit `seq`. For a rejected minute with a retained bucket,
+`provisional_sequence_counts` gives its minute and the counts of integer,
+missing or null, and other sequence fields on otherwise valid prints.
+These counts include prints after the first rejection and contain no sequence
+values or partial volume. The socket returns to basic detail when the reader leaves.
+Discard partial minutes, busy or fallback states, resets, missing values and resyncs.
+The sample excludes uncertain sequences and resets on invalidated data or subscription
+changes. A healthy connection cannot establish complete or eligible volume. Compare
+the final snapshot against the matching REST candle before interpreting any differences.
+No chart, alert or forecast uses these samples. Closing the request releases the sampler.
 
 `backend/app/engine/chart_feed.py` loads today's candles (15-second TTL), a
 ten-day daily tail (60-second TTL) joined to the whole daily series that
 `chart_daily.py` reads once per symbol per New York date, and a single batch of
 watchlist quotes (15-second TTL). That quote batch is the initial and recovery
 snapshot; live updates come from the shared stream.
-All five panels share these reads. A lock coalesces concurrent misses; a bounded
+All five panels share these reads. A request already in flight is joined, not
+sent twice, so concurrent misses for the same read still make one call; different
+reads (another symbol, the copilot's tool reads, the alert monitors) go to the
+provider side by side, at most four at once (half the HTTP pool shared with the
+position-quote client), and the feed's lock covers only its cache, budget and
+backoffs, never a provider call. A bounded
 96-entry cache and a 60-request/minute chart budget leave headroom under
 Tradier's 120/min token allowance. A visible five-chart workspace on one stable
 symbol normally uses about nine upstream requests per minute after its
@@ -871,7 +1066,7 @@ the left edge, exactly like intraday pages.
   There is deliberately no disk copy: the provider rewrites adjusted history
   after every split. A new date, or a new split set, reads once more. Paging
   ten years costs no further Tradier calls. Daily bars are never built from
-  minutes, Alpaca or Tradier's weekly interval.
+  minutes or Tradier's weekly interval. The temporary Alpaca fallback uses Alpaca daily bars for those intervals.
 - **Pages are slices.** Indicators are computed over the whole series
   (`chart_bars`, about 9 ms for 1D and 14 ms for 1W over SPY's 7,972 bars,
   measured 2026-10-01) and a page is `chart_math.daily_page`'s slice of the result,
@@ -1174,18 +1369,51 @@ says so and the alert stays where it was.
 
 The side dock's third tab (Strike ladder), closed until opened; on a phone
 it opens from the More menu (the top row keeps its height for the chart) as a
-bottom sheet. It reads `GET /charts/options/{symbol}/ladder?scope=&signed=&spot=`
-with the chart's latest price, over the options layer's expirations and gamma
-sign (changing them here changes the layer's too), every minute while the page
-is visible. It shows 25 strikes each side of the price, which sits between the
-strikes around it, and opens scrolled to it inside the panel. Each row: put
-volume and put open interest left of the strike, call open interest and volume
-right, open interest shaded by its size, and dollar gamma as the bar under the
-strike (green and red by sign when signed). The open-interest walls are bold
-and named. A click or tap marks the strike on every chart of the symbol as a
-solid "Strike …" line and brings it onto the main chart's price scale; a
-second click clears it, and charting another symbol drops it. On a phone the
-tap also closes the sheet so the chart shows.
+bottom sheet. It reads `GET /charts/options/{symbol}/ladder?scope=&signed=1&spot=`
+with the chart's latest price, over the options layer's expirations (changing
+them here changes the layer's too), every minute while the page is visible.
+It is a dealer-positioning view, so its gamma is always signed on the assumed
+dealer side (`DEALER_SIDE`) whatever the layer's own sign setting; the header
+shows the symbol, the price and a NEG γ / POS γ badge from net gamma.
+
+- **Range bar.** The put wall, gamma flip, max pain and call wall as ticks on
+  one track spanning the ladder's strikes, each strike's stretch coloured by
+  its signed gamma, with the price as a dot under its value.
+  The nearest expiration's expected move is a dashed band around the price,
+  and air pockets are hatched.
+- **Pressure.** The named levels (walls, volume walls, flip, top gamma, max
+  pain) and the three largest net-gamma strikes near the price, ranked by
+  P(touch) by the nearest expiration (`pressure` in `options_implied.py`).
+  Levels within 0.15% of the price of each other merge into one (×n names,
+  confluence); each says its side, distance and whether it lies inside the
+  expected move, and those beyond it are dimmed. Without a priced straddle
+  they are ranked by distance. **Air pockets** (`air_pockets` in
+  `options_positioning.py`, *calculated*) are runs of three or more adjacent
+  strikes whose net gamma is under 15% of the largest within twice the
+  expected move (or across the strikes shown without one): little hedging
+  either way, so price tends to cross them fast. They are listed here, tagged
+  AIR on the ladder, and the panel says when the price sits inside one.
+- **Dealer ladder.** 25 strikes each side of the price, highest first, the
+  price as a separator between the strikes around it (those two are tinted)
+  and the panel opened scrolled to it. Each row: the strike (CW / PW on the
+  open-interest walls), a bar of its net dollar gamma for a 1% move sized
+  against the largest shown, green above zero and red below, and the amount.
+  The row's tooltip gives both sides' open interest and volume and the
+  open-interest change (C4.6). A click or tap marks the strike on every
+  chart of the symbol as a solid "Strike …" line and brings it onto the main
+  chart's price scale; a second click clears it, and charting another symbol
+  drops it. On a phone the tap also closes the sheet so the chart shows.
+- **The read.** Call and put walls; top gamma, the strike with the largest
+  net gamma in scope; the gamma flip (SPY, QQQ and SPX); max pain for the
+  scope's nearest expiration; net GEX, signed dollar gamma summed over every
+  strike in scope (`net_gamma`); the expected move, that expiration's
+  at-the-money straddle (T2.1's rule, without the fresh-quote requirement of
+  a captured band); P(touch) for each wall by that expiration; and the
+  put/call ratios. P(touch) is a model estimate: under a driftless lognormal
+  walk at the straddle's IV, about twice the chance of finishing beyond the
+  wall (`touch_probability` in `options_implied.py`). With no priced straddle
+  (one-sided or wide quotes after hours) the expected move and P(touch) show
+  a dash and say why.
 
 ### Open-interest change (C4.6)
 
@@ -1202,8 +1430,16 @@ existing refresh behavior.
 
 ### Range bands (C2.7)
 
-Off by default. Layers → Range bands (or the chart menu's Layers) shows them
-on every chart, saved in the shared workspace (`rangeBandsHidden`):
+Expected move and VWAP bands have independent controls, both off by default.
+Layers → **Expected move** (or the chart menu's Layers) shows the option-implied
+levels on every chart, saved in the shared workspace (`rangeBandsHidden`).
+Indicators → **VWAP bands ±1σ** or Layers → **VWAP bands** shows the VWAP
+bands independently (`vwapBandsHidden`), without requesting option chains.
+Hiding the Indicators group also hides VWAP bands and keeps their choice.
+Existing settings with the old combined Range bands enabled keep both enabled
+until each is changed; an explicit VWAP band choice survives older tabs' saves.
+The calculations are unchanged:
+
 
 - **Expected move.** For the nearest expiration (0DTE on SPY and QQQ) and the
   nearest Friday, the at-the-money straddle's mid (T2.1's rule: the strike
@@ -1228,12 +1464,15 @@ on every chart, saved in the shared workspace (`rangeBandsHidden`):
   market is not captured and is tried on the next read. A capture lives in
   the API process's memory, so the first look at a symbol after 09:35, or a
   restart, prices it later; the card's time says when.
-- **VWAP bands.** On intraday charts, VWAP ±1σ (dashed) and ±2σ (dotted),
+- **VWAP bands.** On intraday charts, VWAP ±1σ (dashed),
   where σ is the regular session's volume-weighted standard deviation of the
   same minute HLC3 prices VWAP uses (`vwap_sd` on each candle). None outside
-  the regular session or on daily and weekly charts.
+  the regular session or on daily and weekly charts. Layers explains this
+  separately from expected-move availability. The main chart's study row names
+  the bands; hovering it gives their prices for the selected candle, or the
+  reason they are unavailable.
 
-The workspace request carries `ranges=1` (and `auto=0` when the automatic
+With Expected move enabled, the workspace request carries `ranges=1` (and `auto=0` when the automatic
 levels are hidden). The expected-move levels join the automatic levels before
 confluence, so "262 + EM Fri high" is one zone whose interactions are read
 and from which an alert can be made; every expected-move level draws while the
@@ -1346,9 +1585,10 @@ weeks back and ten days ahead (months not yet published read as clock hours).
 
 ### Relative volume (C2.4)
 
-A candle's RVol is today's cumulative regular-session volume through that
-candle over the average cumulative volume through the same minute of day in
-the 20 sessions before today. `backend/app/engine/chart_rvol.py` (pure) is fill
+A candle's RVol is its session's cumulative regular-session volume through
+that candle over the average cumulative volume through the same minute of day
+in the 20 sessions before that session: today's against the 20 before today,
+an older session's against its own 20 (C2.6). `backend/app/engine/chart_rvol.py` (pure) is fill
 context's `indicators.compute_rvol_time_adjusted` evaluated at every minute:
 on the same bars a candle's RVol equals the fill-context RVol of a fill at the
 end of that candle.
@@ -1357,14 +1597,21 @@ end of that candle.
   counts toward a minute once it has traded at or after 09:30 by then, and a
   minute that fewer than five sessions had reached has no RVol. A half day in
   the window counts its whole session for the minutes after its 13:00 close,
-  as fill context does. Only today's regular-session candles have an RVol:
-  premarket, postmarket, older sessions (history pages) and daily and weekly
-  charts have none. On a day whose regular session opens at another time
+  as fill context does. Only regular-session candles have an RVol:
+  premarket, postmarket and daily and weekly charts have none. On a day whose regular session opens at another time
   there is none either, since its minutes cannot be compared.
 - **Through which minute.** A completed candle counts through its last minute
   (a 5m candle at 10:15 through 10:19). A candle still forming counts through
   the newest minute bar, so its volume so far is set against the baseline so
   far. A candle's RVol therefore changes only while it forms.
+- **Older sessions (C2.6).** Each history page carries `rvol`, every shown
+  session's baseline by New York date (the same states, worded for that
+  session), and each of its regular-session candles carries `rvol`. A
+  session's volume comes from its own stored minutes, so a page that starts
+  mid-session still counts from 09:30. Like today's, it reads disk only: a
+  session whose 20 are not all stored has candles with no RVol and a
+  `building` baseline, never a fetch. Hovering an older candle shows its own
+  session's value and sessions, and shading follows each candle's own RVol.
 - **The baseline.** 390 numbers per symbol per day, one for each minute from
   09:30 through 15:59, over the market calendar's 20 sessions before today.
   They are read from the completed SIP sessions on disk
@@ -1379,13 +1626,16 @@ end of that candle.
   request for any of this.
 - **Storing the sessions.** Charting a symbol stores its sessions as its older
   candles load (C0.0). `backend/app/engine/rvol_history.py` stores them ahead
-  of time for every name on the shared chart watchlist: it is the
+  of time for every name on the shared chart watchlist, the 40 sessions before
+  today: every name's 20 before today first, then the 20 before those, so
+  each of the last 20 sessions has its own window. It is the
   `rvol_history` job in the sync lane, queued at 06:00 and 08:40 New York on
   weekdays by `tradejournal-rvol-history.timer` or from the Sync Center. It
   uses the chart history's Alpaca budget in its own process (30 requests a
   minute), sleeps when that is spent, and stops after ten minutes; the next
-  run continues. A stored session is never fetched again, so after the first
-  run each morning costs one request per name. Sessions are fetched newest
+  run continues (a first run for 30 names takes about two mornings' runs). A
+  stored session is never fetched again, so after the first runs each morning
+  costs one request per name. Sessions are fetched newest
   first. A day Alpaca has no minutes for (an index such as SPX, or a stock
   before it listed) is not stored, so that name has no baseline until it has
   20 sessions; the job notes it and moves on without failing. Refused
@@ -1397,7 +1647,7 @@ end of that candle.
   chart's study row reads *RVol 2.6× for 10:17 AM* for the hovered (or latest)
   candle and names the sessions the baseline covers (*RVol vs 20 sessions
   Sep 4 – Oct 1*, or *vs 18 of 20* when two never traded), or says *RVol
-  baseline not built yet* or *RVol unavailable* with the reason on hover. A
+  building* or *RVol unavailable* with the reason on hover. A
   regular-session candle of today without a value reads *RVol —*, with why on
   hover. A smaller chart's row is too tight beside its countdown, so there a
   candle with RVol shows *RVol 2.6×* in place of its volume, and the volume,
@@ -1554,7 +1804,14 @@ except the option mark, which is asked for from a card.
   charts switch to that symbol, load the stored history page that ends at the
   close of the trade's last day (20:00 New York; daily and weekly charts about
   three months after it) into every chart of the symbol, centre each on the
-  trade with its arrows, and open the card. Candles come from the same deep
+  trade with its arrows, and open the card. The trade's page replaces a load of
+  older sessions from today that is already under way (today is short before
+  the open, and on 15m and coarser early in the day). Each chart centres as soon as its
+  candles reach the trade's start, while older candles and indicator warmup may
+  still be loading (on a symbol with little stored history that can take
+  minutes); a chart the trader moves first (a drag, the wheel, a touch,
+  **Latest candles**, End or Alt+R) is left where they put it, and **Show whole
+  trade** on the card still brings the main chart there. Candles come from the same deep
   history as scrolling back (C0.0): Alpaca SIP minutes for intraday charts,
   Tradier's daily bars for 1D/1W, never Alpaca IEX. A banner names the dates
   with **Back to live**, which drops the trade's pages, returns to the symbol
@@ -1570,8 +1827,15 @@ except the option mark, which is asked for from a card.
 **Plan trade** records what you are taking and your plan before you enter. It
 never recommends a trade and never sends an order.
 
+Each plan records what prompted it (`origin_kind`, `origin_ref`,
+`origin_text`): a plan typed in this sheet is `chart`, a voice plan `manual`,
+and a Copilot Lab plan card's carries the lab link's origin, such as a Radar
+event. The trade page shows it as "From: …". See
+[Origin](copilot-lab.md#origin).
+
 - **Opening it.** Use the **Plan trade** button in the toolbar (on a phone,
-  **Plan** in the main chart's own bar) or **Alt+P**. Alt+P matches the key's position, so
+  **Plan** in the main chart's own bar, or **Plan trade** in the empty chart
+  area while candles are loading or unavailable) or **Alt+P**. Alt+P matches the key's position, so
   Option+P works on a Mac. It does nothing while you type in a field, while
   another dialog is open or on a key repeat. A desktop opens a compact sheet
   at the right; a phone opens a bottom sheet.
@@ -1668,6 +1932,13 @@ A saved plan is tied to the trade it was for by the user; nothing links itself.
   devices linking at once from both succeeding. A linked plan cannot be marked
   not taken until it is unlinked. A linked plan unlinks from the strip, and every link
   and unlink is kept as history.
+- **One tap from the phone.** When a new position's fill has suggested plans,
+  the plan ping (with `PLAN_NUDGE_ENABLED`) is a link ping that opens
+  `/plans/link?trade=<id>` (`components/PlanLinkConfirm.tsx`, owner only): the
+  position, each suggested plan with its timing, one big **Link** per plan
+  (the same link route and rules as here) and **Not this plan**, which links
+  nothing and offers **Plan it now**. See the
+  [feature map](agent/feature-map.md), "Plan pings for new positions".
 - **Timing.** Compares when the server received the complete plan (UTC) with
   the trade's first entry, a New York minute. A plan received before that
   minute began is **Before entry**. One received inside the minute, or for an
@@ -1687,12 +1958,32 @@ A saved plan is tied to the trade it was for by the user; nothing links itself.
   trades in the journal, measures capture rather than discipline or results,
   and never nags. The count refreshes with the strip when a new journal fill
   reaches the chart, not on a timer of its own.
+- **Plan streak.** The nav chip was removed on December 5, 2026 (the owner
+  does not plan before entry, so it sat at zero); the desk's This week still
+  shows the count from the same read (`components/PlanStreak.tsx`). The chip
+  it describes below counted the latest entries in a row with a
+  linked plan received before entry: "4 planned", or "0 planned · last: NBIS
+  100C 10:12" naming the most recent unplanned entry. Entries are first entries
+  in Robinhood accounts (Webull is left out), the tracked accounts since the
+  start date while counting is on, otherwise the last 30 days; an entry with no
+  time of day is left out. A late plan (after entry or timing unverified) or no
+  plan breaks the streak. An entry whose only plan is a suggestion not yet
+  linked is pending for 30 minutes after entry: it neither extends nor breaks
+  the streak until it is linked or that time passes. The chip's label adds the
+  best streak and this week's planned of total entries (Monday to Friday, New
+  York). Tapping it opens the Copilot Lab with "Review my week". It is hidden
+  until counting is on or a plan exists, reads `GET /charts/captures/streak`
+  on load, on focus and every five minutes, and changes no link. The route
+  carries no ids except in `this_week.entries`: this week's entries in time
+  order, each with `trade_id`, `contract` and `short`, `entry_time` (epoch),
+  `state` (`planned`, `late`, `unplanned` or `pending`) and the linked plan's
+  `capture_id` when one is linked; the Copilot desk's This week tiles read it.
 - **Where a linked plan shows.** In the strip, the trade card (C3.1) and the
   trade page: wording, note, recording and transcript, the chart image, later
   notes labeled as later, and the timing.
 - Routes: `GET /charts/captures/review`, `POST /charts/captures/{id}/link` and
   `/unlink`, `PUT /charts/captures/tracking`,
-  `GET /charts/captures/for-trade/{trade_id}`; `needs_linking` in
+  `GET /charts/captures/for-trade/{trade_id}`, `GET /charts/captures/streak`; `needs_linking` in
   `GET /charts/captures`, and `link` and `link_history` on each plan.
   Migration `b5d7e9f1a3c6` adds `capture_link` and two tracking columns on
   `capture_profile`.
@@ -1719,7 +2010,9 @@ and context (including single-venue context), an orphan fill, and the option
 mark's age and open P&L. `frontend/e2e/chart-journal.spec.ts` hovers and clicks
 a fill arrow for its card, reads the labeled states and an old mark, checks the
 lines and the Journal toggle, opens a months-old trade from a link with its
-page request, centring, arrows and card, goes back to live, shows the card as
+page request, centring, arrows and card, goes back to live, centres on a trade
+whose page still arrives in slow continuations and leaves a chart moved first
+(End, a scroll) where it is, shows the card as
 a bottom sheet at 390px, and follows a seeded trade's **Open on chart** link to
 a card read from the real journal route. A live option mark is not exercised.
 
@@ -1888,8 +2181,12 @@ candle at the newest minute). It also pins the five-session minimum per minute,
 the calendar window, today's regular candles only, the workspace values and
 states (ready, building, insufficient, unavailable, a closed day, a late open),
 a split inside the window, the profile read once per process and one session
-fetched once for the job. `backend/tests/test_rvol_history.py` covers the job's
-scope, a rerun that costs nothing, a weekend run, waiting out the budget,
+fetched once for the job. For older sessions (C2.6) it checks that a session's
+RVol from its own profile equals counting its candles, from mid-session too,
+for 1m, 5m, 15m and 1h, on a split basis, and that a real history page on
+stored sessions carries each shown session's baseline (ready and building)
+and never fetches for it. `backend/tests/test_rvol_history.py` covers the job's
+40 sessions (today's 20 first for every name), its scope, a rerun that costs nothing, a weekend run, waiting out the budget,
 refused credentials, a failed session named after the rest are stored, the
 ten-minute stop and resume, a missing calendar and the Sync Center job; the
 timer is in `backend/tests/test_deployment.py`. Browser tests (C2.4) stub the
@@ -1992,7 +2289,7 @@ the old frame stays dimmed under its label, that the loading card never
 appears, and that a failed symbol clears the charts. Per-panel symbol tests
 hold SPY and QQQ beside the traded name through a main-symbol switch (the held
 chart is neither recreated nor redrawn), route each streamed trade to its own
-symbol's chart, pause and resume all three, keep linked time ranges, refuse a
+symbol's chart, pause and resume all three, keep linked time ranges, accept a
 fourth symbol, scroll a held chart back through its own history, and focus a
 held chart into the main one. `backend/tests/test_charts.py` bounds a
 three-symbol layout from two tabs to 17 upstream requests a minute without
@@ -2094,3 +2391,142 @@ over a sell and a crowded one is skipped, never overlapped; hover still lists it
 The markers carry no trade id, so "Latest trade" labels the fills on the newest
 candle that has any. `e2e/chart-markers.spec.ts` holds the merge, hover, label,
 cluster and small-chart checks and the pictures.
+
+## Holding context (read-only)
+
+Owners can use labeled **Peers** and **Holding context** toolbar shortcuts to
+reveal the existing dock/phone sheet, Overview and target section. Holding
+context is offered only for a symbol with recorded open option positions and
+never chooses a contract. Navigation preserves mounted contract/comparison
+state and focuses the section disclosure. The original **Overview → Holding
+context** route remains above the existing symbol facts.
+The list reuses the workspace's recorded option positions, independently of
+whether fill overlays are visible. An explicit contract/account selection reads
+one existing chart trade card and, for an open trade, the symbol's position
+record (**Since you entered**, below: the book's option mark through its
+60-second cache, the underlying quote, Radar's recording and the news reader);
+no AI call, alert or write is made.
+
+The selected record shows remaining contracts, remaining entry premium paid
+(long) or received (short), realized exits separately, expiration, latest fill
+execution time and detail-read time. Remaining premium is remaining FIFO average
+premium per contract × remaining contracts, with no additional ×100. It is not
+current value, account equity, maximum risk, or remaining loss. Import time and
+completeness are unknown here; quantities are journal records, not live broker
+holdings. Refresh clears old details on failure; a closed record no longer shows
+open exposure. Changing symbols clears selection.
+
+Saved plans reuse the existing read-only summary, including timing, later notes
+and frozen chart-image links. Chart reference prices retain their saved source,
+time and stale flag. No linked plan means unknown rationale; chart interval and
+annotations are not inferred holding intent or invalidation. The horizon shown
+under Since you entered is the owner's own pick on the desk or the plan's, never
+inferred. **Compare stock, group & market** jumps to the existing Peers
+block, whose 15-minute, Session and From low windows remain independent of entry
+time and chart interval. The separate same-session since-entry disclosure is
+described below; neither view supplies profit probability or a thesis verdict.
+Tests: `frontend/e2e/chart-journal.spec.ts` (desktop and 390px phone).
+
+### Initial chart-load diagnostics
+
+The same opt-in browser diagnostics expose navigation-relative
+`initial_panel_candles`, `initial_panel_history`, and `initial_panel_studies`
+samples, identified by panel, symbol, interval and session. They are recorded
+once per mounted panel identity after a commit and two animation frames (a
+paint opportunity, not a pixel-level paint measurement). History readiness
+requires the existing opening-history request and its warmup to finish, if
+needed. Studies readiness additionally requires the latest applicable enabled
+EMA/RSI/VWAP values. Outside regular hours VWAP is intentionally unavailable;
+it is not an unfinished study. Unavailable studies do not receive a ready time.
+These metrics describe opening loads, not study toggles or subsequent scrolling.
+
+Add `timing=true` to `/charts/workspace` or `/charts/history` to receive opt-in
+`Server-Timing` durations. `total` covers the synchronous handler, excluding
+FastAPI dependency setup, response serialization and transport. Nested metrics
+include `history_queue`, `history_provider`, `history_cache`,
+`history_resample`, `history_indicators`, `tradier_queue` and
+`tradier_provider`. Queue metrics cover lock acquisition and, for `tradier_queue`,
+waiting for the same Tradier read already in flight or for one of the feed's
+four provider slots; provider budgets are unchanged. Metrics overlap where
+nested, and request durations across concurrent panels must not be added as
+wall-clock elapsed time. Browser gaps between continuation requests include
+existing retry delays and rate-limit cooldowns.
+
+The reproducible isolated runner and the first measured comparison are in
+[the October 22 benchmark](benchmarks/chart-load-2026-10-22/README.md).
+
+### Same-session since-entry holding context
+
+The selected open option holding has a collapsed **Since first recorded entry**
+section. The owner-only Radar comparison route resolves `trade_id` against the
+recorded trade and earliest linked entry fill; it never accepts a client entry
+time. Adds and partial exits preserve that original trade-cycle anchor.
+
+Only today's confirmed regular-session entries qualify. Search starts at the
+next full minute after the recorded entry, because execution timestamps can be
+minute-level. The first eligible selected-stock quote in a pass beginning within
+90 seconds of that boundary becomes the baseline; its trade timestamp must be
+after the boundary. There is no later fallback or price-based selection.
+Peers and SPY/QQQ use the same pass pair, with pre-entry peer quotes unavailable.
+At least 60 seconds between passes is required. The panel shows the actual
+baseline delay, excluded initial movement, observation times and coverage gaps.
+
+This is underlying movement, not option P&L, a thesis verdict or a sell signal.
+Overnight entries and closed trades are unavailable; after hours, only today's
+regular-session snapshot can appear. Fill import time remains unknown. Reads
+refresh every 60 seconds while the disclosure and document are visible, or
+manually. Failed reads hide previous values; changing contracts clears the view.
+No new alerts, marks, provider requests, jobs or stored anchors are introduced.
+
+Radar v1/v2 group comparisons are compatible only when the complete current
+group-membership fingerprint matches the pinned equivalent definitions. v2
+added sector annotations without changing those groups. Unknown versions or
+changed membership fail closed; this does not change Movers sector rules.
+
+Verification: `backend/tests/test_radar_entry.py` and the since-entry cases in
+`frontend/e2e/chart-journal.spec.ts`. Fixture acceptance is not production proof.
+
+Above it, the selected open trade also shows **Since you entered**
+(`frontend/components/SinceEntry.tsx`), the same block the Copilot desk shows
+under its thread header, read from
+`GET /charts/journal/positions/{symbol}/context` (one record per open position,
+`backend/app/engine/trader_context.py`, [lab doc](copilot-lab.md#trader-context)):
+the position's thesis object (a plan card, a Charts plan, the companion's
+adopted draft marked as its guess, or "No plan saved") and the since-entry lines,
+each with its source and time: the underlying vs the entry fill's price and vs
+the invalidation, the symbol and SPY since the post-entry baseline (this same
+comparison, so overnight holds read unavailable), the option mark vs the entry,
+IV now vs at the fill (different methods, labelled), headlines naming the
+symbol since the entry, and time held vs the time stop, horizon and expiry. A
+missing input reads unavailable, never zero. It refreshes each minute while
+visible. Like the rest of this section it writes nothing.
+
+### Returning to Charts and progressive opening
+
+Owner navigation keeps at most four recent workspace snapshots in browser memory,
+scoped to the current access identity/grants. A snapshot expires five minutes
+from its workspace check and is never restored on a different New York date.
+Returning or choosing a recent symbol can draw the saved candles and completed
+history immediately, including its visible time range. The amber snapshot notice
+retains the original check time and explicitly says prices/journal context are
+refreshing or may be outdated if refresh fails. Provider timestamps are never
+advanced by restoring a snapshot. No data cache is persisted to localStorage;
+shared settings still reconcile through their existing revision/merge protocol.
+When this browser has a saved copy, candles load from it without waiting for
+the server's settings; a server copy that changes the request loads again.
+Saving still waits for the server's revision.
+A new route link applies its own symbol and historical focus.
+
+On a workspace without a recent snapshot, the client requests its selected
+interval with `phase=prices` while the ordinary full workspace loads. This
+read uses the same calendar, split basis and indicator calculations, but omits
+quotes, other symbols, automatic levels, options, RVol and journal context. A
+visible loading/error notice distinguishes this partial answer from full context.
+A late first-candle response cannot replace the full answer. The ordinary full
+15-second refresh and hidden-tab suppression remain; provider budgets, cooldowns,
+shared locks and history warmup are unchanged. Tradier chart and Alpaca history
+reads reuse a bounded HTTP connection pool without reusing request credentials
+or cookies; Tradier quote reads share the same pool. Existing server caches
+still coalesce identical provider reads. `/charts/workspace` and `/charts/history`
+serialize their JSON in the request's worker thread instead of FastAPI's
+event-loop encoder, so a refresh does not stall other requests while it is written.

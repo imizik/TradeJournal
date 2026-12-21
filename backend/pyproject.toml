@@ -53,7 +53,6 @@ dev = [
     # CI resolve the same rule set. Bump deliberately, in its own commit.
     "ruff==0.16.7",
 ]
-
 [tool.pytest.ini_options]
 # Scope collection to tests/. Without this pytest walks scripts/, where some
 # ad hoc analysis utilities do real work (open databases, hit APIs) at import

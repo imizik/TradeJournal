@@ -57,6 +57,14 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${FRONTEND_PORT}`,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
+    // The desk's specs were written for its full Desk seat; the laptop now opens on the Chart seat (thesis v2, tab 1).
+    // Practice and lab (paper, replay, the scorecard, the day call) now wait behind ⌘K; the older specs open with it on.
+    // desk-seats.spec.ts checks the new defaults with this cleared.
+    storageState: { cookies: [], origins: [{ origin: `http://127.0.0.1:${FRONTEND_PORT}`, localStorage: [{ name: "desk.seat.v1", value: '"desk"' }, { name: "desk.lab.v1", value: "true" },
+      // Dec 8, 2026 (the desk the owner picked): the position card's Details, Watch, and Practice and rules are folded by
+      // default and the copilot column starts folded on the Chart seat; copilot-desk-risk-badges.spec.ts ("the desk he picked") checks those defaults.
+      { name: "desk.position.details.v1", value: "true" }, { name: "desk.watch.v1", value: "true" }, { name: "desk.extras.v1", value: "true" },
+      { name: "desk.side.folded.v1", value: "false" }] }] },
   },
 
   projects: [
@@ -67,7 +75,9 @@ export default defineConfig({
         // Escape hatch for sandboxes that ship a preinstalled browser whose
         // build does not match this Playwright version (agent containers
         // typically do). Normally unset: CI and local machines resolve the
-        // browser Playwright installed for itself.
+        // browser Playwright installed for itself. scripts/verify.sh sets it
+        // when unset, preferring the /opt/pw-browsers/chromium launcher and
+        // then a chromium-*/chrome-linux{,64}/chrome binary. By hand:
         //   PLAYWRIGHT_CHROMIUM_PATH=/opt/pw-browsers/chromium npm run e2e
         // A fake microphone (a tone) for voice plans (C3.5); it is used only
         // where a page asks for one and a test grants the permission.
@@ -102,6 +112,7 @@ export default defineConfig({
         FRONTEND_PUBLIC_URL: `http://127.0.0.1:${FRONTEND_PORT}`,
         // Background workers would make runs nondeterministic and reach for
         // credentials that are deliberately absent here.
+        JO_MORNING_CONFIG: "",
         GMAIL_WATCH_AUTOSTART: "false",
         WEBULL_LISTENER_AUTOSTART: "false",
         // Chart access tests must stay deterministic even with a local .env.
@@ -115,6 +126,9 @@ export default defineConfig({
         CAPTURE_TRANSCRIBER: "off",
         PRACTICE_AGENT_ENABLED: "false",
         PRACTICE_SCHEDULE_ENABLED: "false",
+        // Radar's feed reads this file; the recorder stays idle without a Tradier key.
+        RADAR_ENABLED: "true",
+        RADAR_STORE: path.join(BACKEND, "data", "e2e_radar.sqlite"),
       },
     },
     {

@@ -39,6 +39,8 @@ def main() -> None:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s [%(name)s] %(message)s")
+    # httpx logs each request URL at INFO, and Polygon's key rides in the query string: keep those lines out of the journal.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     lock_directory()
     ensure_current(engine)
 

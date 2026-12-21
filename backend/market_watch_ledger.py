@@ -24,8 +24,45 @@ TABLES = ('market_watch_input', 'market_watch_read', 'market_watch_comparator', 
 DAILY_DISCRETIONARY_INTENTS = 3
 
 
+class FullMarketRequired(ValueError):
+    """A live Jo request cannot create a new read under the frozen IEX protocol."""
+
+
 class MessageBudgetExceeded(ValueError):
     """The actor already reserved its discretionary messages for this session."""
+
+
+class InvalidSubmission(ValueError):
+    """Safe, server-authored validation detail; never include submitted values."""
+
+
+class ParentConflict(Conflict):
+    """The uncommitted request must be reconsidered against the latest read."""
+
+
+class OperationConflict(Conflict):
+    """This operation already committed different content; do not create a new ID."""
+
+
+class InputUnavailable(NotFound):
+    """Missing and other-actor inputs deliberately have the same response."""
+
+
+class InputSessionMismatch(ValueError):
+    """The offered input belongs to a different session."""
+
+
+class ScheduledReadNotDue(ValueError):
+    """An identified scheduled read cannot consume its operation before its slot."""
+
+
+def scheduled_read_time(operation_id, session_date):
+    if not operation_id.startswith('mw-scheduled-v1:'):
+        return None
+    match = re.fullmatch(r'mw-scheduled-v1:(\d{4}-\d{2}-\d{2}):(09:50|11:00|12:30|14:00)', operation_id)
+    if not match or match[1] != session_date:
+        raise InvalidSubmission('Scheduled operation_id must name the current session and an approved slot')
+    return datetime.fromisoformat(f'{match[1]}T{match[2]}:00').replace(tzinfo=ZoneInfo('America/New_York'))
 
 
 def identifier(prefix):
@@ -66,44 +103,57 @@ def pointer(snapshot, ref):
 
 
 def validate_request(req, snapshot):
+    def check_text(value, field, limit=2000):
+        try:
+            text(value, field, limit)
+        except ValueError:
+            raise InvalidSubmission(f'{field}: require nonblank text within {limit} characters') from None
+
     required = {'operation_id', 'input_id', 'view', 'main', 'alternative', 'invalidation',
                 'change_summary', 'forecasts', 'message_intent', 'prompt_version'}
-    optional = {'previous_read_id', 'correction_of_read_id', 'model_id'}
+    optional = {'previous_read_id', 'correction_of_read_id', 'model_id', 'phone_summary'}
     if not isinstance(req, dict) or not required <= req.keys() or req.keys() - required - optional:
-        raise ValueError('Invalid submit fields')
+        raise InvalidSubmission('Invalid submit fields: use the advertised tool fields')
     if len(canonical(req)) > 16384:
-        raise ValueError('Submit exceeds 16 KiB')
+        raise InvalidSubmission('Submit exceeds 16 KiB')
     for key in ('operation_id', 'input_id', 'prompt_version'):
-        text(req[key], key, 200)
-    for key in optional:
+        check_text(req[key], key, 200)
+    # Presentation is optional: malformed/verbose summaries remain saved but
+    # never prevent an otherwise valid read or correction from committing.
+    for key in optional - {'phone_summary'}:
         if req.get(key) is not None:
-            text(req[key], key, 200)
+            check_text(req[key], key, 200)
     if req['view'] not in ('up', 'down', 'mixed', 'no_view') or req['message_intent'] not in ('none', 'update', 'correction'):
-        raise ValueError('Invalid view or message intent')
-    text(req['change_summary'], 'change_summary')
+        raise InvalidSubmission('Invalid view or message intent: view=up/down/mixed/no_view; message_intent=none/update/correction')
+    check_text(req['change_summary'], 'change_summary')
     for key, lists in [('main', ('supporting_refs', 'contradicting_refs')),
                        ('alternative', ('supporting_refs', 'contradicting_refs')),
                        ('invalidation', ('evidence_refs',))]:
         body = req[key]
         if not isinstance(body, dict) or set(body) != {'text', *lists}:
-            raise ValueError('Invalid thesis fields')
-        text(body['text'], key)
+            raise InvalidSubmission(f'{key}: require exactly text, ' + ', '.join(lists))
+        check_text(body['text'], key + '.text')
         for name in lists:
             if not isinstance(body[name], list) or len(body[name]) > 10:
-                raise ValueError('Invalid evidence references')
-            for ref in body[name]:
-                pointer(snapshot, ref)
+                raise InvalidSubmission(f'Invalid evidence references in {key}.{name}: require a list of at most 10 pointers')
+            for index, ref in enumerate(body[name]):
+                try:
+                    pointer(snapshot, ref)
+                except ValueError:
+                    raise InvalidSubmission(f'{key}.{name}[{index}]: evidence reference must resolve inside the snapshot, not the response envelope') from None
     forecasts = req['forecasts']
-    if not isinstance(forecasts, list) or len(forecasts) != 3 or {f.get('horizon') for f in forecasts if isinstance(f, dict)} != set(HORIZONS):
-        raise ValueError('Require exactly three forecast horizons')
-    for f in forecasts:
+    if (not isinstance(forecasts, list) or len(forecasts) != 3
+            or any(not isinstance(f, dict) or not isinstance(f.get('horizon'), str) for f in forecasts)
+            or {f['horizon'] for f in forecasts} != set(HORIZONS)):
+        raise InvalidSubmission('Require exactly three forecast horizons: 30m, 60m, close')
+    for index, f in enumerate(forecasts):
         if set(f) - {'horizon', 'predicate', 'probability', 'abstention_reason'} or not {'horizon', 'predicate', 'probability'} <= f.keys() or f['predicate'] != 'spy_return_lt_zero':
-            raise ValueError('Invalid forecast')
+            raise InvalidSubmission(f'forecasts[{index}]: require horizon, predicate=spy_return_lt_zero, probability; only abstention_reason is optional')
         p = f['probability']
         if p is None:
-            text(f.get('abstention_reason'), 'abstention_reason')
+            check_text(f.get('abstention_reason'), f'forecasts[{index}].abstention_reason')
         elif type(p) not in (int, float) or not 0 <= p <= 1 or f.get('abstention_reason') is not None:
-            raise ValueError('Invalid probability')
+            raise InvalidSubmission(f'forecasts[{index}]: Invalid probability; use a number in [0,1] without abstention_reason, or null with a nonblank abstention_reason')
 
 
 def quality(snapshot, now):
@@ -152,7 +202,7 @@ def comparator(snapshot, read, now):
             signal = 'up'
         else:
             signal = 'neutral'
-    return seal({'comparator_id': identifier('mwc'), 'read_id': read['read_id'], 'protocol_id': 'mw-v1',
+    return seal({'comparator_id': identifier('mwc'), 'read_id': read['read_id'], 'protocol_id': snapshot['protocol_id'],
                  'snapshot_sha256': snapshot['content_sha256'], 'computed_at': now.isoformat(),
                  'created_at': now.isoformat(), 'version': 'price-check-v1', 'signal': signal,
                  'inputs': values, 'reasons': reasons,
@@ -190,13 +240,18 @@ class MarketWatchLedger:
             verify(record)
         return result
 
-    def _context(self, db, actor, session_date):
+    def _context(self, db, actor, session_date, protocol_id=None):
         reads = [r for r in self.rows(db, TABLES[1], actor) if r['session_date'] == session_date]
         by_id = {r['read_id']: r for r in reads}
         intents = [m for m in self.rows(db, TABLES[3], actor)
                    if m['kind'] == 'intent' and m['read_id'] in by_id]
         used = sum(not m['is_correction'] for m in intents)
-        latest_intent = intents[-1] if intents else None
+        if protocol_id is None:
+            inputs = self.rows(db, TABLES[0], actor)
+            protocol_id = inputs[-1]['snapshot_json']['protocol_id'] if inputs else None
+        reads = [r for r in reads if r['protocol_id'] == protocol_id]
+        current_intents = [m for m in intents if by_id[m['read_id']]['protocol_id'] == protocol_id]
+        latest_intent = current_intents[-1] if current_intents else None
         return {'session_date': session_date, 'latest_read': reads[-1] if reads else None,
                 'latest_message_intent': ({'message_id': latest_intent['message_id'],
                     'is_correction': latest_intent['is_correction'],
@@ -226,23 +281,26 @@ class MarketWatchLedger:
                            'snapshot_sha256': snapshot['content_sha256'], 'snapshot_json': snapshot,
                            'served_at': now.isoformat(), 'created_at': now.isoformat()})
             self.insert(db, TABLES[0], record, 'input_id')
-            context = self._context(db, actor, snapshot['session_date'])
+            context = self._context(db, actor, snapshot['session_date'], snapshot['protocol_id'])
         return {'input_id': record['input_id'], 'served_at': record['served_at'], 'snapshot_id': snapshot['snapshot_id'],
                 'snapshot_sha256': snapshot['content_sha256'], 'snapshot': snapshot, 'quality_flags': flags,
                 'context': context}
 
-    def submit(self, actor, request, clock):
+    def submit(self, actor, request, clock, *, full_market_only=False):
         actor_valid(actor)
         request_hash = digest(request)
         if len(canonical(request)) > 16384:
-            raise ValueError('Submit exceeds 16 KiB')
-        text(request.get('operation_id'), 'operation_id', 200)
+            raise InvalidSubmission('Submit exceeds 16 KiB')
+        try:
+            text(request.get('operation_id'), 'operation_id', 200)
+        except ValueError:
+            raise InvalidSubmission('operation_id: require nonblank text within 200 characters') from None
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             prior = db.execute('SELECT request_sha256, record_json FROM market_watch_read WHERE actor=? AND operation_id=?', (actor, request['operation_id'])).fetchone()
             if prior:
                 if prior[0] != request_hash:
-                    raise Conflict('Operation already committed with different content')
+                    raise OperationConflict('Operation already committed with different content')
                 read = json.loads(prior[1])
                 verify(read)
                 return self.receipt(db, read, True)
@@ -250,27 +308,32 @@ class MarketWatchLedger:
             inputs = self.rows(db, TABLES[0], actor)
             inp = next((i for i in inputs if i['input_id'] == request.get('input_id')), None)
             if inp is None:
-                raise NotFound('Input unavailable for actor')
+                raise InputUnavailable('Input unavailable for actor')
             snapshot = inp['snapshot_json']
             validate_snapshot(snapshot)
+            if full_market_only and snapshot['protocol_id'] != 'mw-tradier-v2':
+                raise FullMarketRequired('Full-market snapshot required')
             validate_request(request, snapshot)
             if snapshot['session_date'] != now.astimezone(ZoneInfo('America/New_York')).date().isoformat():
-                raise ValueError('Input is not current session')
-            reads = [r for r in self.rows(db, TABLES[1], actor) if r['session_date'] == snapshot['session_date']]
+                raise InputSessionMismatch('Input is not current session')
+            due = scheduled_read_time(request['operation_id'], snapshot['session_date'])
+            if due is not None and now < due:
+                raise ScheduledReadNotDue('Scheduled slot has not arrived')
+            reads = [r for r in self.rows(db, TABLES[1], actor) if r['session_date'] == snapshot['session_date'] and r['protocol_id'] == snapshot['protocol_id']]
             if request.get('previous_read_id') != (reads[-1]['read_id'] if reads else None):
-                raise Conflict('Latest parent required')
+                raise ParentConflict('Latest parent required')
             correction = request.get('correction_of_read_id')
             if correction and not any(r['read_id'] == correction for r in reads):
-                raise ValueError('Correction must reference earlier same-session read')
+                raise InvalidSubmission('Correction must reference earlier same-session read')
             prior_message = next((m for m in self.rows(db, TABLES[3], actor) if m['read_id'] == correction and m['kind'] == 'intent'), None) if correction else None
             if request['message_intent'] == 'correction' and not prior_message:
-                raise ValueError('Message correction requires an earlier intent')
+                raise InvalidSubmission('Message correction requires an earlier intent')
             if request['message_intent'] == 'update' and not self._context(db, actor, snapshot['session_date'])['discretionary_intents_remaining']:
                 raise MessageBudgetExceeded('Daily discretionary message-intent budget exhausted')
             read_id = identifier('mwr')
             read = seal({**request, 'read_id': read_id, 'actor': actor, 'request_sha256': request_hash,
                          'received_at': now.isoformat(), 'created_at': now.isoformat(),
-                         'session_date': snapshot['session_date'], 'protocol_id': 'mw-v1',
+                         'session_date': snapshot['session_date'], 'protocol_id': snapshot['protocol_id'],
                          'snapshot_id': snapshot['snapshot_id'], 'snapshot_sha256': snapshot['content_sha256'],
                          'previous_read_id': request.get('previous_read_id'),
                          'model_id': request.get('model_id'), 'correction_of_read_id': correction,
@@ -353,7 +416,7 @@ class MarketWatchLedger:
             return result
 
     @staticmethod
-    def export(path, actor):
+    def export(path, actor, protocol_id=None):
         """Read-only owner invocation. No schema creation or private table reads."""
         from pathlib import Path
         actor_valid(actor)
@@ -364,9 +427,20 @@ class MarketWatchLedger:
             db.execute('PRAGMA query_only=ON')
             db.execute('BEGIN')
             collections = {key: MarketWatchLedger.rows(db, table, actor) for key, table in zip(('inputs', 'reads', 'comparators', 'messages'), TABLES)}
+        # A source migration must not pool calibration cohorts. Default to the
+        # most recently served protocol; the owner can explicitly export v1.
+        protocols = {"mw-v1", "mw-tradier-v2"}
+        protocol_id = protocol_id or (collections['inputs'][-1]['snapshot_json']['protocol_id'] if collections['inputs'] else 'mw-v1')
+        if protocol_id not in protocols:
+            raise ValueError('Unknown export protocol')
+        collections['inputs'] = [i for i in collections['inputs'] if i['snapshot_json']['protocol_id'] == protocol_id]
+        collections['reads'] = [r for r in collections['reads'] if r['protocol_id'] == protocol_id]
+        read_ids = {r['read_id'] for r in collections['reads']}
+        collections['comparators'] = [r for r in collections['comparators'] if r['read_id'] in read_ids]
+        collections['messages'] = [r for r in collections['messages'] if r['read_id'] in read_ids]
         # Deterministic envelope makes repeated exports byte-identical.
         stamp = max((r['created_at'] for rows in collections.values() for r in rows), default='1970-01-01T00:00:00+00:00')
-        return seal({'export_id': 'mwx_' + digest(collections), 'actor': actor, 'protocol_id': 'mw-v1', 'created_at': stamp, **collections})
+        return seal({'export_id': 'mwx_' + digest(collections), 'actor': actor, 'protocol_id': protocol_id, 'created_at': stamp, **collections})
 
 
 NOTICE_VERSION = 'mw-read-notice-v1'
@@ -376,7 +450,11 @@ def read_notice(read, intent):
     verify(read)
     if intent is not None:
         verify(intent)
-    return seal({'notice_version': NOTICE_VERSION, 'read_id': read['read_id'], 'actor': read['actor'],
+    # Preserve byte-identical v1 handoffs for old reads, including retries after
+    # an upgrade. Only reads submitted with the new field produce v2 notices.
+    summary = {'phone_summary': read['phone_summary']} if 'phone_summary' in read else {}
+    return seal({'notice_version': 'mw-read-notice-v2' if summary else NOTICE_VERSION,
+                 **summary, 'read_id': read['read_id'], 'actor': read['actor'],
                  'received_at': read['received_at'], 'created_at': read['received_at'],
                  'session_date': read['session_date'], 'protocol_id': read['protocol_id'],
                  'snapshot_id': read['snapshot_id'], 'snapshot_sha256': read['snapshot_sha256'],

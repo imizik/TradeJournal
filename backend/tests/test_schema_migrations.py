@@ -157,3 +157,88 @@ def test_migrated_schema_enforces_the_dedupe_and_identity_keys(tmp_path):
             f"{table}.{column} is not unique on a migrated database. "
             "Fill import dedupe and account identity both depend on it."
         )
+
+
+def test_position_alert_context_upgrade_and_downgrade_preserve_existing_alert(tmp_path):
+    from sqlalchemy import text
+
+    path = tmp_path / "position-context.sqlite"
+    _alembic(path, "upgrade", "6b2f9d4a1c73")
+    db_engine = sa_create_engine(f"sqlite:///{path}")
+    with db_engine.begin() as db:
+        db.execute(text("""INSERT INTO position_alert
+            (id, account_id, source_key, kind, generation, trade_id, contract,
+             contracts, avg_cost, detected_at, delivery, attempts)
+            VALUES ('00000000000000000000000000000001', '00000000000000000000000000000002',
+                    'fixture-fill', 'giveback', 0, '00000000000000000000000000000003',
+                    'SNDK call', 2, 400, '2026-10-21 14:00:00', 'pending', 0)"""))
+    _alembic(path, "upgrade", "7c3e0a5b2d84")
+    with db_engine.begin() as db:
+        row = db.execute(text("SELECT source_key, delivery, context_snapshot_json FROM position_alert")).one()
+        assert tuple(row) == ("fixture-fill", "pending", None)
+        db.execute(text("UPDATE position_alert SET context_snapshot_json = :payload"), {"payload": '{"version":1}'})
+    _alembic(path, "downgrade", "6b2f9d4a1c73")
+    with db_engine.connect() as db:
+        assert tuple(db.execute(text("SELECT source_key, delivery FROM position_alert")).one()) == ("fixture-fill", "pending")
+    assert "context_snapshot_json" not in {c["name"] for c in inspect(db_engine).get_columns("position_alert")}
+    _alembic(path, "upgrade", "7c3e0a5b2d84")
+    with db_engine.connect() as db:
+        assert db.execute(text("SELECT context_snapshot_json FROM position_alert")).scalar() is None
+    db_engine.dispose()
+
+
+def test_alert_feedback_upgrade_downgrade_preserves_alert_and_supports_create_all(tmp_path):
+    from sqlalchemy import text
+
+    path = tmp_path / "alert-feedback.sqlite"
+    _alembic(path, "upgrade", "9ff22204d1d2")
+    db_engine = sa_create_engine(f"sqlite:///{path}")
+    with db_engine.begin() as db:
+        db.execute(text("""INSERT INTO position_alert
+            (id, account_id, source_key, kind, generation, trade_id, contract,
+             contracts, avg_cost, detected_at, delivery, attempts)
+            VALUES ('00000000000000000000000000000001', '00000000000000000000000000000002',
+                    'feedback-fixture', 'giveback', 0, '00000000000000000000000000000003',
+                    'SNDK call', 2, 400, '2026-10-21 14:00:00', 'sent', 1)"""))
+    _alembic(path, "upgrade", "c6d8e2f4a901")
+    with db_engine.begin() as db:
+        assert db.execute(text("SELECT COUNT(*) FROM position_alert_feedback")).scalar() == 0
+        db.execute(text("""INSERT INTO position_alert_feedback
+            (alert_id, rating, reason, version, created_at, updated_at)
+            VALUES ('00000000000000000000000000000001', 'prompted_review', 'fixture', 1,
+                    '2026-10-28 16:00:00', '2026-10-28 16:00:00')"""))
+    _alembic(path, "downgrade", "9ff22204d1d2")
+    with db_engine.connect() as db:
+        assert tuple(db.execute(text("SELECT source_key, delivery, attempts FROM position_alert")).one()) == ("feedback-fixture", "sent", 1)
+    assert "position_alert_feedback" not in inspect(db_engine).get_table_names()
+    SQLModel.metadata.create_all(db_engine)
+    _alembic(path, "upgrade", "c6d8e2f4a901")  # supported create_all-before-upgrade path
+    db_engine.dispose()
+
+
+def test_cut_coverage_round_trip_preserves_existing_ping_rows(tmp_path):
+    from sqlalchemy import text
+    from sqlmodel import Session
+    from datetime import datetime
+    from uuid import UUID
+    from app.models import FillInterrupt, PhonePing, PositionAlert
+
+    path = tmp_path / "cut-coverage.sqlite"
+    _alembic(path, "upgrade", "head")
+    engine = create_engine(f"sqlite:///{path}")
+    account, trade = UUID(int=1), UUID(int=2)
+    with Session(engine) as db:
+        db.add(PositionAlert(account_id=account, trade_id=trade, source_key="entry", kind="cut_cross", generation=0,
+                             contract="MU 100C", contracts=1, avg_cost=200, delivery="sent"))
+        db.add(FillInterrupt(account_id=account, trade_id=trade, position_key="entry", fill_key="entry", kinds="cut_line",
+                             ticker="MU", contract="MU 100C", executed_at=datetime(2026, 10, 21, 10), title="", body="", delivery="sent"))
+        db.add(PhonePing(sender="provisional_fills", source_id="order:cut_line", kind="cut_line", rank=1, decision="sent", title="", body=""))
+        db.commit()
+    _alembic(path, "downgrade", "a9c4e6f2b8d1")
+    assert "cut_unpriced_interval" not in inspect(engine).get_table_names()
+    _alembic(path, "upgrade", "head")
+    with engine.connect() as db:
+        assert db.execute(text("SELECT source_key, delivery, crossed_at FROM position_alert")).one() == ("entry", "sent", None)
+        assert db.execute(text("SELECT fill_key, delivery, late_reason FROM fill_interrupt")).one() == ("entry", "sent", None)
+        assert db.execute(text("SELECT source_id, decision, cut_details FROM phone_ping")).one() == ("order:cut_line", "sent", None)
+    engine.dispose()

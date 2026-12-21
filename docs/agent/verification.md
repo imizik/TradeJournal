@@ -37,8 +37,11 @@ assertions, ignore a known failure or relabel fixture evidence as live acceptanc
 
 ## CI-backed verification
 
-CI remains enabled for every PR. Ordinary work may be handed back after focused
-checks and push with CI explicitly pending; that is not merge-ready. For broad
+CI remains enabled for every PR. Work stays with its owner through focused
+checks, CI, bounded repairs and automatic merge under
+[PR completion rules](pr-review.md#automatic-repair-and-merge), except
+[user-gated changes](pr-review.md#user-gated-changes). Pending CI is not
+merge-ready; interruptions and blockers must be reported honestly. For broad
 work, cover relevant integration paths; for tier 2, retain full applicable checks.
 Full CI can supply that coverage without also running the full suite locally.
 
@@ -59,7 +62,7 @@ coverage reference below only to identify a relevant gap, not to expand the task
 | Backend lint | `cd backend && ruff check .` | Unused imports and variables, undefined names, redefinitions, import placement — pyflakes and pycodestyle errors, no style rules; `[tool.ruff]` in `backend/pyproject.toml` |
 | Deployment lint | `cd backend && ruff check --config pyproject.toml ../deploy` | Defects in release building and server-operation scripts |
 | Docs | `cd backend && pytest tests/test_docs_links.py -q` | A navigation document naming a file or a heading that no longer exists. It cannot see a claim that is merely untrue — for that, `.claude/skills/docs-drift/SKILL.md` |
-| Docs | `cd backend && pytest tests/test_docs_freshness.py -q` | That the drift pass above is overdue: it counts code commits since `docs/agent/last-reconciled.json` and fails past 30. It cannot check that the pass happened, only that someone was asked. CI runs it on pull requests only, so it never blocks a release from `main` |
+| Docs | `cd backend && pytest tests/test_docs_freshness.py -q` | That the drift pass above is overdue: it counts code commits since `docs/agent/last-reconciled.json` and warns past 30; it never fails CI, because the daily drift routine opens the pass as its own pull request. A marker naming no real commit still fails. It cannot check that the pass happened, only that someone was asked |
 | Import boundaries | `cd backend && pytest tests/test_import_boundaries.py -q` | A pure engine module reaching the network or database engine |
 | Backend tests | `cd backend && pytest -q` | FIFO reconstruction, email parsing, routes, Strategy Lab, historical TradingView parser/persistence/analysis and read-only route coverage, Webull, schema drift, independent metric validation, the Market Map port, the strategy factory on synthetic bars, the Charts routes, session calendar, history cache, stream and split-adjusted price basis on fixtures, and the import boundaries again |
 | Frontend typecheck | `cd frontend && npm run typecheck` | Type errors across app/, components/, lib/ |
@@ -69,13 +72,16 @@ coverage reference below only to identify a relevant gap, not to expand the task
 | Postgres parity | `TEST_DATABASE_URL=... pytest tests/test_postgres_parity.py` | Dialect behavior SQLite cannot show (CI only) |
 
 CI (`.github/workflows/ci.yml`) runs backend, frontend and Postgres jobs on
-every pull request. It runs the browser shards (three for the ordinary suite,
+every pull request. It runs the browser shards (five for the ordinary suite,
 one for the authenticated and sample suites) unless the diff contains only
 Markdown under `docs/`, root README/agent guides or the PR template
 (`scripts/ci_scope.sh`, shared with the deployment workflow and covered by
 `test_ci_scope_script.py`). Documentation-only pull requests skip that
 disposable application environment. Pushes to `main` and
-manual runs always run the complete suite. Browser pictures are posted on
+manual runs always run the complete suite. The Land workflow
+(`.github/workflows/land.yml`) starts such manual runs itself after it merges
+`main` into an armed branch, because a push made with the workflow token starts
+no workflow. Browser pictures are posted on
 pull requests that change the frontend (see [browser tests](#browser-tests)).
 Postgres parity, migration-path and role checks are additional to the local
 script. `.github/workflows/deployment.yml` also
@@ -347,6 +353,12 @@ Notes that will save you time:
   different browser. `browserType.launch: Executable doesn't exist` means no
   browser was found, which reads like a missing install but can also be a
   version mismatch.
+- **Streamed Dashboard sections can land after `page.goto` returns.** React
+  reveals completed Suspense boundaries in batches at least 300 ms apart, so
+  the second section (Attention or the journal) may still be hidden after
+  `load`. Wait on it with a retrying assertion (`toBeVisible`, `toContainText`)
+  before one-shot reads such as `boundingBox()`, `textContent()` or
+  `evaluate()`; `smoke.spec.ts` and `morning-briefing.spec.ts` each flaked on this.
 - Asserted numbers come from `EXPECTED` in `seed_dev_data.py`, which
   `backend/tests/test_seed_dev_data.py` independently verifies the
   reconstructor still produces. If the fixture changes, that test fails first,

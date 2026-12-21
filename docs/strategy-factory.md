@@ -4,7 +4,7 @@ A pipeline that judges trading ideas automatically and records every one it
 judges. Searching many variations always turns up a few that look good by
 luck, so the factory's main job is to throw those out before anyone trades
 them. Step 1 is the rules engine, the gates and the ledger; step 2 is
-[the weekly loop](#the-weekly-loop), where Claude proposes the next ideas
+[the weekly loop](#the-weekly-loop), where the idea model proposes the next ideas
 from the ledger every Sunday; step 3, paper trading whatever passes, is not
 built yet ([what comes next](#what-comes-next)).
 
@@ -77,9 +77,9 @@ python scripts/strategy_factory.py ledger     # every candidate, its verdict, an
 
 `run` never touches the network. It builds regular-session bars per ticker
 and timeframe from the local SIP minute cache into
-`backend/data/factory/bars/`. Source dates are cut before file reads, and memory
-and disk caches are scoped by cutoff. Earlier stages cannot reuse later-stage
-or legacy unbounded caches. A spec already in the ledger is not run again
+`backend/data/factory/bars/`. Source files are filtered by the stage cutoff before
+reading; both memory and disk caches are scoped to that cutoff. An earlier stage
+cannot reuse a later-stage or legacy unbounded cache. A spec already in the ledger is not run again
 (`--rerun` forces it, and it is still counted once). `--no-exam` stops before
 the holdout. Each run writes `report.txt` and one trades file per period it
 was allowed to see (`trades_discovery.csv`, `trades_confirm.csv`,
@@ -119,58 +119,17 @@ Every Sunday at 10:00 (New York time on this Mac) launchd runs
    and pushed first (marked incomplete), since those candidates count toward
    the bar; a checkout with uncommitted or untracked files does not start.
 
-The idea model is Claude Code headless (`claude -p`) on the Claude plan, never
-on API credits: Opus (`FACTORY_CLAUDE_MODEL` overrides it) at high effort, with
-no tools, reading the brief on standard input and answering in its JSON format
-(`--json-schema`, the same `IDEAS_SCHEMA` the API used): each idea's title,
-hypothesis, what it builds on and changes, and whether it came from the
-evidence; its lessons; and building blocks it wants. The script saves the brief,
-Claude's output and the answer in `backend/data/factory/claude/<time>/`, then
-judges the answer through `week --answer`, so the report's footer reads
-"Idea model: claude-opus-… through claude -p on the Claude plan … no API
-call". `FACTORY_CLAUDE_BUDGET_USD` (10) and `FACTORY_CLAUDE_TIME_LIMIT`
-(1800 seconds) bound the call; an error, no answer or an answer outside the
-format stops the week before anything is judged.
-
-The run uses the plan token from `claude setup-token`, `CLAUDE_CODE_OAUTH_TOKEN`
-in `backend/.env`: the token goes in as an environment prefix, never an argument; the API
-keys, key file descriptors, auth token, base URL, socket and `CLAUDE_CODE_USE_*` provider switches
-that would outrank or receive it are removed for the call; and before
-anything else, `claude auth status` must report `oauth_token`/`firstParty`
-with no `apiKeySource` (a managed `apiKeyHelper` or a saved key would bill the
-API while still reporting the token).
-A missing token or any other sign-in stops the run, and the phone hears why.
-It never falls back to the API key. Asking the Anthropic API directly (Claude
-Opus 5, `FACTORY_MODEL`, adaptive thinking) remains only behind an explicit
-`--use-api`, which bills API credits; `week` with none of `--dry-run`,
-`--answer` or `--use-api` is refused.
-
-The model never runs anything: `factory_brief.review`
-refuses a proposal that picks its own tickers, changes the costs, has more
-than two filters, repeats anything in the ledger or this week's batch, or
-does not fit the budget, and the report lists every refusal with its reason.
-
-- **Budget:** three new candidates a week, counted from ledger lines tagged
-  with the week (`batch`). Weeks run Sunday to Saturday, so each scheduled
-  Sunday run opens a new one. A learned filter whose rules are new counts
-  two. Hand-run `run` candidates are not counted. `--budget N` lets a run
-  someone asks for add N more.
-- **Exam numbers** reach the brief only as passed or failed.
-- **Evidence** comes from discovery data only (`factory_gates.discovery_forward`,
-  which runs `discovery_trades` and the forward evidence in one load), cached
-  per idea and per engine version (a hash of the engine modules) in
-  `backend/data/factory/evidence/`, so a code change recomputes it.
-- **Malformed proposals** are refused with the reason: `parse_spec` checks
-  every field's shape and type, and normalizes numbers so 2 and 2.0 are the
-  same rules with the same id. One candidate that cannot be judged is
-  reported and does not stop the others.
-- **New building blocks** (a family, a feature) are not written by the loop.
-  The model lists what it wants, and a person decides whether to build it.
+The idea model uses the [selected API](copilot-lab.md#choosing-the-ai-provider) on API credits (`week --use-api`) at
+high effort, with no tools, reading the brief and answering in `IDEAS_SCHEMA`:
+each idea's title, hypothesis, what it builds on and changes, and whether it came
+from the evidence; its lessons; and building blocks it wants. An error, no answer,
+a refusal or a spent monthly AI budget (`AI_MONTHLY_BUDGET_USD`) stops the week
+before anything is judged. The factory checkout needs its own `OPENAI_API_KEY` or
+`ANTHROPIC_API_KEY` in `backend/.env`. The VPS menu cannot update a separate Mac checkout.
 
 ```bash
 cd /Users/user/TradeJournal-factory
-bash scripts/factory_week.sh                                  # run the week now, claude -p on the plan
-bash scripts/factory_week.sh --use-api                        # the same, asking the API on credits instead
+bash scripts/factory_week.sh                                  # run the week now, on API credits
 backend/.venv/bin/python backend/scripts/strategy_factory.py week --dry-run   # print the brief only
 launchctl bootout gui/$(id -u)/com.tradejournal.strategy-factory             # pause the schedule
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tradejournal.strategy-factory.plist  # resume
@@ -178,9 +137,7 @@ tail -f ~/Library/Logs/tradejournal-strategy-factory.log
 ```
 
 The Mac has to be awake for launchd to start the run; one missed while it
-slept runs at the next wake. The run needs Claude Code (`claude` on the
-`PATH`, else `~/.local/node/bin/claude`; `FACTORY_CLAUDE` overrides it),
-`CLAUDE_CODE_OAUTH_TOKEN`, the Alpaca
+slept runs at the next wake. The run needs `ANTHROPIC_API_KEY`, the Alpaca
 keys and `FACTORY_NTFY_URL` (with `FACTORY_NTFY_TOKEN` when the topic has one)
 in the main checkout's `backend/.env`, which the factory checkout links to,
 as it links `backend/.venv` and `backend/data/alpaca_cache`.
@@ -188,7 +145,7 @@ as it links `backend/.venv` and `backend/data/alpaca_cache`.
 ### By hand, with Claude Code as the idea model
 
 Typing `/factory-week` in a Claude Code session runs a week now, with that
-session answering the brief instead of `claude -p`
+session answering the brief instead of the API
 (`.claude/skills/factory-week/SKILL.md`). The
 session drives the same script in the factory checkout, in two steps:
 
@@ -474,6 +431,9 @@ Decided with the user on 2026-10-02.
   hand-picked), a cost model that scales with the spread, and a check that a
   few multi-symbol Tradier quote calls can rank opening volume live. It is a
   person's decision, like any new building block.
+- **Before a restart, read [the October 2026 evidence review](../research/notes/evidence-review-2026-10.md).**
+  It covers which published short-horizon effects survive costs in large caps, what
+  this data can test, and at most three ideas worth candidates.
 - **Lead: option positioning.** The options recorder has kept end-of-day open
   interest by strike for these 18 names since 2026-10-02
   (`docs/charts-workspace.md`), but the factory's history starts in July 2023.
@@ -498,6 +458,84 @@ Decided with the user on 2026-10-02.
   random sample.
 - Weekly clustering approximates how the names move together; a two-session
   hold can cross into the next week.
+
+## Disabled paper-replay adapter
+
+`backend/scripts/factory_paper_replay.py` is a manual fixture adapter for the
+frozen `research/specs/opening_range_breakout_rvol2_v1.json` candidate
+(`op-998d19a73d`). It reuses `run_candidate` and the family's `on_bar` without
+changing those engines, the candidate, costs, gates, universe or ledger.
+It is not imported by the application or any scheduled job. There is no live
+mode, provider connection, broker order path, migration or candidate evaluation.
+
+From the repository root, with the backend environment installed:
+
+```bash
+PYTHONPATH=backend backend/.venv/bin/python backend/scripts/factory_paper_replay.py \
+  --demo --output /tmp/factory-paper-demo
+```
+
+This command generates invented MU bars internally; it has no historical input
+path or cache-reader option. Repeating it with the same output directory appends
+zero duplicate observations/events. It writes only `factory-paper-replay.jsonl`
+in the explicit output directory, whose parent must already exist, never the
+Factory ledger or journal database.
+The demo and tests do not spend an attempt and produce no performance score,
+acceptance result or edge claim. Running real candidate data is not authorized by
+this fixture command or by merging its implementation.
+
+The adapter API accepts caller-supplied completed five-minute bars for one core
+symbol. Every prefix goes through the frozen Factory rules and RVOL filter.
+`Series.build` ordinarily labels the last supplied bar as session end; the adapter
+instead labels only the scheduled 16:00/known 13:00 close, so a growing prefix
+cannot spuriously liquidate a position. Batch parity assumes that same complete
+session boundary. Missing 09:30 bars retain Factory's no-range behavior; gaps
+between complete bars retain Factory's next-observed-bar convention. Partial bars
+and a new session without the preceding closing bar are refused. No missing data
+is synthesized. Weekday/alignment and the existing early-close table are checked;
+this is not an exchange-complete holiday or live-calendar service.
+
+Events include accepted/rejected RVOL signals, unfilled gap/session-expired
+signals, ideal model entries and model exits. They carry deterministic identity,
+signal close, order eligibility, observation time and bar interval. Order
+eligibility cannot precede signal receipt. **Ideal bar fills are not executable
+paper fills:** the entry open is already past when its completed bar arrives, and
+an intrabar stop has no known exact timestamp. `paper_fill_at` and
+`paper_fill_price` remain null, with an explicit refusal reason. Session model
+exits have a close timestamp; intrabar exits retain their bar interval instead of
+inventing an exact fill time. No real or paper position is opened.
+
+An optional supplied stock bid/ask observation can compare ask for buys or bid for
+sells with an ideal model price. It requires positive displayed sizes, a valid
+uncrossed book and ordered event/receive timestamps no more than five seconds old
+at observation. Missing, stale, future or invalid quotes remain labelled missing
+or refused; even valid quotes are comparison-only, not fill receipts. This
+five-second diagnostic threshold is not a strategy filter or approved execution
+policy. There is no options selector, sizing, portfolio risk, actual-fill matcher
+or paper performance accounting in this milestone.
+
+One JSONL line commits an input and its new events together under an exclusive
+POSIX file lock, with file flush/fsync, directory and parent-directory fsync,
+and a hash chain. Sync failures propagate; retries repeat those syncs. This uses
+POSIX filesystem durability semantics, not a tested power-cut recovery guarantee. Restart verifies the header,
+source-code fingerprint, chain and replayed event contents. Identical retries
+are no-ops; revised observations, out-of-order bars, price-basis changes (including
+inferred splits), corrupt/torn records or a changed implementation fail closed.
+A torn journal needs explicit manual recovery; the adapter never truncates it.
+The hash chain detects accidental changes, not a malicious writer. Keep these
+scratch receipts separate from actual-fill records. The adapter is bounded to
+2,000 bars and recomputes prefixes: intentionally a test harness, not an efficient
+long-running stream service. SPY context is absent; it is unused by this exact
+RVOL-only candidate, and no other spec is accepted.
+
+`backend/tests/test_factory_paper_replay.py` verifies prefix parity, warmup/filter
+consumption, both directions, stops, gaps, early close, late receipts, quote
+refusals, restart/deduplication, concurrent retries and corruption refusal using
+invented fixtures only. The next milestone is an independently reviewed causal
+quote/order simulator and portfolio controls, followed by separately approved
+prospective observation. Actual fills must be reconciled read-only and kept
+separate from these ideal events. Historical strategy evaluation still requires
+an authorized counted Factory attempt and its protected workflow.
 
 
 The isolated research branch also provides a frozen single-candidate intake in

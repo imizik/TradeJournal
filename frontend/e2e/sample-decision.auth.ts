@@ -92,8 +92,8 @@ test("read-only calendar includes the practice-only date and opens its saved evi
   await expect(linked).toBeVisible();
   await linked.click();
   await expect(page).toHaveURL(new RegExp(`/daily/${run.day}\\?practice_run=${run.id}`));
-  await expect(page.getByText("Daily practice routine", { exact: true })).toBeVisible();
-  await page.getByText("Frozen neutral context", { exact: true }).first().click();
+  await expect(page.getByTestId("practice-routine").getByRole("heading", { level: 2, name: /^Daily practice/ })).toBeVisible();
+  await page.getByText("Saved setup details", { exact: true }).first().click();
   await expect(page.getByText(/sample_fixture/).first()).toBeVisible();
 });
 
@@ -445,7 +445,7 @@ test("market pilot saves source-linked own decisions and privately reviews them 
   await privatePage.goto(`/daily/${run.day}?practice_run=${run.id}`);
   await expect(privatePage.getByRole("article",{name:"NBIS market opportunity"}).getByText("PRACTICE · UNARMED",{exact:true})).toBeVisible();
   await expect(privatePage.getByRole("button",{name:"Save MU decision"})).toHaveCount(0);
-  await privatePage.goto("/");
+  await privatePage.goto("/practice");
   const genericCard=privatePage.getByTestId("practice-decisions").locator(`#decision-${before.find((r:{symbol:string})=>r.symbol==="MU").id}`);
   await genericCard.locator("summary").click();
   await expect(genericCard.getByTestId("paper-plan")).toHaveCount(0);

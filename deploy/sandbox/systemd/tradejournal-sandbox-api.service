@@ -1,0 +1,29 @@
+[Unit]
+Description=TradeJournal rework sandbox API (copy of production, nothing outbound)
+After=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=tj-sandbox
+Group=tj-sandbox
+EnvironmentFile=/etc/tradejournal-sandbox/backend.env
+ExecStart=/opt/tradejournal-sandbox/current/backend/.venv/bin/python /opt/tradejournal-sandbox/current/deploy/sandbox/launch.py api
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+KillMode=control-group
+UMask=0077
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tradejournal-sandbox
+InaccessiblePaths=-/etc/tradejournal -/var/lib/tradejournal -/var/lib/tradejournal-shadow -/var/backups/tradejournal
+# Production comes first on this small server.
+Nice=10
+CPUWeight=20
+MemoryMax=1200M
+
+[Install]
+WantedBy=multi-user.target

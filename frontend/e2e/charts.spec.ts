@@ -1,3 +1,4 @@
+import type { IChartApi } from "lightweight-charts";
 import { expect, test, type APIRequestContext, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import type { AutoLevel, AutoZone, ChartData, ChartBar, Interval, LevelInteraction, MarketDay, OptionsInfo, OptionsLadder, OptionStrike, PriceAdjustment, RangesInfo, RvolBaseline } from "../lib/charts";
 import { fakeChartSettings, type SettingsStore } from "./fixtures/chartSettings";
@@ -65,6 +66,102 @@ async function stub(page: Page, onRequest?: (url: string) => void) {
   await page.route("**/api/backend/charts/workspace?**", async (route) => {
     onRequest?.(route.request().url());
     await route.fulfill({ json: fixture(route.request().url()) });
+  });
+}
+
+for (const [size, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]] as const) {
+  test(`Radar event investigation survives symbol changes and failed refresh on ${size}`, async ({ page, request }) => {
+    const event = "rad_sample_mu_20261020_1";
+    expect((await request.post(`http://127.0.0.1:${process.env.E2E_BACKEND_PORT || 8099}/__test/radar-seed`)).ok()).toBe(true);
+    await page.setViewportSize({ width, height });
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    let fail = false, release = () => {}, delayed = 0, completed = 0;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const intervals: Interval[] = ["1m", "5m", "15m", "1h", "4h", "1D"];
+    const candles = realisticPanels(intervals);
+    const amdCandles = realisticPanels(intervals, 9, 140);
+    await page.route("**/api/backend/charts/workspace?**", async route => {
+      const url = route.request().url(), query = new URL(url).searchParams;
+      const symbol = query.get("symbol");
+      if (symbol === "NVDA") { delayed++; await gate; }
+      try {
+        // Both the superseded success and error must stay on their old symbol.
+        if (fail || (symbol === "NVDA" && query.get("phase") !== "prices"))
+          await route.fulfill({ status: 503, json: { detail: { message: "Fixture refresh unavailable" } } });
+        else {
+          const data = fixture(url);
+          const shown = symbol === "AMD" ? amdCandles : candles;
+          data.panels = Object.fromEntries(Object.keys(data.panels).map(interval => [interval, shown[interval as Interval]]));
+          data.quotes = data.quotes.map(quote => ({ ...quote, last: quote.symbol === "AMD" ? 217.41 : quote.last }));
+          await route.fulfill({ json: data });
+        }
+      } finally { if (symbol === "NVDA") completed++; }
+    });
+    // No provider history or stream is needed for this navigation journey; an empty page still has the real shape,
+    // since the workspace reads its adjustment whenever a history page lands.
+    await stubExhaustedHistory(page);
+    await page.route("**/api/backend/charts/stream?**", route => route.fulfill({ contentType: "text/event-stream", body: "" }));
+    await page.goto("/radar?session=2026-10-20");
+    await page.getByTestId("radar-event").getByRole("button").first().click();
+    await page.getByRole("link", { name: "Open chart · MU", exact: true }).click();
+    const canvas = page.getByTestId("canvas-main");
+    await expect(canvas).toHaveAttribute("data-bars", "240");
+    await expect(page.getByLabel("Chart symbol", { exact: true })).toHaveAttribute("placeholder", "MU");
+    await page.screenshot({ path: test.info().outputPath(`radar-event-chart-${size}.png`) });
+    const control = async (name: string) => {
+      const button = page.getByRole("button", { name, exact: true });
+      if (!await button.isVisible()) await page.getByRole("button", { name: "More chart controls", exact: true }).click();
+      await button.click();
+      if (size === "phone") await page.keyboard.press("Escape");
+    };
+    await control("Pause chart updates");
+    const choose = async (symbol: string) => {
+      await page.getByLabel("Chart symbol", { exact: true }).fill(symbol);
+      await page.getByRole("button", { name: "Load symbol", exact: true }).click();
+    };
+    await choose("NVDA");
+    await expect.poll(() => delayed).toBe(2);
+    await expect(canvas).toHaveAttribute("data-pending", "");
+    await expect(page.getByRole("status").filter({ hasText: /^Loading NVDA…$/ }).first()).toBeVisible();
+    await choose("AMD");
+    await expect(page.getByLabel("Selected symbol quote")).toContainText("217.41");
+    await expect(canvas).not.toHaveAttribute("data-pending", "");
+    release();
+    await expect.poll(() => completed).toBe(2);
+    await expect(page.getByRole("alert", { name: "Chart data error" })).toHaveCount(0);
+    await expect(page.getByLabel("Chart symbol", { exact: true })).toHaveAttribute("placeholder", "AMD");
+    await expect(page.getByLabel("main candle values")).toContainText(`C ${amdCandles["5m"]!.bars.at(-1)!.close.toFixed(2)}`);
+    fail = true;
+    await control("Refresh charts");
+    await expect(page.getByRole("alert", { name: "Chart data error" })).toContainText("Showing the last successful data.");
+    await expect(page.getByLabel("Selected symbol quote")).toContainText("217.41");
+    await expect(canvas).toHaveAttribute("data-bars", "240");
+    await page.screenshot({ path: test.info().outputPath(`radar-event-refresh-failed-${size}.png`) });
+    fail = false;
+    await control("Refresh charts");
+    await expect(page.getByRole("alert", { name: "Chart data error" })).toHaveCount(0);
+    const origin = page.getByRole("region", { name: "Radar origin" });
+    await expect(origin).toContainText("MU · 2026-10-20");
+    await expect(origin).toContainText("not a replay");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await origin.getByRole("link", { name: "Back to Radar" }).click();
+    await expect(page).toHaveURL(new RegExp(`/radar\\?session=2026-10-20&event=${event}$`));
+    await expect(page.getByLabel("Session", { exact: true })).toHaveValue("2026-10-20");
+    await expect(page.getByRole("region", { name: "Original evidence" })).toBeVisible();
+    const chartLink = page.getByRole("link", { name: "Open chart · MU", exact: true });
+    await chartLink.scrollIntoViewIfNeeded();
+    await expect(chartLink).toBeInViewport();
+    await chartLink.click();
+    await expect(origin).toBeVisible();
+    await page.reload();
+    await expect(origin.getByRole("link", { name: "Back to Radar" })).toHaveAttribute("href", `/radar?session=2026-10-20&event=${event}`);
+    await page.getByRole("button", { name: "Dismiss Radar context" }).click();
+    expect(new URL(page.url()).searchParams.has("radar_event")).toBe(false);
+    await page.reload();
+    await expect(canvas).toHaveAttribute("data-bars", "240");
+    await expect(origin).toHaveCount(0);
+    expect(errors).toEqual([]);
   });
 }
 
@@ -237,6 +334,32 @@ test("after hours the headline names its session beside the regular close, and t
   await expect(page.locator("footer[aria-label='Chart status']")).toContainText("may be forming");
 });
 
+test("before the open the watchlist says no premarket trade yet instead of 0.00%, and a phone names the session", async ({ page }) => {
+  const at = Date.parse("2026-09-29T12:10:00Z") / 1000; // 8:10 AM New York
+  await openAt(page, at, (url) => {
+    const data = currentFixture(url, at);
+    data.market = { date: "2026-09-29", status: "open", source: "tradier", description: null, note: null, sessions: [
+      { part: "pre", start: Date.parse("2026-09-29T08:00:00Z") / 1000, end: Date.parse("2026-09-29T13:30:00Z") / 1000 },
+      { part: "regular", start: Date.parse("2026-09-29T13:30:00Z") / 1000, end: Date.parse("2026-09-29T20:00:00Z") / 1000 },
+      { part: "post", start: Date.parse("2026-09-29T20:00:00Z") / 1000, end: Date.parse("2026-09-30T00:00:00Z") / 1000 }] };
+    // Tradier before the open: yesterday's last regular trade, and a previous close already rolled to it.
+    for (const quote of data.quotes) Object.assign(quote, { last: 260, previous_close: 260, change_percentage: 0, trade_time: Date.parse("2026-09-28T19:59:00Z") / 1000 });
+    for (const panel of Object.values(data.panels)) {
+      const bar = panel?.bars.at(-1);
+      if (bar && bar.end_time - bar.time < 86400) Object.assign(bar, { close: 255.5, low: Math.min(bar.low, 255.5), extended: true });
+    }
+    return data;
+  });
+  const row = page.locator("[data-watch-row]").filter({ hasText: "MRVL" });
+  await expect(row).toContainText("260.00");
+  await expect(row).not.toContainText("0.00%");
+  await expect(row.getByLabel(/Change unavailable/)).toHaveAttribute("title", /no premarket trade seen yet/);
+  // The headline keeps the premarket candle against the previous close.
+  await expect(page.getByLabel("Selected symbol quote")).toContainText("-1.73%");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByLabel("Selected symbol quote")).toContainText("Pre");
+});
+
 test("refreshes once per cycle, stops while hidden or paused, and retains data on errors", async ({ page }) => {
   await page.clock.install();
   let requests = 0;
@@ -320,6 +443,30 @@ test("mobile layout stays within the viewport and chart controls work", async ({
   await expect(page.getByRole("region", { name: /MRVL .* chart/ })).toHaveCount(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.screenshot({ path: test.info().outputPath("charts-mobile.png"), fullPage: true });
+});
+
+test("a laptop keeps the toolbar to one row, and the drawing rail can be put away for a wider chart, remembered on the device", async ({ page }) => {
+  await page.setViewportSize({ width: 1380, height: 700 });
+  await stub(page);
+  await page.goto("/charts");
+  await expect(page.getByTestId("canvas-main")).toBeVisible();
+  // One row of controls: the toolbar is no taller than its tallest control plus padding.
+  expect((await page.locator('header[aria-label="Chart toolbar"]').boundingBox())!.height).toBeLessThan(48);
+  await expect(page.getByRole("button", { name: "Extended hours" }).getByText("ETH", { exact: true })).toBeVisible();
+  const before = (await page.getByTestId("canvas-main").boundingBox())!.width;
+  await page.getByRole("button", { name: "Hide drawing tools" }).click();
+  await expect(page.getByRole("group", { name: "Drawing tools" })).toHaveCount(0);
+  await expect.poll(async () => (await page.getByTestId("canvas-main").boundingBox())!.width).toBeGreaterThan(before + 30);
+  await page.reload();
+  await expect(page.getByTestId("canvas-main")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show drawing tools" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Drawing tools" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Show drawing tools" }).click();
+  await expect(page.getByRole("group", { name: "Drawing tools" })).toBeVisible();
+  // TradingView's watchlist columns and the price card above the symbol info.
+  const watchlist = page.getByRole("region", { name: "Watchlist" });
+  await expect(watchlist).toContainText(/Last.*Chg%.*Vol/);
+  await expect(page.getByRole("region", { name: "MRVL price" })).toContainText(/Volume .*Avg 30D/);
 });
 
 /** The main chart's candle room: the pixel span from the highest visible high to the lowest visible low, and the pane it sits in. */
@@ -406,7 +553,7 @@ test("realistic candles render on every chart for desktop and phone pictures", a
   await expect(aboutText).toBeHidden();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByTestId("canvas-main")).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.screenshot({ path: test.info().outputPath("charts-realistic-phone.png"), animations: "disabled" });
   expect(errors).toEqual([]);
 });
@@ -708,7 +855,7 @@ test("a holiday from the market calendar reads Market closed and names the closu
   await expect(page.getByLabel("Market hours")).toHaveText("Market is closed for Thanksgiving Day");
   // With no session open, no candle is forming, and the status strip does not say one may be.
   const status = page.locator("footer[aria-label='Chart status']");
-  await expect(status).toContainText("Last minute candle");
+  await expect(status).toContainText("Last 1m candle");
   await expect(status).not.toContainText("may be forming");
 });
 
@@ -926,7 +1073,7 @@ test("switching symbol, interval, session and RSI keeps every chart instance and
 });
 
 type RenderWindow = typeof window & { __tjRenders?: Map<string, number>; __chartTick?: (value: unknown) => void };
-test("a tick re-renders only the charts whose candles moved, and the clock re-renders no chart", async ({ page }) => {
+test("a tick re-renders only the charts whose candles moved; the clock and the crosshair re-render no chart", async ({ page }) => {
   await page.addInitScript(() => {
     type Listener = (event: MessageEvent) => void;
     class MockEventSource {
@@ -949,20 +1096,43 @@ test("a tick re-renders only the charts whose candles moved, and the clock re-re
       before: Number(query.get("before")), limit: 1200, bars: [], markers: [], older_cursor: null, exhausted: true, continuation: null,
       warmup: "ready", source: "alpaca_sip", price_basis: "split_adjusted", adjustment: ADJUSTED, fills_truncated: false, issue: null } });
   });
+  let historyReads = 0;
+  page.on("request", (request) => { if (request.url().includes("/api/backend/charts/history?")) historyReads += 1; });
   await openAt(page, TUESDAY_1032, (url) => currentFixture(url, TUESDAY_1032));
-  await expect(page.getByText("Tradier stream · studies refresh 15s")).toBeVisible();
+  await expect(page.getByTitle("Tradier stream · studies refresh 15s")).toHaveText("Live stream");
   await expect(page.getByRole("timer", { name: "Main next bar" })).toHaveText("2:40");
   const renders = () => page.evaluate(() => Object.fromEntries((window as RenderWindow).__tjRenders!));
   const settled = async () => { await page.waitForTimeout(300); return renders(); };
+  // Loading settles on the paused clock too: a panel whose candles landed after the pause still has its 120 ms
+  // visible-range debounce pending, and the older-history page it asks for renders every chart when it arrives.
+  // Let that run before the baseline, so the clock check below measures the clock alone.
+  await page.clock.runFor(1000);
+  await expect(page.getByRole("timer", { name: "Main next bar" })).toHaveText("2:39");
   const before = await settled();
+  const readsBefore = historyReads;
   expect(Object.keys(before).sort()).toEqual(["Panel 2", "Panel 3", "Panel 4", "Panel 5", "main"]);
   const plus = (base: Record<string, number>, changed: string[]) =>
     Object.fromEntries(Object.entries(base).map(([id, count]) => [id, count + (changed.includes(id) ? 1 : 0)]));
 
   // Three seconds pass: every countdown moves, and no chart renders.
   await page.clock.runFor(3000);
-  await expect(page.getByRole("timer", { name: "Main next bar" })).toHaveText("2:37");
-  await expect(page.getByRole("timer", { name: "Panel 5 next bar" })).toHaveText("0:37");
+  await expect(page.getByRole("timer", { name: "Main next bar" })).toHaveText("2:36");
+  await expect(page.getByRole("timer", { name: "Panel 5 next bar" })).toHaveText("0:36");
+  expect(await settled()).toEqual(before);
+  expect(historyReads).toBe(readsBefore); // loading had settled: nothing but the clock ran
+
+  // Scrubbing the crosshair across the main chart changes the readouts on it and on a linked chart, and renders no chart (UX-G).
+  const box = (await page.getByTestId("canvas-main").boundingBox())!;
+  const readouts = async () => [await page.getByLabel("main candle values").textContent(), await page.getByLabel("Panel 2 candle values").textContent()];
+  const latest = await readouts();
+  for (let i = 0; i <= 20; i++) await page.mouse.move(box.x + box.width * (0.2 + i * 0.02), box.y + box.height * 0.4);
+  const scrubbed = await readouts();
+  expect(scrubbed[0]).not.toBe(latest[0]);
+  expect(scrubbed[1]).not.toBe(latest[1]);
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.4);
+  await expect.poll(async () => (await readouts())[0]).not.toBe(scrubbed[0]);
+  await page.mouse.move(1, 1);
+  await expect.poll(readouts).toEqual(latest);
   expect(await settled()).toEqual(before);
 
   // The fixture's newest candles end at 10:32:45 in every interval (5m main, 15m, 1h, 1D, 1m).
@@ -1066,9 +1236,9 @@ test("New York midnight replaces the completed Tradier day with SIP without wait
     end_time: Date.parse("2026-09-29T13:35:00Z") / 1000 + index * 300,
     source: "alpaca_sip" as const }));
   await page.route("**/api/backend/charts/workspace?**", (route) => {
-    refreshes++;
+    if (new URL(route.request().url()).searchParams.get("phase") !== "prices") refreshes++;
     const data = fixture(route.request().url());
-    data.checked_at = refreshes === 1 ? beforeMidnight : afterMidnight;
+    data.checked_at = refreshes <= 1 ? beforeMidnight : afterMidnight;
     data.fetched_at.intraday = data.checked_at;
     if (refreshes > 1) for (const [interval, panel] of Object.entries(data.panels))
       if (interval !== "1D" && interval !== "1W" && panel) panel.bars = [];
@@ -1097,6 +1267,7 @@ test("a chart that opens on a few premarket candles takes its usual zoom when th
   await registerCharts(page);
   const older = sixMonthBars(1);
   const base = Math.floor(Date.now() / 1000);
+  const requests: { interval: string | null; before: number; limit: number }[] = [];
   let release = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
   await page.route("**/api/backend/charts/workspace?**", (route) => {
@@ -1104,26 +1275,94 @@ test("a chart that opens on a few premarket candles takes its usual zoom when th
     // 04:18 New York: today has four 5m candles so far.
     for (const [interval, panel] of Object.entries(data.panels) as [Interval, NonNullable<ChartData["panels"][Interval]>][])
       if (intradayOnly(interval)) panel.bars = panel.bars.slice(-4).map((bar) => ({ ...bar, source: "tradier" }));
+      // Keep the unrelated daily panel outside its scroll-prefetch threshold.
+      // currentFixture's 100-bar daily tail can legitimately request a full page.
+      else panel.bars = fixture(route.request().url()).panels[interval]!.bars;
     return route.fulfill({ json: data });
   });
   await page.route("**/api/backend/charts/history?**", async (route) => {
     await held;
     const query = new URL(route.request().url()).searchParams;
     const before = Number(query.get("before"));
-    const pageBars = older.filter((bar) => bar.time < before).slice(-1200);
+    const limit = Number(query.get("limit"));
+    requests.push({ interval: query.get("interval"), before, limit });
+    const pageBars = older.filter((bar) => bar.time < before).slice(-limit);
     return route.fulfill({ json: { symbol: query.get("symbol"), interval: query.get("interval"), session: query.get("session"), before,
-      limit: 1200, bars: pageBars, markers: [], older_cursor: pageBars[0]?.time ?? null, exhausted: false, continuation: null,
+      limit, bars: pageBars, markers: [], older_cursor: pageBars[0]?.time ?? null, exhausted: false, continuation: null,
       warmup: "ready", source: "alpaca_sip", price_basis: "split_adjusted", adjustment: ADJUSTED, fills_truncated: false, issue: null } });
   });
   await page.goto("/charts");
   await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", "4");
+  // Queue a range prefetch while only the live tail is drawn. The opening
+  // history must invalidate that old range before its debounce can fetch again.
+  await page.waitForTimeout(100);
+  await page.evaluate(async () => {
+    const chart = (window as unknown as { __tjCharts: Registry }).__tjCharts.get("Panel 2")!;
+    chart.timeScale().setVisibleLogicalRange({ from: -37, to: 7 });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
   release();
-  await expect.poll(async () => Number(await page.getByTestId("canvas-main").getAttribute("data-bars"))).toBeGreaterThan(1000);
+  await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", "214");
   const width = async (id: string) => { const range = await logicalRange(page, id); return range ? Math.round(range.to - range.from) : 0; };
   // The opening zoom: 110 candles and the right margin on the main chart, 65 on a smaller one, 40 on a compact one (as here).
   await expect.poll(() => width("main")).toBe(114);
   await expect(page.locator("section", { has: page.getByTestId("canvas-Panel 2") })).toHaveAttribute("data-compact", "true");
   await expect.poll(() => width("Panel 2")).toBe(44);
+  expect(requests.find((r) => r.interval === "5m")?.limit).toBe(210);
+  expect(requests.filter((r) => r.interval !== "5m").every((r) => r.limit === 165)).toBe(true);
+  await page.waitForTimeout(300); // No automatic full-page cascade at the new left edge.
+  expect(requests).toHaveLength(4);
+  await page.screenshot({ path: test.info().outputPath("bounded-opening-desktop.png") });
+  await page.evaluate(() => (window as unknown as { __tjCharts: Registry }).__tjCharts.get("main")!.timeScale().setVisibleLogicalRange({ from: 10.25, to: 60.25 }));
+  await expect.poll(() => requests.length).toBe(5);
+  expect(requests[4].limit).toBe(1200);
+  await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", "1414");
+  await expect.poll(() => width("main")).toBe(50);
+  await page.getByRole("button", { name: "Latest candles main" }).click();
+  await expect.poll(() => width("main")).toBe(114);
+});
+
+for (const failure of ["http", "page"] as const) test(`empty opening history preserves its bounded window through continuation and ${failure} retry`, async ({ page, context }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fakeChartSettings(context, { revision: 1, data: { layout: "single" } });
+  await page.addInitScript(() => localStorage.setItem("tj:chart-performance", "1"));
+  const older = sixMonthBars(1);
+  const base = Math.floor(Date.now() / 1000);
+  const requests: { before: number; limit: number; continuation: string | null }[] = [];
+  await page.route("**/api/backend/charts/workspace?**", (route) => {
+    const data = currentFixture(route.request().url(), base);
+    for (const panel of Object.values(data.panels)) if (panel) panel.bars = [];
+    return route.fulfill({ json: data });
+  });
+  await page.route("**/api/backend/charts/history?**", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const request = { before: Number(query.get("before")), limit: Number(query.get("limit")), continuation: query.get("continuation") };
+    requests.push(request);
+    if (requests.length === 2 && failure === "http") return route.fulfill({ status: 503, json: { detail: { message: "History fixture unavailable" } } });
+    const pending = requests.length === 1;
+    const failed = requests.length === 2;
+    const bars = older.filter((bar) => bar.time < request.before).slice(-(pending || failed ? 20 : request.limit));
+    return route.fulfill({ json: { symbol: query.get("symbol"), interval: query.get("interval"), session: query.get("session"), ...request,
+      bars: pending || failed ? bars.map((bar) => ({ ...bar, ema9: null, ema20: null, ema50: null, ema200: null, rsi: null })) : bars,
+      markers: [], older_cursor: bars[0].time, exhausted: false, continuation: pending || failed ? "opening" : null,
+      warmup: pending || failed ? "pending" : "ready", source: "alpaca_sip", price_basis: "split_adjusted", adjustment: ADJUSTED,
+      fills_truncated: false, issue: pending ? { code: "pending", message: "Loading", retry_at: 0 }
+        : failed ? { code: "history_unavailable", message: "History fixture unavailable" } : null } });
+  });
+  await page.goto("/charts");
+  await expect(page.getByRole("button", { name: "Retry history" })).toBeVisible();
+  await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", "20");
+  expect(await page.evaluate(() => window.__tjChartPerformance?.samples.initial_panel_history ?? [])).toHaveLength(0);
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toEqual({ before: base, limit: 210, continuation: null });
+  expect(requests[1]).toEqual({ ...requests[0], continuation: "opening" });
+  await page.getByRole("button", { name: "Retry history" }).click();
+  await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", "210");
+  await expect(page.getByRole("button", { name: "Retry history" })).toHaveCount(0);
+  expect(requests[2]).toEqual(requests[0]); // Do not move before the partial page or expand to 1,200.
+  await expect.poll(() => page.evaluate(() => window.__tjChartPerformance?.samples.initial_panel_history?.length ?? 0)).toBe(1);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.screenshot({ path: test.info().outputPath(`bounded-opening-${failure}-retry-phone.png`) });
 });
 
 test("5m scroll-back crosses six months without moving the viewport during pages, ticks, or REST", async ({ page }) => {
@@ -1308,6 +1547,10 @@ test("linked time ranges follow the chart being moved, by time, without feedback
   });
   await page.goto("/charts");
   await expect(page.getByTestId("canvas-Panel 2").locator("canvas").first()).toBeVisible();
+  // Panel 2 (15m) has its candles, and the opening view it asked for is applied on the chart's next frame:
+  // a read in between sees the library's default view instead.
+  await expect(page.getByTestId("canvas-Panel 2")).toHaveAttribute("data-bars", String(Math.min(1200, Math.ceil(3 * 86400 / STEP["15m"]))));
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   const unlinked = await visibleRange(page, "Panel 2");
   const main = page.getByTestId("canvas-main");
   const box = (await main.boundingBox())!;
@@ -1368,9 +1611,11 @@ test("full-screen mode covers the navigation in the same shell, closes the dock,
   await page.getByRole("button", { name: "Watchlist", exact: true }).click();
   await expect(page.getByRole("region", { name: "Watchlist" })).toBeVisible();
   // The divider above the smaller charts at its lowest: the main chart takes the height they give up (C7.4).
+  // Measured against full screen's own height, so the gain does not depend on the Gmail strip the normal view may show.
+  const beforeDivider = (await main.boundingBox())!.height;
   await rowDivider(page).focus();
   await page.keyboard.press("End");
-  await expect.poll(async () => (await main.boundingBox())!.height).toBeGreaterThan(normal.height + 60);
+  await expect.poll(async () => (await main.boundingBox())!.height).toBeGreaterThan(beforeDivider + 30);
   const smaller = (await page.getByTestId("canvas-Panel 3").boundingBox())!.height;
   await page.getByRole("button", { name: "Maximize 15m chart" }).click();
   await expect.poll(async () => (await page.getByTestId("canvas-Panel 2").boundingBox())!.height).toBeGreaterThan(600);
@@ -1457,6 +1702,81 @@ test("Cmd/Ctrl+K and the watchlist switch symbols by keyboard and keep timeframe
   await expect(page.getByLabel("Panel 2 interval")).toHaveValue("15m");
 });
 
+for (const [size, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]] as const) {
+  test(`symbol search keeps keyboard selection visible in a long watchlist on ${size}`, async ({ page, context }) => {
+    await fakeChartSettings(context, { data: { watchlist: ["SPY", "QQQ", "MRVL", "NVDA", "AMD", "AAPL", "MSFT", "META", "GOOG", "AMZN", "TSLA", "MU", "INTC", "AVGO", "ORCL", "CRM", "ADBE", "NFLX", "COIN", "PLTR"] } });
+    await stub(page);
+    await page.setViewportSize({ width, height });
+    await page.goto("/charts");
+    await expect(page.getByTestId("canvas-main")).toBeVisible();
+    await page.getByRole("button", { name: "Open symbol search", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Symbol search", exact: true });
+    const input = dialog.getByRole("combobox");
+    const scrollBefore = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
+    const chartBefore = await page.getByTestId("canvas-main").boundingBox();
+    await input.press("ArrowUp"); // wrap from first to last, below the visible list
+    const selected = dialog.getByRole("option", { selected: true });
+    await expect(selected).toContainText("PLTR");
+    await page.screenshot({ path: test.info().outputPath(`symbol-search-last-${size}.png`) });
+    await expect(selected).toBeInViewport({ ratio: 1 });
+    await expect(input).toBeFocused();
+    expect(await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))).toEqual(scrollBefore);
+    expect(await page.getByTestId("canvas-main").boundingBox()).toEqual(chartBefore);
+    await input.press("ArrowDown"); // wrap back to the top
+    await expect(selected).toContainText("SPY");
+    await expect(selected).toBeInViewport({ ratio: 1 });
+    for (let i = 0; i < 18; i++) await input.press("ArrowDown");
+    await expect(selected).toContainText("COIN");
+    await expect(selected).toBeInViewport({ ratio: 1 });
+    await input.fill("NV");
+    await expect(selected).toContainText("NVDA");
+    await expect(selected).toBeInViewport({ ratio: 1 });
+    await input.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "NVDA 5m chart", exact: true })).toBeVisible();
+  });
+}
+
+test("watchlist symbols reorder by drag or Shift+Arrow and keep the order after reload", async ({ page }) => {
+  await stub(page);
+  await page.goto("/charts");
+  await expect(page.getByTestId("canvas-main")).toBeVisible();
+  const order = async () => page.locator("[data-watch-item]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-watch-item")));
+  expect(await order()).toEqual(["SPY", "QQQ", "MRVL", "NVDA", "AMD", "AAPL", "META", "MSFT"]);
+  await page.locator("[data-watch-item=MSFT]").dragTo(page.locator("[data-watch-item=SPY]"));
+  expect(await order()).toEqual(["MSFT", "SPY", "QQQ", "MRVL", "NVDA", "AMD", "AAPL", "META"]);
+  const row = page.getByRole("button", { name: "Chart MSFT", exact: true });
+  await row.focus();
+  await page.keyboard.press("Shift+ArrowDown");
+  await expect(row).toBeFocused();
+  expect((await order()).slice(0, 3)).toEqual(["SPY", "MSFT", "QQQ"]);
+  await expect(syncStatus(page)).toHaveText("Saved");
+  await page.reload();
+  await expect(page.getByTestId("canvas-main")).toBeVisible();
+  expect((await order()).slice(0, 3)).toEqual(["SPY", "MSFT", "QQQ"]);
+});
+
+test("volume-width candles make high-volume bodies fatter and persist", async ({ page }) => {
+  await page.addInitScript(() => { (window as unknown as { __tjVolumeCandles: Map<string, unknown> }).__tjVolumeCandles = new Map(); });
+  await stub(page);
+  await page.goto("/charts");
+  await expect(page.getByTestId("canvas-main")).toBeVisible();
+  const widths = () => page.evaluate(() => (window as unknown as { __tjVolumeCandles: Map<string, { widths(): number[] }> }).__tjVolumeCandles.get("main")!.widths());
+  expect(await widths()).toEqual([]);
+  await openLayers(page);
+  const toggle = chartMenu(page).getByRole("menuitemcheckbox", { name: "Volume-width candles" });
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  const fat = await widths();
+  expect(fat.length).toBeGreaterThan(10);
+  expect(Math.max(...fat)).toBeGreaterThan(Math.min(...fat) * 1.5);
+  await expect(syncStatus(page)).toHaveText("Saved");
+  await page.reload();
+  await expect(page.getByTestId("canvas-main")).toBeVisible();
+  await expect.poll(async () => (await widths()).length).toBeGreaterThan(10);
+});
+
 // ---- Server-saved settings: shared levels and layout, revision conflicts, offline copy ----
 
 const levelsPanel = (page: Page) => page.getByRole("region", { name: "Saved price levels" });
@@ -1487,7 +1807,7 @@ const EMPTY_SETTINGS = {
   levels: {}, drawings: {}, layouts: [], toolStyles: {}, magnet: false, linkRange: false, smallSize: "normal", immersiveWatchlist: false, proportions: null, layoutProportions: {},
   intervals: ["5m", "15m", "1h", "1D", "1m"], panelSymbols: [null, null, null, null, null], session: "extended", layout: "multi",
   watchlist: ["SPY", "QQQ", "MRVL", "NVDA", "AMD", "AAPL", "META", "MSFT"], hiddenGroups: { levels: false, drawings: false }, studiesHidden: false, autoLevelsHidden: false,
-  optionsLayer: { hidden: true, mode: "oi", scope: "week", nearest: 3, signed: false },
+  optionsLayer: { hidden: true, mode: "oi", scope: "week", nearest: 3, signed: false }, rangeBandsHidden: true, vwapBandsHidden: true,
   indicators: { ema9: true, ema20: true, ema50: true, ema200: false, vwap: true, volume: true, rsi: true, fills: true },
 };
 const savedLabels = (saved: SavedLevels) => (saved.data?.levels?.MRVL ?? []).map((level) => level.label);
@@ -1561,6 +1881,26 @@ test("settings kept in a browser before the server saved them merge with another
   await expect(levelsPanel(page)).toContainText("Phone level");
   await expect(levelsPanel(page)).toContainText("Desk level");
   expect(server.saves).toHaveLength(1);
+});
+
+test("candles load from this browser's copy while saved settings load, then follow the server's copy", async ({ page, context }) => {
+  await fakeChartSettings(context, { revision: 1, data: { watchlist: ["SPY", "TSLA"] } });
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await context.route("**/api/backend/charts/settings", async (route) => {
+    if (route.request().method() === "GET") await held;
+    await route.fallback();
+  });
+  await page.addInitScript(() => localStorage.setItem("tradejournal.charts.v1", JSON.stringify({ watchlist: ["SPY", "QQQ"] })));
+  const reads: string[] = [];
+  await stub(page, (url) => { const query = new URL(url).searchParams; if (query.get("phase") !== "prices") reads.push(query.get("watchlist") ?? ""); });
+  await page.goto("/charts");
+  await expect(syncStatus(page)).toHaveText("Loading saved settings");
+  await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", /[1-9]\d*/); // drawn before the server answered
+  expect(reads[0]).toBe("SPY,QQQ");
+  release();
+  await expect(syncStatus(page)).toHaveText("Saved");
+  await expect.poll(() => reads.at(-1)).toBe("SPY,TSLA"); // the server's watchlist is read once it arrives
 });
 
 for (const outcome of ["arrive", "fail"] as const) {
@@ -1719,9 +2059,10 @@ test("panels hold SPY and QQQ beside the traded name through symbol switches, st
   await expectStreamSymbols(page, ["AAPL", "AMD", "META", "MRVL", "MSFT", "NVDA", "QQQ", "SPY"]);
 
   await page.screenshot({ path: test.info().outputPath("panel-symbols.png") });
-  // A fourth symbol is refused; the panel keeps following MRVL.
+  // A fourth symbol is now supported; return to the follower for the streaming checks.
   await holdSymbol(page, "Panel 2", "AAPL");
-  await expect(page.getByRole("alert").filter({ hasText: "Charts show up to three symbols" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "AAPL 15m chart" })).toBeVisible();
+  await followMain(page, "Panel 2", "MRVL");
   await expect(page.getByRole("region", { name: "MRVL 15m chart" })).toBeVisible();
 
   // Switching the main symbol moves the panels that follow it, and only those.
@@ -2059,7 +2400,7 @@ test("saved layouts that are malformed are dropped whole and duplicate names are
   await fakeChartSettings(context, { revision: 1, data: { layouts: [
     names("Index", { panelSymbols: [null, "SPY", "QQQ", null, null] }),
     // None of these is an arrangement anyone saved, so none is repaired into one.
-    names("Three held", { panelSymbols: [null, "SPY", "QQQ", "AAPL", null] }),
+    names("Six panels", { panelSymbols: [null, "SPY", "QQQ", "AAPL", "NVDA", "IWM"] }),
     names("No held list", { panelSymbols: undefined }), names("Short held list", { panelSymbols: [null, "SPY"] }),
     names("Main holds", { panelSymbols: ["SPY", null, null, null, null] }), names("Bad symbol", { panelSymbols: [null, "spy!", null, null, null] }),
     names("Bad mode", { layout: "grid" }), names("No mode", { layout: undefined }), names("Bad size", { smallSize: "huge" }), names("Bad link", { linkRange: "yes" }),
@@ -2619,6 +2960,12 @@ test("Space and Shift+Space step through the watchlist; a button reached by keyb
   await expect(chartedSymbol(page)).toHaveAttribute("placeholder", "QQQ");
   await expect(linkRanges).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Tab");
+  // The labeled context shortcuts precede Plan trade in visual and keyboard order.
+  const shortcuts = page.getByRole("group", { name: "Chart context shortcuts" });
+  for (const shortcut of await shortcuts.getByRole("button").all()) {
+    await expect(shortcut).toBeFocused();
+    await page.keyboard.press("Tab");
+  }
   await expect(page.getByRole("button", { name: "Plan trade" })).toBeFocused();
   await page.keyboard.press("Tab");
   const pause = page.getByRole("button", { name: "Pause chart updates" });
@@ -2853,6 +3200,9 @@ test("undo replays onto levels another device changed meanwhile", async ({ page,
   await expect(drawn(page, "main")).toHaveAttribute("data-bars", "240");
   await addLevel(page, "Mine", "256.00");
   await expect.poll(() => server.revision).toBe(1);
+  // The server can accept the PUT before the client finishes saving. Focus
+  // refresh deliberately skips in-flight saves, so wait for its acknowledgement.
+  await expect(syncStatus(page)).toHaveText("Saved");
   // Another device adds a level; this page picks it up when it regains focus.
   const data = server.data as { levels: Record<string, unknown[]> };
   server.data = { ...data, levels: { MRVL: [...data.levels.MRVL, { id: "phone", price: 254, label: "From phone" }] } };
@@ -3377,8 +3727,8 @@ test("right-click on the chart adds a level at the price, copies it, resets that
   await levelsShown.click();
   await expect(levelsShown).toHaveAttribute("aria-checked", "false");
   for (const panel of ["main", "Panel 2", "Panel 3", "Panel 4", "Panel 5"]) await expect(drawn(page, panel)).toHaveAttribute("data-levels", "");
-  await chartMenu(page).getByRole("menuitemcheckbox", { name: "Volume" }).click();
-  await expect(chartMenu(page).getByRole("menuitemcheckbox", { name: "Volume" })).toHaveAttribute("aria-checked", "false");
+  await chartMenu(page).getByRole("menuitemcheckbox", { name: "Volume", exact: true }).click();
+  await expect(chartMenu(page).getByRole("menuitemcheckbox", { name: "Volume", exact: true })).toHaveAttribute("aria-checked", "false");
   await page.keyboard.press("Escape");
   await expect(chartMenu(page)).toHaveCount(0);
   await expect.poll(() => server.data?.hiddenGroups).toEqual({ levels: true, drawings: false });
@@ -3892,7 +4242,7 @@ const proportionsOn = (server: SettingsStore, id?: string) => {
 };
 const sidePanel = (page: Page) => page.getByRole("complementary", { name: "Side panel" });
 /** A click on the status strip's plain text: somewhere that is not a chart, a field or a control. */
-const clickAway = (page: Page) => page.locator("footer[aria-label='Chart status']").getByText(/New York time|Last minute candle/).click();
+const clickAway = (page: Page) => page.locator("footer[aria-label='Chart status']").getByText(/New York time|Last 1m candle/).click();
 /** The studies are in the toolbar's Indicators menu; this opens it when it is closed. */
 async function indicator(page: Page, name: string) {
   const menu = page.getByRole("group", { name: "Chart indicators" });
@@ -4004,11 +4354,12 @@ test("on the charts page the journal navigation is a rail that expands and is re
   const rail = page.getByRole("navigation").filter({ has: page.getByRole("button", { name: "Expand navigation" }) });
   expect((await rail.boundingBox())!.width).toBeLessThanOrEqual(48);
   await page.screenshot({ path: test.info().outputPath("navigation-rail-desktop.png") });
-  // Every page is still a named link, the current one marked, with sync status and the Sync drawer reachable.
-  for (const name of ["Dashboard", "Daily Review", "Trades", "Analytics", "Fills", "Signals", "Strategy Lab", "Research Studio", "AI Buildout"]) await expect(rail.getByRole("link", { name, exact: true })).toBeVisible();
+  // The four primary pages are named links, the current one marked, with sync status and the Sync drawer reachable.
+  for (const name of ["Dashboard", "Proof", "Charts", "Trades"]) await expect(rail.getByRole("link", { name, exact: true })).toBeVisible();
+  await expect(rail.getByRole("link", { name: "Fills", exact: true })).toHaveCount(0);
   await expect(rail.getByRole("link", { name: "Charts", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(rail.getByTitle("Sync & enrichment status")).toBeVisible();
-  for (const name of ["Dashboard", "Charts", "Research Studio", "AI Buildout"]) {
+  for (const name of ["Charts", "Dashboard"]) {
     await rail.getByRole("link", { name, exact: true }).hover();
     await expect(page.getByRole("tooltip")).toHaveText(name);
     expect((await page.getByRole("tooltip").boundingBox())!.x).toBeGreaterThan(48);
@@ -4021,8 +4372,8 @@ test("on the charts page the journal navigation is a rail that expands and is re
   await expect(page.getByRole("tooltip")).toHaveText("Charts");
   await page.mouse.move(300, 100);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
-  await rail.getByRole("link", { name: "Research Studio", exact: true }).focus();
-  await expect(page.getByRole("tooltip")).toHaveText("Research Studio");
+  await rail.getByRole("button", { name: "More", exact: true }).focus();
+  await expect(page.getByRole("tooltip")).toHaveText("More");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   const narrow = (await drawn(page, "main").boundingBox())!.width;
@@ -4036,15 +4387,20 @@ test("on the charts page the journal navigation is a rail that expands and is re
   await expect(rail).toBeVisible();
   await page.reload();
   await expect(page.getByRole("button", { name: "Expand navigation" })).toBeVisible();
-  // Other pages keep the full sidebar.
-  await rail.getByRole("link", { name: "Fills", exact: true }).click();
+  // More opens the menu with everything else; other pages keep the full sidebar.
+  await rail.getByRole("button", { name: "More", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "Menu" });
+  await drawer.getByRole("button", { name: "Journal", exact: true }).click();
+  await drawer.getByRole("button", { name: "More pages", exact: true }).click();
+  await page.screenshot({ path: test.info().outputPath("navigation-rail-more.png") });
+  await drawer.getByRole("link", { name: "Fills", exact: true }).click();
   await expect(page).toHaveURL(/\/fills$/);
   await expect(page.getByRole("button", { name: "Expand navigation" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Trade Journal", exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: "AI Buildout", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Company Research", exact: true })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "Open menu" }).click();
-  await expect(page.getByRole("dialog", { name: "Menu" }).getByRole("link", { name: "AI Buildout", exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Menu" }).getByRole("link", { name: "Company Research", exact: true })).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("navigation-menu-phone.png") });
 });
 
@@ -4380,7 +4736,7 @@ test("a divider drag re-renders no chart while it moves, saves once when release
   await stub(page, () => { requests++; });
   await page.goto("/charts");
   await expect(drawn(page, "main")).toHaveAttribute("data-bars", "240");
-  await expect(page.getByText("Tradier stream · studies refresh 15s")).toBeVisible();
+  await expect(page.getByTitle("Tradier stream · studies refresh 15s")).toHaveText("Live stream");
   await markCharts(page);
   await page.waitForTimeout(600);
   const renders = () => page.evaluate(() => Object.fromEntries((window as LiveWindow).__tjRenders!));
@@ -4418,7 +4774,7 @@ test("maximize and restore each chart: the same instances, view, selection and s
   await mockStream(page);
   const requests: number[] = [];
   await gmail(page, true);
-  await stub(page, () => { requests.push(Date.now()); });
+  await stub(page, url => { if (new URL(url).searchParams.get("phase") !== "prices") requests.push(Date.now()); });
   await page.goto("/charts");
   await expect(drawn(page, "main")).toHaveAttribute("data-bars", "240");
   await addLevel(page, "Pivot", "250.00");
@@ -4449,7 +4805,8 @@ test("maximize and restore each chart: the same instances, view, selection and s
     await page.getByRole("button", { name: "Restore charts" }).click();
     await expect(chartGrid(page)).not.toHaveAttribute("data-maximized");
     await expect.poll(async () => (await boxes()).every((box, at) => near(box.x, geometry[at].x, 1) && near(box.y, geometry[at].y, 1) && near(box.width, geometry[at].width, 1) && near(box.height, geometry[at].height, 1)), `${id}: geometry restored`).toBe(true);
-    expect(await ranges(), `${id}: every chart's view as it was`).toEqual(views);
+    // The library applies the restored size on its next frame, after the boxes.
+    await expect.poll(ranges, `${id}: every chart's view as it was`).toEqual(views);
   }
   expect(await sameCharts(page)).toBe(true);
   await expect(drawn(page, "main")).toHaveAttribute("data-selected", pivot);
@@ -4470,7 +4827,8 @@ test("maximize and restore each chart: the same instances, view, selection and s
   await expect(page.getByRole("region", { name: "MRVL 5m chart" })).toBeVisible();
   expect(await sameCharts(page)).toBe(true);
   expect(await page.evaluate(() => (window as LiveWindow).__streams)).toBe(streams); // both symbols already belong to the subscribed watchlist
-  // Maximizing and restoring fetched nothing: only the two symbol and two interval switches, and the regular refresh.
+  // Full reads: two symbol and two interval switches, plus the regular refresh.
+  // Cold switches also request their independent first-candle phase.
   await expect.poll(() => requests.length - before).toBeGreaterThanOrEqual(4);
   expect(requests.length - before - 4).toBeLessThanOrEqual(Math.floor((Date.now() - started) / 15_000));
 
@@ -4936,7 +5294,7 @@ test("a pinned level card covers the RSI resize handle and chart lines", async (
   });
   expect(overlap.height).toBeGreaterThan(0);
   expect(overlap.covered).toBe(true);
-  expect(overlap.background).toBe("rgb(20, 27, 38)");
+  expect(overlap.background).toBe("rgb(19, 19, 21)");
   await page.screenshot({ path: test.info().outputPath("auto-level-card-over-rsi.png") });
   await card.getByRole("button", { name: "Close level card" }).click();
   // Off the chart, so a hover card cannot open where the pinned one was.
@@ -5137,6 +5495,8 @@ const candleX = (page: Page, id: string, time: number) => page.evaluate(([key, a
   (window as unknown as { __tjCharts: Map<string, { timeScale(): { timeToCoordinate(t: number): number | null } }> }).__tjCharts.get(key as string)!.timeScale().timeToCoordinate(at as number)!, [id, time] as const);
 
 test("relative volume shades today's volume bars and the legend reads each candle's RVol and the sessions it is measured against", async ({ page }) => {
+  // Keep the older 1m panel waiting during a regular session: the long timer must not squeeze out RVol.
+  await page.clock.install({ time: new Date("2026-09-17T13:56:00Z") });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await registerCharts(page);
   await stubRvol(page, READY);
@@ -5161,6 +5521,7 @@ test("relative volume shades today's volume bars and the legend reads each candl
 
   // A smaller chart's row is tight beside its countdown: RVol takes the volume's place, with the volume, candle and sessions on hover.
   const minute = values(page, "Panel 5");
+  await expect(page.getByRole("timer", { name: "Panel 5 next bar" })).toContainText("Waiting for bars");
   await expect(minute).toContainText("RVol 1.1×");
   await expect(minute).not.toContainText("Vol 64");
   const row = (await minute.boundingBox())!;
@@ -5181,10 +5542,58 @@ test("without a baseline the chart says so and shades nothing", async ({ page })
   await page.goto("/charts");
   await expect(drawn(page, "main")).toHaveAttribute("data-bars", "240");
   const note = page.getByRole("note", { name: "Relative volume baseline" });
-  await expect(note).toHaveText("RVol baseline not built yet");
+  await expect(note).toHaveText("RVol building");
   await expect(note).toHaveAttribute("title", BUILDING.message!);
   await expect(page.getByLabel("main study values").getByText("RVol —")).toHaveAttribute("title", BUILDING.message!);
   expect(new Set(await volumeColors(page, "main", 240))).toEqual(new Set(["#2bc9a43d"]));
+});
+
+test("older sessions from history pages read their own RVol and baseline, and one still building says so (C2.6)", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await registerCharts(page);
+  const template = fixture("http://test/charts/workspace?intervals=5m").panels["5m"]!.bars[0];
+  // Two completed regular sessions of 5m candles: Sep 15's window is still building, Sep 16's is ready.
+  const session = (day: string, rvol: (index: number) => number | null) => Array.from({ length: 78 }, (_, index) => ({ ...template,
+    time: Date.parse(`${day}T13:30:00Z`) / 1000 + index * 300, end_time: Date.parse(`${day}T13:35:00Z`) / 1000 + index * 300,
+    source: "alpaca_sip" as const, extended: false, rvol: rvol(index) }));
+  const bars = [...session("2026-09-15", () => null), ...session("2026-09-16", (index) => index % 2 ? 1.8 : 0.4)];
+  const before = ["2026-08-18", ...RVOL_SESSIONS.slice(0, -1)];
+  const waiting = "RVol needs the 20 sessions before it; 1 not stored yet. Older candles store them as they load, and each morning stores the 40 sessions before today for watchlist names.";
+  const rvol: Record<string, RvolBaseline> = {
+    "2026-09-15": { state: "building", day: "2026-09-15", sessions: ["2026-08-17", ...before.slice(0, -1)], traded: 0, missing: ["2026-08-17"], message: waiting },
+    "2026-09-16": { state: "ready", day: "2026-09-16", sessions: before, traded: 20, missing: [], message: null },
+  };
+  await page.route("**/api/backend/charts/workspace?**", (route) => {
+    const data = fixture(route.request().url());
+    data.rvol = READY; // today's, which these older candles must not borrow
+    for (const [interval, panel] of Object.entries(data.panels)) if (interval !== "1D" && interval !== "1W" && panel) panel.bars = [];
+    return route.fulfill({ json: data });
+  });
+  await page.route("**/api/backend/charts/history?**", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const mine = query.get("interval") === "5m";
+    return route.fulfill({ json: { symbol: "MRVL", interval: query.get("interval"), session: "extended", before: Number(query.get("before")),
+      limit: 1200, bars: mine ? bars : [], markers: [], older_cursor: null, exhausted: true, continuation: null, warmup: "ready",
+      source: "alpaca_sip", price_basis: "split_adjusted", adjustment: ADJUSTED, fills_truncated: false, issue: null, rvol: mine ? rvol : {} } });
+  });
+  await page.goto("/charts");
+  await expect(drawn(page, "main")).toHaveAttribute("data-bars", "156");
+
+  // The latest candle is Sep 16's last: its RVol, and the 20 sessions before Sep 16, not today's.
+  const studies = page.getByLabel("main study values");
+  await expect(studies).toContainText("RVol 1.8× for 3:55 PM");
+  await expect(studies.getByRole("note", { name: "Relative volume baseline" })).toHaveText("RVol vs 20 sessions Aug 18 – Sep 15");
+  expect(await volumeColors(page, "main", 4)).toEqual(["#2bc9a41f", "#2bc9a480", "#2bc9a41f", "#2bc9a480"]);
+
+  // A Sep 15 candle has no RVol yet, and the chart says why instead of borrowing another window.
+  const box = (await drawn(page, "main").boundingBox())!;
+  await page.mouse.move(box.x + await candleX(page, "main", bars[77].time), box.y + box.height * 0.4);
+  const note = studies.getByRole("note", { name: "Relative volume baseline" });
+  await expect(note).toHaveText("RVol building");
+  await expect(note).toHaveAttribute("title", waiting);
+  await expect(studies.getByText("RVol —")).toHaveAttribute("title", waiting);
+  expect((await volumeColors(page, "main", 79))[0]).toBe("#2bc9a43d");
+  await page.screenshot({ path: test.info().outputPath("rvol-older-sessions-desktop.png") });
 });
 
 test.describe("phone relative volume", () => {
@@ -5391,6 +5800,8 @@ test("an automatic level's menu sets a close-beyond alert on that chart's interv
   const server = await stubAlerts(page, false);
   await page.goto("/charts");
   await expect(drawn(page, "main")).toHaveAttribute("data-bars", "240");
+  // Candles are usable before the full automatic-level context arrives.
+  await expect(page.getByRole("button", { name: "Refresh charts", exact: true })).toBeEnabled();
   // PDH 254.30 and the round 254: price is above the zone, so its top edge.
   const zone = AUTO_ZONES[2];
   await rightClick(page, "main", { x: 300, y: await autoY(page, "main", zone.id) });
@@ -5621,12 +6032,13 @@ const rangeMember = (kind: string, label: string, value: number): AutoLevel => (
 const RANGE_MEMBERS = [rangeMember("expected_move_high", "EM 0DTE high", 259.44), rangeMember("expected_move_low", "EM 0DTE low", 255.24),
   rangeMember("expected_move_high", "EM Fri high", 261.94), rangeMember("expected_move_low", "EM Fri low", 252.74)];
 const MAX_PAIN = optionMember("max_pain", "Max pain", 248.5, "inferred");
-async function stubRanges(page: Page, requests: string[], bands: RangesInfo = RANGES, members: AutoLevel[] = RANGE_MEMBERS) {
+async function stubRanges(page: Page, requests: string[], bands: RangesInfo = RANGES, members: AutoLevel[] = RANGE_MEMBERS, realistic = false) {
   await page.route("**/api/backend/charts/workspace?**", async (route) => {
     const url = route.request().url();
     requests.push(url);
     const query = new URL(url).searchParams;
     const data = fixture(url);
+    if (realistic) data.panels = realisticPanels(Object.keys(data.panels) as Interval[]);
     // Intraday candles carry VWAP's standard deviation; daily ones have no VWAP.
     for (const panel of Object.values(data.panels)) for (const bar of panel?.bars ?? []) bar.vwap_sd = bar.vwap === null ? null : 0.6;
     const layer = query.get("options");
@@ -5643,7 +6055,7 @@ async function stubRanges(page: Page, requests: string[], bands: RangesInfo = RA
 }
 const RANGE_LEVELS = "EM Fri low,EM 0DTE low,EM 0DTE high,262 + EM Fri high";
 
-test("range bands draw today's and Friday's expected move and VWAP ±1σ/±2σ, explain themselves, and hide from the menu", async ({ page, context }) => {
+test("expected-move levels draw independently of VWAP bands, explain themselves, and hide from the menu", async ({ page, context }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -5660,14 +6072,14 @@ test("range bands draw today's and Friday's expected move and VWAP ±1σ/±2σ, 
   expect(requests.every((url) => !new URL(url).searchParams.has("ranges"))).toBe(true);
 
   await page.getByRole("button", { name: "Layers", exact: true }).click();
-  const group = layerGroup(page, "Range bands");
-  await group.getByRole("button", { name: "Show Range bands" }).click();
+  const group = layerGroup(page, "Expected move");
+  await group.getByRole("button", { name: "Show Expected move" }).click();
   await expect.poll(() => requests.at(-1)).toContain("ranges=1");
   // Every expected-move level draws on every chart, however far; Friday's high shares the round 262's zone.
   for (const panel of ALL_PANELS) await expect(drawn(page, panel)).toHaveAttribute("data-range-levels", RANGE_LEVELS);
   await expect(group).toContainText("MRVL: 0DTE ±2.10, Fri ±4.60.");
-  // VWAP bands on the intraday charts' every candle; the daily chart has no VWAP to band.
-  await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands-shown", "true");
+  // Showing Expected move leaves VWAP bands off.
+  await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands-shown", "false");
   await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands", "240");
   await expect(drawn(page, "Panel 4")).toHaveAttribute("data-vwap-bands", "0");
   await expect.poll(() => server.data?.rangeBandsHidden).toBe(false);
@@ -5702,11 +6114,105 @@ test("range bands draw today's and Friday's expected move and VWAP ±1σ/±2σ, 
   await expect(drawn(page, "main")).toHaveAttribute("data-range-levels", "EM Fri low,EM 0DTE low,EM 0DTE high,EM Fri high");
   await rightClick(page, "main", EMPTY);
   await chartMenu(page).getByRole("menuitem", { name: /^Layers/ }).click();
-  await chartMenu(page).getByRole("menuitemcheckbox", { name: "Range bands" }).click();
+  await chartMenu(page).getByRole("menuitemcheckbox", { name: "Expected move" }).click();
   for (const panel of ALL_PANELS) await expect(drawn(page, panel)).toHaveAttribute("data-range-levels", "");
   await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands-shown", "false");
   await expect.poll(() => server.data?.rangeBandsHidden).toBe(true);
   expect(errors).toEqual([]);
+});
+
+test("VWAP bands have independent controls, saved visibility, and honest intraday status on desktop and phone", async ({ page, context }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const server = await fakeChartSettings(context, { revision: 1, data: { autoLevelsHidden: true, newsHidden: true, session: "regular" } });
+  const requests: string[] = [];
+  await registerCharts(page);
+  await registerAutoLevels(page);
+  await stubRanges(page, requests, { ...RANGES, state: "closed", message: "The session has closed; expected moves are priced on trading days.", bands: [] }, [], true);
+  await page.goto("/charts");
+  await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands-shown", "false");
+  await page.getByRole("button", { name: "Indicators", exact: true }).click();
+  const controls = page.getByRole("group", { name: "Chart indicators" });
+  const toggle = controls.getByRole("button", { name: "VWAP bands ±1σ", exact: true });
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await page.screenshot({ path: test.info().outputPath("vwap-controls-desktop.png"), animations: "disabled" });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  // Inspect actual chart series: one dashed upper/lower pair, no outer band pair.
+  const bandStyles = await page.evaluate(() => {
+    const chart = (window as unknown as { __tjCharts: Map<string, IChartApi> }).__tjCharts.get("main")!;
+    return chart.panes().flatMap((pane) => pane.getSeries()).filter((series) => series.seriesType() === "Line")
+      .map((series) => series.options()).filter((options) => "lineStyle" in options && (options.lineStyle === 1 || options.lineStyle === 2))
+      .map((options) => ({ style: "lineStyle" in options ? options.lineStyle : null, visible: options.visible }));
+  });
+  expect(bandStyles).toEqual([{ style: 2, visible: true }, { style: 2, visible: true }]);
+  await expect(page.getByLabel("main study values")).not.toContainText("±2σ");
+  await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands-shown", "true");
+  await expect.poll(() => server.data?.vwapBandsHidden).toBe(false);
+  expect(requests.every((url) => !new URL(url).searchParams.has("ranges"))).toBe(true);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Layers", exact: true }).click();
+  const bands = layerGroup(page, "VWAP bands");
+  await expect(bands).toContainText("Shown on regular-session candles only");
+  // Expected move can be unavailable while historical RTH VWAP bands still draw.
+  await layerGroup(page, "Expected move").getByRole("button", { name: "Show Expected move" }).click();
+  await expect(layerGroup(page, "Expected move")).toContainText("The session has closed");
+  await expect(bands).not.toContainText("The session has closed");
+  await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands-shown", "true");
+  await layerGroup(page, "Expected move").getByRole("button", { name: "Hide Expected move" }).click();
+  await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands-shown", "true");
+  await layerGroup(page, "Indicators").getByRole("button", { name: "Hide Indicators", exact: true }).click();
+  await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands-shown", "false");
+  await bands.getByRole("button", { name: "Show VWAP bands", exact: true }).click();
+  await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands-shown", "true");
+  await expect.poll(() => server.data?.studiesHidden).toBe(false);
+  await page.screenshot({ path: test.info().outputPath("vwap-bands-desktop.png"), animations: "disabled" });
+  await page.getByRole("button", { name: "Close layers", exact: true }).click();
+  await page.reload();
+  await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands-shown", "true");
+  // Daily and weekly candles have no session VWAP; the control remains saved.
+  await page.getByLabel("Main interval").selectOption("1D");
+  await expect(page.getByLabel("main study values").getByText("VWAP bands —", { exact: true })).toHaveAttribute("title", /intraday study/);
+  await page.getByRole("button", { name: "Layers", exact: true }).click();
+  await expect(layerGroup(page, "VWAP bands")).toContainText("Intraday only");
+  await page.getByRole("button", { name: "Close layers", exact: true }).click();
+  await page.getByLabel("Main interval").selectOption("5m");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Indicators", exact: true }).click();
+  await expect(toggle).toBeInViewport();
+  const size = (await toggle.boundingBox())!;
+  expect(size.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.screenshot({ path: test.info().outputPath("vwap-controls-phone.png"), animations: "disabled" });
+  await toggle.click();
+  await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands-shown", "false");
+  await expect.poll(() => server.data?.vwapBandsHidden).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("legacy Range bands visibility migrates once and explicit VWAP band choices survive reload", async ({ page, context }) => {
+  const server = await fakeChartSettings(context, { revision: 1, data: { rangeBandsHidden: false } });
+  await registerCharts(page);
+  await registerAutoLevels(page);
+  await stubRanges(page, []);
+  await page.goto("/charts");
+  await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands-shown", "true");
+  await page.getByRole("button", { name: "Indicators", exact: true }).click();
+  await page.getByRole("group", { name: "Chart indicators" }).getByRole("button", { name: "VWAP bands ±1σ", exact: true }).click();
+  await expect.poll(() => server.data?.vwapBandsHidden).toBe(true);
+  expect(server.data?.rangeBandsHidden).toBe(false);
+  // An older tab overwrites its known fields, omitting the new top-level choice.
+  const older = { ...server.data };
+  delete older.vwapBandsHidden;
+  const status = await page.evaluate(async (body) => (await fetch("/api/backend/charts/settings", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  })).status, { base_revision: server.revision, data: older });
+  expect(status).toBe(200);
+  expect(server.data?.vwapBandsHidden).toBe(true);
+  await page.reload();
+  await expect(drawn(page, "main")).toHaveAttribute("data-vwap-bands-shown", "false");
+  await expect(drawn(page, "main")).toHaveAttribute("data-range-levels", RANGE_LEVELS);
 });
 
 test("two expected-move levels on the same cent each show their own expiration's straddle", async ({ page, context }) => {
@@ -5756,9 +6262,19 @@ function ladder(url: string): OptionsLadder {
   const query = new URL(url).searchParams;
   const rows = Array.from({ length: 13 }, (_, i) => 245 + i * 2.5).map((strike) => ({ ...optionRow(strike, null),
     ...(strike === 260 ? { oi_change: { session: "2026-10-02", previous_session: "2026-10-01", status: "unavailable" as const, calls: null, puts: null } } : {}),
-    gamma: query.get("signed") === "1" ? (strike > 256 ? 1 : -1) * (5_000_000 - Math.abs(strike - 257.5) * 300_000) : 5_000_000 - Math.abs(strike - 257.5) * 300_000 }));
+    gamma: strike === 275 ? -0.3 : strike === 272.5 ? 461.2  // far strikes: next to nothing, as on a 0DTE chain
+      : query.get("signed") === "1" ? (strike > 256 ? 1 : -1) * (5_000_000 - Math.abs(strike - 257.5) * 300_000) : 5_000_000 - Math.abs(strike - 257.5) * 300_000 }));
   return { ...optionInfo("gamma", query.get("scope") ?? "week", query.get("signed") === "1", []), spot: Number(query.get("spot")) || null, rows,
-    signed: query.get("signed") === "1", walls: { call_oi: 265, put_oi: 250, call_volume: 257.5, put_volume: 255 } };
+    signed: query.get("signed") === "1", walls: { call_oi: 265, put_oi: 250, call_volume: 257.5, put_volume: 255 },
+    flip: { price: 256.4, low: 244, high: 270, note: "", assumption: "" }, max_pain: { price: 275, expiration: "2026-10-09", note: "" },
+    net_gamma: -977_200_000, top_gamma: 257.5, touch: { expiration: "2026-10-09", call_wall: 0.21, put_wall: 0.34 },
+    expected_move: { state: "ready", expiration: "2026-10-09", strike: 257.5, move: 4.12, percent: 0.016, iv: 0.22 },
+    pressure: [
+      { price: 257.5, names: ["Top gamma", "Gamma node"], side: "above", distance: 0.0006, touch: 0.93, inside_move: true },
+      { price: 255, names: ["Max pain", "Put vol wall"], side: "below", distance: -0.0091, touch: 0.62, inside_move: true },
+      { price: 250, names: ["Put wall"], side: "below", distance: -0.0284, touch: 0.34, inside_move: false },
+      { price: 265, names: ["Call wall"], side: "above", distance: 0.0299, touch: 0.21, inside_move: false }],
+    air_pockets: [{ low: 245, high: 247.5, strikes: 2 }] };
 }
 
 test("the strike ladder centres on the price, marks a strike on the charts and shares the layer's scope", async ({ page, context }) => {
@@ -5781,13 +6297,44 @@ test("the strike ladder centres on the price, marks a strike on the charts and s
   await expect(panel.getByRole("separator", { name: /^Price 257\.3/ })).toBeVisible();
   const order = await panel.locator("button[aria-label^='Strike '], [role='separator']").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
   const at = order.findIndex((label) => label?.startsWith("Price"));
-  expect([order[at - 1], order[at + 1]]).toEqual(["Strike 255.00", "Strike 257.50"]);
+  // Highest strike first, as the dealer ladder reads.
+  expect([order[at - 1], order[at + 1]]).toEqual(["Strike 257.50", "Strike 255.00"]);
+  // Gamma is always signed here: the ladder is the dealer-positioning view.
+  expect(new URL(reads[0]).searchParams.get("signed")).toBe("1");
   await expect(panel.getByRole("button", { name: "Strike 265.00, call wall" })).toBeVisible();
   await expect(panel.getByRole("button", { name: "Strike 250.00, put wall" })).toBeVisible();
   await expect(panel).toContainText("OI change: Oct 1, 2026 → Oct 2, 2026");
-  await expect(panel.getByRole("button", { name: "Strike 255.00" })).toContainText("Δ +125");
-  await expect(panel.getByRole("button", { name: "Strike 260.00" })).toContainText("Δ —");
-  await expect(panel).toContainText("P/C OI 1.17 · P/C vol 0.78");
+  await expect(panel.getByRole("button", { name: "Strike 255.00" })).toHaveAttribute("title", /Δ OI calls \+125 · puts −45/);
+  await expect(panel.getByRole("button", { name: "Strike 260.00" })).toHaveAttribute("title", /Δ OI calls — · puts —/);
+  await expect(panel.getByRole("button", { name: "Strike 257.50" })).toContainText("257.5");
+  await expect(panel.getByRole("button", { name: "Strike 265.00, call wall" })).toContainText("CW");
+  await expect(panel.getByRole("figure", { name: "Dealer levels on a range bar" })).toContainText("Put wall 250");
+  await expect(panel).toContainText("NEG γ");
+  // Pressure (ranked by touch chance, framed by the expected move) and the air pockets.
+  const pressure = panel.getByRole("region", { name: "Pressure" });
+  await expect(pressure.getByRole("listitem")).toHaveCount(5);
+  await expect(pressure.getByRole("listitem").first()).toHaveAccessibleName("Top gamma + Gamma node 257.50, 93% touch chance");
+  await expect(pressure).toContainText("EM 253.22 – 261.46");
+  await expect(pressure).toContainText("beyond EM");
+  await expect(pressure).toContainText("245 – 247.5");
+  await expect(panel.getByRole("button", { name: "Strike 245.00" })).toContainText("AIR");
+  // Next-to-nothing gamma reads "$0" without a sign, small amounts in whole dollars.
+  await expect(panel.getByRole("button", { name: "Strike 275.00" })).toContainText(/275\$0$/);
+  await expect(panel.getByRole("button", { name: "Strike 272.50" })).toContainText("+$461");
+  await expect(panel).not.toContainText("..");
+  // Every range-bar label stays over the track, the edge ones (max pain at the top strike) included.
+  const bar = panel.getByRole("figure", { name: "Dealer levels on a range bar" });
+  const edges = (await bar.locator("div.relative").first().boundingBox())!;
+  for (const label of await bar.locator("span.uppercase").all()) {
+    const box = (await label.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(edges.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(edges.x + edges.width);
+  }
+  await panel.getByRole("figure", { name: "Dealer levels on a range bar" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: test.info().outputPath("strike-ladder-pressure.png") });
+  const read = panel.getByRole("region", { name: "The read" });
+  for (const text of ["Call wall265", "Put wall250", "Gamma flip256.4", "Max pain275", "Net GEX · in scope−$977.2M", "Expected move±4.12", "P(touch) call wall21%", "P(touch) put wall34%", "Put / call1.17 OI · 0.78 vol"])
+    await expect(read).toContainText(text);
   await page.screenshot({ path: test.info().outputPath("strike-ladder.png") });
 
   // A click marks the strike on every chart of the symbol; a second click clears it.
@@ -5800,9 +6347,7 @@ test("the strike ladder centres on the price, marks a strike on the charts and s
   // Its expirations and sign are the options layer's, saved with the workspace.
   await panel.getByRole("button", { name: "Within 45 days" }).click();
   await expect.poll(() => reads.at(-1)).toContain("scope=all");
-  await panel.getByLabel("Signed gamma (assumed dealer side)").check();
-  await expect.poll(() => reads.at(-1)).toContain("signed=1");
-  await expect.poll(() => server.data?.optionsLayer).toEqual({ hidden: true, mode: "oi", scope: "all", nearest: 3, signed: true });
+  await expect.poll(() => server.data?.optionsLayer).toEqual({ hidden: true, mode: "oi", scope: "all", nearest: 3, signed: false });
   // Another symbol's ladder; the mark belonged to MRVL.
   await panel.getByRole("button", { name: "Strike 255.00" }).click();
   await page.getByRole("button", { name: "Watchlist", exact: true }).click();
@@ -5977,6 +6522,31 @@ test("on a 390px phone the plan sheet is a bottom sheet; Discretionary with a no
   await page.getByRole("button", { name: "Add", exact: true }).click();
   await expect(page.getByRole("region", { name: "Saved plan" })).toContainText(/Added later, .*Did not fill; price ran\./);
   expect((await savedCaptures(request))[0].note).toBe("Fading the gap into resistance");
+});
+
+for (const width of [390, 1440]) test(`plans remain reachable after an initial chart failure at ${width}px`, { tag: "@captures" }, async ({ page, request }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await captureSetup(request, []);
+  await page.route("**/api/backend/charts/workspace?**", (route) => route.fulfill({ status: 503, json: { detail: "Fixture market data unavailable" } }));
+  await page.goto("/charts");
+  await expect(page.getByLabel("Chart data error")).toBeVisible();
+  const open = page.getByRole("button", { name: "Plan trade", exact: true });
+  await expect(open).toBeVisible();
+  await expect(open).toBeInViewport();
+  await open.click();
+  const sheet = planSheet(page);
+  await sheet.getByRole("button", { name: "Buy stock", exact: true }).click();
+  await sheet.getByRole("button", { name: /Discretionary/ }).click();
+  const note = `Plan during market-data outage ${width}`;
+  await sheet.getByLabel("Plan note").fill(note);
+  await sheet.getByRole("button", { name: "Save plan", exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  await page.getByRole("button", { name: "Show plan details" }).click();
+  await expect(page.getByRole("region", { name: "Saved plan" })).toContainText(note);
+  await expect(page.getByRole("region", { name: "Saved plan" })).toContainText("No chart snapshot:");
+  const saved = (await savedCaptures(request)).find((row) => row.note === note)!;
+  expect(saved.context.state).toBe("unavailable");
+  await page.screenshot({ path: test.info().outputPath(`plan-without-chart-${width === 390 ? "phone" : "desktop"}.png`) });
 });
 
 test("a symbol switch while the sheet is open never retargets the plan; a failed chart image still saves the plan", { tag: "@captures" }, async ({ page, request }) => {
@@ -6357,7 +6927,7 @@ test("watchlist stays live during a slow symbol switch and bursts preserve candl
   const delayed = new Promise<void>((resolve) => { release = resolve; });
   let requests = 0;
   await page.route("**/api/backend/charts/workspace?**", async (route) => {
-    requests++;
+    if (new URL(route.request().url()).searchParams.get("phase") !== "prices") requests++;
     if (new URL(route.request().url()).searchParams.get("symbol") === "NVDA") await delayed;
     await route.fulfill({ json: fixture(route.request().url()) });
   });
@@ -6750,8 +7320,8 @@ test("recorded depth draws liquidity levels and a depth profile with no Connect,
   const mid = Math.round((245 + 239 * 0.06 + Math.sin(239 / 8) * 2) * 100) / 100;
   const at = (k: number) => Math.round((mid + k * 0.01) * 100) / 100;
   const size = (k: number) => 40 + Math.abs((k * 37) % 90) + (k === -40 ? 9000 : k === 35 ? 2600 : 0);
-  const columns: [number, number, number[]][] = [];
-  for (let t = end - 3000; t < end; t += 10) columns.push([t * 1000, 10_000, Array.from({ length: 60 }, (_, n) => n < 30 ? [at(-1 - n), size(-1 - n)] : [at(n - 29), size(n - 29)]).flat()]);
+  const columns: [number, number, number[], number][] = [];
+  for (let t = end - 3000; t < end; t += 10) columns.push([t * 1000, 10_000, Array.from({ length: 60 }, (_, n) => n < 30 ? [at(-1 - n), size(-1 - n)] : [at(n - 29), size(n - 29)]).flat(), 30]);
   const requests: string[] = [];
   let live = true;
   await page.route("**/api/level2-lab/depth**", (route) => {
@@ -6846,4 +7416,334 @@ test("Level 2 stays readable at the dock's minimum width and in full screen", as
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: test.info().outputPath("level2-dock-fullscreen.png") });
   expect(calls.post).toBe(2);
+});
+
+test("Macro opens five instruments, masks index studies, and Tech restores after reload", async ({ page, context }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const server = await fakeChartSettings(context);
+  await mockStreams(page);
+  const requests: URLSearchParams[] = [];
+  await page.route("**/api/backend/charts/history?**", (route) => route.fulfill({ json: { bars: [], exhausted: true, older_cursor: null, continuation: null, warmup: "ready", source: "tradier", price_basis: "index_native", issue: null } }));
+  await page.route("**/api/backend/charts/workspace?**", (route) => {
+    requests.push(new URL(route.request().url()).searchParams);
+    const data = fixture(route.request().url());
+    const targets = [[data.symbol, data], ...Object.entries(data.extras ?? {})] as const;
+    for (const [symbol, target] of targets) {
+      if (symbol !== "VIX" && symbol !== "US10Y") {
+        target.panels = realisticPanels(Object.keys(target.panels) as Interval[]);
+        continue;
+      }
+      target.panels = realisticPanels(Object.keys(target.panels) as Interval[]);
+      for (const panel of Object.values(target.panels)) if (panel) {
+        panel.markers = [];
+        panel.bars = panel.bars.map((b, i) => {
+          const close = symbol === "US10Y" ? 5.1 + Math.sin(i / 12) * 0.05 : 16 + Math.sin(i / 12) * 2;
+          const delta = symbol === "US10Y" ? 0.01 : 0.15;
+          return { ...b, source: "tradier", open: close - delta, high: close + delta, low: close - 2 * delta, close,
+            volume: 0, vwap: null, ema9: close - delta, ema20: close - delta, ema50: close - delta, ema200: close - delta };
+        });
+      }
+      target.adjustment = { ...ADJUSTED, basis: "index_native", source: "Tradier index values" };
+      target.instrument = { kind: "index", provider_symbol: symbol === "US10Y" ? "TNX:CGI" : "VIX", name: symbol, unit: symbol === "US10Y" ? "percent" : "index_points", scale: symbol === "US10Y" ? 0.1 : 1 };
+      target.intraday_as_of = Math.floor(Date.now() / 1000) - 3600;
+    }
+    data.quotes = data.quotes.map((q) => q.symbol === "US10Y" ? { ...q, last: 5.146, change: 0.029, change_bps: 2.9, unit: "percent", volume: null } : q);
+    return route.fulfill({ json: data });
+  });
+  await page.goto("/charts?symbol=NVDA");
+  await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", "240");
+  const before = await intervalsShown(page);
+  await saveLayout(page, "Tech saved");
+  await expect.poll(() => layoutNames(server)).toEqual(["Tech saved"]);
+  await page.getByRole("button", { name: "Macro layout", exact: true }).click();
+  for (const symbol of ["SPY", "QQQ", "IWM", "VIX", "US10Y"]) await expect(page.getByRole("region", { name: `${symbol} 4h chart` })).toBeVisible();
+  expect(await intervalsShown(page)).toEqual(["4h", "4h", "4h", "4h", "4h"]);
+  await expectStreamSymbols(page, ["AAPL", "AMD", "META", "MRVL", "MSFT", "NVDA", "QQQ", "SPY", "IWM"]);
+  await expect.poll(() => requests.at(-1)?.get("extras")).toBe("IWM:4h,QQQ:4h,US10Y:4h,VIX:4h");
+  for (const id of ["Panel 4", "Panel 5"]) {
+    await expect(values(page, id)).not.toContainText("Vol");
+    await expect(page.getByLabel(`${id} interval`)).toHaveText("4h1D");
+  }
+  await expect(page.getByRole("region", { name: "US10Y 4h chart" })).toContainText("Yield %");
+  await page.screenshot({ path: test.info().outputPath("macro-desktop.png"), animations: "disabled" });
+  await page.getByRole("button", { name: "Panel 5 studies", exact: true }).click();
+  await page.getByRole("button", { name: "RSI 14", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => (server.data?.panelStudies as { volume: boolean; vwap: boolean }[] | undefined)?.[4]).toMatchObject({ volume: true, vwap: true });
+  await page.getByRole("region", { name: "US10Y 4h chart" }).getByRole("button", { name: "Focus 4h chart" }).click();
+  await expect(page.getByLabel("Selected symbol quote")).toContainText("5.146%");
+  await expect(page.getByLabel("Selected symbol quote")).toContainText("+2.9 bp");
+  await expect(page.getByRole("button", { name: "Plan trade", exact: true })).toHaveCount(0);
+  await useLayout(page, "Tech saved");
+  expect(await intervalsShown(page)).toEqual(["4h", "4h", "4h", "1D", "4h"]);
+  await expect.poll(() => requests.at(-1)?.get("intervals")).toBe("4h,1D");
+  await page.reload();
+  await expect(page.getByLabel("Selected symbol quote")).toContainText("5.146%");
+  expect(await intervalsShown(page)).toEqual(["4h", "4h", "4h", "1D", "4h"]);
+  await page.getByRole("button", { name: "Macro layout", exact: true }).click();
+  await saveLayout(page, "Macro saved");
+  await expect.poll(() => layoutNames(server)).toEqual(["Tech saved", "Macro saved"]);
+  await page.reload();
+  await expect(page.getByRole("region", { name: "US10Y 4h chart" })).toBeVisible();
+  await page.getByRole("button", { name: "Back to Tech", exact: true }).click();
+  await expect(page.getByRole("region", { name: "NVDA 5m chart" })).toBeVisible();
+  expect(await intervalsShown(page)).toEqual(before);
+  expect(layoutNames(server)).toEqual(["Tech saved", "Macro saved"]);
+  await page.getByRole("button", { name: "Macro layout", exact: true }).click();
+  await expect(page.getByRole("region", { name: "SPY 4h chart" })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.screenshot({ path: test.info().outputPath("macro-phone.png"), animations: "disabled" });
+  await page.getByRole("button", { name: "Back to Tech", exact: true }).click();
+  await expect(page.getByRole("region", { name: "NVDA 5m chart" })).toBeVisible();
+  const layouts = await openLayouts(page);
+  await layouts.getByRole("button", { name: "Use Macro preset", exact: true }).click();
+  await expect(page.getByRole("region", { name: "SPY 4h chart" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "US10Y 4h chart" })).toBeAttached();
+  await page.getByRole("button", { name: "Back to Tech", exact: true }).click();
+  await expect(page.getByRole("region", { name: "NVDA 5m chart" })).toBeVisible();
+});
+
+for (const part of ["regular", "post"] as const) test(`index focus preserves equity ${part} clock and watchlist change`, async ({ page }) => {
+  const at = Date.parse(part === "regular" ? "2026-09-29T14:32:15Z" : "2026-09-29T21:30:00Z") / 1000;
+  await stubExhaustedHistory(page);
+  const equity: MarketDay = { date: "2026-09-29", status: "open", source: "tradier", description: null, note: null, sessions: [
+    { part: "pre", start: Date.parse("2026-09-29T08:00:00Z") / 1000, end: Date.parse("2026-09-29T13:30:00Z") / 1000 },
+    { part: "regular", start: Date.parse("2026-09-29T13:30:00Z") / 1000, end: Date.parse("2026-09-29T20:00:00Z") / 1000 },
+    { part: "post", start: Date.parse("2026-09-29T20:00:00Z") / 1000, end: Date.parse("2026-09-30T00:00:00Z") / 1000 }] };
+  await openAt(page, at, (url) => {
+    const data = currentFixture(url, at);
+    data.market = data.symbol === "US10Y" ? { ...equity, source: "index", status: "unknown", sessions: [] } : equity;
+    data.equity_market = equity;
+    for (const [symbol, extra] of Object.entries(data.extras ?? {})) extra.market = symbol === "US10Y" || symbol === "VIX" ? { ...equity, sessions: [] } : equity;
+    for (const quote of data.quotes) Object.assign(quote, { last: 110, previous_close: 80, regular_close: 100, trade_time: at - 2 });
+    return data;
+  });
+  await page.getByRole("button", { name: "Macro layout", exact: true }).click();
+  await page.getByRole("region", { name: "US10Y 4h chart" }).getByRole("button", { name: "Focus 4h chart" }).click();
+  await expect(page.getByRole("timer", { name: "Main next bar" })).toHaveCount(0);
+  await expect(page.getByRole("timer", { name: "Panel 5 next bar" })).toBeVisible();
+  await page.getByRole("button", { name: "Watchlist", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Chart SPY", exact: true })).toContainText(part === "post" ? "+10.00%" : "+37.50%");
+  await expect(page.getByRole("region", { name: "US10Y price", exact: true })).toHaveCount(0);
+});
+
+test("opt-in initial chart timings record each ready panel once", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("tj:chart-performance", "1"));
+  await page.route("**/api/backend/charts/workspace?**", async (route) => {
+    const data = fixture(route.request().url());
+    // VWAP is deliberately unavailable outside regular hours, not unfinished.
+    for (const panel of Object.values(data.panels)) if (panel) {
+      panel.bars = panel.bars.map((bar) => ({ ...bar, extended: true, vwap: null }));
+    }
+    await route.fulfill({ json: data });
+  });
+  await page.goto("/charts");
+  await expect.poll(() => page.evaluate(() => window.__tjChartPerformance?.samples.initial_panel_studies?.length ?? 0)).toBe(5);
+  const samples = await page.evaluate(() => window.__tjChartPerformance!.samples);
+  expect(samples.initial_panel_candles).toHaveLength(5);
+  expect(new Set(samples.initial_panel_studies.map((s) => s.symbol)).size).toBe(5);
+  for (const ready of samples.initial_panel_studies) {
+    expect(ready.ms).toBeGreaterThanOrEqual(samples.initial_panel_candles.find((s) => s.symbol === ready.symbol)!.ms);
+  }
+  await page.getByRole("button", { name: "Refresh charts", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Refresh charts", exact: true })).toBeEnabled();
+  expect(await page.evaluate(() => window.__tjChartPerformance!.samples.initial_panel_studies.length)).toBe(5);
+});
+
+test("returning to Charts restores a disclosed snapshot while refresh fails", async ({ page }) => {
+  await registerCharts(page);
+  let fail = false;
+  let historyFails = true;
+  await page.route("**/api/backend/charts/history?**", route => {
+    if (historyFails) return route.fulfill({ status: 503, json: { detail: { message: "Fixture history unavailable" } } });
+    const query = new URL(route.request().url()).searchParams;
+    const before = Number(query.get("before"));
+    const template = fixturePanels(["5m"])["5m"]!.bars[0];
+    const bars = Array.from({ length: 40 }, (_, i) => ({ ...template, source: "alpaca_sip", time: before - (40 - i) * 300, end_time: before - (39 - i) * 300 }));
+    return route.fulfill({ json: { symbol: "MRVL", interval: "5m", session: "extended", before, limit: 1200, bars, markers: [], older_cursor: bars[0].time,
+      exhausted: true, continuation: null, warmup: "ready", source: "alpaca_sip", price_basis: "split_adjusted", adjustment: ADJUSTED, fills_truncated: false, issue: null } });
+  });
+  await page.route("**/api/backend/charts/workspace?**", async route => {
+    if (fail) return route.fulfill({ status: 503, json: { detail: "Fixture refresh unavailable" } });
+    const data = fixture(route.request().url());
+    data.fetched_at.intraday = Math.floor(Date.now() / 1000) - 120;
+    return route.fulfill({ json: data });
+  });
+  await page.goto("/charts");
+  await expect(page.getByRole("region", { name: /MRVL .* chart/ })).toHaveCount(5);
+  await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", "240");
+  const candles = () => page.evaluate(() => (window as unknown as { __tjCharts: Map<string, IChartApi> }).__tjCharts.get("main")!
+    .panes()[0].getSeries().find(series => series.seriesType() === "Candlestick")!.data());
+  const bars = await candles();
+  await page.evaluate(() => (window as unknown as { __tjCharts: Registry }).__tjCharts.get("main")!.timeScale().setVisibleLogicalRange({ from: 140, to: 200 }));
+  await expect.poll(() => logicalRange(page, "main")).toMatchObject({ from: 140, to: 200 });
+  const range = await visibleRange(page, "main");
+  await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+  await expect(page.getByTestId("owner-dashboard")).toBeVisible();
+  fail = true;
+  await page.getByRole("link", { name: "Charts", exact: true }).click();
+  await expect(page.getByRole("status", { name: "Saved chart snapshot" })).toContainText("Refresh failed");
+  await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", "240");
+  expect(await candles()).toEqual(bars);
+  await expect.poll(() => visibleRange(page, "main")).toEqual(range);
+  await expect(page.getByRole("status", { name: "Saved chart snapshot" })).toContainText("may be outdated");
+  await page.evaluate(() => (window as unknown as { __tjCharts: Registry }).__tjCharts.get("main")!.timeScale().setVisibleLogicalRange({ from: 0, to: 60 }));
+  await expect(page.getByRole("region", { name: "MRVL 5m chart" })).toContainText("Fixture history unavailable");
+  historyFails = false;
+  await page.getByRole("button", { name: "Retry history", exact: true }).click();
+  await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", "280");
+  await expect(page.getByRole("status", { name: "Saved chart snapshot" })).toContainText("Refresh failed");
+});
+
+test("first candles stay usable when supporting context fails", async ({ page }) => {
+  await page.route("**/api/backend/charts/workspace?**", async route => {
+    if (new URL(route.request().url()).searchParams.get("phase") !== "prices")
+      return route.fulfill({ status: 503, json: { detail: "Fixture context unavailable" } });
+    return route.fulfill({ json: { ...fixture(route.request().url()), context_pending: true, fills: [], positions: [], alerts: [] } });
+  });
+  await page.goto("/charts");
+  await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", "240");
+  await expect(page.getByRole("status", { name: "Chart context loading" })).toContainText("could not refresh");
+  await expect(page.getByTestId("canvas-main")).not.toHaveAttribute("data-pending");
+});
+
+test("restored history rolls over when the first fresh workspace crosses NY midnight", async ({ page, context }) => {
+  await fakeChartSettings(context, { data: { layout: "single" } });
+  await registerCharts(page);
+  const before = Date.parse("2026-10-24T03:59:58Z") / 1000;
+  const after = before + 4;
+  await page.clock.setFixedTime(new Date(before * 1000));
+  let returned = false, nextDay = false, release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const tail = fixturePanels(["5m"])["5m"]!.bars;
+  const old = tail.slice(0, 40).map(bar => ({ ...bar, source: "alpaca_sip", time: bar.time - 86400 * 30, end_time: bar.end_time! - 86400 * 30 }));
+  const asks: number[] = [];
+  await page.route("**/api/backend/charts/history?**", route => {
+    const query = new URL(route.request().url()).searchParams;
+    const cutoff = Number(query.get("before")); asks.push(cutoff);
+    const bars = nextDay ? tail.map(bar => ({ ...bar, source: "alpaca_sip" })) : old;
+    return route.fulfill({ json: { symbol: "MRVL", interval: "5m", session: "extended", before: cutoff, limit: 1200, bars, markers: [], older_cursor: bars[0].time,
+      exhausted: false, continuation: null, warmup: "ready", source: "alpaca_sip", price_basis: "split_adjusted", adjustment: ADJUSTED, fills_truncated: false, issue: null } });
+  });
+  await page.route("**/api/backend/charts/workspace?**", async route => {
+    if (returned) await gate;
+    const data = fixture(route.request().url());
+    data.checked_at = nextDay ? after : before;
+    data.fetched_at.intraday = data.checked_at;
+    if (nextDay) data.panels["5m"]!.bars = [];
+    return route.fulfill({ json: data });
+  });
+  await page.goto("/charts");
+  await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", "240");
+  await expect(page.getByRole("button", { name: "Refresh charts", exact: true })).toBeEnabled();
+  // Range prefetch deliberately ignores the 60ms programmatic-reset window.
+  await page.waitForTimeout(100);
+  await page.evaluate(() => (window as unknown as { __tjCharts: Registry }).__tjCharts.get("main")!.timeScale().setVisibleLogicalRange({ from: 0, to: 60 }));
+  await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", "280");
+  await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+  await expect(page.getByTestId("owner-dashboard")).toBeVisible();
+  returned = true;
+  await page.getByRole("link", { name: "Charts", exact: true }).click();
+  await expect(page.getByRole("status", { name: "Saved chart snapshot" })).toBeVisible();
+  nextDay = true;
+  await page.clock.setFixedTime(new Date(after * 1000));
+  release();
+  await expect.poll(() => asks.includes(after)).toBe(true);
+  await expect(page.getByTestId("canvas-main")).toHaveAttribute("data-bars", "280");
+  await expect(page.getByRole("status", { name: "Saved chart snapshot" })).toHaveCount(0);
+});
+
+
+test("a late first-candle response cannot replace complete context", async ({ page }) => {
+  let release = () => {}, completed = false;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/backend/charts/workspace?**", async route => {
+    const first = new URL(route.request().url()).searchParams.get("phase") === "prices";
+    if (first) await gate;
+    try { await route.fulfill({ json: { ...fixture(route.request().url()), context_pending: first } }); }
+    finally { if (first) completed = true; }
+  });
+  await page.goto("/charts");
+  await expect(page.getByRole("region", { name: /MRVL .* chart/ })).toHaveCount(5);
+  await expect(page.getByRole("button", { name: "Refresh charts", exact: true })).toBeEnabled();
+  release();
+  await expect.poll(() => completed).toBe(true);
+  await expect(page.getByRole("status", { name: "Chart context loading" })).toHaveCount(0);
+  for (const id of ["main", "Panel 2", "Panel 3", "Panel 4", "Panel 5"])
+    await expect(page.getByTestId(`canvas-${id}`)).toHaveAttribute("data-bars", "240");
+});
+
+for (const width of [390, 1440]) test(`later notes submit once while pending and keep text after failure at ${width}px`, { tag: "@captures" }, async ({ page, request }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await captureSetup(request, []);
+  await stub(page);
+  await page.goto("/charts");
+  await expect(page.getByTestId("canvas-main")).toBeVisible();
+  await page.getByRole("button", { name: "Plan trade", exact: true }).click();
+  const sheet = planSheet(page);
+  await sheet.getByRole("button", { name: "Buy stock", exact: true }).click();
+  await sheet.getByRole("button", { name: /Discretionary/ }).click();
+  await sheet.getByRole("button", { name: "Save plan", exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  const id = (await savedCaptures(request))[0].id;
+  await page.getByRole("button", { name: "Show plan details" }).click();
+  await page.getByRole("button", { name: "Add a later note" }).click();
+  const input = page.getByLabel("Later note", { exact: true });
+  const words = `Follow-up survives a refused save ${width}`;
+  await input.fill(words);
+  let calls = 0;
+  let reject = true;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(`**${CAPTURES}/${id}/notes`, async (route) => {
+    calls++;
+    await pending;
+    if (reject) await route.fulfill({ status: 503, json: { detail: "Fixture note save unavailable" } });
+    else await route.fulfill({ response: await route.fetch() });
+  });
+  try {
+    await page.getByRole("button", { name: "Add", exact: true }).dblclick();
+    await expect.poll(() => calls).toBe(1);
+    await expect(page.getByRole("button", { name: "Adding…", exact: true })).toBeDisabled();
+    await expect(input).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+    await page.screenshot({ path: test.info().outputPath(`plan-note-pending-${width === 390 ? "phone" : "desktop"}.png`) });
+  } finally { release(); }
+  await expect(page.getByRole("region", { name: "Saved plan" }).getByRole("alert")).toContainText("Fixture note save unavailable");
+  await expect(input).toBeEnabled();
+  await expect(input).toHaveValue(words);
+  reject = false;
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(input).toHaveCount(0);
+  expect(calls).toBe(2);
+  const saved = (await savedCaptures(request)).find((row) => row.id === id)!;
+  expect(saved.notes.map((note) => note.text)).toEqual([words]);
+  await expect(page.getByRole("region", { name: "Saved plan" })).toContainText(words);
+});
+
+test("Alpaca fallback labels delayed candles and skips the live stream", async ({ page }) => {
+  let streamRequests = 0;
+  await stubExhaustedHistory(page);
+  await page.route("**/api/backend/charts/stream?**", async (route) => {
+    streamRequests++;
+    await route.fulfill({ contentType: "text/event-stream", body: "" });
+  });
+  await openAt(page, TUESDAY_1032, (url) => {
+    const delayedAt = TUESDAY_1032 - 960;
+    const data = currentFixture(url, TUESDAY_1032, delayedAt);
+    data.intraday_as_of = delayedAt - 60;
+    data.provider = "Alpaca SIP";
+    data.delayed = true;
+    data.quotes = data.quotes.map((quote) => ({ ...quote, source: data.provider, trade_time: delayedAt }));
+    for (const panel of Object.values(data.panels)) {
+      panel?.bars.forEach((bar) => { bar.source = "alpaca_sip"; });
+    }
+    return data;
+  });
+  await expect(page.getByText("Alpaca SIP · 15m delayed", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("main candle values")).toContainText("SIP");
+  await expect(page.getByRole("timer", { name: "Main next bar" })).toHaveText("Delayed data");
+  expect(streamRequests).toBe(0);
+  await page.screenshot({ path: test.info().outputPath("charts-alpaca-delayed.png"), animations: "disabled" });
 });

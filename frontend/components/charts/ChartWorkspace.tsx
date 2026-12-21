@@ -1,9 +1,10 @@
 "use client";
+import { useChartSession, type ChartResponse } from "@/lib/chartSession";
 
 import Link from "next/link";
 import { useAppAccess } from "@/components/AccessProvider";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, ChartCandlestick, NotebookPen, Pencil, Check, ChevronDown, ChevronUp, Columns3, Crosshair, Expand, Eye, EyeOff, Info, Keyboard, Layers as LayersIcon, LayoutGrid, Link2, List, ListOrdered, Loader2, Lock, Magnet, MoreHorizontal, MoveRight, Pause, Play, Plus, RectangleHorizontal, Redo2, RefreshCw, Rows3, Search, Slash, SlidersHorizontal, Square, Trash2, Type, Undo2, X } from "lucide-react";
+import { ArrowUpRight, MessagesSquare, ChartCandlestick, NotebookPen, Pencil, Check, ChevronDown, ChevronUp, Columns3, Crosshair, Expand, Eye, EyeOff, Info, Keyboard, Layers as LayersIcon, LayoutGrid, Link2, List, ListOrdered, Loader2, Lock, Magnet, MoreHorizontal, MoveRight, Pause, Play, Plus, RectangleHorizontal, Redo2, RefreshCw, Rows3, Search, Slash, SlidersHorizontal, Square, Target, Trash2, Type, Undo2, X } from "lucide-react";
 import AlertsPanel from "./AlertsPanel";
 import DockSection from "./DockSection";
 import TradeCard from "./TradeCard";
@@ -21,19 +22,28 @@ import PlanSheet from "./PlanSheet";
 import type { ChartSnapshot } from "./PlanSheet";
 import PlanStrip from "./PlanStrip";
 import PriceChart from "./PriceChart";
-import { beginHistoryLoad, type OlderState } from "@/lib/chartHistory";
+import { beginHistoryLoad, mergePastRvol, type OlderState } from "@/lib/chartHistory";
 import Sheet from "./Sheet";
 import Splitter from "./Splitter";
 import type { SplitDrag } from "./Splitter";
 import SymbolPalette from "./SymbolPalette";
 import SymbolInfo from "./SymbolInfo";
+import CopilotPanel, { type ChartLook, type PanelActions } from "@/components/copilot/CopilotPanel";
+import { useCopilotOn } from "@/components/copilot/useCopilotOn";
+import PlanATrade, { PLAN_BUTTON, planContext } from "@/components/copilot/PlanATrade";
+import CopilotLoop from "./CopilotLoop";
+import PlanFromDrawing, { planThisName, StartPlan, type PlanAsk } from "./PlanFromDrawing";
+import { listAlerts, PLAN_CONFIRMED, type PlanConfirmed } from "@/lib/copilot";
+import { drawnPlan, pairLevels, pairText, planMessage, planSource, type PlanPair } from "@/lib/drawPlan";
+import { radarChartContext, radarReturnHref, nyTime, type RadarChartContext, type RadarGroup } from "@/lib/radar";
+import { fetchSymbolOverview } from "@/lib/symbolInfo";
 import type { NewsFocus } from "./SymbolInfo";
 import { useSymbolNews } from "@/lib/newsFeed";
 import ToolbarMenu from "./ToolbarMenu";
-import { cleanIndicatorColors, cleanFillLabels, INDICATOR_COLORS, INTERVAL_SECONDS, indicatorColors, activeLayout, applyLayout, applyPreset, arrangementOf, chartStreamUrl, cleanLevel, cleanOptionsLayer, cleanProportions, COLUMN_MIN, COLUMN_MIN_PX, columnMinPx, createChartCommands, createCrosshairLink, createRangeLink, DEFAULT_PROPORTIONS, DOCK_WIDTH, earlyClose, etTime, fetchChartData, fetchChartHistory, focusPanel, GRID_MIN_PX, heldSymbols, INTERVALS, intradayInterval, layoutWithSizes, INDICATOR_NAMES, levelOnBasis, liveTick, LOWER_SHARE, lowerLimits, marketSessionAt, MAX_HELD_SYMBOLS, MAX_LAYOUTS, mergeBars, nameTaken, OPENING_BARS, optionsQuery, PANEL_OPENING_BARS, parseChartTick, price, quoteChange, retainHistory, sessionChange, shownIndicators, shownPrice, sizesOf, SMALL_HEIGHTS, splitsKey, staleCandles, storeLayout, STUDIES, todayNewYork, validSymbol } from "@/lib/charts";
+import { ALPACA_CHART_PROVIDER, instrumentSettings, isMacroSymbol, instrumentPrice, instrumentTime, supportedIntervals, TECH_RETURN_KEY, readTechReturn, macroArrangement, LAYOUT_PRESETS, cleanIndicatorColors, cleanFillLabels, INDICATOR_COLORS, INTERVAL_SECONDS, indicatorColors, activeLayout, applyLayout, applyPreset, arrangementOf, chartStreamUrl, cleanLevel, cleanOptionsLayer, cleanProportions, COLUMN_MIN, COLUMN_MIN_PX, columnMinPx, createChartCommands, createCrosshairLink, createRangeLink, DEFAULT_PROPORTIONS, DOCK_WIDTH, earlyClose, etTime, explainCandle, fetchChartData, fetchChartHistory, focusPanel, GRID_MIN_PX, heldSymbols, INTERVALS, intradayInterval, layoutWithSizes, INDICATOR_NAMES, levelOnBasis, liveTick, LOWER_SHARE, lowerLimits, marketSessionAt, MAX_HELD_SYMBOLS, MAX_LAYOUTS, mergeBars, nameTaken, OPENING_BARS, optionsQuery, PANEL_OPENING_BARS, parseChartTick, price, quoteChange, retainHistory, sessionChange, shownIndicators, shownPrice, sizesOf, SMALL_HEIGHTS, splitsKey, staleCandles, storeLayout, STUDIES, todayNewYork, validSymbol } from "@/lib/charts";
 import { ZOOM_SPEED_NAMES, readZoomSpeed, writeZoomSpeed } from "@/lib/zoomSpeed";
 import type { ZoomSpeed } from "@/lib/zoomSpeed";
-import type { ColorKey, ChartBar, ChartData, ChartPanelData, ChartQuote, ChartSettings, ChartStreamTick, FillLabels, HiddenGroups, Indicators, Interval, LayoutPreset, MarketDay, OptionsLayer, PanelStudies, PriceLevel, Proportions, SmallChartSize, SplitRecord, SymbolPanels } from "@/lib/charts";
+import type { AutoZone, ColorKey, ChartBar, ChartPanelData, ChartQuote, ChartStreamTick, FillLabels, HiddenGroups, Indicators, Interval, LayoutPreset, MarketDay, OptionsLayer, PanelStudies, PriceLevel, Proportions, SmallChartSize, SplitRecord, SymbolPanels } from "@/lib/charts";
 import { autoLevelsShown } from "@/lib/autoLevels";
 import { createStreamStore, useClock, useStream } from "@/lib/chartStore";
 import { receiveChartTick, startSymbolTiming, useQuoteTiming } from "@/lib/chartPerformance";
@@ -44,7 +54,7 @@ import { applyEdit, cleanDrawing, drawingOnBasis, editName, editVerb, LEVEL_COLO
 import type { Anchor, Drawing, DrawingEdit, DrawingKind, DrawingPatch, ItemEdit, Tool } from "@/lib/drawings";
 import type { LiveFeed } from "@/lib/chartStore";
 import { readHotkey, stepWatchlist, TYPED_INTERVALS } from "@/lib/hotkeys";
-import { addCaptureNote, captureTitle, fetchCaptures, fetchReview, fetchSetup, linkCapture, markNotTaken, outboxAll, retryTranscript, saveTracking, send as sendCapture, unlinkCapture } from "@/lib/captures";
+import { addCaptureNote, captureTitle, chartImage, fetchCaptures, fetchReview, fetchSetup, linkCapture, markNotTaken, outboxAll, retryTranscript, saveTracking, send as sendCapture, unlinkCapture } from "@/lib/captures";
 import LinkReview from "./LinkReview";
 import type { Capture, CaptureNote, CaptureReview, CaptureSetup, OutboxItem } from "@/lib/captures";
 import { summary } from "./SelectionBar";
@@ -53,13 +63,16 @@ import { DepthHeatmap, heatBookKind, wallLines } from "@/lib/depthHeatmap";
 import type { DepthProfile } from "@/lib/depthHeatmap";
 import { useRecordedDepth } from "@/components/level2/useRecordedDepth";
 import type { RecordedDepth } from "@/components/level2/useRecordedDepth";
+import { copyText } from "@/lib/clipboard";
 
 const INDICATORS = Object.entries(INDICATOR_NAMES) as [keyof Indicators, string][];
 const SYNC_TEXT = { loading: "Loading saved settings", saving: "Saving…", saved: "Saved", offline: "Saved in this browser · server unavailable" };
 /** A bordered button; its height comes with it (`h-8 px-2.5` on a desktop, larger for touch). */
-const button = (size = "h-8 px-2.5") => `inline-flex ${size} items-center justify-center gap-1.5 rounded-md border border-slate-700/60 text-xs transition-colors hover:bg-slate-800 disabled:opacity-40`;
+const button = (size = "h-8 px-2.5") => `inline-flex ${size} items-center justify-center gap-1.5 rounded-md border border-border text-xs transition-colors hover:bg-secondary disabled:opacity-40`;
 /** A borderless toolbar or rail button; `on` is a selected tool or an open panel. */
-const plain = (on: boolean, tone = "bg-sky-400/15 text-sky-300") => `inline-flex shrink-0 items-center justify-center gap-1 rounded text-xs transition-colors disabled:opacity-30 ${on ? tone : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"}`;
+const plain = (on: boolean, tone = "bg-primary/15 text-primary") => `inline-flex shrink-0 items-center justify-center gap-1 rounded text-xs transition-colors disabled:opacity-30 ${on ? tone : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`;
+/** The tone of a button whose panel or menu is open; amber is kept for the selected interval, tool or mode. */
+const opened = "bg-secondary text-foreground";
 /** A symbol at an interval: what one panel draws, and the key its history is kept under. */
 type Frame = { symbol: string; interval: Interval };
 type Slot = Frame & { index: number };
@@ -73,27 +86,14 @@ const NO_POSITIONS: (ChartPosition & { pnl: number | null })[] = [];
 /** The selected level or drawing and the panel it was selected on, which carries its bar. */
 type Selection = { symbol: string; id: string; panel: string };
 /** An open chart menu (C1.3): where it was asked for, on which panel's symbol, and the item there (`id`) or the price. */
-type OpenMenu = { at: { x: number; y: number; touch: boolean }; panel: string; symbol: string; price: number | null; id: string | null; auto: string | null; reset(): void };
+type OpenMenu = { at: { x: number; y: number; touch: boolean }; panel: string; symbol: string; price: number | null; id: string | null; auto: string | null;
+  candle: ChartBar | null; reset(): void };
 /** The chart menu's Layers: the user's own groups first, then fills and the studies. */
 const GROUP_NAMES: [keyof HiddenGroups, string][] = [["levels", "My levels"], ["drawings", "Drawings"]];
 /** Only the items a chart draws: none of a hidden group, and no item hidden on its own. */
 function visible<T extends { hidden?: boolean }>(rows: T[], groupHidden: boolean, none: T[]): T[] {
   if (groupHidden) return none;
   return rows.some((row) => row.hidden) ? rows.filter((row) => !row.hidden) : rows;
-}
-/** Copy text from a click: the clipboard API where the page is a secure context, otherwise the older copy command. */
-async function copyText(text: string): Promise<boolean> {
-  try { if (window.isSecureContext && navigator.clipboard) { await navigator.clipboard.writeText(text); return true; } } catch { /* fall back below */ }
-  const area = document.createElement("textarea");
-  area.value = text;
-  area.setAttribute("readonly", "");
-  area.style.cssText = "position:fixed;top:0;left:0;opacity:0";
-  document.body.appendChild(area);
-  area.select();
-  let copied = false;
-  try { copied = document.execCommand("copy"); } catch { copied = false; }
-  area.remove();
-  return copied;
 }
 /** "moving Breakout" or "adding trend line", with the symbol when it is not the one on screen: what Undo or Redo would do. */
 const describeEdit = (edit: DrawingEdit, symbol: string) => `${editVerb(edit)} ${editName(edit)}${edit.symbol === symbol || !edit.symbol ? "" : ` (${edit.symbol})`}`;
@@ -102,13 +102,15 @@ const describeEdit = (edit: DrawingEdit, symbol: string) => `${editVerb(edit)} $
  * symbol's levels and fills) or the layers. Whether it is open, and on which,
  * is this device's choice; a phone's sheet always starts closed.
  */
-type DockTab = "watchlist" | "layers" | "options" | "level2";
+type DockTab = "watchlist" | "layers" | "options" | "level2" | "copilot";
 const DOCK_KEY = "tradejournal.charts.dock.v1";
 /** C1.4 remembered only an open layers panel; a device that left it open opens the dock on Layers. */
 const LAYERS_OPEN_KEY = "tradejournal.charts.layers.open.v1";
 /** The dock's width on this device (C7.4), and whether full screen shows the dock here ("1" or "0"). */
 const DOCK_WIDTH_KEY = "tradejournal.charts.dock.width.v1";
 const FULL_DOCK_KEY = "tradejournal.charts.dock.fullscreen.v1";
+/** Whether the desktop's drawing-tool rail shows on this device ("1" or "0"); hidden, the Draw button brings it back. */
+const RAIL_KEY = "tradejournal.charts.rail.v1";
 /** Saved plans whose strip was dismissed on this device (C3.4); the plans themselves stay. */
 const DISMISSED_PLANS_KEY = "tradejournal.charts.plans.dismissed.v1";
 /** A share as a flex-grow weight: thousandths, so the weights of a row always add up to at least 1. */
@@ -148,14 +150,55 @@ function LiveQuote({ live, quote, candle, market }: { live: LiveFeed; quote?: Ch
   const sessionName = extended === "post" ? "After hours" : extended === "pre" ? "Premarket" : null;
   const signed = (value: number) => `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
   const closeText = close == null ? "" : `${extended === "post" ? "Close" : "Prev close"} ${price(close)}${closeChange == null ? "" : ` ${signed(closeChange)}`}`;
-  return <div className="flex min-w-0 items-baseline gap-2" aria-label="Selected symbol quote" title={[sessionName && `${sessionName} price, change from ${extended === "post" ? "the regular close" : "the previous close"}`, closeText].filter(Boolean).join(". ") || undefined}><span className="sr-only">{live.symbol}</span><span className="font-mono text-base font-medium tracking-tight text-white">{price(shown.price)}</span>
+  if (isMacroSymbol(live.symbol)) return <div aria-label="Selected symbol quote" className="flex min-w-0 flex-wrap items-baseline gap-2 font-mono" title={`Tradier · observed ${quote?.trade_time ? instrumentTime(quote.trade_time) : "time unavailable"}`}>
+    <span className="text-base text-foreground">{instrumentPrice(quote?.last, live.symbol)}</span>
+    <span className="text-xs text-muted-foreground">{live.symbol === "US10Y" ? quote?.change_bps == null ? "—" : `${quote.change_bps >= 0 ? "+" : ""}${quote.change_bps.toFixed(1)} bp` : quote?.change == null ? "—" : `${quote.change >= 0 ? "+" : ""}${quote.change.toFixed(2)} pts`}</span>
+    <span className="text-[10px] text-muted-foreground">Observed {quote?.trade_time ? instrumentTime(quote.trade_time) : "time unavailable"}</span>
+  </div>;
+  return <div className="flex min-w-0 items-baseline gap-2" aria-label="Selected symbol quote" title={[sessionName && `${sessionName} price, change from ${extended === "post" ? "the regular close" : "the previous close"}`, closeText].filter(Boolean).join(". ") || undefined}><span className="sr-only">{live.symbol}</span><span className="font-mono text-base font-medium tracking-tight text-foreground">{price(shown.price)}</span>
     <span className={`font-mono text-xs ${change != null && change < 0 ? "text-rose-400" : "text-emerald-400"}`}>{change == null ? "—" : signed(change)}</span>
-    {sessionName && <span className="hidden whitespace-nowrap text-[10px] text-slate-400 sm:inline">{sessionName}</span>}
-    {close != null && <span className="hidden whitespace-nowrap font-mono text-[10px] text-slate-500 lg:inline">· {extended === "post" ? "Close" : "Prev close"} <span className="text-slate-300">{price(close)}</span>{closeChange != null && <span className={closeChange < 0 ? " text-rose-400" : " text-emerald-400"}> {signed(closeChange)}</span>}</span>}
-    {/* The status strip names the source too; here it shows where the toolbar has room. */}<span className="sr-only whitespace-nowrap text-[10px] text-slate-500 2xl:not-sr-only">{shown.source}</span></div>;
+    {sessionName && <span className="whitespace-nowrap text-[10px] text-muted-foreground"><span className="sm:hidden">{extended === "post" ? "AH" : "Pre"}</span><span className="hidden sm:inline">{sessionName}</span></span>}
+    {close != null && <span className="hidden whitespace-nowrap font-mono text-[10px] text-muted-foreground lg:inline">· {extended === "post" ? "Close" : "Prev close"} <span className="text-foreground/80">{price(close)}</span>{closeChange != null && <span className={closeChange < 0 ? " text-rose-400" : " text-emerald-400"}> {signed(closeChange)}</span>}</span>}
+    {/* The status strip names the source too; here it shows where the toolbar has room. */}<span className="sr-only whitespace-nowrap text-[10px] text-muted-foreground min-[1800px]:not-sr-only">{shown.source}</span></div>;
 }
 
-function WatchlistQuote({ live, quote, market, paused }: { live: LiveFeed; quote?: ChartQuote; market?: MarketDay; paused: boolean }) {
+/**
+ * The main symbol's price card atop the dock, like TradingView's: the regular session's price large with its
+ * change from the previous close, a premarket or after-hours price on its own line, and today's volume against
+ * the 30-day average (Tradier's, from the symbol overview; the bar is left out until that arrives).
+ */
+function QuoteCard({ live, quote, candle, market, average }: { live: LiveFeed; quote?: ChartQuote; candle?: ChartBar; market?: MarketDay; average: number | null }) {
+  const tick = useStream(live, (ticks) => latestTrade(ticks, live.symbol));
+  useQuoteTiming(tick);
+  const shown = shownPrice({ tick, quote, candle, scope: live });
+  const part = shown.source === "Live trade" ? tick?.session ?? null : marketSessionAt(shown.at, market);
+  const extended = part === "pre" || part === "post" ? part : null;
+  // Outside the regular session the large price is the session it follows: today's close after hours, the previous close before the open.
+  const main = extended === "post" ? quote?.regular_close ?? null : extended === "pre" ? quote?.previous_close ?? null : shown.price;
+  const base = quote?.previous_close && quote.previous_close > 0 ? quote.previous_close : null;
+  const mainChange = extended === "pre" ? null : main != null && base ? main - base : null;
+  const extra = extended ? shown.price : null;
+  const extraPercent = extended ? sessionChange(extra, extended, quote) : null;
+  const signed = (value: number, suffix = "") => `${value >= 0 ? "+" : ""}${value.toFixed(2)}${suffix}`;
+  const tone = (value: number | null) => value == null ? "text-muted-foreground" : value < 0 ? "text-rose-400" : "text-emerald-400";
+  const volume = quote?.volume ?? null;
+  return <section aria-label={`${live.symbol} price`} className="border-b border-border px-3 py-2.5">
+    <div className="flex items-baseline gap-2"><span className="font-mono text-2xl font-medium tracking-tight text-foreground">{price(main)}</span><span className="text-[10px] text-muted-foreground">USD</span>
+      {mainChange != null && base && <span className={`font-mono text-sm ${tone(mainChange)}`}>{signed(mainChange)} {signed((mainChange / base) * 100, "%")}</span>}</div>
+    <p className="text-[10px] text-muted-foreground">{extended === "post" ? "At close" : extended === "pre" ? "Previous close" : shown.source}</p>
+    {extended && <div className="mt-1.5 flex items-baseline gap-2"><span className="font-mono text-base text-foreground">{price(extra)}</span>
+      {extraPercent != null && <span className={`font-mono text-xs ${tone(extraPercent)}`}>{signed(extraPercent, "%")}</span>}
+      <span className="text-[10px] text-muted-foreground">{extended === "post" ? "After hours" : "Premarket"}</span></div>}
+    <div className="mt-2 flex items-baseline justify-between text-[10px] text-muted-foreground"><span>Volume <span className="font-mono text-foreground">{volume != null ? watchVolume.format(volume) : "—"}</span></span>
+      <span title="30-day average volume · Tradier statistics">Avg 30D <span className="font-mono text-foreground">{average != null ? watchVolume.format(average) : "—"}</span></span></div>
+    {volume != null && average != null && average > 0 && <div role="meter" aria-label="Volume against the 30-day average" aria-valuemin={0} aria-valuemax={average * 2} aria-valuenow={volume}
+      className="mt-1 h-1 overflow-hidden rounded bg-secondary"><div className={volume >= average ? "h-full bg-muted-foreground" : "h-full bg-muted-foreground/50"} style={{ width: `${Math.min(100, (volume / (average * 2)) * 100)}%` }} /></div>}
+  </section>;
+}
+
+const watchVolume = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+/** A watchlist row's numbers, like TradingView's: last, the change in dollars (a wide dock), the change in percent and the day's volume. */
+function WatchlistQuote({ live, quote, market, paused, wide }: { live: LiveFeed; quote?: ChartQuote; market?: MarketDay; paused: boolean; wide: boolean }) {
   const tick = useStream(live, (ticks) => latestTrade(ticks, live.symbol));
   useQuoteTiming(tick);
   const connected = useStream(live, (_, state) => state.key === live.key && state.status === "connected");
@@ -172,31 +215,59 @@ function WatchlistQuote({ live, quote, market, paused }: { live: LiveFeed; quote
   // seconds stays shown until a newer one arrives, so it keeps its change; a quote's after the close
   // is the day's closing change.
   const closing = shownTick ? !tickFresh : !freshQuote;
-  const change = shownTick ? sessionChange(shownTick.price, shownTick.session, quote)
+  // Tradier's quote carries no premarket trade and its previous close has already rolled to the last session's, so
+  // before the open, until a trade streams in, it reads 0.00% whatever the stock has done since. Say so instead.
+  // (After hours the same quote is the day's closing change, which stays, dimmed.)
+  const window = market?.sessions.find((part) => now >= part.start && now < part.end);
+  const noSessionTrade = !shownTick && window?.part === "pre" && (quote?.trade_time == null || quote.trade_time <= window.start);
+  const change = noSessionTrade ? null : shownTick ? sessionChange(shownTick.price, shownTick.session, quote)
     : freshQuote ? sessionChange(freshQuote.last, quoteSession, freshQuote) : quoteChange(quote, quoteSession);
   const quoteAge = quote?.trade_time == null || now < quote.trade_time ? null : Math.floor(now - quote.trade_time);
+  const quoteSource = quote?.source ? `${quote.source} · delayed` : "Tradier quote";
   const source = shownTick
     ? `${tickIsLive ? "Live trade" : paused ? "Paused trade" : tickAge! <= 45 ? "Recent trade" : "Stale streamed trade"} · ${tickAge}s old`
-    : quoteAge == null ? "Tradier quote · timestamp unavailable"
-      : `${quoteAge <= 45 ? "Tradier quote" : "Stale Tradier quote"} · ${quoteAge}s old`;
-  const changeSource = closing && change != null ? `${source} · change as of this ${shownTick ? "trade" : "quote"}` : source;
-  return <><span title={source} className="text-right font-mono text-slate-400">{price(displayPrice)}</span>
+    : quoteAge == null ? `${quoteSource} · timestamp unavailable`
+      : `${quoteAge <= 45 || quote?.source ? quoteSource : `Stale ${quoteSource}`} · ${quoteAge}s old`;
+  const changeSource = noSessionTrade ? `${source} · last regular-session price; no premarket trade seen yet`
+    : closing && change != null ? `${source} · change as of this ${shownTick ? "trade" : "quote"}` : source;
+  if (isMacroSymbol(live.symbol)) {
+    const observed = quote?.trade_time ? `Tradier index · observed ${instrumentTime(quote.trade_time)}` : "Tradier index · observation time unavailable";
+    const relative = quote?.change_percentage;
+    const movement = live.symbol === "US10Y" ? quote?.change_bps : quote?.change;
+    return <><span title={observed} className="text-right font-mono text-muted-foreground">{instrumentPrice(quote?.last, live.symbol)}</span>
+      {wide && <span title={observed} className="text-right font-mono text-muted-foreground">{movement == null ? "—" : `${movement >= 0 ? "+" : ""}${movement.toFixed(1)}${live.symbol === "US10Y" ? "bp" : ""}`}</span>}
+      <span title={`${observed} · relative percent change from previous close`} className="text-right font-mono text-muted-foreground">{relative == null ? "—" : `${relative >= 0 ? "+" : ""}${relative.toFixed(2)}%`}</span>
+      <span title="Indices have no traded volume" className="text-right text-muted-foreground">—</span></>;
+  }
+  // The dollar change against the same reference the percent uses (the previous close, or today's close after hours).
+  const dollars = change != null && displayPrice != null ? displayPrice - displayPrice / (1 + change / 100) : null;
+  const tone = change == null ? "text-muted-foreground" : change < 0 ? "text-rose-400" : "text-emerald-400";
+  return <><span title={noSessionTrade ? changeSource : source} className={`text-right font-mono text-foreground/80 ${noSessionTrade ? "opacity-70" : ""}`}>{price(displayPrice)}</span>
+    {wide && <span aria-hidden title={changeSource} className={`text-right font-mono ${tone} ${closing ? "opacity-70" : ""}`}>{dollars == null ? "—" : `${dollars >= 0 ? "+" : ""}${dollars.toFixed(2)}`}</span>}
     <span title={changeSource} aria-label={`${change == null ? "Change unavailable" : `${change >= 0 ? "+" : ""}${change.toFixed(2)} percent`}; ${changeSource}`}
-      className={`text-right font-mono ${change == null ? "text-slate-500" : change < 0 ? "text-rose-400" : "text-emerald-400"} ${closing ? "opacity-70" : ""}`}>{change == null ? "—" : `${change >= 0 ? "+" : ""}${change.toFixed(2)}`}</span></>;
+      className={`text-right font-mono ${change == null ? "text-muted-foreground" : change < 0 ? "text-rose-400" : "text-emerald-400"} ${closing ? "opacity-70" : ""}`}>{change == null ? "—" : `${change >= 0 ? "+" : ""}${change.toFixed(2)}%`}</span>
+    <span title={quote?.volume != null ? `Today's volume ${quote.volume.toLocaleString("en-US")} · ${quoteSource}` : "Volume unavailable"} className="text-right font-mono text-muted-foreground">{quote?.volume != null ? watchVolume.format(quote.volume) : "—"}</span></>;
 }
 
-function FeedStatus({ live, paused, delayed, hasData, failed, loading, sample = false }: { live: LiveFeed; paused: boolean; delayed: boolean; hasData: boolean; failed: boolean; loading: boolean; sample?: boolean }) {
+function dailyHistoryProvider(interval: Interval, provider?: string) {
+  return !intradayInterval(interval) && provider === ALPACA_CHART_PROVIDER ? "alpaca_sip" as const : undefined;
+}
+
+function FeedStatus({ live, paused, delayed, hasData, failed, loading, sample = false, alpaca = false }: { live: LiveFeed; paused: boolean; delayed: boolean; hasData: boolean; failed: boolean; loading: boolean; sample?: boolean; alpaca?: boolean }) {
   const stale = useClock((now) => staleCandles(now, live.fetched));
   const streaming = useStream(live, (_, state) => state.key === live.key && state.status === "connected");
-  return <div className="flex shrink-0 items-center gap-1.5 text-slate-400" role="status">
-    <span className={`h-1.5 w-1.5 rounded-full ${paused || failed || stale || delayed ? "bg-amber-400" : hasData ? "bg-sky-400" : "bg-slate-600"}`} />
-    {sample ? "Simulated chart snapshot" : paused ? "Updates paused" : delayed ? "Tradier sandbox · delayed" : streaming ? "Tradier stream · studies refresh 15s" : "Tradier · 15s refresh"}
+  return <div className="flex shrink-0 items-center gap-1.5 text-muted-foreground" role="status">
+    <span className={`h-1.5 w-1.5 rounded-full ${paused || failed || stale || delayed ? "bg-amber-400" : hasData ? "bg-foreground/70" : "bg-muted-foreground/40"}`} />
+    {/* The source's detail lives in the tooltip; the strip names only the state. */}
+    {streaming && !sample && !paused && !delayed && !isMacroSymbol(live.symbol)
+      ? <span title="Tradier stream · studies refresh 15s">Live stream</span>
+      : sample ? "Simulated chart snapshot" : paused ? "Updates paused" : delayed ? (alpaca ? "Alpaca SIP · 15m delayed" : "Tradier sandbox · delayed") : isMacroSymbol(live.symbol) ? "Tradier index observations · 60s polling" : "Tradier · 15s refresh"}
     {loading && <Loader2 size={12} className="animate-spin" />}
   </div>;
 }
 
 /** The status strip's freshness: the newest minute candle (left out when `brief`, on a phone in full screen) and the shown price's age. */
-function LiveFooter({ live, quote, candle, market, asOf, brief = false }: { live: LiveFeed; quote?: ChartQuote; candle?: ChartBar; market?: MarketDay; asOf?: number | null; brief?: boolean }) {
+function LiveFooter({ live, quote, candle, market, asOf, delayed = false, brief = false }: { live: LiveFeed; quote?: ChartQuote; candle?: ChartBar; market?: MarketDay; asOf?: number | null; delayed?: boolean; brief?: boolean }) {
   const minute = useStream(live, (ticks) => asOf === undefined ? 0
     : ticks.reduce((latest, tick) => liveTick(tick, live) ? Math.max(latest, tick.minute) : latest, asOf ?? 0));
   const tick = useStream(live, (ticks) => latestTrade(ticks, live.symbol));
@@ -204,16 +275,24 @@ function LiveFooter({ live, quote, candle, market, asOf, brief = false }: { live
   const age = useClock((now) => shown.at ? Math.max(0, Math.floor(now - shown.at)) : null);
   // Outside every session no candle is forming; without the calendar it may be.
   const closed = useClock((now) => !!market && marketSessionAt(now, market) === null);
+  const today = useClock((now) => etTime(now, true));
   return <>
-    {!brief && <span className="min-w-0 truncate">{minute ? `Last minute candle ${etTime(minute, true)} ${etTime(minute)} ET${closed ? "" : " · latest candle may be forming"}` : "New York time"}</span>}
+    {/* Today's date is left out of the strip; the tooltip keeps the full stamp. */}
+    {!brief && <span className="min-w-0 truncate" title={minute ? `Last minute candle ${etTime(minute, true)} ${etTime(minute)} ET${closed || delayed ? "" : " · the latest candle may still be forming"}` : undefined}>
+      {minute ? `Last 1m candle ${etTime(minute, true) === today ? "" : `${etTime(minute, true)} `}${etTime(minute)} ET${closed || delayed ? "" : " · may be forming"}` : "New York time"}</span>}
     <span className="shrink-0">{age !== null ? `${shown.source} ${age < 60 ? `${age}s` : `${Math.floor(age / 60)}m`} ago` : "No price timestamp"}</span>
   </>;
 }
 
-export default function ChartWorkspace() {
+export default function ChartWorkspace({ initialSymbol }: { initialSymbol?: string }) {
   // Loaded from and saved to the server (lib/chartSync.ts); browser storage is the offline copy.
-  const { settings, setSettings, ready, sync, merged, stored } = useChartSettings();
+  const { settings: storedSettings, setSettings, ready, localReady, sync, merged, stored, previousSymbol } = useChartSettings(initialSymbol);
+  // Candles load from this browser's saved layout without waiting on the server's copy;
+  // a server layout that differs changes the request and loads again.
+  const readable = ready || localReady;
+  const settings = useMemo(() => instrumentSettings(storedSettings), [storedSettings]);
   const { owner, grants } = useAppAccess();
+  const copilotOn = useCopilotOn(); // the owner's Copilot dock tab, only while the lab is on
   const allowedSymbols = (grants.symbols ?? []).join(",");
   const initialLinkSymbol = useRef<string | null | undefined>(undefined);
   // Plain symbol links and subsequent selection use the same browser URL.
@@ -236,8 +315,10 @@ export default function ChartWorkspace() {
     url.searchParams.set("symbol", settings.symbol);
     window.history.replaceState(window.history.state, "", url);
   }, [ready, settings.symbol, setSettings, owner, allowedSymbols]);
-  const [response, setResponse] = useState<{ key: string; session: ChartSettings["session"]; data: ChartData } | null>(null);
+  const cache = useChartSession();
+  const [received, setResponse] = useState<ChartResponse | null>(null);
   const [older, setOlder] = useState<OlderState>({ key: "", panels: {} });
+  const [historyKey, setHistoryKey] = useState("");
   const [rollover, setRollover] = useState<{ key: string; before: number; pending: string[] } | null>(null);
   const [error, setError] = useState<{ key: string; message: string } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -248,6 +329,8 @@ export default function ChartWorkspace() {
   const [tool, setTool] = useState<Tool | null>(null);
   // On a phone the drawing tools wait behind the Draw button, so the chart starts higher; a chosen tool keeps them open.
   const [drawOpen, setDrawOpen] = useState(false);
+  // A desktop's rail beside the charts, unless this device put it away for the width; a chosen tool still brings it out.
+  const [railShown, setRailShown] = useState(true);
   // A note just placed, whose text field opens ready to type.
   const [fresh, setFresh] = useState<string | null>(null);
   const [drawError, setDrawError] = useState("");
@@ -256,10 +339,13 @@ export default function ChartWorkspace() {
   const [levelLabel, setLevelLabel] = useState("");
   const [levelError, setLevelError] = useState("");
   const [selection, setSelection] = useState<Selection | null>(null);
+  // Draw the plan: the main chart symbol's last two price levels drawn or selected, and whether their roles are swapped.
+  const [picks, setPicks] = useState<{ symbol: string; ids: string[]; swap: boolean }>({ symbol: "", ids: [], swap: false });
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [dock, setDock] = useState<{ open: boolean; tab: DockTab }>({ open: true, tab: "watchlist" });
   // A phone's dock: a sheet over the charts, closed until asked for.
   const [sheet, setSheet] = useState(false);
+  const [contextFocus, setContextFocus] = useState<{ symbol: string; target: "peers" | "holding"; n: number } | null>(null);
   // A short message after a menu action ("Copied 256.12"), cleared after a moment.
   const [notice, setNotice] = useState("");
   // Level alerts (C5.1) as an alert change returned them, until a workspace refresh newer than that change arrives.
@@ -320,7 +406,7 @@ export default function ChartWorkspace() {
   const slots = useMemo<Slot[]>(() => (settings.layout === "single" ? [0] : [0, 1, 2, 3, 4]).map((index) => ({
     index, interval: settings.intervals[index], symbol: (index && settings.panelSymbols[index]) || settings.symbol,
   })), [settings.layout, settings.intervals, settings.panelSymbols, settings.symbol]);
-  // The intervals each symbol needs, main symbol first; three symbols at most.
+  // The intervals each symbol needs, main symbol first; five symbols at most.
   const wanted = useMemo(() => {
     const map = new Map<string, Interval[]>([[symbol, []]]);
     for (const slot of slots) {
@@ -341,12 +427,23 @@ export default function ChartWorkspace() {
   const optionsOn = optionsKey !== null;
   // The range bands (C2.7) ask the workspace for every shown symbol's expected-move levels; the VWAP bands need nothing new.
   const rangesOn = !settings.rangeBandsHidden;
+  const vwapBandsOn = !settings.vwapBandsHidden && !settings.studiesHidden;
   const autoParam = !(optionsOn || rangesOn) || !settings.autoLevelsHidden;
   const requestKey = `${symbol}|${session}|${intervalKey}|${extrasKey}|${watchlistKey}|${optionsKey ?? ""}|${rangesOn}|${autoParam}`;
+  const saved = cache?.get(requestKey);
+  const restored = received?.key !== requestKey && !!saved;
+  const response = restored ? saved!.response : received;
+  const restoredRanges = useRef(new Map<string, { from: number; to: number }>());
+  // Save only server-confirmed responses. Reading a snapshot never renews its age.
+  useEffect(() => {
+    if (!response || response.data.context_pending || response.key !== requestKey || !cache || (restored && historyKey !== requestKey)) return;
+    const snapshot = { response, older, ranges: new Map(visibleTimes.current) };
+    cache.put(snapshot);
+    return () => { snapshot.ranges = new Map(visibleTimes.current); };
+  }, [cache, response, older, requestKey, restored, historyKey]);
   // Market trades survive symbol/session/layout changes; each consumer selects
   // its symbol and session. Reconnect only when the subscribed union changes.
-  const streamKey = "market";
-  const subscriptionKey = [...new Set([...symbolsKey.split(","), ...watchlistKey.split(",").filter(Boolean)])].sort().join(",");
+  const subscriptionKey = [...new Set([...symbolsKey.split(","), ...watchlistKey.split(",").filter(Boolean)])].filter((s) => !isMacroSymbol(s)).sort().join(",");
   const data = response?.key === requestKey ? response.data : null;
   // Candles depend only on the symbol and session. While a request for a new
   // symbol, layout or watchlist loads, a panel keeps the newest response that
@@ -360,9 +457,11 @@ export default function ChartWorkspace() {
   // (watchlist quotes, market hours, notes).
   const latest = response?.data;
   const sampleChart = latest?.sample_data === true;
-  const streamReady = !!latest;
+  const alpacaFallback = latest?.provider === ALPACA_CHART_PROVIDER;
+  const streamKey = alpacaFallback ? "alpaca-polling" : "market";
+  const streamReady = !!latest && !alpacaFallback;
   const requestFailed = error?.key === requestKey;
-  const currentOlder = useMemo(() => older.key === session ? older.panels : {}, [older, session]);
+  const currentOlder = useMemo(() => restored && historyKey !== requestKey ? saved!.older.panels : older.key === session ? older.panels : {}, [older, session, restored, saved, historyKey, requestKey]);
   const hasData = !!current;
   const lives = useMemo(() => new Map([...wanted.keys()].map((name) => [name, {
     store: stream, key: streamKey, symbol: name, session, fetched: feedFor(name)?.fetched_at.intraday ?? 0,
@@ -377,7 +476,7 @@ export default function ChartWorkspace() {
       const tail = feedFor(slot.symbol)?.panels[slot.interval];
       const past = currentOlder[key];
       if (!tail || merged.has(key)) continue;
-      if (!past?.bars.length) { merged.set(key, tail); continue; }
+      if (!past?.bars.length || past.provider !== dailyHistoryProvider(slot.interval, feedFor(slot.symbol)?.provider) || (past.adjustment && splitsKey(past.adjustment) !== splitsKey(feedFor(slot.symbol)?.adjustment))) { merged.set(key, tail); continue; }
       const bars = mergeBars(retainHistory(past.bars, tail.bars, visibleTimes.current.get(key) ?? null), tail.bars);
       const times = new Set(bars.map((bar) => bar.time));
       merged.set(key, { bars, markers: [...new Map([...past.markers, ...tail.markers].filter((m) => times.has(m.time)).map((m) => [`${m.id}:${m.time}`, m])).values()] });
@@ -491,36 +590,60 @@ export default function ChartWorkspace() {
       : { ...state, panels: Object.fromEntries(Object.entries(state.panels).filter(([key]) => shown.has(key))) });
   }, [framesKey]);
 
+  useEffect(() => {
+    const snapshot = cache?.get(requestKey);
+    setHistoryKey(requestKey);
+    restoredRanges.current = snapshot?.ranges ?? new Map();
+    if (snapshot) {
+      lastWorkspaceDay.current = { key: session, day: new Date(snapshot.response.data.checked_at * 1000).toLocaleDateString("en-CA", { timeZone: "America/New_York" }) };
+      visibleTimes.current = new Map(snapshot.ranges);
+      setOlder({ key: session, panels: Object.fromEntries(Object.entries(snapshot.older.panels).map(([key, panel]) =>
+        [key, panel ? { ...panel, loading: false } : panel])) });
+    }
+  }, [cache, requestKey, session]);
+
   // A split recorded while the tab is open changes the basis of candles already loaded. Those are dropped,
   // never mixed with newer pages; scrolling back rereads them on the new basis.
-  const feedBasis = JSON.stringify([...wanted.keys()].map((name) => { const a = feedFor(name)?.adjustment; return [name, a ? splitsKey(a) : null]; }));
+  const feedBasis = JSON.stringify([...wanted.keys()].map((name) => {
+    const feed = feedFor(name);
+    return [name, { basis: feed?.adjustment ? splitsKey(feed.adjustment) : null, provider: feed?.provider }];
+  }));
   useEffect(() => {
-    const now = new Map(JSON.parse(feedBasis) as [string, string | null][]);
+    const now = new Map(JSON.parse(feedBasis) as [string, { basis: string | null; provider?: string }][] );
     const stale = new Set(slots.filter((slot) => {
-      const loaded = older.panels[frameKey(slot)]?.adjustment;
+      const loaded = older.panels[frameKey(slot)];
       const target = now.get(slot.symbol);
-      return loaded && target != null && splitsKey(loaded) !== target;
+      if (!loaded || !target?.basis) return false;
+      return loaded.provider !== dailyHistoryProvider(slot.interval, target.provider)
+        || (loaded.adjustment && splitsKey(loaded.adjustment) !== target.basis);
     }).map(frameKey));
     if (!stale.size) return;
     stale.forEach((key) => { historyFlights.current.get(key)?.abort(); historyFlights.current.delete(key); visibleTimes.current.delete(key); failedHistory.current.delete(key); });
     setOlder((state) => ({ ...state, panels: Object.fromEntries(Object.entries(state.panels).filter(([key]) => !stale.has(key))) }));
   }, [feedBasis, older.panels, slots]);
 
-  const loadOlder = useCallback(async (frame: Frame, beforeOverride?: number, retry = false) => {
+  const loadOlder = useCallback(async (frame: Frame, beforeOverride?: number, retry = false, limit = 1200) => {
     const key = frameKey(frame);
     const feed = feedFor(frame.symbol);
     if (historyFlights.current.has(key) || !feed) return;
-    const past = currentOlder[key];
+    const provider = dailyHistoryProvider(frame.interval, feed.provider);
+    const previous = currentOlder[key];
+    const past = previous?.provider === provider ? previous : undefined;
+    // Rendered mid-load: that flight has just ended but its candles are not drawn yet, so this
+    // cursor is stale and the view that asked (a queued prefetch) is about to be replaced.
+    if (past?.loading && !retry && beforeOverride === undefined) return;
     if ((past?.exhausted || past?.issue || failedHistory.current.has(key)) && !retry && beforeOverride === undefined) return;
     failedHistory.current.delete(key);
-    const before = beforeOverride ?? past?.bars[0]?.time ?? feed.panels[frame.interval]?.bars[0]?.time ?? Math.floor(Date.now() / 1000);
+    const before = (retry ? past?.request?.before : undefined) ?? beforeOverride ?? past?.bars[0]?.time ?? feed.panels[frame.interval]?.bars[0]?.time ?? Math.floor(Date.now() / 1000);
+    if (retry && past?.request) limit = past.request.limit;
+    const request = { before, limit };
     const controller = new AbortController();
     historyFlights.current.set(key, controller);
-    setOlder((state) => beginHistoryLoad(state, session, key));
+    setOlder((state) => beginHistoryLoad(state, session, key, request, provider));
     let continuation: string | null = null;
     try {
       while (!controller.signal.aborted) {
-        const page = await fetchChartHistory({ symbol: frame.symbol, interval: frame.interval, session, before, continuation, signal: controller.signal });
+        const page = await fetchChartHistory({ symbol: frame.symbol, interval: frame.interval, session, before, limit, continuation, provider, signal: controller.signal });
         if (controller.signal.aborted) return;
         if (splitsKey(page.adjustment) !== splitsKey(feed.adjustment)) {
           // The page and the candles on screen disagree about splits; accepting it would mix two price bases.
@@ -533,15 +656,16 @@ export default function ChartWorkspace() {
           if (state.key !== session) return state;
           const prior = state.panels[key];
           const live = feed.panels[frame.interval]?.bars ?? [];
-          const combined = mergeBars(prior?.bars ?? [], page.bars);
+          const past = mergePastRvol(prior?.rvol, page);
+          const combined = mergeBars(prior?.bars ?? [], past.bars);
           const retained = retainHistory(combined, live, visibleTimes.current.get(key) ?? null);
           if (retained.length + live.length > 12000) return { ...state, panels: { ...state.panels, [key]: {
             ...(prior ?? { bars: [], markers: [], exhausted: false, warmup: "pending", loading: false }),
             issue: "Visible candles fill the 12,000-candle limit. Zoom in before loading more.", loading: false } } };
           const times = new Set(retained.map((bar) => bar.time));
           const markers = [...new Map([...(prior?.markers ?? []), ...page.markers].filter((m) => times.has(m.time)).map((m) => [`${m.id}:${m.time}`, m])).values()];
-          return { ...state, panels: { ...state.panels, [key]: { bars: retained, markers,
-            calendarNote: page.calendar_note ?? prior?.calendarNote ?? null, adjustment: page.adjustment, historyStart: page.history_start ?? prior?.historyStart ?? null,
+          return { ...state, panels: { ...state.panels, [key]: { bars: retained, markers, request, provider,
+            calendarNote: page.calendar_note ?? prior?.calendarNote ?? null, adjustment: page.adjustment, rvol: past.rvol, historyStart: page.history_start ?? prior?.historyStart ?? null,
             // Notes the workspace banner does not already carry (for example a jump that looks like an unrecorded split in older candles).
             adjustmentNote: page.adjustment.warnings.filter((note) => !feed.adjustment?.warnings.includes(note)).join(" ") || prior?.adjustmentNote || null,
             exhausted: page.exhausted, warmup: page.warmup, issue: page.issue?.code === "pending" ? null : page.issue?.message ?? null,
@@ -559,13 +683,14 @@ export default function ChartWorkspace() {
       if (!controller.signal.aborted) {
         failedHistory.current.add(key);
         setOlder((state) => state.key !== session ? state : ({ ...state, panels: { ...state.panels,
-        [key]: { bars: state.panels[key]?.bars ?? [], markers: state.panels[key]?.markers ?? [],
+        [key]: { ...state.panels[key], request, bars: state.panels[key]?.bars ?? [], markers: state.panels[key]?.markers ?? [],
           exhausted: false, warmup: state.panels[key]?.warmup ?? "pending",
           issue: err instanceof Error ? err.message : "Older candles could not load.", loading: false } } }));
       }
     } finally {
       if (historyFlights.current.get(key) === controller) historyFlights.current.delete(key);
-      setOlder((state) => state.key !== session || !state.panels[key] ? state : ({ ...state,
+      // A load replaced by another (a past trade's page) leaves the new one's state alone.
+      if (!historyFlights.current.has(key)) setOlder((state) => state.key !== session || !state.panels[key] ? state : ({ ...state,
         panels: { ...state.panels, [key]: { ...state.panels[key], loading: false } } }));
     }
   }, [feedFor, currentOlder, session]);
@@ -577,7 +702,9 @@ export default function ChartWorkspace() {
     for (const slot of slots) {
       const tail = (slot.symbol === data.symbol ? data : data.extras?.[slot.symbol])?.panels[slot.interval];
       if (!intradayInterval(slot.interval) || !tail || tail.bars.length >= (slot.index ? PANEL_OPENING_BARS : OPENING_BARS) || currentOlder[frameKey(slot)]) continue;
-      void loadOlder(slot, data.checked_at);
+      // Fill the opening view plus the 100-candle scroll prefetch margin. Keep the
+      // backend's full indicator warmup; 1,200-candle pages are for navigation.
+      void loadOlder(slot, data.checked_at, false, (slot.index ? PANEL_OPENING_BARS : OPENING_BARS) + 100);
     }
   }, [data, slots, currentOlder, loadOlder]);
   useEffect(() => {
@@ -597,11 +724,11 @@ export default function ChartWorkspace() {
   const beforePast = useRef<string | null>(null);
   // Once the shared settings are in, chart the trade's symbol (the symbol on screen is this device's own).
   useEffect(() => {
+    if (ready && past && !past.started && !beforePast.current) beforePast.current = previousSymbol;
     if (ready && past && !past.started && settings.symbol !== past.symbol) {
-      beforePast.current = settings.symbol;
       setSettings((s) => s.symbol === past.symbol ? s : ({ ...s, symbol: past.symbol, recent: [s.symbol, ...s.recent.filter((r) => r !== s.symbol && r !== past.symbol)].slice(0, 8) }));
     }
-  }, [ready, past, settings.symbol, setSettings]);
+  }, [ready, past, settings.symbol, setSettings, previousSymbol]);
   // With its candles on screen: load the stored history page that holds the trade into every
   // chart of the symbol, centre each on the trade's arrows, and open the trade's card.
   useEffect(() => {
@@ -610,6 +737,10 @@ export default function ChartWorkspace() {
     const targets = slots.filter((s) => s.symbol === past.symbol);
     pastJumps.current = new Set(targets.map(frameKey));
     for (const slot of targets) {
+      // A load from today may be in flight (today's candles are few before the open, and on 15m and coarser
+      // early in the day); it would walk back from today first, so the trade's page replaces it.
+      historyFlights.current.get(frameKey(slot))?.abort();
+      historyFlights.current.delete(frameKey(slot));
       // Older candles are trimmed around what is in view; until the user pans, that is the trade.
       visibleTimes.current.set(frameKey(slot), { from: past.from - 3600, to: past.to + 3600 });
       void loadOlder(slot, pastPageEnd(past, slot.interval));
@@ -617,13 +748,16 @@ export default function ChartWorkspace() {
     if (past.fill) openFill(past.fill);
     else if (past.trade) { const trade = past.trade; openCard(`trade:${trade}`, () => fetchTradeCard(trade)); }
   }, [past, ready, current, slots, loadOlder, openFill, openCard]);
-  // Each chart centres on the trade once its page is drawn: a jump before that would page back from today instead.
+  // Each chart centres on the trade once its candles reach the trade's start: a jump before that would page back
+  // from today instead. Older candles and indicator warmup may still be loading; waiting for them could move the
+  // chart minutes later, after the trader has moved it (a chart they move drops its jump, `onUserMove`).
   useEffect(() => {
     if (!past?.started || !pastJumps.current.size) return;
     for (const slot of slots) {
       const key = frameKey(slot);
       const loaded = currentOlder[key];
-      if (!pastJumps.current.has(key) || !loaded || loaded.loading) continue;
+      const first = loaded?.bars[0]?.time;
+      if (!pastJumps.current.has(key) || !loaded || (loaded.loading && (first === undefined || first > past.from))) continue;
       pastJumps.current.delete(key);
       commands.jump({ panel: slot.index === 0 ? "main" : `Panel ${slot.index + 1}`, times: [past.from, past.to], prices: [] });
     }
@@ -663,6 +797,7 @@ export default function ChartWorkspace() {
       else if (localStorage.getItem(LAYERS_OPEN_KEY) === "1") setDock({ open: true, tab: "layers" });
       const wide = Number(localStorage.getItem(DOCK_WIDTH_KEY));
       if (Number.isFinite(wide) && wide > 0) setDockWidth(clamp(Math.round(wide), DOCK_WIDTH.min, DOCK_WIDTH.max));
+      if (localStorage.getItem(RAIL_KEY) === "0") setRailShown(false);
     } catch { /* open on the watchlist, at the default width */ }
   }, [owner]);
   // Full screen's dock was shared until C7.4: a device without its own choice yet starts from the shared one, once loaded.
@@ -689,10 +824,11 @@ export default function ChartWorkspace() {
   }, [immersive]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!readable) return;
     let alive = true;
     let busy = false;
     let recoveryPending = false;
+    let hasFull = !!cache?.get(requestKey);
     let controller: AbortController | null = null;
     const extras = Object.fromEntries(extrasKey.split(",").filter(Boolean).map((part) => {
       const [name, frames] = part.split(":");
@@ -704,8 +840,30 @@ export default function ChartWorkspace() {
       if (!alive || busy || document.hidden) return;
       busy = true;
       inFlight.current = true;
+      controller?.abort();
       controller = new AbortController();
       setLoading(true);
+      const firstController = new AbortController();
+      if (!hasFull) {
+        // The full read starts too: slow context must not delay first candles,
+        // and waiting for first candles must not add a round trip to all panels.
+        // The provider's existing keyed cache/lock coalesces the minute read.
+        void fetchChartData({ symbol, session, intervals: [intervalKey.split(",")[0] as Interval],
+          watchlist: [], extras: {}, phase: "prices" }, AbortSignal.any([controller.signal, firstController.signal])).then(first => {
+          if (alive && !firstController.signal.aborted && !hasFull && Object.values(first.panels).some(panel => panel?.bars.length)) {
+            setResponse(previous => {
+              if (previous?.session === session && previous.data.symbol === first.symbol) return previous;
+              // Keep held comparison panels while only the selected candles arrive.
+              // Their original fetch timestamps and basis remain attached.
+              const retained = previous?.session === session ? previous.data : undefined;
+              const held = retained ? { ...retained.extras, [retained.symbol]: retained } : {};
+              const retainedExtras = Object.fromEntries(Object.keys(extras).flatMap(name => held[name] ? [[name, held[name]]] : []));
+              return { key: requestKey, session, data: { ...first, quotes: retained?.quotes ?? first.quotes,
+                extras: retainedExtras, context_pending: true } };
+            });
+          }
+        }).catch(() => { /* The full request owns failure/retry disclosure. */ });
+      }
       try {
         const result = await fetchChartData({ symbol, session, intervals: intervalKey.split(",") as Interval[],
           watchlist: watchlistKey ? watchlistKey.split(",") : [], extras, options: optionsKey, ranges: rangesOn, auto: autoParam }, controller.signal);
@@ -716,6 +874,7 @@ export default function ChartWorkspace() {
               pending: framesKey.split(",").filter((key) => intradayInterval(key.split("|")[1] as Interval)) });
           }
           lastWorkspaceDay.current = { key: session, day };
+          hasFull = true;
           setResponse({ key: requestKey, session, data: result }); setError(null);
           const waiting = [result.auto_levels, ...Object.values(result.extras ?? {}).map((other) => other.auto_levels)].some((levels) => levels?.options?.state === "loading" || levels?.ranges?.state === "loading");
           if (waiting && soon === undefined) soon = window.setTimeout(() => { soon = undefined; void load(); }, 4000);
@@ -723,6 +882,9 @@ export default function ChartWorkspace() {
       } catch (err) {
         if (alive && !controller.signal.aborted) setError({ key: requestKey, message: err instanceof Error ? err.message : "Unable to refresh charts." });
       } finally {
+        // On success, a late primary response must not replace full context.
+        // On failure it may still supply candles, under the existing error.
+        if (hasFull) firstController.abort();
         busy = false;
         if (alive) {
           inFlight.current = false; setLoading(false);
@@ -738,7 +900,7 @@ export default function ChartWorkspace() {
     const timer = paused ? undefined : window.setInterval(load, 15_000);
     document.addEventListener("visibilitychange", onVisible);
     return () => { alive = false; controller?.abort(); inFlight.current = false; if (timer) window.clearInterval(timer); window.clearTimeout(soon); document.removeEventListener("visibilitychange", onVisible); };
-  }, [ready, symbol, session, intervalKey, extrasKey, watchlistKey, framesKey, requestKey, paused, optionsKey, rangesOn, autoParam]);
+  }, [readable, symbol, session, intervalKey, extrasKey, watchlistKey, framesKey, requestKey, paused, optionsKey, rangesOn, autoParam, cache]);
 
   useEffect(() => {
     stream.onGap(() => refreshNow.current());
@@ -747,7 +909,11 @@ export default function ChartWorkspace() {
 
   // One stream for every symbol on screen; each chart applies only its own symbol's trades.
   useEffect(() => {
-    if (!ready || !streamReady || paused || sampleChart) return;
+    if (alpacaFallback) {
+      stream.status(streamKey, "fallback");
+      return;
+    }
+    if (!ready || !streamReady || paused || sampleChart || !subscriptionKey) return;
     let alive = true;
     let source: EventSource | null = null;
     let recovering = false;
@@ -787,27 +953,61 @@ export default function ChartWorkspace() {
     connect();
     document.addEventListener("visibilitychange", visibility);
     return () => { alive = false; source?.close(); stream.flush(); document.removeEventListener("visibilitychange", visibility); };
-  }, [ready, streamReady, paused, sampleChart, subscriptionKey, streamKey, stream]);
+  }, [ready, streamReady, paused, sampleChart, alpacaFallback, subscriptionKey, streamKey, stream]);
 
-  const setIntervalAt = (index: number, value: Interval) => setSettings((s) => ({ ...s, intervals: s.intervals.map((v, i) => i === index ? value : v) }));
+  const setIntervalAt = (index: number, value: Interval) => setSettings((s) => ({ ...s, intervals: s.intervals.map((v, i) => i === index ? (supportedIntervals((index && s.panelSymbols[index]) || s.symbol).includes(value) ? value : "4h") : v) }));
   // Intervals are workspace settings, not per-symbol, so they carry over.
+  const [comparisonGroup, setComparisonGroup] = useState<RadarGroup | null>(null);
+  const [radarOrigin, setRadarOrigin] = useState<RadarChartContext | null>(null);
+  const radarOpened = useRef(false);
+  useEffect(() => {
+    if (!ready || !owner || radarOpened.current) return;
+    radarOpened.current = true;
+    const origin = radarChartContext(new URLSearchParams(window.location.search));
+    if (!origin) return;
+    setRadarOrigin(origin);
+    if (origin.group) { setDock({ open: true, tab: "watchlist" }); setSheet(true); }
+  }, [ready, owner]);
+  const dismissRadar = () => {
+    setRadarOrigin(null);
+    const url = new URL(window.location.href);
+    for (const key of ["radar_symbol", "radar_session", "radar_at", "radar_group", "radar_groups", "radar_event"]) url.searchParams.delete(key);
+    window.history.replaceState(window.history.state, "", url);
+  };
   const chooseSymbol = (symbol: string) => {
+    initialLinkSymbol.current = null;
     if (settings.symbol !== symbol) startSymbolTiming(symbol);
-    setSettings((s) => s.symbol === symbol ? s : ({ ...s, symbol, recent: [s.symbol, ...s.recent.filter((r) => r !== s.symbol && r !== symbol)].slice(0, 8) }));
+    setSettings((s) => s.symbol === symbol ? s : ({ ...s, symbol, intervals: s.intervals.map((v, i) => ((!i || !s.panelSymbols[i]) && !supportedIntervals(symbol).includes(v)) ? "4h" : v), recent: [s.symbol, ...s.recent.filter((r) => r !== s.symbol && r !== symbol)].slice(0, 8) }));
     setTool(null); setSelection(null); setMenu(null); setSymbolInput(""); setSymbolError(""); setLevelPrice(""); setPalette(null); setStrike(null);
   };
-  // A panel holds its own symbol (null: follow the main one). Two held symbols at most.
+  // A panel holds its own symbol (null: follow the main one). Four held symbols at most.
   const choosePanelSymbol = (index: number, held: string | null) => {
     const next = settings.panelSymbols.map((other, i) => i === index ? held : other);
     if (heldSymbols(next).length > MAX_HELD_SYMBOLS) {
-      setSymbolError(`Charts show up to three symbols. Set another panel to follow ${settings.symbol} before adding ${held}.`);
+      setSymbolError(`Charts show up to five symbols. Set another panel to follow ${settings.symbol} before adding ${held}.`);
       setPalette(null);
       return;
     }
-    setSettings((s) => ({ ...s, panelSymbols: s.panelSymbols.map((other, i) => i === index ? held : other) }));
+    setSettings((s) => ({ ...s, panelSymbols: s.panelSymbols.map((other, i) => i === index ? held : other), intervals: s.intervals.map((v, i) => i === index && !supportedIntervals(held || s.symbol).includes(v) ? "4h" : v) }));
     setSymbolError(""); setPalette(null);
   };
+  const [techReturn, setTechReturn] = useState<ReturnType<typeof readTechReturn>>(null);
+  useEffect(() => { try { setTechReturn(readTechReturn(localStorage.getItem(TECH_RETURN_KEY))); } catch { /* Storage unavailable. */ } }, []);
+  const backToTech = () => {
+    if (!techReturn) return;
+    const arrangement = { ...arrangementOf(techReturn), symbol: techReturn.symbol };
+    setSettings((s) => ({ ...s, ...arrangement }));
+    const next = { ...techReturn, active: false };
+    setTechReturn(next);
+    try { localStorage.setItem(TECH_RETURN_KEY, JSON.stringify(next)); } catch { /* Session return still works. */ }
+    setMaximized(null); setLayoutMenu(false); setTool(null); setSelection(null);
+  };
   const choosePreset = (preset: LayoutPreset) => {
+    if (preset.id === "macro" && !techReturn?.active) {
+      const snapshot = { ...arrangementOf(settings), symbol: settings.symbol, active: true };
+      setTechReturn(snapshot);
+      try { localStorage.setItem(TECH_RETURN_KEY, JSON.stringify(snapshot)); } catch { /* Session return still works. */ }
+    }
     setSettings((s) => applyPreset(s, preset));
     // The dock is per device: a preset opens or closes it here only, and a phone's sheet is left as it is.
     if (!narrow) showDock(preset.dock ? dock.tab : null);
@@ -859,6 +1059,7 @@ export default function ChartWorkspace() {
   };
   /** A drawing placed on a chart: the tool's last style, dated today (its anchors are on today's basis), then selected. */
   const placeDrawing = (target: string, kind: DrawingKind, points: Anchor[], panel: string) => {
+    if (isMacroSymbol(target)) return;
     const existing = settings.drawings[target] ?? NO_DRAWINGS;
     setTool(null);
     if (existing.length >= MAX_DRAWINGS) { setDrawError(`Remove a ${target} drawing before adding another (${MAX_DRAWINGS} per symbol).`); return; }
@@ -869,6 +1070,7 @@ export default function ChartWorkspace() {
     showGroup("drawings"); // a new drawing is never placed out of sight
     setSelection({ symbol: target, id: drawing.id, panel });
     setFresh(kind === "note" ? drawing.id : null);
+    if (panel === "main") notePick(target, drawing);
   };
   /**
    * A drawing dragged (new points, on the chart's basis, so dated today) or
@@ -943,12 +1145,14 @@ export default function ChartWorkspace() {
   const setOptions = (patch: Partial<OptionsLayer>) => setSettings((s) => ({ ...s, optionsLayer: cleanOptionsLayer({ ...s.optionsLayer, ...patch }) }));
   const toggleOptions = () => setOptions({ hidden: !settings.optionsLayer.hidden });
   const toggleRanges = () => setSettings((s) => ({ ...s, rangeBandsHidden: !s.rangeBandsHidden }));
+  const toggleVwapBands = () => setSettings((s) => ({ ...s, vwapBandsHidden: vwapBandsOn, studiesHidden: vwapBandsOn ? s.studiesHidden : false }));
   const toggleNews = () => setSettings((s) => ({ ...s, newsHidden: !s.newsHidden }));
   const setFillLabels = (fillLabels: FillLabels) => setSettings((s) => ({ ...s, fillLabels: cleanFillLabels(fillLabels) }));
+  const toggleVolumeCandles = () => setSettings((s) => ({ ...s, volumeCandles: !s.volumeCandles }));
   const setNewsSmall = (newsOnSmall: boolean) => setSettings((s) => ({ ...s, newsOnSmall }));
   // News markers (T3.5): the main symbol's news is read while the layer is on, shared with the News tab so the two never ask twice.
   const newsOn = !settings.newsHidden;
-  const newsFeed = useSymbolNews(settings.symbol, newsOn && ready); // not before the saved symbol is known: the default one is not worth a read
+  const newsFeed = useSymbolNews(settings.symbol, newsOn && ready && !isMacroSymbol(settings.symbol)); // not before the saved symbol is known: the default one is not worth a read
   const newsMarkers = useMemo(() => newsFeed.data ? { symbol: settings.symbol, articles: newsFeed.data.articles } : null, [newsFeed.data, settings.symbol]);
   // A click on a marker opens the dock's symbol info on the News tab and lights that candle's articles; a phone's sheet opens for it.
   const [newsFocus, setNewsFocus] = useState<NewsFocus | null>(null);
@@ -987,15 +1191,15 @@ export default function ChartWorkspace() {
   const openMenu = (target: string, panel: string) => (request: MenuRequest) => {
     if (tool) { setTool(null); return; }
     setEntry(NO_ENTRY);
-    if (request.id) { setSelection({ symbol: target, id: request.id, panel }); setFresh(null); }
-    setMenu({ at: { x: request.clientX, y: request.clientY, touch: request.touch }, panel, symbol: target, price: request.price, id: request.id, auto: request.auto ?? null, reset: request.reset });
+    if (request.id) { setSelection({ symbol: target, id: request.id, panel }); setFresh(null); if (panel === "main") notePickId(target, request.id); }
+    setMenu({ at: { x: request.clientX, y: request.clientY, touch: request.touch }, panel, symbol: target, price: request.price, id: request.id, auto: request.auto ?? null, candle: request.candle ?? null, reset: request.reset });
   };
   const copyPrice = async (value: number) => {
     const text = value.toFixed(2);
     setNotice(await copyText(text) ? `Copied ${text}` : `Could not copy. The price is ${text}.`);
   };
-  const select = (target: string, panel: string) => (id: string | null) => { setSelection(id ? { symbol: target, id, panel } : null); setFresh(null); };
-  const chooseTool = (next: Tool) => { setTool((current) => current === next ? null : next); setSelection(null); setDrawError(""); };
+  const select = (target: string, panel: string) => (id: string | null) => { setSelection(id ? { symbol: target, id, panel } : null); setFresh(null); if (id && panel === "main") notePickId(target, id); };
+  const chooseTool = (next: Tool) => { if (isMacroSymbol(symbol)) return; setTool((current) => current === next ? null : next); setSelection(null); setDrawError(""); };
   // A dragged level saves the price it was dropped at, dated today: that is the basis the chart shows.
   const moveLevel = (target: string, id: string, value: number) => {
     const rows = settings.levels[target] ?? [];
@@ -1064,7 +1268,7 @@ export default function ChartWorkspace() {
       setEntry(NO_ENTRY);
       if (hotkey.kind === "interval") actions.current.interval(hotkey.interval);
       else if (hotkey.kind === "step") { const next = stepWatchlist(state.watchlist, state.symbol, hotkey.by); if (next) actions.current.choose(next); }
-      else if (hotkey.kind === "reset" || hotkey.kind === "realtime") commands.emit(hotkey.kind);
+      else if (hotkey.kind === "reset" || hotkey.kind === "realtime") { pastJumps.current.clear(); commands.emit(hotkey.kind); }
       else if (hotkey.kind === "help") setHelp(true);
       else if (hotkey.kind === "undo" || hotkey.kind === "redo") actions.current.replay(hotkey.kind === "undo" ? "before" : "after");
       else if (hotkey.kind === "delete" && state.selected) actions.current.deleteItem(state.selected.symbol, state.selected.id);
@@ -1087,9 +1291,25 @@ export default function ChartWorkspace() {
     window.addEventListener("focusin", cancel);
     return () => { window.removeEventListener("pointerdown", cancel); window.removeEventListener("focusin", cancel); };
   }, [entry.typed]);
+  // Reordering moves one symbol to another's place; the saved order is the watchlist array itself.
+  const [dragging, setDragging] = useState<{ symbol: string; over: string | null } | null>(null);
+  const moveWatch = (symbol: string, to: number) => setSettings((s) => {
+    const from = s.watchlist.indexOf(symbol);
+    const target = Math.max(0, Math.min(s.watchlist.length - 1, to));
+    if (from < 0 || from === target) return s;
+    const list = [...s.watchlist];
+    list.splice(target, 0, list.splice(from, 1)[0]);
+    return { ...s, watchlist: list };
+  });
   const watchKey = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     const rows = [...(event.currentTarget.closest("section")?.querySelectorAll<HTMLButtonElement>("[data-watch-row]") ?? [])];
     const index = rows.indexOf(event.currentTarget);
+    if (event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+      event.preventDefault();
+      const symbol = event.currentTarget.dataset.symbol;
+      if (symbol) { moveWatch(symbol, index + (event.key === "ArrowDown" ? 1 : -1)); const stay = event.currentTarget; window.requestAnimationFrame(() => stay.focus()); }
+      return;
+    }
     const to = event.key === "ArrowDown" ? index + 1 : event.key === "ArrowUp" ? index - 1 : event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : null;
     if (to === null || !rows.length) return;
     event.preventDefault();
@@ -1103,11 +1323,13 @@ export default function ChartWorkspace() {
   };
   // Levels belong to a symbol: one drawn on a panel holding SPY is an SPY level.
   const addLevel = (value: number, target = symbol) => {
+    if (isMacroSymbol(target)) return;
     const existing = settings.levels[target] ?? NO_LEVELS;
     if (!Number.isFinite(value) || value <= 0) { setLevelError("Enter a positive price."); return; }
     if (existing.length >= MAX_LEVELS) { setLevelError(`Remove a ${target} level before adding another (${MAX_LEVELS} per symbol).`); return; }
     const level = cleanLevel({ id: crypto.randomUUID(), price: value, label: levelLabel.trim().slice(0, 30) || `Level ${existing.length + 1}`, drawn_on: todayNewYork() })!;
     editItems({ symbol: target, layer: "levels", before: null, after: level, index: existing.length });
+    notePick(target, level);
     setTool(null); setLevelPrice(""); setLevelLabel("");
     showGroup("levels"); // a new level is never saved out of sight
   };
@@ -1116,7 +1338,7 @@ export default function ChartWorkspace() {
   // both, so the REST candle (without them) is the one that matters here.
   const quoteSlot = slots.find((slot) => slot.symbol === symbol && intradayInterval(slot.interval));
   const latestCandle = quoteSlot ? panels.get(frameKey(quoteSlot))?.bars.at(-1) : undefined;
-  const clockFor = (name: string) => ({ session, market: latest?.market, paused, delayed: !!latest?.delayed,
+  const clockFor = (name: string) => ({ session, market: feedFor(name)?.market ?? latest?.equity_market ?? latest?.market, paused, delayed: !!(feedFor(name)?.delayed ?? latest?.delayed),
     failed: requestFailed || !!feedFor(name)?.issues.length, fetched: feedFor(name)?.fetched_at.intraday });
   // Until this request's candles arrive, each chart keeps its last frame under
   // a label naming what is loading. A failed request clears it instead.
@@ -1167,8 +1389,10 @@ export default function ChartWorkspace() {
     ...GROUP_NAMES.map(([group, label]) => ({ key: group, label, on: !settings.hiddenGroups[group], toggle: () => toggleGroup(group) })),
     { key: "auto", label: "Auto levels", on: !settings.autoLevelsHidden, toggle: toggleAuto },
     { key: "options", label: "Options levels", on: optionsOn, toggle: toggleOptions },
-    { key: "ranges", label: "Range bands", on: rangesOn, toggle: toggleRanges },
+    { key: "ranges", label: "Expected move", on: rangesOn, toggle: toggleRanges },
+    { key: "vwapBands", label: "VWAP bands ±1σ", on: vwapBandsOn, toggle: toggleVwapBands },
     { key: "news", label: "News markers", on: newsOn, toggle: toggleNews },
+    { key: "volumeCandles", label: "Volume-width candles", on: settings.volumeCandles, toggle: toggleVolumeCandles },
     ...[...INDICATORS.slice(-1), ...INDICATORS.slice(0, -1)].map(([key, label]) => ({ key, label, on: indicators[key], toggle: () => toggleIndicator(key) })),
   ];
   // The layers panel (C1.4): the items of every symbol on screen, main symbol first.
@@ -1186,9 +1410,12 @@ export default function ChartWorkspace() {
     { key: "options", name: "Options levels", hidden: settings.optionsLayer.hidden, filters: settings.optionsLayer,
       info: "The call and put walls (most open interest, or most traded in volume mode) and the strikes ranked by the measure, from Tradier option chains; a strike near another level joins its zone. Hover or tap one for its card. Panels holding their own symbol show its nearest expiration.",
       status: optionsOn ? optionsStatus(symbol) || undefined : undefined },
-    { key: "ranges", name: "Range bands", hidden: settings.rangeBandsHidden,
-      info: "Expected move: today's (0DTE) and Friday's at-the-money straddle, priced five minutes after the open and drawn above and below the price then, fixed for the session. VWAP ±1σ (dashed) and ±2σ (dotted) on intraday charts. Hover or tap an expected-move level for its card.",
+    { key: "ranges", name: "Expected move", hidden: settings.rangeBandsHidden,
+      info: "Expected move: today's (0DTE) and Friday's at-the-money straddle, priced five minutes after the open and drawn above and below the price then, fixed for the session. Hover or tap an expected-move level for its card.",
       status: rangesOn ? rangesStatus(symbol) || undefined : undefined },
+    { key: "vwapBands", name: "VWAP bands", hidden: !vwapBandsOn,
+      info: "RTH VWAP uses volume-weighted minute HLC3 and resets at 9:30 ET. Bands show ±1σ (dashed) of volume-weighted price dispersion. They are not option-implied expected moves or guaranteed reversal levels. Toggle these independently of Expected move; Indicators hidden also hides VWAP bands.",
+      status: vwapBandsOn ? vwapBandsStatus() : undefined },
     { key: "journal", name: "Journal", hidden: !settings.indicators.fills, labels: settings.fillLabels,
       info: "Your fills as slim chevrons on the candles they fall in: a buy under the low, a sell over the high, one per candle per side with a count when several merged. Hover one to list its fills; click for the trade (a merged one lists them to pick from). Fill labels add text beside them on the main chart: none, the newest candle's, or all; smaller charts never show text. Open positions are lines: a stock at its average cost, an option at the underlying price when it was bought." },
     { key: "news", name: "News markers", hidden: settings.newsHidden, small: settings.newsOnSmall,
@@ -1234,12 +1461,24 @@ export default function ChartWorkspace() {
     const drawn = info.bands.map((band) => `${band.today ? "0DTE" : new Date(`${band.expiration}T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short" })} ±${price(band.move)}`);
     return [drawn.length ? `${name}: ${drawn.join(", ")}.` : `Not shown for ${name}:`, drawn.length && info.state === "ready" ? null : info.message].filter(Boolean).join(" ");
   }
-  const ladderPanel = (sheet: boolean) => <OptionsLadder key={symbol} symbol={symbol} layer={settings.optionsLayer} spot={() => referenceFor(symbol)}
+  function vwapBandsStatus(): string {
+    if (!intradayInterval(settings.intervals[0])) return "Intraday only: no VWAP bands on daily or weekly charts.";
+    const bars = panels.get(frameKey(slots[0]))?.bars;
+    if (!bars) return `Loading ${symbol} VWAP bands…`;
+    if (!bars.some((bar) => bar.vwap !== null && bar.vwap_sd != null)) return "No regular-session VWAP band data in the loaded candles.";
+    return "Shown on regular-session candles only; premarket and after-hours candles have no VWAP bands.";
+  }
+  const ladderPanel = (sheet: boolean) => isMacroSymbol(symbol) ? <p className="p-3 text-xs text-muted-foreground">Options are unavailable for these index charts.</p> : <OptionsLadder key={symbol} symbol={symbol} layer={settings.optionsLayer} spot={() => referenceFor(symbol)}
     highlight={strike?.symbol === symbol ? strike.price : null} sheet={sheet} onStrike={chooseStrike} onLayer={setOptions} onClose={() => showDock(null)} />;
   // Level 2 is the owner's: an assistant with a saved Level 2 tab sees the watchlist and starts no request.
-  const level2Panel = (sheet: boolean) => <Level2Panel symbol={symbol} sheet={sheet} session={depthSession} onConnect={connectDepth} heatmap={recorded.heatmap ?? heatmaps.get(symbol) ?? null} flow={flow} onFlow={setFlow} recorded={recorded.state} recording={recorded.recording} heatAllowed={heatAllowed} onClose={() => showDock(null)} />;
+  const level2Panel = (sheet: boolean) => isMacroSymbol(symbol) ? <p className="p-3 text-xs text-muted-foreground">Depth is unavailable for these index charts.</p> : <Level2Panel symbol={symbol} sheet={sheet} session={depthSession} onConnect={connectDepth} heatmap={recorded.heatmap ?? heatmaps.get(symbol) ?? null} flow={flow} onFlow={setFlow} recorded={recorded.state} recording={recorded.recording} heatAllowed={heatAllowed} onClose={() => showDock(null)} />;
+  // The same conversation as the Copilot Lab, on this chart's symbol and main interval; it remounts per symbol only by its own choice.
+  // A stable close for the (memoized) Copilot panel, so a refresh of the charts does not re-render it.
+  const latestShowDock = useRef<(tab: DockTab | null) => void>(() => undefined);
+  useEffect(() => { latestShowDock.current = showDock; });
+  const closeCopilot = useCallback(() => latestShowDock.current(null), []);
   const layersPanel = (sheet: boolean) => <LayersPanel groups={layerGroups} sheet={sheet} onClose={() => showDock(null)}
-    onGroupHidden={(key) => { if (key === "journal") toggleIndicator("fills"); else if (key === "indicators") toggleStudies(); else if (key === "auto") toggleAuto(); else if (key === "options") toggleOptions(); else if (key === "ranges") toggleRanges(); else if (key === "news") toggleNews(); else toggleGroup(key); }} onGroupLock={lockGroup} onOptions={setOptions} onLabels={setFillLabels} onNewsSmall={setNewsSmall}
+    onGroupHidden={(key) => { if (key === "journal") toggleIndicator("fills"); else if (key === "indicators") toggleStudies(); else if (key === "auto") toggleAuto(); else if (key === "options") toggleOptions(); else if (key === "ranges") toggleRanges(); else if (key === "vwapBands") toggleVwapBands(); else if (key === "news") toggleNews(); else toggleGroup(key); }} onGroupLock={lockGroup} onOptions={setOptions} onLabels={setFillLabels} onNewsSmall={setNewsSmall}
     onGroupDelete={(layer) => editGroup(layer, new Set((layer === "levels" ? levelItems : drawingItems).map((item) => item.id)), "delete")}
     onJump={jumpTo} onItem={(item, patch) => editItem(item.symbol, item.id, patch)} onDelete={(item) => deleteItem(item.symbol, item.id)}
     onStudy={(key) => toggleIndicator(key as keyof Indicators)} />;
@@ -1252,6 +1491,93 @@ export default function ChartWorkspace() {
   const smallHeight = SMALL_HEIGHTS[settings.smallSize];
   const multi = settings.layout === "multi";
   const narrow = width < WIDE;
+  // Draw the plan: the last two price levels drawn or selected on the main chart (a level, a ray or a zone), and
+  // whether the owner swapped which is the entry. "Plan this" sends them to the dock's copilot as an unsent message.
+  const drawLast = selected?.last ?? latestCandle?.close ?? null;
+  const planItem = (target: string, id: string): PriceLevel | Drawing | undefined => (visibleLevels.get(target) ?? NO_LEVELS).find((row) => row.id === id)
+    ?? (visibleDrawings.get(target) ?? NO_DRAWINGS).find((row) => row.id === id);
+  const notePick = (target: string, item: PriceLevel | Drawing) => {
+    if (!planSource(item, null)) return; // a trend line or a note has no single price
+    setPicks((p) => {
+      const kept = p.symbol === target ? p.ids.filter((id) => id !== item.id) : [];
+      const ids = [...kept, item.id].slice(-2);
+      return { symbol: target, ids, swap: p.symbol === target && ids.length === p.ids.length && ids.every((id) => p.ids.includes(id)) && p.swap };
+    });
+  };
+  const notePickId = (target: string, id: string) => { const item = planItem(target, id); if (item) notePick(target, item); };
+  const pickedSources = picks.symbol === symbol && copilotOn && !isMacroSymbol(symbol)
+    ? picks.ids.map((id) => planItem(symbol, id)).filter((item): item is PriceLevel | Drawing => !!item).map((item) => planSource(item, drawLast)!) : [];
+  const planPair: PlanPair | null = pickedSources.length === 2 ? pairLevels(pickedSources[0], pickedSources[1], drawLast, picks.swap)
+    : pickedSources.length === 1 ? pairLevels(pickedSources[0], null, drawLast) : null;
+  const swapPlan = () => setPicks((p) => ({ ...p, swap: !p.swap }));
+  // The plan last asked for, so a confirmed plan card can label the levels it came from.
+  const planAsked = useRef<{ symbol: string; pair: PlanPair } | null>(null);
+  const [planAsk, setPlanAsk] = useState<PlanAsk | null>(null);
+  const planThis = () => {
+    if (!planPair) return;
+    planAsked.current = { symbol, pair: planPair };
+    setPlanAsk({ text: planMessage(symbol, settings.intervals[0], drawLast, planPair), plan: drawnPlan(planPair), n: Date.now() });
+    showDock("copilot");
+  };
+  const planStarted = useCallback((n: number) => setPlanAsk((ask) => ask?.n === n ? null : ask), []);
+  /** "Explain this candle": the candle's line in the Copilot dock, unsent; its Send also shows the copilot this chart. */
+  const explainThis = (bar: ChartBar) => {
+    setPlanAsk({ text: explainCandle(symbol, settings.intervals[0], bar), plan: null, chart: true, n: Date.now() });
+    showDock("copilot");
+  };
+  /**
+   * A plan card confirmed from a "Plan this": each of its prices labels the drawn level at that price ("Entry
+   * trigger", "Invalidation"), or the level drawn for that role, moved to the plan's price; a ray or a zone keeps its
+   * shape and gets a labelled level beside it. One undo step. Its alerts' bells are read at once.
+   */
+  const labelPlan = (confirmed: PlanConfirmed) => {
+    const asked = planAsked.current;
+    const want = asked && drawnPlan(asked.pair);
+    if (!asked || !want || !confirmed.drawn || asked.symbol !== confirmed.symbol || want.side !== confirmed.drawn.side
+      || want.trigger !== confirmed.drawn.trigger || want.invalidation !== confirmed.drawn.invalidation) return;
+    planAsked.current = null;
+    const target = asked.symbol;
+    let rows = settings.levels[target] ?? [];
+    const edits: ItemEdit[] = [];
+    const used = new Set<string>();
+    const drawnSources = [asked.pair.trigger, asked.pair.invalidation].filter((source) => !!source) as NonNullable<PlanPair["trigger"]>[];
+    for (const [label, value, own] of [["Entry trigger", confirmed.entry, asked.pair.trigger], ["Invalidation", confirmed.invalidation, asked.pair.invalidation]] as const) {
+      const source = drawnSources.find((one) => !used.has(one.id) && Math.abs(one.price - value) < 0.005) ?? (own && !used.has(own.id) ? own : null);
+      if (source) used.add(source.id);
+      const index = source?.kind === "level" ? rows.findIndex((row) => row.id === source.id) : -1;
+      if (index >= 0) {
+        const before = rows[index];
+        const moved = Math.abs(source!.price - value) >= 0.005;
+        const after = cleanLevel({ ...before, label, ...(moved ? { price: value, drawn_on: todayNewYork() } : {}) })!;
+        edits.push({ symbol: target, layer: "levels", before, after, index });
+        rows = rows.map((row) => row.id === after.id ? after : row);
+      } else if (rows.length < MAX_LEVELS) {
+        const after = cleanLevel({ id: crypto.randomUUID(), price: value, label, drawn_on: todayNewYork() })!;
+        edits.push({ symbol: target, layer: "levels", before: null, after, index: rows.length });
+        rows = [...rows, after];
+      }
+    }
+    if (edits.length) { editItems(edits.length === 1 ? edits[0] : { symbol: target, layer: "batch", edits, name: "plan levels" }); showGroup("levels"); }
+    listAlerts().then((data) => setAlertEdit({ at: Date.now() / 1000, data })).catch(() => undefined);
+  };
+  const latestLabelPlan = useRef(labelPlan);
+  useEffect(() => { latestLabelPlan.current = labelPlan; });
+  useEffect(() => {
+    const confirmed = (event: Event) => latestLabelPlan.current((event as CustomEvent<PlanConfirmed>).detail);
+    window.addEventListener(PLAN_CONFIRMED, confirmed);
+    return () => window.removeEventListener(PLAN_CONFIRMED, confirmed);
+  }, []);
+  // Above the conversation: the symbol's position, armed plans and what is new, and "Plan a trade" with what this chart
+  // shows, read at the press so the chart's refreshes never re-render the panel.
+  const planLine = useRef<() => string>(() => "");
+  const loopStrip = useCallback((actions: PanelActions) => isMacroSymbol(symbol) ? null
+    : <><StartPlan ask={planAsk} actions={actions} onStarted={planStarted} />
+      <CopilotLoop key={symbol} symbol={symbol} narrow={narrow} actions={actions} context={() => planLine.current()} /></>, [symbol, narrow, planAsk, planStarted]);
+  // "Look at my chart": the main chart as a plan saves it (snapshotFor) and one line of what it shows, read at the press.
+  const chartLook = useRef<() => Promise<ChartLook>>(() => Promise.reject(new Error("The chart is not ready.")));
+  const look = useCallback(() => chartLook.current(), []);
+  const copilotPanel = <CopilotPanel variant="panel" pageSymbol={symbol} pageContext={`Charts · ${symbol} ${settings.intervals[0]} chart`} onClose={closeCopilot} strip={loopStrip}
+    look={isMacroSymbol(symbol) ? undefined : look} />;
   // A desktop and full screen fill their box: the main chart takes the height
   // the smaller charts leave, measured by the browser, not estimated (C7.3).
   const fill = !narrow || immersive;
@@ -1262,7 +1588,7 @@ export default function ChartWorkspace() {
   // the provider is contacted only on Connect. Leaving Charts ends it; the
   // heatmap is memory only and starts empty on every visit.
   const [level2Seen, setLevel2Seen] = useState(false);
-  const level2Open = owner && dockShown && dock.tab === "level2";
+  const level2Open = owner && !isMacroSymbol(symbol) && dockShown && dock.tab === "level2";
   useEffect(() => { if (level2Open) setLevel2Seen(true); }, [level2Open]);
   // One heatmap per ticker, created on its first Connect, so looking at another
   // symbol never discards what an earlier one collected on this visit.
@@ -1280,7 +1606,7 @@ export default function ChartWorkspace() {
     try { localStorage.setItem(FLOW_KEY, JSON.stringify(next)); } catch { /* remembered for this visit only */ }
   }, []);
   const addBook = useCallback((event: { symbol: string; books: Parameters<DepthHeatmap["add"]>[0] }) => heatmaps.get(event.symbol.slice(3))?.add(event.books), [heatmaps]);
-  const depthSession = useDepthSession({ active: owner && level2Seen, onBook: addBook });
+  const depthSession = useDepthSession({ active: owner && !isMacroSymbol(symbol) && level2Seen, onBook: addBook });
   const { connect: startDepth } = depthSession;
   const connectDepth = useCallback((ticker: string) => {
     if (!heatmaps.has(ticker)) heatmaps.set(ticker, new DepthHeatmap());
@@ -1289,9 +1615,9 @@ export default function ChartWorkspace() {
   // The session's ticker joins the inputs so the main chart picks up a heatmap created on Connect.
   const depthTicker = depthSession.symbol;
   // The heatmap is drawn only on 1m-5m candles; wider candles turn it into a smear.
-  const heatAllowed = (INTERVAL_SECONDS[slots[0]?.interval] ?? Infinity) <= 300;
+  const heatAllowed = !isMacroSymbol(symbol) && (INTERVAL_SECONDS[slots[0]?.interval] ?? Infinity) <= 300;
   // Recorded tickers need no Connect: the recorder's data, about five seconds behind.
-  const recorded = useRecordedDepth(symbol, { active: owner && (flow.levels || flow.profile || flow.heatmap), history: flow.heatmap && heatAllowed, kind: flow.kind });
+  const recorded = useRecordedDepth(symbol, { active: owner && !isMacroSymbol(symbol) && (flow.levels || flow.profile || flow.heatmap), history: flow.heatmap && heatAllowed, kind: flow.kind });
   const liveHere = depthTicker === symbol && depthSession.started;
   const depth = useMemo(() => {
     if (!owner || !flow.heatmap || !heatAllowed) return null;
@@ -1449,101 +1775,124 @@ export default function ChartWorkspace() {
    */
   const slotHidden = (index: number) => shown === null || shown === index ? "" : fill ? "invisible" : "h-0 overflow-hidden invisible";
   /** A chart's box inside its slot: over the whole grid when maximized there, else filling the slot where slots are sized. */
-  const slotInner = (index: number, flexed: boolean) => shown === index && fill ? "absolute inset-1 z-20 flex flex-col bg-[#0b1017]" : flexed ? "flex min-h-0 flex-1 flex-col" : "";
+  const slotInner = (index: number, flexed: boolean) => shown === index && fill ? "absolute inset-1 z-20 flex flex-col bg-background" : flexed ? "flex min-h-0 flex-1 flex-col" : "";
   // A phone or a narrow window gets 44px touch targets; a desktop gets compact ones.
   const tap = narrow ? "h-11 w-11" : "h-7 w-7";
   const control = narrow ? "h-11 min-w-11 px-2" : "h-7 min-w-7 px-1.5";
-  const sep = <span aria-hidden className="mx-0.5 h-5 shrink-0 border-l border-slate-700/70" />;
+  const sep = <span aria-hidden className="mx-0.5 h-5 shrink-0 border-l border-border" />;
   // Text beside a toolbar icon on a wide screen; in a phone's More menu it always shows.
-  const label = narrow ? "" : "hidden 2xl:inline";
+  const label = narrow ? "" : "hidden min-[1800px]:inline";
+  // A button's name that shows from 1800px and below it stays the button's name, so the toolbar keeps to one row on a laptop.
+  const named = narrow ? "sr-only" : "sr-only min-[1800px]:not-sr-only";
   // The dock's tabs: a press opens that panel, a second press closes the dock. A phone's top row has room for two;
   // its strike ladder opens from the More menu.
   const dockTabs = ([["watchlist", "Watchlist", List, "Watchlist, levels and your latest fills"], ["layers", "Layers", LayersIcon, "Layers: show, hide, lock and delete what the charts draw"],
     ["options", "Strike ladder", Rows3, "Strike ladder: open interest, volume and gamma by strike"], ["level2", "Level 2", ListOrdered, "Level 2: a manual depth session and heatmap"]] as const)
     .filter(([tab]) => (!narrow || (tab !== "options" && tab !== "level2")) && (tab !== "level2" || owner)).map(([tab, name, Icon, hint]) =>
-    <button key={tab} aria-label={name} aria-expanded={dockShown && dock.tab === tab} title={hint} onClick={() => toggleDock(tab)} className={`${plain(dockShown && dock.tab === tab)} ${control}`}><Icon size={14} /></button>);
-  const level2Button = (close: () => void) => owner && <button aria-label="Level 2" title="Level 2: a manual depth session and heatmap" onClick={() => { close(); showDock("level2"); }}
+    <button key={tab} aria-label={name} aria-expanded={dockShown && dock.tab === tab} title={hint} onClick={() => toggleDock(tab)} className={`${plain(dockShown && dock.tab === tab, opened)} ${control}`}><Icon size={14} /></button>);
+  const level2Button = (close: () => void) => owner && !isMacroSymbol(symbol) && <button aria-label="Level 2" title="Level 2: a manual depth session and heatmap" onClick={() => { close(); showDock("level2"); }}
     className={`${plain(false)} ${control} text-[11px]`}><ListOrdered size={13} /><span>Level 2</span></button>;
-  const ladderButton = (close: () => void) => <button aria-label="Strike ladder" title="Strike ladder: open interest, volume and gamma by strike" onClick={() => { close(); showDock("options"); }}
+  const ladderButton = (close: () => void) => !isMacroSymbol(symbol) && <button aria-label="Strike ladder" title="Strike ladder: open interest, volume and gamma by strike" onClick={() => { close(); showDock("options"); }}
     className={`${plain(false)} ${control} text-[11px]`}><Rows3 size={13} /><span>Strike ladder</span></button>;
 
   // Linked ranges sit in the toolbar on a desktop; on a phone they and the smaller charts' height are in its More menu, with pause, refresh and the shortcuts.
   const secondary = <>
     <button aria-label="Link time ranges" aria-pressed={settings.linkRange} onClick={() => setSettings((s) => ({ ...s, linkRange: !s.linkRange }))} title="Scroll and zoom every chart to the same time window"
-      className={`${plain(settings.linkRange)} ${control} text-[11px]`}><Link2 size={13} /><span className={label}>Link time ranges</span></button>
+      className={`${plain(settings.linkRange, opened)} ${control} text-[11px]`}><Link2 size={13} /><span className={label}>Link time ranges</span></button>
     {/* On a wide screen the divider above the smaller charts sets their height (C7.4). */}
-    {multi && narrow && <div role="group" aria-label="Small chart height" title="Height of the smaller charts" className="flex shrink-0 overflow-hidden rounded border border-slate-700/70 text-[10px]">
+    {multi && narrow && <div role="group" aria-label="Small chart height" title="Height of the smaller charts" className="flex shrink-0 overflow-hidden rounded border border-border text-[10px]">
       {(["compact", "normal", "tall"] as SmallChartSize[]).map((size) => <button key={size} aria-pressed={settings.smallSize === size} aria-label={`${size} small charts`} onClick={() => setSettings((s) => ({ ...s, smallSize: size }))}
-        className={`h-11 min-w-11 px-1.5 ${settings.smallSize === size ? "bg-slate-800 text-slate-200" : "text-slate-500 hover:text-slate-300"}`}>{size === "compact" ? "S" : size === "normal" ? "M" : "L"}</button>)}
+        className={`h-11 min-w-11 px-1.5 ${settings.smallSize === size ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"}`}>{size === "compact" ? "S" : size === "normal" ? "M" : "L"}</button>)}
     </div>}
   </>;
   // One chart or five: in the toolbar on a desktop, in the More menu on a phone.
   const focusButton = (close?: () => void) => <button className={`${plain(false)} ${control} text-[11px]`} onClick={() => { close?.(); setMaximized(null); setSettings((s) => ({ ...s, layout: s.layout === "multi" ? "single" : "multi" })); }} aria-label={settings.layout === "multi" ? "Show single chart" : "Show five charts"} title={settings.layout === "multi" ? "One chart" : "Five charts"}>
           {settings.layout === "multi" ? <Square size={13} /> : <Columns3 size={13} />}{!narrow && <span className={label}>{settings.layout === "multi" ? "Focus" : "Five charts"}</span>}</button>;
-  const pauseButton = <button className={`${plain(paused, "bg-amber-400/15 text-amber-300")} ${control} text-[11px]`} onClick={() => setPaused((v) => !v)} aria-label={paused ? "Resume chart updates" : "Pause chart updates"} title={paused ? "Resume updates" : "Pause updates"}>{paused ? <Play size={13} /> : <Pause size={13} />}<span className={label}>{paused ? "Resume" : "Pause"}</span></button>;
+  const pauseButton = <button className={`${plain(paused)} ${control} text-[11px]`} onClick={() => setPaused((v) => !v)} aria-label={paused ? "Resume chart updates" : "Pause chart updates"} title={paused ? "Resume updates" : "Pause updates"}>{paused ? <Play size={13} /> : <Pause size={13} />}<span className={label}>{paused ? "Resume" : "Pause"}</span></button>;
   const refreshButton = <button className={`${plain(false)} ${control}`} disabled={loading} aria-label="Refresh charts" title="Refresh now" onClick={() => { if (!inFlight.current) refreshNow.current(); }}><RefreshCw size={13} className={loading ? "animate-spin" : ""} /></button>;
-  const keysButton = <button className={`${plain(help)} ${control} hidden sm:inline-flex`} onClick={() => { if (palette === null && !layoutMenu) setHelp(true); }} aria-label="Keyboard shortcuts" aria-haspopup="dialog" aria-expanded={help} title="Keyboard shortcuts (?)"><Keyboard size={13} /></button>;
+  const keysButton = <button className={`${plain(help, opened)} ${control} hidden sm:inline-flex`} onClick={() => { if (palette === null && !layoutMenu) setHelp(true); }} aria-label="Keyboard shortcuts" aria-haspopup="dialog" aria-expanded={help} title="Keyboard shortcuts (?)"><Keyboard size={13} /></button>;
 
   // What the data is, and the chart library's attribution: in the status strip on a desktop, in the More menu on a phone.
-  const about = <p className="w-72 whitespace-normal text-[11px] leading-5 text-slate-300">{latest?.history_note ?? "US stock and ETF charts powered by Tradier."} RTH VWAP uses minute HLC3 and resets at 9:30 ET. Live trade prices update candles while connected; volume and studies reconcile from Tradier every 15 seconds. Watchlist quotes may show the regular close after hours.</p>;
-  const attribution = <span><a href="https://www.tradingview.com/" target="_blank" rel="noreferrer" className="hover:text-slate-300">TradingView Lightweight Charts™</a> <a href="/lightweight-charts-NOTICE.txt" className="hover:text-slate-300">Copyright (с) 2025 TradingView, Inc.</a></span>;
+  const about = <p className="w-72 whitespace-normal text-[11px] leading-5 text-foreground/80">{latest?.history_note ?? "US stock and ETF charts."} RTH VWAP uses minute HLC3 and resets at 9:30 ET. {!alpacaFallback && "Live trade prices update candles while connected. Volume and studies reconcile from Tradier every 15 seconds."}</p>;
+  const attribution = <span><a href="https://www.tradingview.com/" target="_blank" rel="noreferrer" className="hover:text-foreground">TradingView Lightweight Charts™</a> <a href="/lightweight-charts-NOTICE.txt" className="hover:text-foreground">Copyright (с) 2025 TradingView, Inc.</a></span>;
   // Undo, redo and the drawing tools (C1.1, C1.2): a slim rail beside the charts on a desktop, a toolbar row on a phone.
   const tools = <>
     {([["Undo", "before", edits.undo, Undo2, "⌘Z / Ctrl+Z"], ["Redo", "after", edits.redo, Redo2, "⇧⌘Z / Ctrl+Shift+Z"]] as const).map(([name, side, stack, Icon, key]) => <button key={name} aria-label={name} disabled={!stack.length}
       title={stack.length ? `${name} ${describeEdit(stack.at(-1)!, symbol)} (${key})` : `Nothing to ${name.toLowerCase()}`} onClick={() => replay(side)}
       className={`${plain(false)} ${narrow ? "h-11 w-11" : "h-8 w-8"}`}><Icon size={14} /></button>)}
-    <span aria-hidden className={narrow ? "mx-0.5 h-5 border-l border-slate-700" : "my-1 w-5 border-t border-slate-700"} />
+    <span aria-hidden className={narrow ? "mx-0.5 h-5 border-l border-border" : "my-1 w-5 border-t border-border"} />
     <div role="group" aria-label="Drawing tools" className={`flex items-center ${narrow ? "" : "flex-col gap-0.5"}`}>
       {TOOLS.map(([kind, Icon]) => <button key={kind} aria-label={`Draw ${TOOL_NAMES[kind].toLowerCase()}`} aria-pressed={tool === kind} title={tool === kind ? "Cancel drawing (Esc)" : TOOL_NAMES[kind]} onClick={() => chooseTool(kind)}
-        className={`${plain(tool === kind, "bg-blue-400/15 text-blue-300")} ${narrow ? "h-11 w-11" : "h-8 w-8"}`}><Icon size={14} /></button>)}
+        className={`${plain(tool === kind)} ${narrow ? "h-11 w-11" : "h-8 w-8"}`}><Icon size={14} /></button>)}
+      {copilotOn && !isMacroSymbol(symbol) && <button aria-label={planPair ? planThisName(planPair) : "Plan this"} disabled={!planPair} onClick={planThis}
+        title={planPair ? `${planThisName(planPair)}: ${pairText(planPair)}. Opens the copilot with it; nothing is sent until you press Send.` : "Plan this: draw or select two price levels (or one invalidation), then the copilot drafts the plan around them"}
+        className={`${plain(false)} ${narrow ? "h-11 w-11" : "h-8 w-8"} ${planPair ? "!text-primary" : ""} disabled:opacity-40`}><Target size={14} /></button>}
       <button aria-label="Magnet" aria-pressed={settings.magnet} title="Magnet: anchors snap to the nearest open, high, low or close (or hold ⌘/Ctrl)" onClick={() => setSettings((s) => ({ ...s, magnet: !s.magnet }))}
-        className={`${plain(settings.magnet, "bg-amber-400/15 text-amber-300")} ${narrow ? "h-11 w-11" : "h-8 w-8"}`}><Magnet size={14} /></button>
+        className={`${plain(settings.magnet)} ${narrow ? "h-11 w-11" : "h-8 w-8"}`}><Magnet size={14} /></button>
     </div>
   </>;
 
+  // The 30-day average volume for the price card: the symbol overview's, cached a day on the server.
+  const [averageVolume, setAverageVolume] = useState<{ symbol: string; value: number | null } | null>(null);
+  const cardSymbol = settings.symbol;
+  useEffect(() => {
+    if (isMacroSymbol(cardSymbol) || !(narrow ? sheet : dockShown) || dock.tab !== "watchlist") return;
+    const controller = new AbortController();
+    // Only the symbol stepped to and left: a quick run through the watchlist reads nothing on the way.
+    const timer = setTimeout(() => fetchSymbolOverview(cardSymbol, controller.signal).then((data) => setAverageVolume({ symbol: cardSymbol, value: data.datasets?.statistics?.average_volume_30_day ?? null }))
+      .catch(() => { if (!controller.signal.aborted) setAverageVolume({ symbol: cardSymbol, value: null }); }), 300);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [cardSymbol, narrow, sheet, dockShown, dock.tab]);
+  // A dock dragged wider (or a phone's sheet) has room for the dollar change too.
+  const watchWide = narrow || dockWidth >= 300;
   // The watchlist tab: the list, then the main symbol's levels and its latest fills, like a details pane under a watchlist.
   const watchlistPanel = <>
     <section aria-label="Watchlist">
-      <div className="flex items-center justify-between border-b border-slate-700/40 py-1 pl-3 pr-1"><h2 className="text-xs font-medium text-slate-200">Watchlist <span className="ml-1 text-slate-500">{settings.watchlist.length}</span></h2>
+      <div className="flex items-center justify-between border-b border-border py-1 pl-3 pr-1"><h2 className="text-xs font-medium text-foreground">Watchlist <span className="ml-1 text-muted-foreground">{settings.watchlist.length}</span></h2>
         <div className="flex items-center gap-0.5">
           {([[-1, "Previous", "Shift+Space", ChevronUp], [1, "Next", "Space", ChevronDown]] as const).map(([by, name, key, Icon]) => <button key={name} aria-label={`${name} watchlist symbol`} title={`${name} symbol (${key})`} disabled={!settings.watchlist.length}
             onClick={() => { const next = stepWatchlist(settings.watchlist, settings.symbol, by); if (next) chooseSymbol(next); }} className={`${plain(false)} ${tap}`}><Icon size={14} /></button>)}
           <button aria-label={`Add ${settings.symbol} to watchlist`} title={`Add ${settings.symbol}`} disabled={settings.watchlist.includes(settings.symbol) || settings.watchlist.length >= 30} onClick={() => setSettings((s) => ({ ...s, watchlist: [...s.watchlist, s.symbol] }))} className={`${plain(false)} ${tap}`}><Plus size={14} /></button>
           <button aria-label="Close watchlist" title="Close the side panel" onClick={() => showDock(null)} className={`${plain(false)} ${tap}`}><X size={14} /></button>
         </div></div>
-      <div className="grid grid-cols-[1fr_60px_54px_18px] gap-1 px-3 py-2 text-[9px] uppercase tracking-wider text-slate-600"><span>Symbol</span><span className="text-right">Quote</span><span className="text-right">Chg%</span></div>
+      <div className={`grid ${watchWide ? "grid-cols-[1fr_54px_44px_50px_38px_18px]" : "grid-cols-[1fr_54px_50px_38px_18px]"} gap-1 border-b py-2 pl-3 pr-2 text-xs font-medium text-muted-foreground`}><span>Symbol</span><span className="text-right">Last</span>{watchWide && <span className="text-right">Chg</span>}<span className="text-right">Chg%</span><span className="text-right">Vol</span></div>
       {settings.watchlist.map((symbol) => {
         const quote = latest?.quotes.find((q) => q.symbol === symbol);
         const watchLive = { store: stream, key: streamKey, symbol, session, fetched: 0 } satisfies LiveFeed;
-        return <div key={symbol} className={`group flex items-center border-l-2 ${settings.symbol === symbol ? "border-sky-400 bg-sky-400/5" : "border-transparent hover:bg-slate-800/50"}`}>
+        return <div key={symbol} data-watch-item={symbol} draggable={!narrow} onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", symbol); setDragging({ symbol, over: null }); }}
+          onDragOver={(event) => { if (!dragging) return; event.preventDefault(); event.dataTransfer.dropEffect = "move"; if (dragging.over !== symbol) setDragging({ ...dragging, over: symbol }); }}
+          onDrop={(event) => { event.preventDefault(); if (dragging && dragging.symbol !== symbol) moveWatch(dragging.symbol, settings.watchlist.indexOf(symbol)); setDragging(null); }} onDragEnd={() => setDragging(null)}
+          className={`group flex items-center border-l-2 ${dragging?.symbol === symbol ? "opacity-40" : ""} ${dragging && dragging.over === symbol && dragging.symbol !== symbol ? "shadow-[inset_0_2px_0_0_hsl(var(--primary))]" : ""} ${settings.symbol === symbol ? "border-primary bg-primary/5" : "border-transparent hover:bg-secondary"}`}>
           {/* On a phone, charting a symbol closes the sheet so the chart shows. */}
-          <button data-watch-row onKeyDown={watchKey} onClick={() => { chooseSymbol(symbol); if (narrow) setSheet(false); }} aria-label={`Chart ${symbol}`} aria-current={settings.symbol === symbol || undefined} className={`grid min-w-0 flex-1 grid-cols-[1fr_60px_54px] items-center gap-1 pl-2.5 pr-1 text-[11px] ${narrow ? "min-h-11 py-2" : "py-2.5"}`}><span className="truncate text-left font-medium text-slate-200">{symbol}</span><WatchlistQuote live={watchLive} quote={quote} market={latest?.market} paused={paused} /></button>
-          <button aria-label={`Remove ${symbol} from watchlist`} className={`inline-flex shrink-0 items-center justify-center rounded text-slate-600 hover:text-rose-300 ${narrow ? "h-11 w-11" : "mr-2 p-0.5"}`} onClick={() => setSettings((s) => ({ ...s, watchlist: s.watchlist.filter((v) => v !== symbol) }))}><X size={12} /></button>
+          <button data-watch-row data-symbol={symbol} title="Drag to reorder, or Shift+Up/Down" onKeyDown={watchKey} onClick={() => { chooseSymbol(symbol); if (narrow) setSheet(false); }} aria-label={`Chart ${symbol}`} aria-current={settings.symbol === symbol || undefined} className={`grid min-w-0 flex-1 ${watchWide ? "grid-cols-[1fr_54px_44px_50px_38px]" : "grid-cols-[1fr_54px_50px_38px]"} items-center gap-1 pl-2.5 pr-1 text-[11px] ${narrow ? "min-h-11 py-2" : "py-2.5"}`}><span className="truncate text-left font-medium text-foreground">{symbol}</span><WatchlistQuote live={watchLive} quote={quote} market={latest?.equity_market ?? latest?.market} paused={paused} wide={watchWide} /></button>
+          <button aria-label={`Remove ${symbol} from watchlist`} className={`inline-flex shrink-0 items-center justify-center rounded text-muted-foreground hover:text-rose-300 ${narrow ? "h-11 w-11" : "mr-2 p-0.5"}`} onClick={() => setSettings((s) => ({ ...s, watchlist: s.watchlist.filter((v) => v !== symbol) }))}><X size={12} /></button>
         </div>;
       })}
-      {!settings.watchlist.length && <p className="px-3 pb-4 text-xs text-slate-500">Look up a ticker, then use + to add it.</p>}
+      {!settings.watchlist.length && <p className="px-3 pb-4 text-xs text-muted-foreground">Look up a ticker, then use + to add it.</p>}
     </section>
-    <SymbolInfo symbol={settings.symbol} price={() => referenceFor(settings.symbol)} quote={latest?.quotes.find((quote) => quote.symbol === settings.symbol)} quoteFetchedAt={latest?.fetched_at.quotes ?? null} onSelectSymbol={(peer) => { chooseSymbol(peer); if (narrow) setSheet(false); }} focus={newsFocus} onFocusHandled={() => setNewsFocus(null)} />
-    <DockSection name="levels" ariaLabel="Saved price levels" title={`${settings.symbol} levels`} count={`${levels.length}/30`} defaultOpen={levels.length > 0} forceOpen={!!levelError} narrow={narrow}
+    {!isMacroSymbol(settings.symbol) && <QuoteCard live={live} quote={selected} candle={latestCandle} market={market} average={averageVolume?.symbol === settings.symbol ? averageVolume.value : null} />}
+    {!isMacroSymbol(settings.symbol) && <SymbolInfo onPeers={() => setContextFocus({ symbol: settings.symbol, target: "peers", n: Date.now() })} contextFocus={contextFocus} onContextHandled={() => setContextFocus(null)} radarOrigin={radarOrigin} positions={feedFor(settings.symbol)?.positions} comparisonGroup={comparisonGroup} onComparisonGroup={setComparisonGroup} symbol={settings.symbol} price={() => referenceFor(settings.symbol)} quote={latest?.quotes.find((quote) => quote.symbol === settings.symbol)} quoteFetchedAt={latest?.fetched_at.quotes ?? null} onSelectSymbol={(peer) => { chooseSymbol(peer); if (narrow) setSheet(false); }} focus={newsFocus} onFocusHandled={() => setNewsFocus(null)} />}
+    {!isMacroSymbol(settings.symbol) && <><DockSection name="levels" ariaLabel="Saved price levels" title={`${settings.symbol} levels`} count={`${levels.length}/30`} defaultOpen={levels.length > 0} forceOpen={!!levelError} narrow={narrow}
+
       info="Save support, resistance, or a price you’re watching."
-      status={settings.hiddenGroups.levels ? <button onClick={() => showGroup("levels")} title="Levels are hidden on every chart" className={`inline-flex items-center gap-1 rounded px-1 text-[10px] text-amber-300 hover:bg-slate-800 ${narrow ? "min-h-11" : ""}`}><EyeOff size={11} />Hidden · Show</button> : undefined}
+      status={settings.hiddenGroups.levels ? <button onClick={() => showGroup("levels")} title="Levels are hidden on every chart" className={`inline-flex items-center gap-1 rounded px-1 text-[10px] text-amber-300 hover:bg-secondary ${narrow ? "min-h-11" : ""}`}><EyeOff size={11} />Hidden · Show</button> : undefined}
       action={(reveal) => <button aria-label="Add level" title={`Add a ${settings.symbol} level`} onClick={() => { reveal(); window.setTimeout(() => levelPriceInput.current?.focus(), 0); }}
-        className={`inline-flex shrink-0 items-center justify-center rounded text-slate-500 hover:bg-slate-800 hover:text-slate-200 ${narrow ? "h-11 w-11" : "h-6 w-6"}`}><Plus size={13} /></button>}>
-      {levels.map((level) => <div key={level.id} className={`mb-2 flex items-center gap-2 text-[11px] ${level.hidden ? "opacity-60" : ""}`}><span className="h-px w-3" style={{ background: level.color ?? "#60a5fa" }} /><span className="min-w-0 flex-1 truncate text-slate-400">{level.label}</span>
-        {level.locked && <Lock size={11} className="text-slate-500" aria-label="Locked" />}
-        {level.hidden && <button aria-label={`Show ${level.label}`} title="Hidden on the charts. Show it." onClick={() => editItem(settings.symbol, level.id, { hidden: false })} className={`inline-flex items-center justify-center text-slate-500 hover:text-slate-200 ${narrow ? "h-11 w-11" : "p-1"}`}><Eye size={12} /></button>}
-        <span className="font-mono text-blue-300" style={level.color ? { color: level.color } : undefined} title={level.was != null ? `Saved as ${price(level.was)} before a split` : undefined}>{price(level.price)}{level.was != null && <span className="ml-1 text-[10px] text-slate-500">was {price(level.was)}</span>}</span><button aria-label={`Delete ${level.label}`} onClick={() => deleteItem(settings.symbol, level.id)} className={`inline-flex items-center justify-center text-slate-600 hover:text-rose-300 ${narrow ? "h-11 w-11" : "p-1"}`}><Trash2 size={12} /></button></div>)}
+        className={`inline-flex shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground ${narrow ? "h-11 w-11" : "h-6 w-6"}`}><Plus size={13} /></button>}>
+      {levels.map((level) => <div key={level.id} className={`mb-2 flex items-center gap-2 text-[11px] ${level.hidden ? "opacity-60" : ""}`}><span className="h-px w-3" style={{ background: level.color ?? "#60a5fa" }} /><span className="min-w-0 flex-1 truncate text-muted-foreground">{level.label}</span>
+        {level.locked && <Lock size={11} className="text-muted-foreground" aria-label="Locked" />}
+        {level.hidden && <button aria-label={`Show ${level.label}`} title="Hidden on the charts. Show it." onClick={() => editItem(settings.symbol, level.id, { hidden: false })} className={`inline-flex items-center justify-center text-muted-foreground hover:text-foreground ${narrow ? "h-11 w-11" : "p-1"}`}><Eye size={12} /></button>}
+        <span className="font-mono text-foreground" style={level.color ? { color: level.color } : undefined} title={level.was != null ? `Saved as ${price(level.was)} before a split` : undefined}>{price(level.price)}{level.was != null && <span className="ml-1 text-[10px] text-muted-foreground">was {price(level.was)}</span>}</span><button aria-label={`Delete ${level.label}`} onClick={() => deleteItem(settings.symbol, level.id)} className={`inline-flex items-center justify-center text-muted-foreground hover:text-rose-300 ${narrow ? "h-11 w-11" : "p-1"}`}><Trash2 size={12} /></button></div>)}
       <form onSubmit={(e) => { e.preventDefault(); addLevel(Number(levelPrice)); }} className="space-y-2">
-        <input aria-label="Level label" placeholder="Label (optional)" value={levelLabel} maxLength={30} onChange={(e) => setLevelLabel(e.target.value)} className={`w-full rounded border border-slate-700 bg-[#10151e] px-2 text-xs outline-none focus:border-sky-600 ${narrow ? "h-11" : "h-8"}`} />
-        <div className="flex gap-2"><input ref={levelPriceInput} aria-label="Level price" type="number" step="any" min="0.000001" required placeholder="Price" value={levelPrice} onChange={(e) => setLevelPrice(e.target.value)} className={`min-w-0 flex-1 rounded border border-slate-700 bg-[#10151e] px-2 font-mono text-xs outline-none focus:border-sky-600 ${narrow ? "h-11" : "h-8"}`} /><button type="submit" aria-label="Save price level" className={button(narrow ? "h-11 w-11" : "h-8 px-2.5")}><Plus size={14} /></button></div>
+        <input aria-label="Level label" placeholder="Label (optional)" value={levelLabel} maxLength={30} onChange={(e) => setLevelLabel(e.target.value)} className={`w-full rounded border border-border bg-background px-2 text-xs outline-none focus:border-ring ${narrow ? "h-11" : "h-8"}`} />
+        <div className="flex gap-2"><input ref={levelPriceInput} aria-label="Level price" type="number" step="any" min="0.000001" required placeholder="Price" value={levelPrice} onChange={(e) => setLevelPrice(e.target.value)} className={`min-w-0 flex-1 rounded border border-border bg-background px-2 font-mono text-xs outline-none focus:border-ring ${narrow ? "h-11" : "h-8"}`} /><button type="submit" aria-label="Save price level" className={button(narrow ? "h-11 w-11" : "h-8 px-2.5")}><Plus size={14} /></button></div>
       </form>
       {levelError && <p role="alert" className="mt-2 text-[11px] text-amber-300">{levelError}</p>}
     </DockSection>
     <AlertsPanel data={alertData} prices={alertPrices} moved={movedWalls} narrow={narrow} onRearm={rearm} onRemove={dropAlert} />
     <DockSection name="journal" ariaLabel="Journal executions" title="On your journal" count={current?.fills.length ?? 0} defaultOpen={!!current?.fills.length} narrow={narrow}
       info="Your executions appear as arrows on the underlying chart when they fall inside a displayed candle.">
-      {current?.fills.length ? <div className="space-y-3">{current.fills.length > 5 && <p className="text-[10px] text-slate-500">Latest 5 of {current.fills.length}</p>}{current.fills.slice(-5).reverse().map((fill) => <Link key={fill.id} href={`/fills/${fill.id}`} className="block text-[11px]"><span className="text-slate-300 hover:text-sky-300">{fill.label}</span><span className="mt-0.5 block text-[10px] text-slate-600">{etTime(fill.time, true)} · {etTime(fill.time)} ET</span></Link>)}{current.fills_truncated && <p className="text-[10px] text-amber-300">Most recent 1,000 fills shown.</p>}</div> : <p className="text-[11px] leading-5 text-slate-500">No executions on this chart yet.</p>}
-    </DockSection>
+      {current?.fills.length ? <div className="space-y-3">{current.fills.length > 5 && <p className="text-[10px] text-muted-foreground">Latest 5 of {current.fills.length}</p>}{current.fills.slice(-5).reverse().map((fill) => <Link key={fill.id} href={`/fills/${fill.id}`} className="block text-[11px]"><span className="text-foreground/80 hover:text-foreground">{fill.label}</span><span className="mt-0.5 block text-[10px] text-muted-foreground">{etTime(fill.time, true)} · {etTime(fill.time)} ET</span></Link>)}{current.fills_truncated && <p className="text-[10px] text-amber-300">Most recent 1,000 fills shown.</p>}</div> : <p className="text-[11px] leading-5 text-muted-foreground">No executions on this chart yet.</p>}
+    </DockSection></>}
   </>;
   // ---- C3.4, C3.5: pre-trade capture ----
   const refreshCaptures = useCallback(() => {
@@ -1589,7 +1938,7 @@ export default function ChartWorkspace() {
   const shownPlan = newestPlan && !dismissedPlans.includes(newestPlan.id) ? newestPlan : null;
   const keepPlan = (row: Capture) => setCaptures((rows) => [row, ...rows.filter((other) => other.id !== row.id)].sort((a, b) => b.received_at - a.received_at));
   function openPlan() {
-    if (plan) return;
+    if (plan || isMacroSymbol(settings.symbol)) return;
     setMenu(null); setEntry(NO_ENTRY);
     setPlan({ symbol: settings.symbol, key: Date.now() });
     // Templates may have changed on another device since the last look.
@@ -1645,13 +1994,61 @@ export default function ChartWorkspace() {
     try { localStorage.setItem(DISMISSED_PLANS_KEY, JSON.stringify(next)); } catch { /* dismissed for this visit only */ }
   };
   const changePlan = (work: Promise<Capture>) => work.then(keepPlan).catch((failure: Error) => setNotice(failure.message));
-  const planButton = <button aria-label="Plan trade" aria-haspopup="dialog" aria-expanded={!!plan} title="Plan trade: what you are taking and your plan, before you enter (Alt+P)" onClick={openPlan}
-    className={`${plain(!!plan)} ${control} text-[11px]`}><NotebookPen size={13} /><span className={narrow ? "sr-only" : ""}>Plan trade</span></button>;
+  const railOut = !isMacroSymbol(symbol) && (railShown || !!tool);
+  /** Put the desktop rail away (cancelling a chosen tool) or bring it back, remembered on this device. */
+  const toggleRail = () => {
+    if (tool) chooseTool(tool);
+    const next = !railOut;
+    setRailShown(next);
+    try { localStorage.setItem(RAIL_KEY, next ? "1" : "0"); } catch { /* remembered for this visit only */ }
+  };
+  const planButton = !isMacroSymbol(symbol) && <button aria-label="Plan trade" aria-haspopup="dialog" aria-expanded={!!plan} title="Plan trade: what you are taking and your plan, before you enter (Alt+P)" onClick={openPlan}
+    className={`${plain(!!plan, opened)} ${control} text-[11px]`}><NotebookPen size={13} /><span className={named}>Plan trade</span></button>;
+
+  // The copilot's "Plan a trade", beside the symbol: what this chart shows goes with it, unsent.
+  const planAt = selected?.last ?? latestCandle?.close;
+  useEffect(() => {
+    planLine.current = () => {
+      // The nearest automatic level each side of the price, as the chart draws them.
+      const zones = planAt == null ? [] : autoFor(symbol)?.zones ?? [];
+      const above = zones.filter((zone) => zone.low > planAt!).sort((a, b) => a.low - b.low)[0];
+      const below = zones.filter((zone) => zone.high < planAt!).sort((a, b) => b.high - a.high)[0];
+      const zone = (z: AutoZone) => `${z.low === z.high ? price(z.low) : `${price(z.low)}–${price(z.high)}`} (${z.label})`;
+      const levels = [above && `above ${zone(above)}`, below && `below ${zone(below)}`].filter(Boolean).join(", ");
+      return planContext(`${symbol} from the ${settings.intervals[0]} chart${planAt == null ? "" : ` at ${price(planAt)}`}${levels ? ` · nearest automatic levels: ${levels}` : ""}`);
+    };
+    chartLook.current = async () => {
+      const shot = snapshotFor(symbol);
+      if (shot.context.state !== "captured") throw new Error(shot.context.reason);
+      const image = await chartImage(shot.canvas);
+      if (!image) throw new Error("The chart image could not be made.");
+      const { interval, visible_range: range, price: shown, last_candle } = shot.context;
+      const last = shown.value ?? last_candle?.close;
+      // The range is known once the chart has been moved; before that, the latest candle's time says when.
+      const days = !!range && range.to - range.from > 3 * 86400;
+      const when = range ? `, ${etTime(range.from, days)}–${etTime(range.to, days)}${days ? "" : " ET"}`
+        : last_candle ? `, as of ${etTime(last_candle.time)} ET` : "";
+      return { image, line: `Charts · ${symbol} ${interval}${last == null ? "" : `, last ${price(last)}`}${when}` };
+    };
+  });
+  const planATrade = !isMacroSymbol(symbol) && <PlanATrade symbol={symbol} origin="chart" line={`${symbol} from the ${settings.intervals[0]} chart${planAt == null ? "" : ` at ${price(planAt)}`}`}
+    className={`${PLAN_BUTTON} ${narrow ? "h-11 px-2.5" : "h-7 px-2.5"}`} />;
+  const askCopilot = copilotOn && <button type="button" aria-label="Ask Copilot" title="Ask Copilot about this chart; nothing is sent until you press Send"
+    aria-expanded={dockShown && dock.tab === "copilot"} onClick={() => toggleDock("copilot")}
+    className={`${plain(dockShown && dock.tab === "copilot", opened)} ${narrow ? "h-11 w-11" : "h-7 gap-1.5 px-2"}`}>
+    <MessagesSquare size={14} aria-hidden /><span className={narrow ? "sr-only" : ""}>Ask Copilot</span>
+  </button>;
 
   const alerts = [
-    past && <div key="past" role="status" aria-label="Past trade view" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-sky-500/30 bg-sky-500/5 px-3 py-1.5 text-xs text-sky-100">
+    current?.context_pending && <p key="context" role="status" aria-label="Chart context loading" className="text-xs text-amber-300">
+      {requestFailed ? "Supporting charts and context could not refresh." : "Loading supporting charts, levels and journal context…"}
+    </p>,
+    restored && <p key="restored" role="status" aria-label="Saved chart snapshot" className="text-xs text-amber-300">
+      Saved chart snapshot · {etTime(saved!.response.data.checked_at)} ET · {requestFailed ? "Refresh failed; prices and journal context may be outdated." : "Refreshing prices and journal context…"}
+    </p>,
+    past && <div key="past" role="status" aria-label="Past trade view" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-secondary px-3 py-1.5 text-xs text-foreground">
       <span>Showing {past.symbol} {etTime(past.from, true)}, {etTime(past.from)}{past.to !== past.from ? `–${etTime(past.to, true) === etTime(past.from, true) ? "" : `${etTime(past.to, true)}, `}${etTime(past.to)}` : ""} ET, on stored consolidated candles.</span>
-      <button onClick={backToLive} className="inline-flex min-h-7 items-center rounded border border-sky-400/40 px-2 text-sky-100 hover:bg-sky-500/15">Back to live</button></div>,
+      <button onClick={backToLive} className="inline-flex min-h-7 items-center rounded border px-2 text-foreground hover:bg-background">Back to live</button></div>,
     symbolError && <p key="symbol" className="text-xs text-amber-300" role="alert">{symbolError}</p>,
     drawError && <p key="draw" className="text-xs text-amber-300" role="alert">{drawError}</p>,
     requestFailed && <div key="error" role="alert" aria-label="Chart data error" className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-1.5 text-xs text-amber-200">{error.message}{current && <span className="ml-1">Showing the last successful data.</span>}</div>,
@@ -1660,63 +2057,85 @@ export default function ChartWorkspace() {
   ].filter(Boolean);
 
   return (
-    <div ref={root} data-testid="chart-workspace" data-immersive={immersive || undefined} className={`text-slate-300 ${immersive
-      ? "fixed inset-0 z-[70] flex flex-col bg-[#0b1017] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
-      : fill ? "flex min-h-0 flex-1 flex-col bg-[#0b1017]" : "space-y-2"}`}>
-      <header aria-label="Chart toolbar" className={`flex flex-wrap items-center gap-1 ${fill ? "shrink-0 border-b border-slate-700/50 bg-[#0e131b] px-2 py-1" : "pb-1"} ${immersive ? "pt-[max(0.25rem,env(safe-area-inset-top))]" : ""}`}>
+    <div ref={root} data-testid="chart-workspace" data-immersive={immersive || undefined} className={`text-foreground/80 ${immersive
+      ? "fixed inset-0 z-[70] flex flex-col bg-background pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
+      : fill ? "flex min-h-0 flex-1 flex-col bg-background" : "space-y-2"}`}>
+      {radarOrigin && <section aria-label="Radar origin" className="shrink-0 space-y-1 border-b bg-secondary px-3 py-2 text-xs">
+        <p className="break-words text-foreground">Opened from Radar: {radarOrigin.symbol}{radarOrigin.group ? ` · ${radarOrigin.group}` : ""} · {radarOrigin.session} {nyTime(radarOrigin.observedAt)} ET</p>
+        <p className="text-muted-foreground">Charts and peer comparisons refresh independently. This is not a replay of that observation.</p>
+        <div className="flex flex-wrap gap-3">
+          <Link href={radarReturnHref(radarOrigin)} className="inline-flex min-h-9 items-center text-foreground underline">Back to Radar</Link>
+          <button onClick={dismissRadar} className="min-h-9 text-muted-foreground">Dismiss Radar context</button>
+        </div>
+      </section>}
+      <header aria-label="Chart toolbar" className={`flex flex-wrap items-center gap-1 min-[1024px]:max-[1439px]:gap-x-0.5 ${fill ? "shrink-0 border-b border-border bg-background px-2 py-1" : "pb-1"} ${immersive ? "pt-[max(0.25rem,env(safe-area-inset-top))]" : ""}`}>
         <h1 className="sr-only">Charts</h1>
-        <form onSubmit={submitSymbol} className={`relative flex shrink-0 items-center rounded-md border border-slate-700 bg-[#10151e] ${narrow ? "h-11" : "h-8"}`}>
-          <button type="button" aria-label="Open symbol search" title="Search symbols (⌘K / Ctrl+K)" onClick={() => setPalette(0)} className={`${plain(false)} ${tap}`}><Search size={14} /></button><input aria-label="Chart symbol" value={symbolInput} placeholder={settings.symbol} onChange={(e) => setSymbolInput(e.target.value.toUpperCase())} maxLength={15} className="w-20 bg-transparent px-1 text-sm font-semibold uppercase text-slate-100 outline-none placeholder:text-slate-200" />
+        <form onSubmit={submitSymbol} className={`relative flex shrink-0 items-center rounded-md border border-border bg-background ${narrow ? "h-11" : "h-8"}`}>
+          <button type="button" aria-label="Open symbol search" title="Search symbols (⌘K / Ctrl+K)" onClick={() => setPalette(0)} className={`${plain(false)} ${tap}`}><Search size={14} /></button><input aria-label="Chart symbol" value={symbolInput} placeholder={settings.symbol} onChange={(e) => setSymbolInput(e.target.value.toUpperCase())} maxLength={15} className="w-20 bg-transparent px-1 text-sm font-semibold uppercase text-foreground outline-none placeholder:text-foreground min-[1024px]:max-[1439px]:w-14" />
           <button type="submit" aria-label="Load symbol" className={`${plain(false)} ${tap}`}><ArrowUpRight size={14} /></button>
         </form>
+        {askCopilot}
         <LiveQuote live={live} quote={selected} candle={latestCandle} market={market} />
+        {planATrade}
         {/* A phone keeps the dock's buttons beside the quote; the intervals get a row of their own that scrolls sideways. */}
         {narrow ? <div className="ml-auto flex shrink-0 items-center">{dockTabs}</div> : sep}
         <div role="group" aria-label="Main chart interval" className={`flex items-center ${narrow ? "min-w-0 basis-full overflow-x-auto" : ""}`}>
           {INTERVALS.map((interval) => <button key={interval} onClick={() => setIntervalAt(0, interval)} aria-pressed={settings.intervals[0] === interval} className={`${plain(settings.intervals[0] === interval)} ${control} text-[11px]`}>{interval}</button>)}
         </div>
         {/* A toggle that looks like one: lit while premarket and after-hours candles show. */}
-        <button aria-pressed={settings.session === "extended"} title={settings.session === "extended" ? "Showing premarket and after-hours candles. Click for the regular session only." : "Showing the regular session only. Click to add premarket and after-hours candles."} onClick={() => setSettings((s) => ({ ...s, session: s.session === "extended" ? "regular" : "extended" }))} className={`${plain(settings.session === "extended")} ${control} gap-1 whitespace-nowrap text-[11px]`}>{settings.session === "extended" ? <Check size={12} aria-hidden /> : <Square size={11} aria-hidden />}Extended hours</button>
+        <button aria-pressed={settings.session === "extended"} title={settings.session === "extended" ? "Showing premarket and after-hours candles. Click for the regular session only." : "Showing the regular session only. Click to add premarket and after-hours candles."} onClick={() => setSettings((s) => ({ ...s, session: s.session === "extended" ? "regular" : "extended" }))} className={`${plain(settings.session === "extended")} ${control} gap-1 whitespace-nowrap text-[11px]`}>{settings.session === "extended" ? <Check size={12} aria-hidden /> : <Square size={11} aria-hidden />}<span aria-hidden className="min-[1800px]:hidden">ETH</span><span className={narrow ? "sr-only" : named}>Extended hours</span></button>
         {!narrow && sep}
         <ToolbarMenu label="Chart indicators" title="Studies and fill arrows on every chart" className={`${plain(false)} ${control} text-[11px]`}
-          content={() => <div className="flex w-48 flex-col">
-            {INDICATORS.map(([key, name]) => <div key={key} className="flex items-center">
+          content={() => <div className="flex w-56 flex-col">
+            {INDICATORS.filter(([key]) => !isMacroSymbol(symbol) || !["vwap", "volume", "fills"].includes(key)).map(([key, name]) => <div key={key} className="flex flex-wrap items-center">
               <button aria-pressed={indicators[key]} onClick={() => toggleIndicator(key)}
-                className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-2 text-left text-[11px] hover:bg-slate-800 ${narrow ? "min-h-11" : "min-h-7"} ${indicators[key] ? "text-slate-200" : "text-slate-500"}`}>{name}{indicators[key] ? <Eye size={12} aria-hidden /> : <EyeOff size={12} aria-hidden />}</button>
+                className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-2 text-left text-[11px] hover:bg-secondary ${narrow ? "min-h-11" : "min-h-7"} ${indicators[key] ? "text-foreground" : "text-muted-foreground"}`}>{name}{indicators[key] ? <Eye size={12} aria-hidden /> : <EyeOff size={12} aria-hidden />}</button>
               {key in INDICATOR_COLORS && <label title={`${name} color`} className={`flex shrink-0 items-center justify-center ${narrow ? "h-11 w-11" : "h-7 w-7"}`}>
                 <input type="color" aria-label={`${name} color`} value={colors[key as ColorKey]} onChange={(event) => setColor(key as ColorKey, event.target.value)}
-                  className="h-4 w-4 cursor-pointer rounded border border-slate-600 bg-transparent p-0 [&::-webkit-color-swatch-wrapper]:p-0 [&::-webkit-color-swatch]:rounded-[3px] [&::-webkit-color-swatch]:border-0 [&::-moz-color-swatch]:border-0" />
+                  className="h-4 w-4 cursor-pointer rounded border border-border bg-transparent p-0 [&::-webkit-color-swatch-wrapper]:p-0 [&::-webkit-color-swatch]:rounded-[3px] [&::-webkit-color-swatch]:border-0 [&::-moz-color-swatch]:border-0" />
               </label>}
+              {key === "vwap" && <button aria-pressed={vwapBandsOn} onClick={toggleVwapBands}
+                title="RTH VWAP ±1σ (dashed); regular-session candles only. Independent of option-implied Expected move."
+                className={`flex w-full items-center justify-between gap-2 rounded px-2 text-left text-[11px] hover:bg-secondary ${narrow ? "min-h-11" : "min-h-7"} ${vwapBandsOn ? "text-foreground" : "text-muted-foreground"}`}>VWAP bands ±1σ{vwapBandsOn ? <Eye size={12} aria-hidden /> : <EyeOff size={12} aria-hidden />}</button>}
             </div>)}
             <button onClick={() => setSettings((s) => ({ ...s, indicatorColors: {} }))} disabled={!Object.keys(settings.indicatorColors).length}
-              className={`rounded px-2 text-left text-[11px] text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:text-slate-600 disabled:hover:bg-transparent ${narrow ? "min-h-11" : "min-h-7"}`}>Reset colors</button>
-            <div role="group" aria-label="Zoom speed" title="How fast the wheel or a trackpad pinch zooms the charts. Remembered on this device." className="mt-1 border-t border-slate-700/60 px-2 pt-1.5">
-              <div className="pb-1 text-[10px] text-slate-500">Zoom speed · this device</div>
-              <div className="flex overflow-hidden rounded border border-slate-700/70">
+              className={`rounded px-2 text-left text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent ${narrow ? "min-h-11" : "min-h-7"}`}>Reset colors</button>
+            <div role="group" aria-label="Zoom speed" title="How fast the wheel or a trackpad pinch zooms the charts. Remembered on this device." className="mt-1 border-t border-border px-2 pt-1.5">
+              <div className="pb-1 text-[10px] text-muted-foreground">Zoom speed · this device</div>
+              <div className="flex overflow-hidden rounded border border-border">
                 {(Object.keys(ZOOM_SPEED_NAMES) as ZoomSpeed[]).map((speed) => <button key={speed} aria-pressed={zoomSpeed === speed} onClick={() => { writeZoomSpeed(speed); setZoomSpeed(speed); }}
-                  className={`flex-1 px-1 text-[11px] ${narrow ? "min-h-11" : "min-h-6"} ${zoomSpeed === speed ? "bg-slate-800 text-slate-200" : "text-slate-500 hover:text-slate-300"}`}>{ZOOM_SPEED_NAMES[speed]}</button>)}
+                  className={`flex-1 px-1 text-[11px] ${narrow ? "min-h-11" : "min-h-6"} ${zoomSpeed === speed ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"}`}>{ZOOM_SPEED_NAMES[speed]}</button>)}
               </div>
             </div>
-          </div>}><SlidersHorizontal size={13} aria-hidden /><span className={narrow ? "sr-only" : ""}>Indicators</span>{!narrow && <ChevronDown size={12} aria-hidden />}</ToolbarMenu>
+          </div>}><SlidersHorizontal size={13} aria-hidden /><span className={named}>Indicators</span>{!narrow && <ChevronDown size={12} aria-hidden />}</ToolbarMenu>
         {settings.studiesHidden && <button onClick={toggleStudies} title="Indicators are hidden on every chart" className={`${plain(false)} ${control} gap-1 text-[10px] !text-amber-300`}><EyeOff size={11} />Indicators hidden · Show</button>}
-        <button className={`${plain(layoutMenu)} ${control} text-[11px]`} onClick={() => { if (palette === null) setLayoutMenu(true); }} aria-haspopup="dialog" aria-expanded={layoutMenu} title="Saved layouts"><LayoutGrid size={13} /><span className={narrow ? "sr-only" : ""}>Layouts</span>{inUse && <span className={narrow ? "sr-only" : "max-w-24 truncate text-sky-300"}>{inUse.name}</span>}</button>
+        <button className={`${plain(layoutMenu, opened)} ${control} text-[11px]`} onClick={() => { if (palette === null) setLayoutMenu(true); }} aria-haspopup="dialog" aria-expanded={layoutMenu} title="Saved layouts"><LayoutGrid size={13} /><span className={named}>Layouts</span>{inUse && <span className={narrow ? "sr-only" : "max-w-24 truncate text-foreground"}>{inUse.name}</span>}</button>
+        {!narrow && <button className={`${plain(macroArrangement(settings))} ${control} text-[11px]`} aria-label="Macro layout" onClick={() => choosePreset(LAYOUT_PRESETS.find((p) => p.id === "macro")!)}>Macro</button>}
+        {techReturn && (!narrow || techReturn.active) && <button className={`${plain(false)} ${control} text-[11px]`} aria-label="Back to Tech" onClick={backToTech}>Tech</button>}
         {!narrow && focusButton()}
-        {narrow && <button aria-label={drawOpen || tool ? "Hide drawing tools" : "Show drawing tools"} aria-expanded={drawOpen || !!tool} title="Drawing tools, undo and redo"
-          onClick={() => { if (tool) chooseTool(tool); setDrawOpen((open) => !(open || !!tool)); }} className={`${plain(drawOpen || !!tool, "bg-blue-400/15 text-blue-300")} ${control}`}><Pencil size={14} aria-hidden /></button>}
+        {narrow ? <button aria-label={drawOpen || tool ? "Hide drawing tools" : "Show drawing tools"} aria-expanded={drawOpen || !!tool} title="Drawing tools, undo and redo"
+          onClick={() => { if (tool) chooseTool(tool); setDrawOpen((open) => !(open || !!tool)); }} className={`${plain(drawOpen || !!tool, opened)} ${control}`}><Pencil size={14} aria-hidden /></button>
+          : <button aria-label={railOut ? "Hide drawing tools" : "Show drawing tools"} aria-expanded={railOut} title={railOut ? "Hide the drawing tools for a wider chart (remembered on this device)" : "Drawing tools, undo and redo"}
+            onClick={toggleRail} className={`${plain(railOut, opened)} ${control}`}><Pencil size={13} aria-hidden /></button>}
         {!narrow && secondary}
+        {owner && !isMacroSymbol(settings.symbol) && <div role="group" aria-label="Chart context shortcuts" className="flex flex-wrap items-center gap-1">
+          <button type="button" onClick={() => { setContextFocus({ symbol: settings.symbol, target: "peers", n: Date.now() }); showDock("watchlist"); }} className={`${plain(false)} ${control} whitespace-nowrap text-[11px]`}>Peers</button>
+          {feedFor(settings.symbol)?.positions?.some((position) => position.instrument === "option") && <button type="button" onClick={() => { setContextFocus({ symbol: settings.symbol, target: "holding", n: Date.now() }); showDock("watchlist"); }} className={`${plain(false)} ${control} whitespace-nowrap text-[11px]`}>Holding context</button>}
+        </div>}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
           {narrow
             // A phone keeps one row of controls: the rest wait in a menu.
             ? <ToolbarMenu label="More chart controls" align="right" title="More chart controls" className={`${plain(false)} ${control}`}
               content={(close) => <div className="flex w-72 flex-wrap items-center gap-1">{focusButton(close)}{secondary}{ladderButton(close)}{level2Button(close)}{pauseButton}{refreshButton}{keysButton}
-                <div className="mt-1 w-full space-y-2 border-t border-slate-700/60 pt-2 text-[10px] text-slate-500">{about}{attribution}</div></div>}><MoreHorizontal size={14} aria-hidden /><span className="sr-only">More chart controls</span></ToolbarMenu>
+                <div className="mt-1 w-full space-y-2 border-t border-border pt-2 text-[10px] text-muted-foreground">{about}{attribution}</div></div>}><MoreHorizontal size={14} aria-hidden /><span className="sr-only">More chart controls</span></ToolbarMenu>
             : <>{planButton}{sep}{pauseButton}{refreshButton}{keysButton}</>}
           {immersive
-            ? <button className={`${button(narrow ? "h-11 w-11" : "h-7 px-2.5")} !border-sky-500/60 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25`} onClick={() => setImmersive(false)} aria-label="Exit full-screen charts" title="Exit full screen (Esc)"><X size={14} />{!narrow && "Exit"}</button>
+            ? <button className={`${button(narrow ? "h-11 w-11" : "h-7 px-2.5")} !border-primary/60 bg-primary/15 text-primary hover:bg-primary/25`} onClick={() => setImmersive(false)} aria-label="Exit full-screen charts" title="Exit full screen (Esc)"><X size={14} />{!narrow && "Exit"}</button>
             : <button className={`${plain(false)} ${control}`} onClick={() => setImmersive(true)} aria-label="Enter full-screen charts" title="Full screen: hide the app navigation"><Expand size={13} /></button>}
           {!narrow && <>{sep}{dockTabs}</>}
         </div>
         {narrow && (drawOpen || tool) && <div role="toolbar" aria-label="Drawing" className="flex basis-full flex-wrap items-center">{tools}</div>}
+
       </header>
 
       {!!alerts.length && <div className={fill ? "max-h-28 shrink-0 space-y-1 overflow-y-auto px-2 pt-1" : "space-y-2"}>{alerts}</div>}
@@ -1725,7 +2144,7 @@ export default function ChartWorkspace() {
         needsLinking={needsLinking} onReview={openLinks} onUnlink={(id) => relink(unlinkCapture(id)).catch((failure: Error) => setNotice(failure.message))} />
 
       <div className={fill ? "flex min-h-0 flex-1" : ""}>
-        {!narrow && <div className="flex w-10 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-slate-700/50 py-1">{tools}</div>}
+        {!narrow && railOut && <div className="flex w-10 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-border py-1">{tools}</div>}
         {/* A maximized chart is placed over this box, outside the grid's scrolling (C7.4). */}
         <div className={fill ? "relative flex min-h-0 min-w-0 flex-1" : "relative"}>
         <div data-testid="chart-grid" data-maximized={shown ?? undefined} className={fill ? `flex min-h-0 min-w-0 flex-1 flex-col ${sized ? "" : "gap-1"} ${cover ? "overflow-hidden" : "overflow-y-auto"} overscroll-contain p-1` : "space-y-2"}>
@@ -1734,13 +2153,14 @@ export default function ChartWorkspace() {
             {slots.slice(0, 1).map((slot) => <div key={slot.index} ref={mainBox} style={sized ? { flexGrow: grow(1 - sizes.lower), flexBasis: 0 } : undefined}
               className={`${fill ? `flex flex-col ${narrow ? "h-full shrink-0" : multi ? "min-h-[320px]" : "min-h-0 flex-1"}` : ""} ${slotHidden(0)}`}>
               <div className={slotInner(0, fill)}>
-              <PriceChart id="main" main symbol={slot.symbol} interval={slot.interval} session={session} panel={panels.get(frameKey(slot))} pending={pendingFor(slot)} live={lives.get(slot.symbol)!} indicators={indicators} colors={colors} levels={visibleLevels.get(slot.symbol) ?? NO_LEVELS} drawings={visibleDrawings.get(slot.symbol) ?? NO_DRAWINGS} autoLevels={autoFor(slot.symbol)} levelEvents={feedFor(slot.symbol)?.panels[slot.interval]?.level_events} optionsNearest={optionsOn ? settings.optionsLayer.nearest : null} rangeBands={rangesOn} highlight={strike?.symbol === slot.symbol ? strike.price : null} rvol={feedFor(slot.symbol)?.rvol ?? null} earnings={feedFor(slot.symbol)?.earnings ?? null} news={newsMarkers} onNews={openNews} fillLabels={settings.fillLabels} alerts={alertMarks.get(slot.symbol) ?? NO_MARKS} positions={positionsFor(slot.symbol)} onFill={openFill} depth={slot.symbol === symbol ? depth : null} liquidity={slot.symbol === symbol ? liquidity : null} link={link} rangeLink={rangeLink} commands={commands} linkRange={settings.linkRange && multi} clock={clockFor(slot.symbol)} height={fill ? undefined : 410}
-                tool={tool} magnet={settings.magnet} toolStyle={tool && tool !== "level" ? settings.toolStyles[tool] : undefined} onDraw={addLevel} onPlace={(kind, points) => placeDrawing(slot.symbol, kind, points, "main")} onInterval={(i) => setIntervalAt(0, i)}
+              <PriceChart id="main" main symbol={slot.symbol} indexAsOf={feedFor(slot.symbol)?.intraday_as_of} interval={slot.interval} session={session} panel={panels.get(frameKey(slot))} pending={pendingFor(slot)} live={lives.get(slot.symbol)!} indicators={indicators} colors={colors} levels={isMacroSymbol(slot.symbol) ? NO_LEVELS : visibleLevels.get(slot.symbol) ?? NO_LEVELS} drawings={isMacroSymbol(slot.symbol) ? NO_DRAWINGS : visibleDrawings.get(slot.symbol) ?? NO_DRAWINGS} autoLevels={autoFor(slot.symbol)} levelEvents={feedFor(slot.symbol)?.panels[slot.interval]?.level_events} optionsNearest={optionsOn && !isMacroSymbol(slot.symbol) ? settings.optionsLayer.nearest : null} rangeBands={rangesOn && !isMacroSymbol(slot.symbol)} vwapBands={vwapBandsOn && !isMacroSymbol(slot.symbol)} volumeCandles={settings.volumeCandles && !isMacroSymbol(slot.symbol)} highlight={strike?.symbol === slot.symbol ? strike.price : null} rvol={feedFor(slot.symbol)?.rvol ?? null} earnings={feedFor(slot.symbol)?.earnings ?? null} news={newsMarkers} onNews={openNews} fillLabels={settings.fillLabels} alerts={isMacroSymbol(slot.symbol) ? NO_MARKS : alertMarks.get(slot.symbol) ?? NO_MARKS} positions={isMacroSymbol(slot.symbol) ? NO_POSITIONS : positionsFor(slot.symbol)} onFill={openFill} depth={slot.symbol === symbol ? depth : null} liquidity={slot.symbol === symbol ? liquidity : null} link={link} rangeLink={rangeLink} commands={commands} linkRange={settings.linkRange && multi} clock={clockFor(slot.symbol)} height={fill ? undefined : 410}
+                tool={isMacroSymbol(slot.symbol) ? null : tool} magnet={settings.magnet} toolStyle={tool && tool !== "level" ? settings.toolStyles[tool] : undefined} onDraw={addLevel} onPlace={(kind, points) => placeDrawing(slot.symbol, kind, points, "main")} onInterval={(i) => setIntervalAt(0, i)}
                 selected={picked?.symbol === slot.symbol ? picked.id : null} showSelection={picked?.panel === "main"} fresh={fresh} onSelect={select(slot.symbol, "main")}
+                overlay={planPair && slot.symbol === symbol && picked?.panel === "main" && picks.ids.includes(picked.id) && !tool && <PlanFromDrawing pair={planPair} narrow={narrow} onPlan={planThis} onSwap={swapPlan} />}
                 onMove={(id, value) => moveLevel(slot.symbol, id, value)} onEditDrawing={(id, patch) => editDrawing(slot.symbol, id, patch)} onDelete={(id) => deleteItem(slot.symbol, id)}
-                onMenu={openMenu(slot.symbol, "main")} onUnlock={(id) => editItem(slot.symbol, id, { locked: false })}
+                onMenu={isMacroSymbol(slot.symbol) ? undefined : openMenu(slot.symbol, "main")} onUnlock={(id) => editItem(slot.symbol, id, { locked: false })}
                 maximized={multi ? shown === 0 : undefined} onMaximize={multi ? () => toggleMaximized(0) : undefined} onPlan={narrow ? openPlan : undefined}
-                history={currentOlder[frameKey(slot)]} onNeedHistory={(before) => void loadOlder(slot, before)} onRetryHistory={() => void loadOlder(slot, undefined, true)} onVisibleRange={(range) => visibleTimes.current.set(frameKey(slot), range)} />
+                restoreRange={saved?.ranges.get(frameKey(slot)) ?? restoredRanges.current.get(frameKey(slot))} history={currentOlder[frameKey(slot)]} onNeedHistory={(before) => void loadOlder(slot, before)} onRetryHistory={() => void loadOlder(slot, undefined, true)} onVisibleRange={(range) => visibleTimes.current.set(frameKey(slot), range)} onUserMove={() => pastJumps.current.delete(frameKey(slot))} />
               </div>
             </div>)}
             {sized ? <Splitter key="rows" label="Resize main chart and smaller charts" orientation="horizontal" className={`h-1 ${cover ? "invisible" : ""}`}
@@ -1760,45 +2180,46 @@ export default function ChartWorkspace() {
                   style={sized ? { flexGrow: grow(sizes.columns[index]), flexBasis: 0, minWidth: COLUMN_MIN_PX } : undefined}
                   className={`${sized ? "flex flex-col" : shown === slot.index && !fill ? "sm:col-span-2 lg:col-span-4" : ""} min-w-0 ${slotHidden(slot.index)}`}>
                 <div className={slotInner(slot.index, sized)}>
-                <PriceChart id={`Panel ${slot.index + 1}`} symbol={slot.symbol} follows={!settings.panelSymbols[slot.index]} onPickSymbol={() => setPalette(slot.index)}
-                  notice={slot.symbol !== symbol && settings.indicators.fills && feedFor(slot.symbol)?.fills_truncated ? `Most recent 1,000 ${slot.symbol} fills shown.` : null} interval={slot.interval} session={session} panel={panels.get(frameKey(slot))} pending={pendingFor(slot)} live={lives.get(slot.symbol)!} indicators={panelIndicators[slot.index]} colors={colors} ownStudies={settings.panelStudies[slot.index]} onStudies={(next) => setPanelStudies(slot.index, next)} studiesHidden={settings.studiesHidden} levels={visibleLevels.get(slot.symbol) ?? NO_LEVELS} drawings={visibleDrawings.get(slot.symbol) ?? NO_DRAWINGS} autoLevels={autoFor(slot.symbol)} levelEvents={feedFor(slot.symbol)?.panels[slot.interval]?.level_events} optionsNearest={optionsOn ? settings.optionsLayer.nearest : null} rangeBands={rangesOn} highlight={strike?.symbol === slot.symbol ? strike.price : null} rvol={feedFor(slot.symbol)?.rvol ?? null} earnings={feedFor(slot.symbol)?.earnings ?? null} news={settings.newsOnSmall ? newsMarkers : null} newsSmall={settings.newsOnSmall} onNews={openNews} alerts={alertMarks.get(slot.symbol) ?? NO_MARKS} positions={positionsFor(slot.symbol)} onFill={openFill} magnet={settings.magnet} link={link} rangeLink={rangeLink} commands={commands} linkRange={settings.linkRange} clock={clockFor(slot.symbol)}
-                  history={currentOlder[frameKey(slot)]} onNeedHistory={(before) => void loadOlder(slot, before)} onRetryHistory={() => void loadOlder(slot, undefined, true)} onVisibleRange={(range) => visibleTimes.current.set(frameKey(slot), range)}
+                <PriceChart id={`Panel ${slot.index + 1}`} symbol={slot.symbol} indexAsOf={feedFor(slot.symbol)?.intraday_as_of} follows={!settings.panelSymbols[slot.index]} onPickSymbol={() => setPalette(slot.index)}
+                  notice={slot.symbol !== symbol && settings.indicators.fills && feedFor(slot.symbol)?.fills_truncated ? `Most recent 1,000 ${slot.symbol} fills shown.` : null} interval={slot.interval} session={session} panel={panels.get(frameKey(slot))} pending={pendingFor(slot)} live={lives.get(slot.symbol)!} indicators={panelIndicators[slot.index]} colors={colors} ownStudies={settings.panelStudies[slot.index]} onStudies={(next) => setPanelStudies(slot.index, next)} studiesHidden={settings.studiesHidden} levels={isMacroSymbol(slot.symbol) ? NO_LEVELS : visibleLevels.get(slot.symbol) ?? NO_LEVELS} drawings={isMacroSymbol(slot.symbol) ? NO_DRAWINGS : visibleDrawings.get(slot.symbol) ?? NO_DRAWINGS} autoLevels={autoFor(slot.symbol)} levelEvents={feedFor(slot.symbol)?.panels[slot.interval]?.level_events} optionsNearest={optionsOn && !isMacroSymbol(slot.symbol) ? settings.optionsLayer.nearest : null} rangeBands={rangesOn && !isMacroSymbol(slot.symbol)} vwapBands={vwapBandsOn && !isMacroSymbol(slot.symbol)} volumeCandles={settings.volumeCandles && !isMacroSymbol(slot.symbol)} highlight={strike?.symbol === slot.symbol ? strike.price : null} rvol={feedFor(slot.symbol)?.rvol ?? null} earnings={feedFor(slot.symbol)?.earnings ?? null} news={settings.newsOnSmall ? newsMarkers : null} newsSmall={settings.newsOnSmall} onNews={openNews} alerts={isMacroSymbol(slot.symbol) ? NO_MARKS : alertMarks.get(slot.symbol) ?? NO_MARKS} positions={isMacroSymbol(slot.symbol) ? NO_POSITIONS : positionsFor(slot.symbol)} onFill={openFill} magnet={settings.magnet} link={link} rangeLink={rangeLink} commands={commands} linkRange={settings.linkRange} clock={clockFor(slot.symbol)}
+                  restoreRange={saved?.ranges.get(frameKey(slot)) ?? restoredRanges.current.get(frameKey(slot))} history={currentOlder[frameKey(slot)]} onNeedHistory={(before) => void loadOlder(slot, before)} onRetryHistory={() => void loadOlder(slot, undefined, true)} onVisibleRange={(range) => visibleTimes.current.set(frameKey(slot), range)} onUserMove={() => pastJumps.current.delete(frameKey(slot))}
                   height={sized || (shown === slot.index && fill) ? undefined : shown === slot.index ? 410 : smallHeight} maximized={shown === slot.index}
                   onMaximize={() => toggleMaximized(slot.index)} onDraw={(value) => addLevel(value, slot.symbol)} onInterval={(i) => setIntervalAt(slot.index, i)}
                   selected={picked?.symbol === slot.symbol ? picked.id : null} showSelection={picked?.panel === `Panel ${slot.index + 1}`} fresh={fresh} onSelect={select(slot.symbol, `Panel ${slot.index + 1}`)}
                   onMove={(id, value) => moveLevel(slot.symbol, id, value)} onEditDrawing={(id, patch) => editDrawing(slot.symbol, id, patch)} onDelete={(id) => deleteItem(slot.symbol, id)}
-                  onMenu={openMenu(slot.symbol, `Panel ${slot.index + 1}`)} onUnlock={(id) => editItem(slot.symbol, id, { locked: false })}
+                  onMenu={isMacroSymbol(slot.symbol) ? undefined : openMenu(slot.symbol, `Panel ${slot.index + 1}`)} onUnlock={(id) => editItem(slot.symbol, id, { locked: false })}
                   onFocus={() => { setMaximized(null); setSettings((s) => focusPanel(s, slot.index)); }} />
                 </div>
               </div>]; })}
             </div>}
-          </> : <div className={`flex flex-col items-center justify-center rounded-lg border border-slate-700/50 bg-[#10151e] px-8 text-center ${fill ? "min-h-0 flex-1" : "min-h-[490px]"}`}>
-            {loading ? <Loader2 className="mb-4 animate-spin text-sky-300" size={28} /> : <ChartCandlestick className="mb-4 text-slate-600" size={36} />}
-            <p className="text-sm font-medium text-slate-200">{loading ? `Loading ${settings.symbol} candles…` : "Your chart workspace is ready"}</p>
-            <p className="mt-2 max-w-md text-xs leading-6 text-slate-500">{loading ? "Loading shared intraday and daily history from Tradier." : "Charts appear when Tradier market data is available. Your watchlist, intervals, and levels are saved to your workspace on every device."}</p>
+          </> : <div className={`flex flex-col items-center justify-center rounded-lg border border-border bg-background px-8 text-center ${fill ? "min-h-0 flex-1" : "min-h-[490px]"}`}>
+            {loading ? <Loader2 className="mb-4 animate-spin text-muted-foreground" size={28} /> : <ChartCandlestick className="mb-4 text-muted-foreground" size={36} />}
+            <p className="text-sm font-medium text-foreground">{loading ? `Loading ${settings.symbol} candles…` : "Your chart workspace is ready"}</p>
+            <p className="mt-2 max-w-md text-xs leading-6 text-muted-foreground">{loading ? "Loading intraday and daily market data." : "Charts appear when market data is available. Your watchlist, intervals, and levels are saved to your workspace on every device."}</p>
+            {narrow && <div className="mt-3">{planButton}</div>}
           </div>}
         </div>
         </div>
         {/* The dock's edge is its divider (C7.4): this device's width, never less than the charts need. */}
-        {!narrow && dockShown && <Splitter label="Resize side panel" orientation="vertical" className="w-px bg-slate-700/50"
+        {!narrow && dockShown && <Splitter label="Resize side panel" orientation="vertical" className="w-px bg-border"
           now={dockWidth} min={DOCK_WIDTH.min} max={DOCK_WIDTH.max} text={`Side panel ${dockWidth} pixels wide`}
           onDrag={dragDock} onStep={(by) => { const most = dockLimit(); keepDockWidth(clamp((dockBox.current?.getBoundingClientRect().width ?? dockWidth) - by * 16, DOCK_WIDTH.min, most)); }}
           onEdge={(to) => keepDockWidth(to === "min" ? DOCK_WIDTH.min : dockLimit())} onReset={() => keepDockWidth(DOCK_WIDTH.default)} />}
-        {!narrow && dockShown && <aside ref={dockBox} aria-label="Side panel" style={{ width: dockWidth, maxWidth: `max(${DOCK_WIDTH.min}px, calc(100% - ${GRID_MIN_PX + 40}px))` }} className="shrink-0 overflow-y-auto overscroll-contain bg-[#121924]">
-          {dock.tab === "layers" ? layersPanel(false) : dock.tab === "options" ? ladderPanel(false) : dock.tab === "level2" && owner ? level2Panel(false) : watchlistPanel}
+        {!narrow && dockShown && <aside ref={dockBox} aria-label="Side panel" style={{ width: dockWidth, maxWidth: `max(${DOCK_WIDTH.min}px, calc(100% - ${GRID_MIN_PX + 40}px))` }} className="shrink-0 overflow-y-auto overscroll-contain bg-card">
+          {dock.tab === "layers" ? layersPanel(false) : dock.tab === "options" ? ladderPanel(false) : dock.tab === "level2" && owner ? level2Panel(false) : dock.tab === "copilot" && copilotOn ? copilotPanel : watchlistPanel}
         </aside>}
       </div>
 
       {/* Provider, freshness, session and price basis stay in view however dense the charts get; attribution too. */}
-      <footer aria-label="Chart status" className={`flex items-center gap-x-3 gap-y-1 text-[10px] text-slate-500 ${fill && !narrow ? "h-6 shrink-0 whitespace-nowrap border-t border-slate-700/50 px-2" : fill ? "shrink-0 flex-wrap border-t border-slate-700/50 px-2 py-1" : "flex-wrap px-1 pt-1"}`}>
-        <FeedStatus live={live} paused={paused} delayed={!!latest?.delayed} hasData={hasData} failed={failed} loading={loading} sample={sampleChart} />
-        {marketLabel && <span aria-label="Market hours" title={market?.description ?? undefined} className={`shrink-0 rounded px-1.5 py-px ${market?.note ? "bg-amber-400/10 text-amber-300" : "bg-slate-800 text-slate-300"}`}>{marketLabel}</span>}
-        {basis && <span role="status" aria-label="Price basis" title={basisTitle} className={`shrink-0 rounded px-1.5 py-px ${basisNotes.length ? "bg-amber-400/10 text-amber-300" : "bg-slate-800 text-slate-300"}`}>
-          {basis.status === "unknown" ? "Splits unknown · prices as supplied" : `Split-adjusted${basis.splits.length ? ` · ${basis.splits.length} split${basis.splits.length > 1 ? "s" : ""}` : ""}`}</span>}
-        <LiveFooter live={live} quote={selected} candle={latestCandle} market={market} asOf={current ? current.intraday_as_of : undefined} brief={narrow && immersive} />
-        {owner && depthSession.running && <span role="status" aria-label="Level 2 session" className="flex shrink-0 items-center gap-1 rounded bg-sky-400/10 px-1.5 py-px text-sky-200">
-          <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />{depthSession.symbol} Level 2 live
-          <button onClick={depthSession.stop} className="ml-1 rounded px-1 text-sky-100 underline-offset-2 hover:underline">Stop</button></span>}
+      <footer aria-label="Chart status" className={`flex items-center gap-x-3 gap-y-1 text-[10px] text-muted-foreground ${fill && !narrow ? "h-6 shrink-0 whitespace-nowrap border-t border-border px-2" : fill ? "shrink-0 flex-wrap border-t border-border px-2 py-1" : "flex-wrap px-1 pt-1"}`}>
+        <FeedStatus live={live} paused={paused} delayed={!!latest?.delayed} hasData={hasData} failed={failed} loading={loading} sample={sampleChart} alpaca={alpacaFallback} />
+        {marketLabel && <span aria-label="Market hours" title={market?.description ?? undefined} className={`shrink-0 rounded-md px-1.5 py-px ${market?.note ? "bg-amber-400/10 text-amber-300" : "bg-secondary text-foreground/80"}`}>{marketLabel}</span>}
+        {basis && <span role="status" aria-label="Price basis" title={basis?.basis === "index_native" ? "Tradier index observations; no split adjustment applies." : basisTitle} className={`shrink-0 rounded-md px-1.5 py-px ${basisNotes.length ? "bg-amber-400/10 text-amber-300" : "bg-secondary text-foreground/80"}`}>
+          {basis.basis === "index_native" ? (symbol === "US10Y" ? "Yield % · TNX / 10" : "Index points") : basis.status === "unknown" ? "Splits unknown · prices as supplied" : `Split-adjusted${basis.splits.length ? ` · ${basis.splits.length} split${basis.splits.length > 1 ? "s" : ""}` : ""}`}</span>}
+        {!isMacroSymbol(symbol) && <LiveFooter live={live} quote={selected} candle={latestCandle} market={market} asOf={current ? current.intraday_as_of : undefined} delayed={alpacaFallback} brief={narrow && immersive} />}
+        {owner && depthSession.running && <span role="status" aria-label="Level 2 session" className="flex shrink-0 items-center gap-1 rounded-md bg-secondary px-1.5 py-px text-foreground">
+          <span className="h-1.5 w-1.5 rounded-full bg-foreground/70" />{depthSession.symbol} Level 2 live
+          <button onClick={depthSession.stop} className="ml-1 rounded px-1 text-foreground underline-offset-2 hover:underline">Stop</button></span>}
         <div className={`ml-auto flex items-center gap-x-3 gap-y-1 ${fill && !narrow ? "shrink-0" : "min-w-0 flex-wrap"}`}>
           <span role="status" aria-label="Chart settings" className={`flex items-center gap-1 ${sync === "offline" || merged ? "text-amber-300" : ""}`}>{sync === "saving" || sync === "loading" ? <Loader2 size={11} className="animate-spin" /> : <Check size={11} />}{sync !== "offline" && merged ? "Merged with changes from another device" : SYNC_TEXT[sync]}{sync === "offline" && !stored ? " · browser storage unavailable" : ""}</span>
           {!narrow && <ToolbarMenu label="About chart data" above align="right" title="About this data" className={`${plain(false)} h-5 w-5`} content={() => about}>
@@ -1816,7 +2237,7 @@ export default function ChartWorkspace() {
           onLink={(id, trade) => relink(linkCapture(id, trade))} onUnlink={(id) => relink(unlinkCapture(id))}
           onTracking={(on, accounts) => relink(saveTracking(on, accounts))} onClose={() => setLinkView(null)} />;
         return narrow ? <Sheet label="Needs linking" onClose={() => setLinkView(null)}>{view}</Sheet>
-          : <div role="dialog" aria-label="Needs linking" className="fixed right-3 top-28 z-[70] max-h-[calc(100vh-8.5rem)] w-96 overflow-y-auto overscroll-contain rounded-lg border border-slate-600 bg-[#121924] shadow-2xl">{view}</div>;
+          : <div role="dialog" aria-label="Needs linking" className="fixed right-3 top-28 z-[70] max-h-[calc(100vh-8.5rem)] w-96 overflow-y-auto overscroll-contain rounded-lg border border-border bg-card shadow-2xl">{view}</div>;
       })()}
       {tradeCard && (() => {
         const shownCard = <TradeCard key={tradeCard.key} card={tradeCard.data} loading={tradeCard.loading} error={tradeCard.error}
@@ -1824,19 +2245,23 @@ export default function ChartWorkspace() {
           onShow={(from, to) => { commands.jump({ panel: "main", times: [from, to], prices: [] }); if (narrow) setTradeCard(null); }} />;
         // A phone: a bottom sheet over the charts. Desktop: a panel over the charts' top right, leaving them live underneath.
         return narrow ? <Sheet label="Trade card" onClose={() => setTradeCard(null)}>{shownCard}</Sheet>
-          : <div role="dialog" aria-label="Trade card" className="fixed right-3 top-28 z-[70] max-h-[calc(100vh-8.5rem)] w-80 overflow-y-auto overscroll-contain rounded-lg border border-slate-600 bg-[#121924] shadow-2xl">{shownCard}</div>;
+          : <div role="dialog" aria-label="Trade card" className="fixed right-3 top-28 z-[70] max-h-[calc(100vh-8.5rem)] w-80 overflow-y-auto overscroll-contain rounded-lg border border-border bg-card shadow-2xl">{shownCard}</div>;
       })()}
       {plan && <PlanSheet key={plan.key} symbol={plan.symbol} chartSymbol={symbol} setup={captureSetup} setupError={setupError} narrow={narrow} snapshot={snapshotFor}
         onSetup={setCaptureSetup} onSaved={planSaved} onQueued={() => void outboxAll().then(setOutbox)} onRejected={() => void loadSetup()} onClose={() => setPlan(null)} />}
-      {narrow && sheet && (dock.tab === "layers" ? layersPanel(true) : dock.tab === "options" ? ladderPanel(true) : dock.tab === "level2" && owner ? level2Panel(true) : <Sheet label="Watchlist" onClose={() => showDock(null)}>{watchlistPanel}</Sheet>)}
+      {narrow && sheet && (dock.tab === "layers" ? layersPanel(true) : dock.tab === "options" ? ladderPanel(true) : dock.tab === "level2" && owner ? level2Panel(true)
+        : dock.tab === "copilot" && copilotOn ? <Sheet label="Copilot" onClose={() => showDock(null)}>{copilotPanel}</Sheet> : <Sheet label="Watchlist" onClose={() => showDock(null)}>{watchlistPanel}</Sheet>)}
       {menu && (!menu.id || menuItem) && <ChartMenu key={`${menu.panel}|${menu.id}|${menu.at.x}|${menu.at.y}`} at={menu.at} symbol={menu.symbol} price={menu.price} item={menuItem}
         layers={layerToggles} hidden={hiddenItems(menu.symbol)} alerts={menuAlerts} onAddLevel={(value) => menuAddLevel(menu.symbol, value)} onCopyPrice={(value) => void copyPrice(value)} onReset={menu.reset}
         onEdit={(patch) => { if (menu.id) editItem(menu.symbol, menu.id, patch); }} onDuplicate={() => { if (menu.id) duplicateItem(menu.symbol, menu.id, menu.panel); }}
-        onDelete={() => { if (menu.id) deleteItem(menu.symbol, menu.id); }} onClose={() => setMenu(null)} />}
-      {notice && <div role="status" aria-label="Chart notice" className="pointer-events-none fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-[85] max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-md border border-slate-600 bg-[#121924]/95 px-3 py-1.5 text-xs text-slate-200 shadow-xl">{notice}</div>}
-      {entry.typed && <div role="status" aria-label="Interval entry" className="pointer-events-none fixed left-1/2 top-1/2 z-[75] min-w-56 -translate-x-1/2 -translate-y-1/2 rounded-lg border border-slate-600 bg-[#121924]/95 px-4 py-3 text-center shadow-2xl">
-        <div className="font-mono text-2xl font-medium text-slate-100">{entry.typed}<span className="text-base text-slate-500">m</span></div>
-        <p className={`mt-1 text-[11px] ${entry.invalid ? "text-amber-300" : "text-slate-400"}`}>{entry.invalid ? `No ${entry.typed}m interval. Type 1, 3, 5, 15 or 30.` : "Enter to apply · Esc to cancel"}</p>
+        onDelete={() => { if (menu.id) deleteItem(menu.symbol, menu.id); }} onClose={() => setMenu(null)}
+        plan={planPair && menu.panel === "main" && menu.symbol === symbol && !!menu.id && picks.ids.includes(menu.id) ? { name: planThisName(planPair), detail: pairText(planPair), run: planThis } : null}
+        explain={menu.candle && !menu.id && menu.panel === "main" && menu.symbol === symbol && copilotOn && settings.intervals[0] !== "1W"
+          ? { detail: etTime(menu.candle.time, settings.intervals[0] === "1D"), run: () => explainThis(menu.candle!) } : null} />}
+      {notice && <div role="status" aria-label="Chart notice" className="pointer-events-none fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-[85] max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-md border border-border bg-card/95 px-3 py-1.5 text-xs text-foreground shadow-xl">{notice}</div>}
+      {entry.typed && <div role="status" aria-label="Interval entry" className="pointer-events-none fixed left-1/2 top-1/2 z-[75] min-w-56 -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card/95 px-4 py-3 text-center shadow-2xl">
+        <div className="font-mono text-2xl font-medium text-foreground">{entry.typed}<span className="text-base text-muted-foreground">m</span></div>
+        <p className={`mt-1 text-[11px] ${entry.invalid ? "text-amber-300" : "text-muted-foreground"}`}>{entry.invalid ? `No ${entry.typed}m interval. Type 1, 3, 5, 15 or 30.` : "Enter to apply · Esc to cancel"}</p>
       </div>}
       {layoutMenu && <LayoutMenu layouts={settings.layouts.map((layout) => layoutWithSizes(settings, layout))} current={arrangementOf(settings)} onApply={chooseLayout} onPreset={choosePreset} onSave={saveLayout} onRename={renameLayout}
         onUpdate={updateLayout} onDelete={deleteLayout} onResetSizes={narrow ? undefined : resetSizes} onClose={() => setLayoutMenu(false)} />}

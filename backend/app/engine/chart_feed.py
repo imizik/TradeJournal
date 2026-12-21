@@ -13,8 +13,10 @@ import threading
 import time
 
 import httpx
+from app.engine import market_http
 
-from app.engine import chart_levels, chart_rvol, tradier
+from app.engine.chart_timing import measured, measured_lock
+from app.engine import alpaca, chart_levels, chart_rvol, tradier
 from app.engine.chart_adjust import adjust_minutes, describe, factor_before, suspect_gaps
 from app.engine.chart_math import ET, chart_bars, market_day, normalize_bars
 from app.engine.chart_splits import UNAVAILABLE, ChartSplits, chart_splits
@@ -33,78 +35,180 @@ class CachedRead:
     expires_at: float
 
 
+PROVIDER_SLOTS = 4
+LOW_SLOTS = 2  # of those places, the most that background reads (``read(low=True)``: the desk's sparklines) hold at once
+
+
 class ChartFeed:
-    def __init__(self, splits: ChartSplits | None = None):
+    def __init__(self, splits: ChartSplits | None = None, *, use_alpaca: bool = False):
         from app.engine.chart_daily import ChartDaily  # imported here: chart_daily needs this module's errors
 
+        self.use_alpaca = use_alpaca
         self.splits = splits  # None: no split data, disclosed on every response
         self.daily = ChartDaily(self)
+        from app.engine.chart_indices import ChartIndices
+        self.indices = ChartIndices(self)
         self._lock = threading.RLock()
         self._cache: OrderedDict[tuple, CachedRead] = OrderedDict()
         self._calls: deque[float] = deque()
         self._retry_at = 0.0
         self._failed: dict[tuple, float] = {}  # per-request backoff after a timeout or provider error
+        self._flights: dict[tuple, threading.Event] = {}  # requests being read now, set when each one is done
+        # At most PROVIDER_SLOTS of the shared connection pool's eight at once (it held one when a lock spanned each call),
+        # leaving room for the alert monitors' Tradier quote reads, Alpaca history and FRED.
+        self._slots = threading.BoundedSemaphore(PROVIDER_SLOTS)
+        self._low = threading.BoundedSemaphore(LOW_SLOTS)
+        self._queued = 0  # reads waiting for a place now: a ``low`` read does not start while any are
 
-    def read(self, path: str, params: dict, ttl: int, keep: bool = True) -> tuple[dict, float, str | None]:
-        """One budgeted Tradier GET. ``keep=False`` skips the response cache (and its stale fallback):
+    def read(self, path: str, params: dict, ttl: int, keep: bool = True, low: bool = False) -> tuple[dict, float, str | None]:
+        if not low:
+            return self._read(path, params, ttl, keep)
+        # A background read: at most ``LOW_SLOTS`` at once, and it starts only when no other read is waiting for a place.
+        # It waits here, before it registers as the request in flight, so a screen's read of the same thing is never made
+        # to wait for it; once started it is an ordinary read.
+        with measured("tradier_queue"):
+            self._low.acquire()
+        try:
+            while self._queued:
+                time.sleep(0.005)
+            return self._read(path, params, ttl, keep)
+        finally:
+            self._low.release()
+
+    def _read(self, path: str, params: dict, ttl: int, keep: bool) -> tuple[dict, float, str | None]:
+        """One budgeted market-data GET. ``keep=False`` skips the response cache (and its stale fallback):
         for a large answer the caller stores itself, so it is not held twice."""
-        if not tradier.tradier_configured():
+        if self.use_alpaca:
+            if not alpaca.alpaca_configured():
+                raise ChartFeedError("Alpaca chart credentials are not configured.", "not_configured")
+            base_url, provider = alpaca.DATA_URL, "Alpaca"
+            headers = alpaca._headers()
+        elif tradier.tradier_configured():
+            base_url, provider = tradier.TRADIER_BASE_URL, "Tradier"
+            headers = {"Authorization": f"Bearer {tradier.TRADIER_API_KEY}", "Accept": "application/json"}
+        else:
             raise ChartFeedError("Connect your Tradier account to load charts. Set TRADIER_API_KEY on the private backend.", "not_configured")
-        key = (tradier.TRADIER_BASE_URL, path, tuple(sorted(params.items())))
-        # The lock also coalesces concurrent requests from several tabs/panels.
-        with self._lock:
-            now = time.time()
-            saved = self._cache.get(key) if keep else None
-            if saved:
-                self._cache.move_to_end(key)
-                if now < saved.expires_at:
-                    return saved.data, saved.fetched_at, None
-            while self._calls and self._calls[0] <= now - 60:
-                self._calls.popleft()
+        key = (base_url, path, tuple(sorted(params.items())))
+        # The lock guards the cache, the budget and the backoffs, never a provider call: different requests (a copilot
+        # turn's reads, the alert monitors, the Charts tab) go out side by side. A request already in flight is joined,
+        # not sent twice, so several tabs, panels or reads asking for the same thing still make one call.
+        while True:
+            with measured_lock(self._lock, "tradier_queue"):
+                now = time.time()
+                saved = self._cache.get(key) if keep else None
+                if saved:
+                    self._cache.move_to_end(key)
+                    if now < saved.expires_at:
+                        return saved.data, saved.fetched_at, None
+                flight = self._flights.get(key)
+                if flight is None:
+                    while self._calls and self._calls[0] <= now - 60:
+                        self._calls.popleft()
+                    try:
+                        if now < self._retry_at or len(self._calls) >= 60:
+                            raise ChartFeedError("Chart requests are cooling down to stay within the data allowance.", "rate_limited")
+                        if now < self._failed.get(key, 0):
+                            raise ChartFeedError("The chart data connection is unavailable. Retrying shortly.")
+                    except ChartFeedError as exc:
+                        return self._failure(key, saved, now, exc)
+                    self._calls.append(now)
+                    self._flights[key] = flight = threading.Event()
+                    break
+            # Wait for the caller already reading this request, then read its result (or its failure) as it left it.
+            with measured("tradier_queue"):
+                flight.wait()
+        try:
             try:
-                if now < self._retry_at or len(self._calls) >= 60:
-                    raise ChartFeedError("Chart requests are cooling down to stay within the data allowance.", "rate_limited")
-                if now < self._failed.get(key, 0):
-                    raise ChartFeedError("The chart data connection is unavailable. Retrying shortly.")
-                self._calls.append(now)
-                response = httpx.get(
-                    f"{tradier.TRADIER_BASE_URL}{path}", params=params,
-                    headers={"Authorization": f"Bearer {tradier.TRADIER_API_KEY}", "Accept": "application/json"},
-                    timeout=10,
-                )
+                with measured("tradier_queue"):
+                    with self._lock:
+                        self._queued += 1
+                    try:
+                        self._slots.acquire()
+                    finally:
+                        with self._lock:
+                            self._queued -= 1
+                now = time.time()  # deadlines (cache, backoff, cooldown) count from the call, not from the wait for a slot
+                try:
+                    with measured("history_provider" if self.use_alpaca else "tradier_provider"):
+                        response = market_http.get(
+                            f"{base_url}{path}", params=params, headers=headers,
+                            timeout=alpaca.FAST_TIMEOUT_SECONDS if self.use_alpaca else 10,
+                        )
+                finally:
+                    self._slots.release()
                 if response.status_code == 429:
-                    self._retry_at = now + 60
-                    raise ChartFeedError("Tradier's data allowance is temporarily exhausted. Retrying in one minute.", "rate_limited")
+                    with self._lock:  # a later deadline from a read that started after this one stands
+                        self._retry_at = max(self._retry_at, now + 60)
+                    raise ChartFeedError(f"{provider}'s data allowance is temporarily exhausted. Retrying in one minute.", "rate_limited")
                 if response.status_code in (401, 403):
-                    self._retry_at = now + 60
-                    raise ChartFeedError("Tradier refused market data. Check the token and account data access.", "access_denied")
+                    with self._lock:  # a later deadline from a read that started after this one stands
+                        self._retry_at = max(self._retry_at, now + 60)
+                    raise ChartFeedError(f"{provider} refused market data. Check the token and account data access.", "access_denied")
                 if response.status_code >= 400:
-                    raise ChartFeedError("Tradier could not load these charts. Please retry shortly.")
+                    raise ChartFeedError(f"{provider} could not load these charts. Please retry shortly.")
                 payload = response.json()
                 if not isinstance(payload, dict) or payload.get("fault") or payload.get("errors"):
-                    raise ChartFeedError("Tradier returned an unexpected market-data response.")
+                    raise ChartFeedError(f"{provider} returned an unexpected market-data response.")
+            except (httpx.HTTPError, ValueError, ChartFeedError) as exc:
+                with self._lock:
+                    return self._failure(key, saved, now, exc)
+            with self._lock:
                 self._failed.pop(key, None)
                 fresh = CachedRead(payload, time.time(), now + ttl)
-                if not keep:
-                    return fresh.data, fresh.fetched_at, None
-                self._cache[key] = fresh
-                self._cache.move_to_end(key)
-                while len(self._cache) > 96:
-                    self._cache.popitem(last=False)
+                if keep:
+                    self._cache[key] = fresh
+                    self._cache.move_to_end(key)
+                    while len(self._cache) > 96:
+                        self._cache.popitem(last=False)
                 return fresh.data, fresh.fetched_at, None
-            except (httpx.HTTPError, ValueError, ChartFeedError) as exc:
-                error = exc if isinstance(exc, ChartFeedError) else ChartFeedError("The chart data connection is unavailable. Retrying shortly.")
-                # Failure cache prevents repeated misses during an outage; old
-                # data is explicitly marked, never silently represented as live.
-                # A timeout or provider error backs off only this request, so one slow
-                # symbol (Tradier intermittently times out on SPY's minutes) cannot
-                # freeze every chart; refusals and 429s above stay account-wide.
-                if error.code != "rate_limited" and now >= self._failed.get(key, 0):
-                    self._failed = {k: t for k, t in self._failed.items() if t > now}
-                    self._failed[key] = now + 15
-                if saved:
-                    return saved.data, saved.fetched_at, str(error)
-                raise error from None
+        finally:
+            with self._lock:
+                self._flights.pop(key, None)
+            flight.set()
+
+    def _failure(self, key: tuple, saved: CachedRead | None, now: float, exc: Exception) -> tuple[dict, float, str | None]:
+        """A read that failed, under the lock: the previous data marked with the issue, else the error."""
+        error = exc if isinstance(exc, ChartFeedError) else ChartFeedError("The chart data connection is unavailable. Retrying shortly.")
+        # Failure cache prevents repeated misses during an outage; old
+        # data is explicitly marked, never silently represented as live.
+        # A timeout or provider error backs off only this request, so one slow
+        # symbol (Tradier intermittently times out on SPY's minutes) cannot
+        # freeze every chart; refusals and 429s above stay account-wide.
+        if error.code != "rate_limited" and now >= self._failed.get(key, 0):
+            self._failed = {k: t for k, t in self._failed.items() if t > now}
+            self._failed[key] = now + 15
+        if saved:
+            return saved.data, saved.fetched_at, str(error)
+        raise error from None
+
+    @staticmethod
+    def _minutes_params(symbol: str, day: date) -> dict:
+        """The request ``workspace`` makes for a day's minutes (extended hours); the same key is the same cached read."""
+        return {"symbol": symbol, "interval": "1min", "session_filter": "all",
+                "start": day.strftime("%Y-%m-%d 04:00"), "end": day.strftime("%Y-%m-%d 20:00")}
+
+    def today_minutes(self, symbol: str, now: float, max_age: float = 120) -> list[dict]:
+        """The New York day's minute bars (extended hours, as ``normalize_bars`` leaves them) for a background caller,
+        the cached read when it is at most 15 s old, else one ``low`` read. Nothing before 04:00 (Tradier refuses a start
+        in the future). Raises ``ChartFeedError`` when it cannot be read, and when all it holds is older than ``max_age``
+        seconds (a failed read hands back its old data marked, which a line drawn as now must not use)."""
+        local = datetime.fromtimestamp(now, ET)
+        if local < datetime.combine(local.date(), wall_time(4), ET):
+            return []
+        data, fetched, issue = self.read("/v1/markets/timesales", self._minutes_params(symbol, local.date()), 15, low=True)
+        if issue and time.time() - fetched > max_age:
+            raise ChartFeedError(issue)
+        return normalize_bars(_rows(data, "series", "data"))
+
+    def peek_minutes(self, symbol: str, day: date) -> tuple[list[dict], float] | None:
+        """``day``'s minute bars (extended hours) and when they were read, from the response cache alone (the read
+        ``workspace`` makes for today), even if stale; None when it holds none. Never a provider request."""
+        params = self._minutes_params(symbol, day)
+        with self._lock:
+            saved = self._cache.get((tradier.TRADIER_BASE_URL, "/v1/markets/timesales", tuple(sorted(params.items()))))
+        if saved is None:
+            return None
+        return normalize_bars(_rows(saved.data, "series", "data")), saved.fetched_at
 
     def workspace(self, symbol: str, intervals: list[str], watchlist: list[str], session: str, calendar=None, quotes: bool = True,
                   stored_session: Callable[[str, date], list[dict] | None] | None = None,
@@ -125,6 +229,9 @@ class ChartFeed:
         before they merge into zones; ``range_levels`` (the expected-move bands, C2.7) join
         the same way. ``auto=False`` leaves the automatic ones out.
         """
+        from app.engine.chart_indices import is_index
+        if is_index(symbol):
+            return self.indices.workspace(symbol, intervals, watchlist, session, quotes)
         now = datetime.now(ET)
         today = now.date()
         problems = []
@@ -179,22 +286,17 @@ class ChartFeed:
                 if not quiet:
                     problems.append(str(exc))
 
-        quote_data = read("quotes", "/v1/markets/quotes", {"symbols": ",".join(sorted(set([symbol, *watchlist])))}, 15) if quotes else {}
         rows = []
-        for q in _rows(quote_data, "quotes", "quote"):
-            rows.append({
-                "symbol": str(q.get("symbol", "")), "name": str(q.get("description") or q.get("symbol") or ""),
-                "instrument_type": str(q.get("type") or ""),
-                "last": _number(q.get("last")), "change": _number(q.get("change")),
-                "change_percentage": _number(q.get("change_percentage")),
-                "volume": _number(q.get("volume")), "previous_close": _number(q.get("prevclose")),
-                # Tradier's `close` is the current regular-session close. It is
-                # often null before/while RTH is open; never infer it from last.
-                "regular_close": _number(q.get("close")),
-                "day_high": _number(q.get("high")), "day_low": _number(q.get("low")),
-                "week_52_high": _number(q.get("week_52_high")), "week_52_low": _number(q.get("week_52_low")),
-                "trade_time": _number(q.get("trade_date"), divisor=1000),
-            })
+        if quotes:
+            try:
+                rows, stamp, issue = self.quote_rows([symbol, *watchlist])
+                fetched["quotes"] = stamp
+                if issue:
+                    problems.append(issue)
+            except ChartFeedError as exc:
+                if exc.code == "not_configured":
+                    raise
+                problems.append(str(exc))
 
         rvol, average = self._rvol(symbol, today, hours, info, calendar, volume_profile) if volume_profile else (None, None)
         # The newest minute's start ends a candle still forming.
@@ -229,39 +331,46 @@ class ChartFeed:
             data["rvol"] = rvol
         return data
 
+    def calls_last_minute(self) -> int:
+        """Provider calls the feed made in the last minute, against its 60-call budget (never a call itself)."""
+        with self._lock:
+            cutoff = time.time() - 60
+            return sum(1 for t in self._calls if t > cutoff)
+
+    def quote_rows(self, symbols: list[str], ttl: int = 15, keep: bool = True,
+                   low: bool = False) -> tuple[list[dict], float | None, str | None]:
+        """One batched quote read. ``keep=False`` (the desk's ticks, which keep their own few seconds) skips the shared
+        15-second cache and its stale fallback, so a failure raises instead of handing back old prices."""
+        from app.engine.chart_indices import index_quote, provider_symbol
+
+        quote_data, stamp, issue = self.read("/v1/markets/quotes", {
+            "symbols": ",".join(sorted({provider_symbol(s) for s in symbols})),
+        }, ttl, keep=keep, low=low)
+        rows = []
+        for q in _rows(quote_data, "quotes", "quote"):
+            rows.append(index_quote({
+                "symbol": str(q.get("symbol", "")), "name": str(q.get("description") or q.get("symbol") or ""),
+                "instrument_type": str(q.get("type") or ""),
+                "last": _number(q.get("last")), "change": _number(q.get("change")),
+                "change_percentage": _number(q.get("change_percentage")),
+                "volume": _number(q.get("volume")), "previous_close": _number(q.get("prevclose")),
+                # Tradier's `close` is the current regular-session close. It is
+                # often null before/while RTH is open; never infer it from last.
+                "regular_close": _number(q.get("close")),
+                "day_high": _number(q.get("high")), "day_low": _number(q.get("low")),
+                "week_52_high": _number(q.get("week_52_high")), "week_52_low": _number(q.get("week_52_low")),
+                "trade_time": _number(q.get("trade_date"), divisor=1000),
+                "bid": _number(q.get("bid")), "ask": _number(q.get("ask")),
+            }))
+        return rows, stamp, issue
+
     @staticmethod
     def _rvol(symbol, today, hours, info, calendar, volume_profile) -> tuple[dict | None, chart_rvol.Profile | None]:
         """Today's time-of-day volume baseline (C2.4) from the stored sessions before it, on
         today's price basis. None on a day with no session; otherwise what the chart says about
         it, with the baseline only when it is ready."""
-        def state(name: str, message: str | None, days=(), traded=(), missing=()) -> dict:
-            return {"state": name, "day": today.isoformat(), "sessions": [d.isoformat() for d in days],
-                    "traded": len(traded), "missing": [d.isoformat() for d in missing], "message": message}
-
-        if hours is not None and hours["status"] != "open":
-            return None, None
-        days = chart_rvol.window(today, calendar.hours) if hours is not None else None
-        if days is None:
-            return state("unavailable", "The market calendar is unavailable, so the 20 sessions before today cannot be chosen."), None
-        if hours["open"] != chart_rvol.OPEN:
-            return state("unavailable", "Today's regular session does not open at 9:30, so its minutes cannot be compared.", days), None
-        profiles, missing = [], []
-        for day in days:
-            profile = volume_profile(symbol, day)
-            if profile is None:
-                missing.append(day)
-                continue
-            # Raw stored volume, multiplied by every split from that session up to today.
-            factor = factor_before(info["splits"], day)
-            profiles.append((day, profile if factor == 1.0 else tuple(None if v is None else v * factor for v in profile)))
-        if missing:
-            return state("building", f"RVol needs the 20 sessions before today; {len(missing)} not stored yet. Watchlist names are stored each "
-                         "morning before the open, and any symbol's sessions as its older candles load.", days, missing=missing), None
-        found = chart_rvol.baseline(profiles)
-        if len(found.traded) < chart_rvol.MIN_SESSIONS:
-            return state("insufficient", f"Only {len(found.traded)} of the 20 sessions before today traded in regular hours; RVol needs "
-                         f"{chart_rvol.MIN_SESSIONS}.", days, found.traded), None
-        return state("ready", None, days, found.traded), found.average
+        return chart_rvol.day_baseline(today, hours, calendar.hours if calendar is not None else None,
+                                       lambda day: volume_profile(symbol, day), lambda day: factor_before(info["splits"], day))
 
     def _levels(self, symbol, today, minutes, daily, info, calendar, stored_session, panels, extra_levels=None, auto=True,
                 range_levels=None, session="extended") -> dict:

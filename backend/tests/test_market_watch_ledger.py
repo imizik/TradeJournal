@@ -31,6 +31,33 @@ def ledger(tmp_path):
     return MarketWatchLedger(Ledger(tmp_path / 'ledger.sqlite'))
 
 
+def test_scheduled_read_waits_until_slot_and_preserves_exact_recovery(ledger):
+    from market_watch_ledger import ScheduledReadNotDue
+    inp = ledger.serve(ACTOR, fixture_snapshot(), lambda: NOW)
+    req = request(inp['input_id'], operation_id='mw-scheduled-v1:2026-10-14:11:00')
+    due = NOW + timedelta(hours=1)
+    with pytest.raises(ScheduledReadNotDue):
+        ledger.submit(ACTOR, req, lambda: due - timedelta(microseconds=1))
+    # Timing guard neither consumes the operation nor changes age/quality flags.
+    saved = ledger.submit(ACTOR, req, lambda: due)
+    assert saved['received_at'] == due.isoformat()
+    recovered = ledger.submit(ACTOR, req, lambda: due + timedelta(days=1))
+    assert recovered['replayed'] and recovered['read_id'] == saved['read_id']
+    assert len(ledger.export(ledger.ledger.path, ACTOR)['reads']) == 1
+
+
+@pytest.mark.parametrize('operation_id', [
+    'mw-scheduled-v1:2026-10-13:09:50', 'mw-scheduled-v1:2026-10-14:09:46',
+    'mw-scheduled-v1:invalid',
+])
+def test_scheduled_operation_cannot_relabel_session_or_slot(ledger, operation_id):
+    from market_watch_ledger import InvalidSubmission
+    inp = ledger.serve(ACTOR, fixture_snapshot(), lambda: NOW)
+    with pytest.raises(InvalidSubmission, match='current session'):
+        ledger.submit(ACTOR, request(inp['input_id'], operation_id=operation_id), lambda: NOW)
+    assert ledger.export(ledger.ledger.path, ACTOR)['reads'] == []
+
+
 def test_atomic_concurrent_retry_restart_and_next_day_recovery(ledger):
     inp = ledger.serve(ACTOR, fixture_snapshot(), lambda: NOW)
     req = request(inp['input_id'])
@@ -55,6 +82,18 @@ def test_atomic_concurrent_retry_restart_and_next_day_recovery(ledger):
             for sql in (f'DELETE FROM {table}', f'UPDATE {table} SET actor="other"', f'INSERT OR REPLACE INTO {table} SELECT * FROM {table}'):
                 with pytest.raises(sqlite3.IntegrityError, match='immutable'):
                     db.execute(sql)
+
+
+def test_summary_is_saved_and_part_of_exact_retry_identity(ledger):
+    inp = ledger.serve(ACTOR, fixture_snapshot(), lambda: NOW)
+    req = request(inp['input_id'], phone_summary='Wait for a reclaim.')
+    receipt = ledger.submit(ACTOR, req, lambda: NOW)
+    assert ledger.submit(ACTOR, req, lambda: NOW)['replayed']
+    for changed in ({**req, 'phone_summary': 'Changed wording.'},
+                    {k: v for k, v in req.items() if k != 'phone_summary'}):
+        with pytest.raises(Conflict, match='different content'):
+            ledger.submit(ACTOR, changed, lambda: NOW)
+    assert ledger.read_notice(ACTOR, receipt['read_id'])['phone_summary'] == req['phone_summary']
 
 
 def test_parent_forks_cross_actor_references_and_injection(ledger):
@@ -118,17 +157,14 @@ def test_tools_disabled_by_default_and_scoped_audited_without_provider_calls(har
         assert rpc(client, 'market_watch_snapshot', {}, harness.token(subject='other', scope=scope)).status_code == 401
         inp = call(client, 'market_watch_snapshot', {}, harness.token(scope=scope))['structuredContent']
         assert call(client, 'market_watch_snapshot', {'path': '/etc/passwd'}, harness.token(scope=scope))['isError']
-        req = request(inp['input_id'])
+        assert inp['status'] == 'insufficient_data'
+        assert 'input_id' not in inp and 'snapshot' not in inp
+        req = request('old-iex-input')
         assert call(client, 'market_watch_submit', req, harness.token(scope='check:read market-watch:read'))['isError']
-        receipt = call(client, 'market_watch_submit', req, harness.token(scope=scope))['structuredContent']
-        assert receipt['read_id']
-        context = call(client, 'market_watch_snapshot', {}, harness.token(scope=scope))['structuredContent']['context']
-        assert context['latest_read']['read_id'] == receipt['read_id']
-        assert context['discretionary_intents_remaining'] == 2
+        assert call(client, 'market_watch_submit', req, harness.token(scope=scope))['isError']
         (directory / 'latest.json').unlink()
         missing = call(client, 'market_watch_snapshot', {}, harness.token(scope=scope))['structuredContent']
         assert missing['status'] == 'unavailable'
-        assert missing['context']['latest_read']['read_id'] == receipt['read_id']
     assert len(harness.requests) == before
     config = json.loads(harness.config_path.read_text())
     with sqlite3.connect(config['ledger_file']) as db:
@@ -274,3 +310,15 @@ def test_daily_intent_budget_atomic_recovery_and_corrections(ledger):
         ledger.submit(ACTOR, request(inp['input_id'], operation_id='fake-correction',
             previous_read_id=corrected['read_id'], message_intent='correction',
             correction_of_read_id=fourth['read_id']), lambda: NOW)
+
+
+def test_live_full_market_policy_refuses_old_input_but_recovers_committed_retry(ledger):
+    from market_watch_ledger import FullMarketRequired
+    inp = ledger.serve(ACTOR, fixture_snapshot(), lambda: NOW)
+    req = request(inp['input_id'])
+    with pytest.raises(FullMarketRequired):
+        ledger.submit(ACTOR, req, lambda: NOW, full_market_only=True)
+    # Historical fixture models a receipt committed before the policy changed.
+    saved = ledger.submit(ACTOR, req, lambda: NOW)
+    recovered = ledger.submit(ACTOR, req, lambda: NOW, full_market_only=True)
+    assert recovered['read_id'] == saved['read_id']

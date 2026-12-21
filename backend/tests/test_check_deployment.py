@@ -1,6 +1,7 @@
 """Offline proof for the disabled pre-trade check installer, units and policy."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -48,6 +49,20 @@ def test_owner_reader_unit_is_private_readonly_and_networkless():
     socket = unit("tradejournal-check-owner.socket")
     assert "ListenStream=/run/tradejournal-check-owner/owner.sock" in socket and "SocketUser=root" in socket
     assert f"SocketGroup={control.OWNER_WEB}\n" in socket and "SocketMode=0660" in socket and "[Install]" not in socket
+
+
+def test_journal_reader_is_the_owner_reader_on_its_own_socket_config_and_group():
+    owner, journal = unit("tradejournal-check-owner.service"), unit("tradejournal-check-journal.service")
+    renamed = (owner.replace("tradejournal-check-owner.socket", "tradejournal-check-journal.socket")
+        .replace("/etc/tradejournal-check/owner", "/etc/tradejournal-check/journal")
+        .replace("/run/tradejournal-check-owner", "/run/tradejournal-check-journal"))
+    # Same sandbox line for line; only the description, socket, config and run directory differ.
+    assert journal.splitlines()[2:] == renamed.splitlines()[2:]
+    assert "--config /etc/tradejournal-check/journal/config.json" in journal and "PrivateNetwork=true" in journal
+    socket = unit("tradejournal-check-journal.socket")
+    assert "ListenStream=/run/tradejournal-check-journal/owner.sock" in socket and "SocketUser=root" in socket
+    assert f"SocketGroup={control.API_USER}\n" in socket and "SocketMode=0660" in socket and "[Install]" not in socket
+    assert control.OWNER_WEB not in socket
 
 
 def test_publisher_and_key_units_are_finite_and_separate():
@@ -117,7 +132,7 @@ def test_stage_is_private_disabled_and_complete(staged):
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     """A fake Ubuntu host: paths under tmp_path, recorded commands, no systemd."""
-    for name in ("ROOT", "CONFIG", "STATE", "KEYS", "FEATURES", "RUN", "OWNER_RUN"):
+    for name in ("ROOT", "CONFIG", "STATE", "KEYS", "FEATURES", "RUN", "OWNER_RUN", "JOURNAL_RUN"):
         monkeypatch.setattr(control, name, tmp_path / ("host-" + name.lower()))
     monkeypatch.setattr(control, "RECORD", control.ROOT / "installation.json")
     unit_dir = tmp_path / "systemd"
@@ -144,7 +159,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(control.platform, "machine", lambda: "x86_64")
     ids = iter(range(1001, 1004))
     monkeypatch.setattr(control.pwd, "getpwnam", lambda name: SimpleNamespace(
-        pw_uid=2001 if name == control.OWNER_WEB else next(ids)))
+        pw_uid=2001 if name == control.OWNER_WEB else 3001 if name == control.API_USER else next(ids)))
     monkeypatch.setattr(control.grp, "getgrnam", lambda name: SimpleNamespace(gr_gid=990))
     original_stat = Path.stat
     monkeypatch.setattr(Path, "stat", lambda path, *a, **k: os.stat_result(
@@ -172,6 +187,9 @@ def test_install_writes_disabled_units_and_no_credentials(staged, host, monkeypa
     owner = json.loads((config_dir / "owner/config.json").read_text())
     assert owner == {"enabled": False, "peer_uid": 2001, "socket_path": str(control.OWNER_RUN / "owner.sock"),
         "ledger_path": "/var/lib/tradejournal-check/ledger.db"}
+    journal = json.loads((config_dir / "journal/config.json").read_text())
+    assert journal == {"enabled": False, "peer_uid": 3001, "socket_path": str(control.JOURNAL_RUN / "owner.sock"),
+        "ledger_path": "/var/lib/tradejournal-check/ledger.db"}
     assert (control.ROOT / "backend/data/alpaca_cache").is_dir()
     assert not list((control.ROOT / "backend").glob("**/.env"))
     with pytest.raises(ValueError):  # A second install refuses every collision.
@@ -198,6 +216,15 @@ def test_check_modules_never_import_the_owner_api_or_database_engine():
             assert forbidden not in text
     result = subprocess.run(["git", "grep", "-l", "cloud_mcp_check", "--", "backend/app"], cwd=REPO, capture_output=True)
     assert result.stdout == b""
+
+
+def test_company_research_runtime_contains_only_connector_side_modules():
+    required = {"company_research_common.py", "company_research_exchange.py", "company_research_tools.py"}
+    assert required <= set(control.RUNTIME_FILES)
+    assert "company_research_owner.py" not in control.RUNTIME_FILES
+    for name in required:
+        text = (REPO / "backend" / name).read_text()
+        assert "app.database" not in text and "app.main" not in text
 
 
 def test_upgrade_swaps_only_the_stopped_runtime_and_keeps_the_previous(staged, host, monkeypatch):
@@ -269,12 +296,26 @@ def test_upgrade_adds_context_views_only_with_their_own_approval(staged, host, m
     monkeypatch.setattr(control, "psql", fake_psql)
     sql_digest = control.digest(staged / "config/context-views.sql")
     market_digest = control.digest(staged / "config/market-view.sql")
+    add_digest = control.digest(staged / "config/add-view.sql")
+    tag_digest = control.digest(staged / "config/tag-view.sql")
     with pytest.raises(ValueError, match="approve-sql"):
         control.upgrade(staged, approved)
     with pytest.raises(ValueError, match="market-view.sql"):
         control.upgrade(staged, approved, (sql_digest,))  # Each additive file needs its own approval.
+    with pytest.raises(ValueError, match="add-view.sql"):
+        control.upgrade(staged, approved, (sql_digest, market_digest))
+    with pytest.raises(ValueError, match="tag-view.sql"):
+        control.upgrade(staged, approved, (sql_digest, market_digest, add_digest))
     assert statements == []
-    upgraded = control.upgrade(staged, approved, (sql_digest, market_digest))
+    upgraded = control.upgrade(staged, approved, (sql_digest, market_digest, add_digest, tag_digest))
+    added = next(s for s in statements if "CREATE VIEW public.pretrade_add_source" in s)
+    assert "GRANT SELECT ON public.pretrade_add_source TO tj_check_features" in added and "'webull'" in added
+    assert "raw_email_id, 'UTF8')), 'hex')" in added and "t.id AS" not in added and "f.id AS" not in added
+    assert upgraded["settings"]["add-view.sql"] == add_digest == control.digest(control.CONFIG / "add-view.sql")
+    tagged = next(s for s in statements if "CREATE VIEW public.pretrade_tag_source" in s)
+    assert "GRANT SELECT ON public.pretrade_tag_source TO tj_check_features" in tagged and "'webull'" in tagged
+    assert "source_key, 'UTF8')), 'hex')" in tagged and "rationale" not in tagged and "g.id" not in tagged
+    assert upgraded["settings"]["tag-view.sql"] == tag_digest == control.digest(control.CONFIG / "tag-view.sql")
     assert any("CREATE VIEW public.pretrade_position_source" in s for s in statements)
     assert any("CREATE VIEW public.pretrade_market_source" in s and "m.id" not in s for s in statements)
     assert upgraded["settings"]["context-views.sql"] == sql_digest == control.digest(control.CONFIG / "context-views.sql")
@@ -423,3 +464,115 @@ def test_candle_exchange_legacy_receipt_permissions_and_acl(shadow_host):
     with pytest.raises(ValueError, match='Unknown shadow exchange ACL'):
         control.shadow_exchange(True)
     assert not any(c[0] in ('chown', 'setfacl') for c in calls)
+
+
+@pytest.mark.parametrize('fail_build', [False, True, 'reload'])
+def test_reviewed_unit_upgrade_is_explicit_and_rolls_back(staged, host, monkeypatch, fail_build):
+    approved = control.digest(staged / 'manifest.json')
+    record = control.install(staged, approved, dns_servers=['1.1.1.1'], host_ips=['203.0.113.5'])
+    monkeypatch.setattr(control.pwd, 'getpwnam', lambda name: SimpleNamespace(
+        pw_uid=record['uids'][next(r for r, a in control.ACCOUNTS.items() if a == name)], pw_gid=990,
+        pw_shell='/usr/sbin/nologin'))
+    unit = 'tradejournal-check.service'
+    installed_unit = control.UNIT_DIR / unit
+    old_bytes = installed_unit.read_bytes().replace(b'LoadCredential=tradier-api-key:/etc/tradejournal-check/tradier-api-key\n', b'')
+    installed_unit.write_bytes(old_bytes)
+    record['units'][unit] = control.digest(installed_unit)
+    record['manifest_sha256'] = '1' * 64
+    for name in control.ADDITIVE_SQL:
+        (control.CONFIG / name).write_bytes((staged / 'config' / name).read_bytes())
+        record['settings'][name] = control.digest(control.CONFIG / name)
+    control.RECORD.write_text(json.dumps(record))
+    control.RECORD.chmod(0o600)
+    with pytest.raises(ValueError, match='approve-unit'):
+        control.upgrade(staged, approved)
+    assert installed_unit.read_bytes() == old_bytes
+    if fail_build:
+        if fail_build == 'reload':
+            original = old.run
+            failed = []
+            def fail_reload(*args, **kwargs):
+                if args == ('systemctl', 'daemon-reload') and not failed:
+                    failed.append(True)
+                    assert installed_unit.read_bytes() != old_bytes
+                    raise ValueError('fixture build failure')
+                return original(*args, **kwargs)
+            monkeypatch.setattr(old, 'run', fail_reload)
+        else:
+            monkeypatch.setattr(control, 'build_runtime', lambda *args: (_ for _ in ()).throw(ValueError('fixture build failure')))
+        with pytest.raises(ValueError, match='fixture build failure'):
+            control.upgrade(staged, approved, unit_approvals=(control.digest(staged / 'units' / unit),))
+        assert installed_unit.read_bytes() == old_bytes
+        assert json.loads(control.RECORD.read_text())['units'][unit] == control.digest(installed_unit)
+    else:
+        updated = control.upgrade(staged, approved, unit_approvals=(control.digest(staged / 'units' / unit),))
+        assert installed_unit.read_bytes() == (staged / 'units' / unit).read_bytes()
+        assert updated['units'][unit] == control.digest(installed_unit)
+
+
+JOURNAL_UNITS = ("tradejournal-check-journal.socket", "tradejournal-check-journal.service")
+
+
+def older_install(staged, host, monkeypatch):
+    """The live host's shape: installed before the journal reader existed."""
+    approved = control.digest(staged / "manifest.json")
+    record = control.install(staged, approved, dns_servers=["1.1.1.1"], host_ips=["203.0.113.5"])
+    uids = {**{a: record["uids"][r] for r, a in control.ACCOUNTS.items()}, control.API_USER: 3001}
+    monkeypatch.setattr(control.pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=uids[name], pw_gid=990,
+        pw_shell="/usr/sbin/nologin"))
+    for name in JOURNAL_UNITS:
+        (control.UNIT_DIR / name).unlink()
+    shutil.rmtree(control.CONFIG / "journal")
+    record = json.loads(control.RECORD.read_text())
+    record["units"] = {u: d for u, d in record["units"].items() if u not in JOURNAL_UNITS}
+    record["manifest_sha256"] = "1" * 64
+    for name in control.ADDITIVE_SQL:  # Views already applied on the live host.
+        (control.CONFIG / name).write_bytes((staged / "config" / name).read_bytes())
+        record["settings"][name] = control.digest(control.CONFIG / name)
+    control.RECORD.write_text(json.dumps(record))
+    control.RECORD.chmod(0o600)
+    return approved
+
+
+def test_older_install_stops_without_the_journal_units(staged, host, monkeypatch):
+    older_install(staged, host, monkeypatch)
+    calls = host
+    calls.clear()
+    control.stop()
+    stopped = [name for c in calls if c[:2] == ["systemctl", "stop"] for name in c[2:]]
+    assert "tradejournal-check-owner.socket" in stopped and not set(JOURNAL_UNITS) & set(stopped)
+
+
+@pytest.mark.parametrize("fail_build", [False, True])
+def test_upgrade_adds_the_journal_reader_only_with_unit_approval_and_disabled(staged, host, monkeypatch, fail_build):
+    approved = older_install(staged, host, monkeypatch)
+    owner_before = (control.CONFIG / "owner/config.json").read_bytes()
+    with pytest.raises(ValueError, match="approve-unit"):
+        control.upgrade(staged, approved)
+    approvals = tuple(control.digest(staged / "units" / u) for u in JOURNAL_UNITS)
+    with pytest.raises(ValueError, match="approve-unit"):
+        control.upgrade(staged, approved, unit_approvals=approvals[:1])
+    assert not (control.CONFIG / "journal").exists() and not any((control.UNIT_DIR / u).exists() for u in JOURNAL_UNITS)
+    if fail_build:
+        monkeypatch.setattr(control, "build_runtime", lambda *args: (_ for _ in ()).throw(ValueError("fixture build failure")))
+        with pytest.raises(ValueError, match="fixture build failure"):
+            control.upgrade(staged, approved, unit_approvals=approvals)
+        assert not (control.CONFIG / "journal").exists() and not any((control.UNIT_DIR / u).exists() for u in JOURNAL_UNITS)
+        assert set(json.loads(control.RECORD.read_text())["units"]).isdisjoint(JOURNAL_UNITS)
+        return
+    updated = control.upgrade(staged, approved, unit_approvals=approvals)
+    assert set(JOURNAL_UNITS) <= set(updated["units"]) and all((control.UNIT_DIR / u).exists() for u in JOURNAL_UNITS)
+    journal = json.loads((control.CONFIG / "journal/config.json").read_text())
+    assert journal["enabled"] is False and journal["peer_uid"] == 3001
+    assert (control.CONFIG / "owner/config.json").read_bytes() == owner_before  # The trial's grant is untouched.
+    assert not any(c[0] == "systemctl" and c[1] in ("start", "enable", "restart") for c in host)
+
+
+def test_upgrade_refuses_a_leftover_journal_unit_before_anything_moves(staged, host, monkeypatch):
+    approved = older_install(staged, host, monkeypatch)
+    (control.UNIT_DIR / "tradejournal-check-journal.service.d").mkdir()
+    runtime = sorted(p.name for p in (control.ROOT / "backend").iterdir())
+    with pytest.raises(ValueError, match="pre-existing check unit"):
+        control.upgrade(staged, approved, unit_approvals=tuple(control.digest(staged / "units" / u) for u in JOURNAL_UNITS))
+    assert sorted(p.name for p in (control.ROOT / "backend").iterdir()) == runtime
+    assert not (control.CONFIG / "journal").exists() and not (control.ROOT / "previous-runtime").exists()

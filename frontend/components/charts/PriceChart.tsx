@@ -1,20 +1,23 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, ColorType, CrosshairMode, LineStyle, TickMarkType } from "lightweight-charts";
+import { VolumeCandles } from "@/lib/volumeCandles";
 import type { IChartApi, ISeriesApi, Time, UTCTimestamp } from "lightweight-charts";
 import { Expand, Eye, EyeOff, Link2, LocateFixed, Maximize2, Minimize2, NotebookPen, Pin, SlidersHorizontal, Timer } from "lucide-react";
-import { INDICATOR_COLORS, COMPACT_OPENING_BARS, COMPACT_PANEL, INDICATOR_NAMES, INTERVALS, INTERVAL_SECONDS, OPENING_BARS, PANEL_OPENING_BARS, STUDIES, barAt, barChange, barClock, countdown, earningsMarks, etTime, gapSeconds, intradayInterval, price, rvolCoverage, rvolText, slimIndicators, staleCandles, volumeAlpha } from "@/lib/charts";
+import { isMacroSymbol, macroIndicators, instrumentPrice, instrumentTime, supportedIntervals, INDICATOR_COLORS, COMPACT_OPENING_BARS, COMPACT_PANEL, INDICATOR_NAMES, INTERVAL_SECONDS, OPENING_BARS, PANEL_OPENING_BARS, STUDIES, barAt, barChange, barClock, countdown, earningsMarks, etTime, gapSeconds, intradayInterval, price, nyDay, rvolCoverage, rvolText, slimIndicators, staleCandles, volumeAlpha } from "@/lib/charts";
 import type { ColorKey, AutoLevels, ChartBar, ChartCommand, ChartCommands, ChartJump, ChartPanelData, CrosshairLink, EarningsMark, FillLabels, Indicators, Interval, LevelInteraction, MarketDay, PanelStudies, PriceLevel, RangeLink, RvolBaseline } from "@/lib/charts";
 import type { Earnings, NewsArticle } from "@/lib/symbolInfo";
 import { newsMarks, newsTip } from "@/lib/newsMarkers";
 import type { NewsCluster } from "@/lib/newsMarkers";
 import { groupFills, MarkLayer } from "@/lib/chartMarks";
 import type { FillGroup } from "@/lib/chartMarks";
-import { chartCommitted } from "@/lib/chartPerformance";
+import { chartCommitted, useInitialPanelTiming } from "@/lib/chartPerformance";
 import { useClock, useLivePanel } from "@/lib/chartStore";
-import { DRAG_START, DrawingLayer, drawingShape, levelShape, MOUSE_SLOP, moveHandle, POINTS, roundPrice, shiftPoints, Timeline, TOUCH_SLOP } from "@/lib/drawings";
-import type { Anchor, Drawing, DrawingKind, DrawingPatch, Shown, Tool, ToolStyle } from "@/lib/drawings";
+import { DrawingLayer, drawingShape, levelShape, MOUSE_SLOP, Timeline, TOUCH_SLOP } from "@/lib/drawings";
+import type { Anchor, Drawing, DrawingKind, DrawingPatch, Tool, ToolStyle } from "@/lib/drawings";
+import { drawingGestures } from "@/lib/drawingGestures";
+import type { DrawingGestures } from "@/lib/drawingGestures";
 import { AutoLevelLayer, chartLabel, isOption, isRange, shownZones } from "@/lib/autoLevels";
 import { AlertLayer } from "@/lib/alerts";
 import { SessionShade } from "@/lib/sessionShade";
@@ -52,10 +55,10 @@ function linePoint(bars: ChartBar[], index: number, name: Overlay) {
   const gapAfter = name === "vwap" && next && (next.vwap === null || Math.floor(next.time / 86400) !== Math.floor(b.time / 86400));
   return { time: b.time as UTCTimestamp, value: b[name] as number, ...(gapAfter ? { color: "transparent" } : {}) };
 }
-/** The range bands' VWAP bands (C2.7): VWAP plus and minus one and two of the session's standard deviations. */
-const VWAP_BANDS = [2, 1, -1, -2] as const;
-/** A VWAP band is the VWAP color at a faint alpha, the nearer bands stronger. */
-const bandColor = (vwap: string, k: number) => vwap + (Math.abs(k) === 1 ? "70" : "45");
+/** VWAP plus and minus one session standard deviation. */
+const VWAP_BANDS = [1, -1] as const;
+/** Keep the band pair quieter than the VWAP center line. */
+const bandColor = (vwap: string) => vwap + "70";
 type VwapBand = typeof VWAP_BANDS[number];
 function bandPoint(bars: ChartBar[], index: number, k: VwapBand) {
   const b = bars[index];
@@ -144,19 +147,87 @@ function Countdown({ label, main, interval, bars, feed }: { label: string; main:
   if (value === null || (!main && value === "closed")) return null;
   const live = typeof value === "number";
   return <span role="timer" aria-label={`${label} next bar`} title={live ? "Time until this candle closes" : undefined}
-    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10px] ${main ? "mr-1" : "ml-auto"} ${live ? "bg-sky-400/10 text-sky-300" : value === "closed" || value === "paused" ? "bg-slate-800 text-slate-400" : "bg-amber-400/10 text-amber-300"}`}>
+    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10px] ${main ? "mr-1" : "ml-auto"} ${live ? "bg-secondary text-foreground" : value === "closed" || value === "paused" ? "bg-secondary text-muted-foreground" : "bg-amber-400/10 text-amber-300"}`}>
     <Timer size={11} />{live ? countdown(value) : CLOCK_TEXT[value]}</span>;
+}
+
+const compactVolume = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+
+type HoverStore = ReturnType<typeof hoverStore>;
+/** The candle under a chart's crosshair, by time; followers of a linked crosshair set theirs too. */
+function hoverStore() {
+  let time: number | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => time,
+    set(next: number | null) { if (next === time) return; time = next; listeners.forEach((fn) => fn()); },
+    subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; },
+  };
+}
+
+/**
+ * The candle values row: the hovered candle's, else the latest. Its own component, so a crosshair move renders only this row.
+ * From a tablet's width, like TradingView's legend, it sits over the top of the candles under the title line, so it costs the
+ * chart no height; there a click or right-click on it reaches the chart beneath (the EMA and VWAP items take the pointer for their explanations). A phone's
+ * row wraps to several lines, so there it stays above the candles.
+ */
+function CandleValues({ id, symbol, main, pending, bars, hover, interval, indicators, colors, vwapBands, rvol: today, pastRvol, showRvol, timer }: {
+  id: string; symbol: string; main: boolean; pending: boolean; bars: ChartBar[] | undefined; hover: HoverStore; interval: Interval;
+  indicators: Indicators; colors: Record<ColorKey, string>; vwapBands: boolean; rvol: RvolBaseline | null; pastRvol?: Record<string, RvolBaseline>; showRvol: boolean; timer: React.ReactNode;
+}) {
+  const formatPrice = (value: number | null | undefined) => instrumentPrice(value, symbol);
+  const time = useSyncExternalStore(hover.subscribe, hover.get, hover.get);
+  const bar = (time !== null && barAt(bars ?? [], time)) || bars?.at(-1);
+  // An older session's own baseline from its history page (C2.6); otherwise today's, from the workspace.
+  const rvol = (bar && pastRvol?.[nyDay(bar.time)]) || today;
+  // The main chart's study row says it in full. A smaller chart's row is already tight beside its
+  // countdown, so there RVol takes the volume's place, with the volume and the rest on hover.
+  const volumeText = bar ? compactVolume.format(bar.volume) : "";
+  const rvolValue = showRvol && bar && bar.rvol !== undefined && !bar.extended ? (typeof bar.rvol === "number"
+    ? <span className="text-muted-foreground" title={`${main ? "" : `Vol ${volumeText}. `}RVol ${rvolText(bar.rvol)} for ${etTime(bar.time)}. ${rvol ? rvolCoverage(rvol) : "RVol"}: regular-session volume through this candle over their average through the same minute. A candle still forming counts its volume so far.`}>
+      RVol <span className="text-foreground/80">{rvolText(bar.rvol)}</span>{main && <> for {etTime(bar.time)}</>}</span>
+    : main ? <span className="text-muted-foreground" title={rvol && rvol.state !== "ready" && rvol.message ? rvol.message : "Fewer than five of the baseline sessions had traded by this minute."}>RVol —</span> : null) : null;
+  const emas = (["ema9", "ema20", "ema50", "ema200"] as const).filter((key) => indicators[key]);
+  // Why a candle has no VWAP, from how the backend builds it (chart_math.chart_bars): regular-session minutes only, never daily or weekly.
+  const vwapWhy = interval === "1D" || interval === "1W" ? "VWAP is an intraday study: daily and weekly candles have none."
+    : bar?.extended ? "VWAP covers the regular session only: this candle is in extended hours."
+    : "VWAP starts with the session's first regular-hours trade: none has traded yet.";
+  return (
+    <div className={`relative z-10 flex min-w-0 shrink-0 md:pointer-events-none md:absolute md:inset-x-0 md:top-7 items-center gap-2 whitespace-nowrap px-3 font-mono text-[10px] text-muted-foreground ${main ? "min-h-6 flex-wrap gap-y-0.5 pb-1 md:pr-20" : "min-h-6 flex-wrap gap-y-0.5 md:pr-16"}`}>
+      <div className={`-ml-1 flex items-center gap-2 overflow-hidden rounded bg-background/90 px-1 ${main ? "min-w-0" : "max-w-full flex-none flex-wrap"}`} aria-label={`${id} candle values`}>
+      {pending ? null : bar ? <>{main && <><span>O <span className="text-foreground/80">{formatPrice(bar.open)}</span></span><span>H <span className="text-foreground/80">{formatPrice(bar.high)}</span></span><span>L <span className="text-foreground/80">{formatPrice(bar.low)}</span></span></>}<span>C <span className={bar.close >= bar.open ? "text-emerald-400" : "text-rose-400"}>{formatPrice(bar.close)}</span></span>{!main && !isMacroSymbol(symbol) && (rvolValue && !bar.volumePending ? rvolValue : <span>Vol {bar.volumePending ? "pending" : volumeText}</span>)}{/* The status strip names Tradier for every chart; a smaller chart names its source only when it differs. */}
+        {(main || bar.source === "alpaca_sip") && <span title={bar.source === "alpaca_sip" ? "Alpaca consolidated SIP candles. The price basis chip says how splits are shown." : "Tradier"}>{bar.source === "alpaca_sip" ? "SIP" : "Tradier"}</span>}</> : <span>No candles in this window</span>}
+      </div>
+      {!main && timer}
+      {main && <div aria-label={`${id} study values`} className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 rounded bg-background/90 px-1 gap-y-0.5 whitespace-normal font-mono text-[10px]">
+        {indicators.vwap && <span style={{ color: colors.vwap }} title={bar && bar.vwap == null ? vwapWhy : undefined}>VWAP {price(bar?.vwap)}</span>}
+        {vwapBands && <span className="pointer-events-auto" style={{ color: colors.vwap }} title={bar?.vwap == null ? vwapWhy : bar.vwap_sd == null ? "VWAP band data is unavailable for this candle." : `RTH VWAP bands: ±1σ ${price(bar.vwap - bar.vwap_sd)}–${price(bar.vwap + bar.vwap_sd)}. Volume-weighted HLC3 dispersion since 9:30 ET.`}>VWAP bands {bar?.vwap != null && bar.vwap_sd != null ? "±1σ" : "—"}</span>}
+        {indicators.rsi && <span className="text-violet-300">RSI {price(bar?.rsi)}</span>}
+        {/* A phone shows the EMA values in the row; a desktop folds them into one item that opens on hover or focus. */}
+        {emas.map((key) => <span key={key} className="md:hidden" style={{ color: colors[key] }}>{key.toUpperCase()} {formatPrice(bar?.[key])}</span>)}
+        {emas.length > 0 && <span tabIndex={0} role="group" aria-label="EMA values" aria-describedby={`${id}-ema-values`} className="group pointer-events-auto relative hidden cursor-default rounded outline-none focus-visible:ring-1 focus-visible:ring-ring md:inline">
+          <span className="text-foreground/80">EMA</span>{emas.map((key) => <span key={key} aria-hidden style={{ background: colors[key] }} className="ml-1 inline-block h-1.5 w-1.5 rounded-full align-middle" />)}
+          <span id={`${id}-ema-values`} role="tooltip" data-ema-values className="absolute left-0 top-full z-30 mt-1 hidden gap-x-3 rounded border border-border bg-card px-2 py-1 shadow-lg group-hover:flex group-focus:flex">
+            {emas.map((key) => <span key={key} style={{ color: colors[key] }}>{key.toUpperCase()} {formatPrice(bar?.[key])}</span>)}</span>
+        </span>}
+        {rvolValue}
+        {showRvol && rvol && <span role="note" aria-label="Relative volume baseline" title={rvol.message ?? (rvol.state === "building" ? "The relative-volume baseline is not built yet." : undefined)} className={rvol.state === "ready" ? "text-muted-foreground" : "text-amber-300/80"}>
+          {rvol.state === "ready" ? rvolCoverage(rvol) : rvol.state === "building" ? "RVol building" : "RVol unavailable"}</span>}
+      </div>}
+    </div>
+  );
 }
 
 type Bundle = {
   chart: IChartApi; candles: ISeriesApi<"Candlestick">; volume: ISeriesApi<"Histogram">;
-  shade: SessionShade; rsi?: ISeriesApi<"Line">;
-  lines: Record<Overlay, ISeriesApi<"Line">>; bands: Record<VwapBand, ISeriesApi<"Line">>; marks: MarkLayer; layer: DrawingLayer; auto: AutoLevelLayer; bells: AlertLayer;
+  shade: SessionShade; fat: VolumeCandles; rsi?: ISeriesApi<"Line">;
+  lines: Record<Overlay, ISeriesApi<"Line">>; bands: Record<VwapBand, ISeriesApi<"Line">>; marks: MarkLayer; layer: DrawingLayer; gestures: DrawingGestures; auto: AutoLevelLayer; bells: AlertLayer;
   /** The symbol and interval now drawn; a new one opens on its latest candles. */
   frame: string;
 };
 
-export default function PriceChart({ id, symbol, follows, onPickSymbol, interval, session, panel: rest, pending, notice, live, indicators: given, colors = INDICATOR_COLORS, ownStudies = null, onStudies, studiesHidden = false, levels, drawings = NO_DRAWINGS, autoLevels = null, levelEvents, optionsNearest = null, rangeBands = false, highlight = null, rvol = null, earnings = null, news = null, newsSmall = false, fillLabels = "off", onNews, alerts = NO_ALERTS, link, rangeLink, commands, linkRange = false, clock, height, main = false, tool = null, magnet = false, toolStyle, maximized, history, selected = null, showSelection = false, fresh = null, onNeedHistory, onRetryHistory, onVisibleRange, onDraw, onPlace, onSelect, onMove, onEditDrawing, onDelete, onMenu, onUnlock, onInterval, onFocus, onMaximize, onPlan, positions = NO_POSITIONS, onFill, depth = null, liquidity = null }: {
+export default function PriceChart({ id, symbol, indexAsOf = null, follows, onPickSymbol, interval, session, panel: rest, pending, notice, live, indicators: requested, colors = INDICATOR_COLORS, ownStudies = null, onStudies, studiesHidden = false, levels, drawings = NO_DRAWINGS, autoLevels = null, levelEvents, optionsNearest = null, rangeBands = false, vwapBands = false, volumeCandles = false, highlight = null, rvol = null, earnings = null, news = null, newsSmall = false, fillLabels = "off", onNews, alerts = NO_ALERTS, link, rangeLink, commands, linkRange = false, clock, height, main = false, tool = null, magnet = false, toolStyle, maximized, history, selected = null, showSelection = false, fresh = null, onNeedHistory, onRetryHistory, onVisibleRange, restoreRange, onUserMove, onDraw, onPlace, onSelect, onMove, onEditDrawing, onDelete, onMenu, onUnlock, onInterval, onFocus, onMaximize, onPlan, overlay = null, positions = NO_POSITIONS, onFill, depth = null, liquidity = null }: {
+  indexAsOf?: number | null;
   id: string; symbol: string; interval: Interval; session: string; panel?: ChartPanelData; live: LiveFeed; indicators: Indicators; levels: PriceLevel[];
   /** The studies' line colors (the user's choices over the defaults). */
   colors?: Record<ColorKey, string>;
@@ -171,8 +242,12 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
   autoLevels?: AutoLevels | null; levelEvents?: Record<string, LevelInteraction>;
   /** With the options layer on (C4.4), how many option zones each side of the price draw besides the walls; null while it is off. */
   optionsNearest?: number | null;
-  /** The range bands (C2.7): every expected-move level of `autoLevels`, and the VWAP ±1σ/±2σ bands. */
+  /** Expected-move levels (C2.7), independently of VWAP bands. */
   rangeBands?: boolean;
+  /** RTH VWAP ±1σ; workspace visibility, independent of expected move. */
+  vwapBands?: boolean;
+  /** Candle bodies as wide as their volume is large among the candles in view. */
+  volumeCandles?: boolean;
   /** A strike chosen on the ladder (C4.5), drawn as a solid line. */
   highlight?: number | null;
   /** This symbol's relative-volume baseline for today (C2.4), null on a day without a session. */
@@ -212,6 +287,8 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
   selected?: string | null;
   /** The panel the item was selected on carries its bar (Delete, and a drawing's style). */
   showSelection?: boolean;
+  /** Drawn on the candles under the selection bar while not loading: the main chart's "Plan this" (draw the plan). */
+  overlay?: ReactNode;
   /** A note just placed: its bar opens with the text ready to type. */
   fresh?: string | null;
   /** Pressing (mouse) or tapping (touch) an item selects it; empty chart space selects nothing. */
@@ -225,8 +302,11 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
   onMenu?(request: MenuRequest): void;
   /** The selection bar's lock, on a locked item. */
   onUnlock?(id: string): void;
-  history?: { loading: boolean; exhausted: boolean; warmup: string; issue: string | null; calendarNote?: string | null; adjustmentNote?: string | null; historyStart?: string | null };
+  history?: { loading: boolean; exhausted: boolean; warmup: string; issue: string | null; calendarNote?: string | null; adjustmentNote?: string | null; historyStart?: string | null; provider?: "alpaca_sip"; rvol?: Record<string, RvolBaseline> };
+  restoreRange?: { from: number; to: number };
   onNeedHistory?(before?: number): void; onRetryHistory?(): void; onVisibleRange?(range: { from: number; to: number }): void;
+  /** The trader moved this chart's view themself (a drag, the wheel, a touch, Latest candles). */
+  onUserMove?(): void;
   onInterval(interval: Interval): void; onFocus?(): void; onMaximize?(): void;
   /** Plan trade (C3.4) in the main chart's own bar, where a phone's toolbar has no room left. */
   onPlan?(): void;
@@ -239,6 +319,8 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
   /** Order flow from the depth recorder or a live session: wall lines and the latest book profile (owner). */
   liquidity?: { walls: WallLine[]; profile: DepthProfile | null; stale: boolean } | null;
 }) {
+  const macro = isMacroSymbol(symbol);
+  const given = useMemo(() => macro ? macroIndicators(requested) : requested, [macro, requested]);
   const container = useRef<HTMLDivElement>(null);
   const colorsRef = useRef(colors);
   const box = useRef<HTMLElement>(null);
@@ -268,9 +350,16 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
   // Programmatic range changes (data resets, applying a linked range) must not
   // be re-broadcast; only user pans and zooms drive the other charts.
   const quietUntil = useRef(0);
-  const quiet = () => { quietUntil.current = performance.now() + 60; };
+  const rangeTimer = useRef<number | undefined>(undefined);
+  const quiet = () => {
+    quietUntil.current = performance.now() + 60;
+    // A queued prefetch belongs to the old logical range. History arriving or
+    // a programmatic move must not let it fetch again after the view resets.
+    window.clearTimeout(rangeTimer.current);
+    rangeTimer.current = undefined;
+  };
   const requestedGaps = useRef(new Set<number>());
-  const actions = useRef({ tool, magnet, toolStyle, onDraw, onPlace, onNeedHistory, onVisibleRange, interval, pending: !!pending, selected, onSelect, onMove, onEditDrawing, onMenu, onFill, onNews, exhausted: !!history?.exhausted });
+  const actions = useRef({ tool, magnet, toolStyle, onDraw, onPlace, onNeedHistory, onVisibleRange, onUserMove, interval, pending: !!pending, selected, onSelect, onMove, onEditDrawing, onMenu, onFill, onNews, exhausted: !!history?.exhausted });
   // The fill chevron under the pointer: its fills, listed (C3.1). A tap, or a click on several, pins the list so a fill can be picked from it.
   const [fillTip, setFillTip] = useState<{ group: FillGroup; x: number; y: number; width: number; pinned: boolean } | null>(null);
   // A news marker's headlines (T3.5), hovered or pinned by a tap; a pinned one opens the News tab from its button.
@@ -280,8 +369,7 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
   const [newsOpen, setNewsOpen] = useState<{ mark: NewsCluster; x: number; y: number; width: number; height: number; pinned: boolean } | null>(null);
   // A jump waiting for older candles retries when they arrive (set by the chart's effect below).
   const retryJump = useRef<() => void>(() => {});
-  // A two-point tool's first click, kept until the second; `second` re-renders the hint.
-  const placing = useRef<{ kind: DrawingKind; first: Anchor } | null>(null);
+  // A two-point tool's first point is down (the drawing gestures keep it); `second` re-renders the hint.
   const [second, setSecond] = useState(false);
   const initial = useRef(true);
   // After Reset or Latest, candles that arrive keep the latest in view until the user moves the chart:
@@ -295,7 +383,8 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
   const wallRef = useRef<WallLayer | null>(null);
   const liquidityRef = useRef(liquidity);
   useEffect(() => { liquidityRef.current = liquidity; profileRef.current?.set(liquidity?.profile ?? null, !!liquidity?.stale); }, [liquidity]);
-  const [hover, setHover] = useState<ChartBar | null>(null);
+  // The crosshair's candle, outside React state: a move re-renders only the readout row, not the chart.
+  const [hover] = useState(hoverStore);
   const [card, setCard] = useState<Card | null>(null);
   // A new frame dismisses cards until the next pointer input, while its crosshair readout still updates.
   const cardHoverEnabled = useRef(false);
@@ -307,7 +396,7 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
     renders?.set(id, (renders.get(id) ?? 0) + 1);
   });
   const exhausted = !!history?.exhausted;
-  useEffect(() => { actions.current = { tool, magnet, toolStyle, onDraw, onPlace, onNeedHistory, onVisibleRange, interval, pending: !!pending, selected, onSelect, onMove, onEditDrawing, onMenu, onFill, onNews, exhausted }; }, [tool, magnet, toolStyle, onDraw, onPlace, onNeedHistory, onVisibleRange, interval, pending, selected, onSelect, onMove, onEditDrawing, onMenu, onFill, onNews, exhausted]);
+  useEffect(() => { actions.current = { tool, magnet, toolStyle, onDraw, onPlace, onNeedHistory, onVisibleRange, onUserMove, interval, pending: !!pending, selected, onSelect, onMove, onEditDrawing, onMenu, onFill, onNews, exhausted }; }, [tool, magnet, toolStyle, onDraw, onPlace, onNeedHistory, onVisibleRange, onUserMove, interval, pending, selected, onSelect, onMove, onEditDrawing, onMenu, onFill, onNews, exhausted]);
   useEffect(() => { linking.current = linkRange; }, [linkRange]);
 
   // One chart for the panel's lifetime. Symbol, interval, session and RSI
@@ -317,32 +406,34 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
     if (!element) return;
     const chart = createChart(element, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: "#10151e" }, textColor: "#8593a9", fontSize: 10,
+      layout: { background: { type: ColorType.Solid, color: "#0e0e10" }, textColor: "#8d8d96", fontSize: 10,
         // The status strip credits the library on every layout; one logo, on the main chart, is enough.
-        attributionLogo: main, panes: { separatorColor: "#27303d", separatorHoverColor: "#46576b" } },
-      grid: { vertLines: { color: "#1b2532" }, horzLines: { color: "#1b2532" } },
-      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: "#75859b", labelBackgroundColor: "#34455a" }, horzLine: { color: "#75859b", labelBackgroundColor: "#34455a" } },
+        attributionLogo: main, panes: { separatorColor: "#27272a", separatorHoverColor: "#46464d" } },
+      grid: { vertLines: { color: "#1b1b1e" }, horzLines: { color: "#1b1b1e" } },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: "#77777f", labelBackgroundColor: "#3a3a40" }, horzLine: { color: "#77777f", labelBackgroundColor: "#3a3a40" } },
       // entireTextOnly: a price cut off at a pane's edge is left out rather than printed against the next pane's.
-      rightPriceScale: { borderColor: "#263141", minimumWidth: main ? 66 : 54, scaleMargins: { top: CANDLE_MARGINS.top, bottom: CANDLE_MARGINS.bottom }, entireTextOnly: true },
-      timeScale: { borderColor: "#263141", secondsVisible: false, rightOffset: 4, minBarSpacing: MIN_BAR_SPACING,
+      rightPriceScale: { borderColor: "#27272a", minimumWidth: main ? 66 : 54, scaleMargins: { top: CANDLE_MARGINS.top, bottom: CANDLE_MARGINS.bottom }, entireTextOnly: true },
+      timeScale: { borderColor: "#27272a", secondsVisible: false, rightOffset: 4, minBarSpacing: MIN_BAR_SPACING,
         tickMarkFormatter: (time: Time, kind: TickMarkType) => {
           if (typeof time !== "number") return null;
           return kind <= TickMarkType.DayOfMonth ? tickFormats[kind as keyof typeof tickFormats].format(time * 1000) : etTime(time);
         } },
     });
     const candles = chart.addSeries(CandlestickSeries, { upColor: "#2bc9a4", downColor: "#ee617a", wickUpColor: "#2bc9a4", wickDownColor: "#ee617a", borderVisible: false });
-    const volume = chart.addSeries(HistogramSeries, { priceScaleId: "volume", priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false });
+    const volume = chart.addSeries(HistogramSeries, { priceScaleId: "volume", priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: true });
     volume.priceScale().applyOptions({ scaleMargins: { top: VOLUME_TOP, bottom: 0 } });
     const lines = {} as Bundle["lines"];
     for (const name of OVERLAYS) lines[name] = chart.addSeries(LineSeries, { color: colorsRef.current[name], lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
     const bands = {} as Bundle["bands"];
-    for (const k of VWAP_BANDS) bands[k] = chart.addSeries(LineSeries, { color: bandColor(colorsRef.current.vwap, k), lineWidth: 1,
-      lineStyle: Math.abs(k) === 1 ? LineStyle.Dashed : LineStyle.Dotted, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: false });
+    for (const k of VWAP_BANDS) bands[k] = chart.addSeries(LineSeries, { color: bandColor(colorsRef.current.vwap), lineWidth: 1,
+      lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: false });
     // Fills, report dates and news are one primitive (`lib/chartMarks.ts`): the price scale ignores it, so a mark never shrinks the candles.
     const marks = new MarkLayer(() => barsRef.current);
     candles.attachPrimitive(marks);
     const shade = new SessionShade(() => barsRef.current);
     candles.attachPrimitive(shade);
+    const fat = new VolumeCandles(() => barsRef.current);
+    candles.attachPrimitive(fat);
     const timeline = new Timeline(() => barsRef.current, () => INTERVAL_SECONDS[actions.current.interval]);
     const heat = new DepthHeatLayer(timeline);
     candles.attachPrimitive(heat);
@@ -362,10 +453,13 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
     candles.attachPrimitive(autoLayer);
     const bells = new AlertLayer();
     candles.attachPrimitive(bells);
-    bundle.current = { chart, candles, volume, shade, lines, bands, marks, layer, auto: autoLayer, bells, frame: "" };
+    const gestures = drawingGestures({ element, chart, candles, layer, timeline, actions: () => actions.current, onSecond: setSecond });
+    const { local, onPlot, priceAt, modifier } = gestures;
+    bundle.current = { chart, candles, volume, shade, fat, lines, bands, marks, layer, gestures, auto: autoLayer, bells, frame: "" };
     const layers = (window as typeof window & { __tjDrawings?: LayerRegistry }).__tjDrawings;
     layers?.set(id, layer);
     (window as typeof window & { __tjMarks?: Map<string, MarkLayer> }).__tjMarks?.set(id, marks);
+    (window as typeof window & { __tjVolumeCandles?: Map<string, VolumeCandles> }).__tjVolumeCandles?.set(id, fat);
     const autoLayers = (window as typeof window & { __tjAutoLevels?: AutoRegistry }).__tjAutoLevels;
     autoLayers?.set(id, autoLayer);
     // An automatic level's card: hovering one shows it (unless the user's own level or drawing is
@@ -374,14 +468,6 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
     // A kept card gives way once its zone is no longer drawn (another symbol, a level that moved).
     const hoverCard = (zone: string | null, y: number) => setCard((open) => (open?.pinned && autoLayer.shown().includes(open.id)) || (open?.id ?? null) === zone ? open : zone ? opened(zone, y, false) : null);
     const tapCard = (zone: string | null, y: number) => setCard(zone ? opened(zone, y, true) : null);
-    // The magnet is on, or Cmd/Ctrl is held for this click or move.
-    const magnetOn = (held: boolean) => actions.current.magnet || held;
-    const modifier = (event?: { metaKey: boolean; ctrlKey: boolean }) => !!(event?.metaKey || event?.ctrlKey);
-    const ghost = (kind: Tool, points: Anchor[]) => {
-      const style = actions.current.toolStyle;
-      layer.setPreview(kind === "level" ? levelShape({ id: "placing", price: points[0].price, label: "" })
-        : { id: "placing", kind, points, label: kind === "note" ? "Note" : "", color: style?.color ?? "#9cc2ff", width: style?.width ?? 1 });
-    };
     let syncing = false;
     let ownsPointer = false;
     const releasePointer = () => { ownsPointer = false; };
@@ -393,7 +479,7 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
       const bar = time === null ? undefined : barAt(barsRef.current, time);
       if (bar) chart.setCrosshairPosition(bar.close, bar.time as UTCTimestamp, candles);
       else chart.clearCrosshairPosition();
-      setHover(bar ?? null);
+      hover.set(bar?.time ?? null);
       syncing = false;
     });
     chart.subscribeCrosshairMove((event) => {
@@ -409,7 +495,7 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
         autoLayer.updateAllViews();
       }
       const time = typeof event.time === "number" ? event.time : null;
-      setHover(time === null ? null : barAt(barsRef.current, time) ?? null);
+      hover.set(time === null ? null : barAt(barsRef.current, time)?.time ?? null);
       link.emit(time, id);
       const at = event.point && cardHoverEnabled.current && (event.paneIndex ?? 0) === 0 && !actions.current.tool ? event.point : null;
       // A fill chevron under the pointer lists its fills (C3.1); a news marker, its headlines (T3.5). A list a tap or click pinned stays until the next one.
@@ -422,130 +508,10 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
       // An armed tool previews what a click would place, where the magnet would put it.
       const kind = actions.current.tool;
       if (!kind || !main) return;
-      const point = event.point && (event.paneIndex ?? 0) === 0 ? layer.anchorAt(event.point.x, event.point.y, magnetOn(modifier(event.sourceEvent))) : null;
-      if (placing.current) { if (point) ghost(placing.current.kind, [placing.current.first, point]); }
-      else if (point && kind !== "trend" && kind !== "zone") ghost(kind, [point]);
-      else layer.setPreview(null);
+      gestures.hover(event.point && (event.paneIndex ?? 0) === 0 ? event.point : null, modifier(event.sourceEvent));
     });
-    // Levels and drawings drag in front of the chart: a press on one never
-    // reaches the library, so the chart does not pan under it. A mouse drags
-    // any item; a finger drags only the selected one, so panning across a
-    // drawing never moves it. A tap selects (the click handler below). A press
-    // on a selected drawing's handle moves that anchor; anywhere else on it
-    // moves the whole drawing by whole bars, and with the magnet the anchor
-    // nearest the press (`anchor`) snaps. `offset` keeps a level where it
-    // was grabbed, so it moves by the drag instead of jumping to the pointer.
-    type Drag = { id: string; handle: number | null; anchor: number; touch: number | null; from: { x: number; y: number }; base: Shown; offset: number; result: Shown | null; moved: boolean };
-    let drag: Drag | null = null;
+    // Levels and drawings are placed and dragged by `gestures` (lib/drawingGestures.ts). A tap selects (the click handler below).
     let lastTouch = -Infinity;
-    const local = (clientX: number, clientY: number) => { const box = element.getBoundingClientRect(); return { x: clientX - box.left, y: clientY - box.top }; };
-    const onPlot = (x: number, y: number) => x >= 0 && x <= chart.timeScale().width() && y >= 0 && y <= chart.panes()[0].getHeight();
-    const inPane = (y: number) => Math.max(0, Math.min(chart.panes()[0].getHeight(), y));
-    const priceAt = (y: number) => {
-      const value = candles.coordinateToPrice(inPane(y));
-      return value === null || roundPrice(value) <= 0 ? null : roundPrice(value);
-    };
-    const grab = (x: number, y: number, touch: number | null) => {
-      const now = actions.current;
-      if (now.tool || now.pending || !onPlot(x, y)) return false;
-      const hit = touch === null ? layer.hit(x, y, MOUSE_SLOP) : now.selected ? layer.hit(x, y, TOUCH_SLOP, now.selected) : null;
-      const base = hit && layer.item(hit.id);
-      // A locked item selects (the click handler) but never drags: the press pans the chart.
-      if (!hit || !base || base.locked || !(base.kind === "level" ? now.onMove : now.onEditDrawing)) return false;
-      const at = base.kind === "level" ? layer.y(hit.id) : y;
-      if (at === null) return false;
-      const near = (layer.anchors(hit.id) ?? []).reduce<{ index: number; distance: number }>((best, point, index) => {
-        const distance = point ? Math.hypot(point.x - x, point.y - y) : Infinity;
-        return distance < best.distance ? { index, distance } : best;
-      }, { index: 0, distance: Infinity });
-      drag = { id: hit.id, handle: hit.handle, anchor: near.index, touch, from: { x, y }, base, offset: at - y, result: null, moved: false };
-      if (touch === null) now.onSelect?.(hit.id);
-      window.addEventListener("keydown", onEscape, true);
-      return true;
-    };
-    const follow = (x: number, y: number, held: boolean) => {
-      if (!drag) return;
-      if (!drag.moved && Math.hypot(x - drag.from.x, y - drag.from.y) < DRAG_START) return;
-      drag.moved = true;
-      const { base } = drag;
-      const magnet = magnetOn(held);
-      let points: Anchor[] | null = null;
-      if (base.kind === "level") {
-        const value = magnet ? layer.anchorAt(x, inPane(y + drag.offset), true)?.price ?? priceAt(y + drag.offset) : priceAt(y + drag.offset);
-        points = value === null ? null : [{ time: 0, price: value }];
-      } else if (drag.handle !== null) {
-        const to = layer.anchorAt(x, inPane(y), magnet);
-        points = to && moveHandle(base.points, base.kind, drag.handle, to);
-      } else {
-        const [from, to] = [layer.logicalAt(drag.from.x), layer.logicalAt(x)];
-        const [was, now] = [candles.coordinateToPrice(drag.from.y), candles.coordinateToPrice(inPane(y))];
-        if (from !== null && to !== null && was !== null && now !== null) {
-          const bars = Math.round(to - from);
-          const grabbed = base.points[drag.anchor];
-          const at = timeline.toLogical(grabbed.time);
-          // The magnet lands the grabbed anchor on its new bar's nearest open, high, low or close; the rest move with it.
-          const snapped = magnet && at !== null ? layer.snapPrice(at + bars, grabbed.price + now - was) : null;
-          points = shiftPoints(base.points, timeline, bars, snapped === null ? now - was : snapped - grabbed.price);
-          if (points && snapped !== null) points[drag.anchor] = { ...points[drag.anchor], price: snapped };
-        }
-      }
-      // A position with no valid (positive) price keeps the last one.
-      if (!points) return;
-      drag.result = { ...base, points };
-      layer.setPreview(drag.result);
-    };
-    const finish = (commit: boolean) => {
-      const done = drag;
-      drag = null;
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-      window.removeEventListener("keydown", onEscape, true);
-      if (!done?.moved) return;
-      // A drag that never reached a valid price saves nothing.
-      if (!commit || !done.result) { layer.setPreview(null); return; }
-      // The preview holds the new position until the saved item comes back as a prop.
-      if (done.base.kind === "level") actions.current.onMove?.(done.id, done.result.points[0].price);
-      else actions.current.onEditDrawing?.(done.id, { points: done.result.points });
-      window.setTimeout(() => { if (!drag) layer.setPreview(null); }, 1000);
-    };
-    const onEscape = (event: KeyboardEvent) => { if (event.key === "Escape" && drag) { event.preventDefault(); event.stopPropagation(); finish(false); } };
-    // An armed tool reads its own clicks and taps. The library holds back a
-    // second click that follows the first within its double-click time, which
-    // would lose a quick second point of a trend line or zone. A press that
-    // moves is a pan, not a placement.
-    let press: { x: number; y: number; touch: number | null; held: boolean } | null = null;
-    const place = (x: number, y: number, held: boolean) => {
-      const now = actions.current;
-      const kind = now.tool;
-      if (!kind) return;
-      // Placed at the middle of the nearest bar, or with the magnet at its nearest open, high, low or close.
-      const point = layer.anchorAt(x, y, magnetOn(held));
-      if (kind === "level") { const value = point?.price ?? priceAt(y); if (value !== null) now.onDraw(value); return; }
-      if (!point) return;
-      if (POINTS[kind] === 1) { now.onPlace?.(kind, [point]); return; }
-      const first = placing.current?.kind === kind ? placing.current.first : null;
-      if (!first) { placing.current = { kind, first: point }; setSecond(true); ghost(kind, [point, point]); return; }
-      if (first.time === point.time && first.price === point.price) return; // a second click on the first point
-      placing.current = null;
-      setSecond(false);
-      layer.setPreview(null);
-      now.onPlace?.(kind, [first, point]);
-    };
-    const pressTool = (x: number, y: number, touch: number | null, held: boolean) => {
-      if (!actions.current.tool || actions.current.pending || !onPlot(x, y)) return false;
-      press = { x, y, touch, held };
-      return true;
-    };
-    const release = (x: number, y: number, slop: number) => {
-      const done = press;
-      press = null;
-      if (done && Math.hypot(x - done.x, y - done.y) < slop) place(done.x, done.y, done.held);
-    };
-    const onPlaceUp = (event: MouseEvent) => {
-      window.removeEventListener("mouseup", onPlaceUp);
-      const at = local(event.clientX, event.clientY);
-      if (event.button === 0) release(at.x, at.y, DRAG_START);
-    };
     // The chart menu (C1.3): the item under the pointer, or the chart with the
     // price there (the magnet applies, as it does to a placed level). A press
     // on a price or time scale, or the RSI pane, has no price.
@@ -558,7 +524,10 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
       // An automatic level under the pointer, when no level or drawing of the user's is (C5.1 alerts on it).
       const auto = plot && !hit && !now.tool ? autoLayer.hit(at.y, touch ? TOUCH_SLOP : MOUSE_SLOP) : null;
       const value = plot ? layer.anchorAt(at.x, at.y, now.magnet)?.price ?? priceAt(at.y) : null;
-      now.onMenu({ clientX, clientY, touch, price: value, id: hit?.id ?? null, auto, reset: () => { quiet(); pinnedLive.current = true; moveView(chart, barsRef.current.length, openingBars(), "reset"); } });
+      // The candle under the pointer, for "Explain this candle".
+      const time = plot ? chart.timeScale().coordinateToTime(at.x) : null;
+      const candle = typeof time === "number" ? barAt(barsRef.current, time) ?? null : null;
+      now.onMenu({ clientX, clientY, touch, price: value, id: hit?.id ?? null, auto, candle, reset: () => { quiet(); pinnedLive.current = true; moveView(chart, barsRef.current.length, openingBars(), "reset"); } });
     };
     // A finger held still: its own timer, since browsers differ on whether a
     // long press fires `contextmenu` (Android does, iOS does not; whichever
@@ -572,7 +541,7 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
       const done = hold;
       dropHold();
       if (!done) return;
-      finish(false); // a selected item pressed for its menu does not drag
+      gestures.cancel(); // a selected item pressed for its menu does not drag
       tapsOffUntil = Infinity;
       openMenu(done.x, done.y, true);
     };
@@ -584,48 +553,27 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
     const onContextMenu = (event: MouseEvent) => {
       event.preventDefault(); // never the browser's menu over the chart
       if (performance.now() - lastTouch < 1000) { fireHold(); return; }
-      if (!drag) openMenu(event.clientX, event.clientY, false);
+      if (!gestures.dragging()) openMenu(event.clientX, event.clientY, false);
     };
-    const onMouseMove = (event: MouseEvent) => { const at = local(event.clientX, event.clientY); follow(at.x, at.y, modifier(event)); };
-    const onMouseUp = () => finish(true);
-    const onMouseDown = (event: MouseEvent) => {
-      if (event.button !== 0 || drag) return;
-      const at = local(event.clientX, event.clientY);
-      if (pressTool(at.x, at.y, null, modifier(event))) { window.addEventListener("mouseup", onPlaceUp); return; }
-      if (!grab(at.x, at.y, null)) return;
-      event.stopPropagation();
-      event.preventDefault();
-      window.addEventListener("mousemove", onMouseMove);
-      window.addEventListener("mouseup", onMouseUp);
-    };
+    const onMouseDown = (event: MouseEvent) => gestures.mouseDown(event);
     const onTouchStart = (event: TouchEvent) => {
       lastTouch = performance.now();
       tapsOffUntil = 0;
-      if (drag || event.touches.length !== 1) { dropHold(); if (drag) finish(false); return; }
+      if (gestures.dragging() || event.touches.length !== 1) { dropHold(); gestures.cancel(); return; }
       const touch = event.touches[0];
       startHold(touch);
-      const at = local(touch.clientX, touch.clientY);
-      if (pressTool(at.x, at.y, touch.identifier, false)) return;
-      if (grab(at.x, at.y, touch.identifier)) event.stopPropagation();
+      if (gestures.touchStart(touch)) event.stopPropagation();
     };
-    const ours = (event: TouchEvent) => drag?.touch != null && [...event.changedTouches].find((touch) => touch.identifier === drag!.touch);
     const onTouchMove = (event: TouchEvent) => {
       const held = hold && [...event.changedTouches].find((touch) => touch.identifier === hold!.touch);
       if (held && Math.hypot(held.clientX - hold!.x, held.clientY - hold!.y) > HOLD_SLOP) dropHold();
-      const touch = ours(event);
-      if (!touch) return;
-      event.preventDefault(); // the page must not scroll under a dragged item
-      event.stopPropagation();
-      const at = local(touch.clientX, touch.clientY);
-      follow(at.x, at.y, false);
+      gestures.touchMove(event); // the page must not scroll under a dragged item
     };
     const onTouchEnd = (event: TouchEvent) => {
       lastTouch = performance.now();
       dropHold();
       if (tapsOffUntil === Infinity) tapsOffUntil = performance.now() + 500;
-      const tapped = press?.touch != null && [...event.changedTouches].find((touch) => touch.identifier === press!.touch);
-      if (tapped) { const at = local(tapped.clientX, tapped.clientY); if (event.type === "touchend") release(at.x, at.y, 10); else press = null; }
-      if (ours(event)) { event.stopPropagation(); finish(event.type === "touchend"); }
+      gestures.touchEnd(event);
     };
     element.addEventListener("mousedown", onMouseDown, true);
     element.addEventListener("touchstart", onTouchStart, { capture: true, passive: true });
@@ -646,7 +594,7 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
       (event.target as Element).dispatchEvent(again);
     };
     element.addEventListener("wheel", onWheel, { capture: true, passive: false });
-    const unpin = () => { pinnedLive.current = false; };
+    const unpin = () => { pinnedLive.current = false; actions.current.onUserMove?.(); };
     for (const type of ["mousedown", "touchstart", "wheel"]) element.addEventListener(type, unpin, { capture: true, passive: true });
     chart.subscribeClick((event) => {
       const now = actions.current;
@@ -701,12 +649,12 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
       if (typeof range.from === "number" && typeof range.to === "number") rangeLink.emit({ from: range.from, to: range.to }, id);
     };
     chart.timeScale().subscribeVisibleTimeRangeChange(onRange);
-    let rangeTimer: number | undefined;
     const onLogical = (range: { from: number; to: number } | null) => {
       // A frame waiting for its next candles never asks for older ones.
       if (!range || performance.now() < quietUntil.current || !barsRef.current.length || actions.current.pending) return;
-      if (rangeTimer) window.clearTimeout(rangeTimer);
-      rangeTimer = window.setTimeout(() => {
+      window.clearTimeout(rangeTimer.current);
+      rangeTimer.current = window.setTimeout(() => {
+        rangeTimer.current = undefined;
         const scale = chart.timeScale();
         const times = scale.getVisibleRange();
         if (times && typeof times.from === "number" && typeof times.to === "number")
@@ -806,15 +754,15 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
       disposed = true;
       for (const type of ["pointerup", "mouseup", "touchend", "dblclick", "wheel"]) window.removeEventListener(type, afterScale, true);
       scaleWatch.disconnect(); stopScale(); stopScaleJump(); autoScale.current = () => {};
-      stopLink(); stopRange(); stopCommands(); stopJumps(); stopSnapshot(); retryJump.current = () => {}; chart.timeScale().unsubscribeVisibleLogicalRangeChange(onLogical); if (rangeTimer) window.clearTimeout(rangeTimer); registry?.delete(id); (window as typeof window & { __tjMarks?: Map<string, MarkLayer> }).__tjMarks?.delete(id); layers?.delete(id); autoLayers?.delete(id);
-      finish(false); dropHold();
+      stopLink(); stopRange(); stopCommands(); stopJumps(); stopSnapshot(); retryJump.current = () => {}; chart.timeScale().unsubscribeVisibleLogicalRangeChange(onLogical); window.clearTimeout(rangeTimer.current); registry?.delete(id); (window as typeof window & { __tjMarks?: Map<string, MarkLayer> }).__tjMarks?.delete(id); layers?.delete(id); autoLayers?.delete(id);
+      gestures.detach(); dropHold(); setSecond(false);
       element.removeEventListener("pointerleave", releasePointer);
-      window.removeEventListener("mouseup", onPlaceUp); element.removeEventListener("contextmenu", onContextMenu, true);
+      element.removeEventListener("contextmenu", onContextMenu, true);
       element.removeEventListener("mousedown", onMouseDown, true); element.removeEventListener("touchstart", onTouchStart, true); element.removeEventListener("touchmove", onTouchMove, true);
       element.removeEventListener("touchend", onTouchEnd, true); element.removeEventListener("touchcancel", onTouchEnd, true);
       for (const type of ["mousedown", "touchstart", "wheel"]) element.removeEventListener(type, unpin, true);
       element.removeEventListener("wheel", onWheel, true);
-      candles.detachPrimitive(marks); candles.detachPrimitive(layer); candles.detachPrimitive(autoLayer); candles.detachPrimitive(bells); candles.detachPrimitive(shade); candles.detachPrimitive(heat); heatRef.current = null; candles.detachPrimitive(profile); profileRef.current = null; candles.detachPrimitive(wallLayer); wallRef.current = null; chart.remove(); bundle.current = null; barsRef.current = [];
+      candles.detachPrimitive(marks); candles.detachPrimitive(layer); candles.detachPrimitive(autoLayer); candles.detachPrimitive(bells); candles.detachPrimitive(shade); candles.detachPrimitive(fat); candles.detachPrimitive(heat); heatRef.current = null; candles.detachPrimitive(profile); profileRef.current = null; candles.detachPrimitive(wallLayer); wallRef.current = null; chart.remove(); bundle.current = null; barsRef.current = [];
     };
   }, [id, link, rangeLink, commands, main]); // eslint-disable-line react-hooks/exhaustive-deps -- `openingBars` reads `main` and a ref
 
@@ -877,7 +825,7 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
       }
       current.candles.update(candlePoint(bars[last]));
       current.volume.update(volumePoint(bars[last]));
-      current.shade.update();
+      current.shade.update(); current.fat.update();
       for (const name of OVERLAYS) current.lines[name].update(linePoint(bars, last, name));
       for (const k of VWAP_BANDS) current.bands[k].update(bandPoint(bars, last, k));
       current.rsi?.update(rsiPoint(bars[last]));
@@ -895,13 +843,15 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
     quiet();
     current.candles.setData(bars.map(candlePoint));
     current.volume.setData(bars.map(volumePoint));
-    current.shade.update();
+    current.shade.update(); current.fat.update();
     for (const name of OVERLAYS) current.lines[name].setData(bars.map((_, index) => linePoint(bars, index, name)));
     for (const k of VWAP_BANDS) current.bands[k].setData(bars.map((_, index) => bandPoint(bars, index, k)));
     if (container.current) container.current.dataset.vwapBands = String(bars.filter((bar) => bar.vwap !== null && bar.vwap_sd != null).length);
     current.rsi?.setData(bars.map(rsiPoint));
     if (bars.length && (initial.current || !prior.length)) {
-      current.chart.timeScale().setVisibleLogicalRange(openingRange(bars.length, openingBars()));
+      if (restoreRange && restoreRange.from >= bars[0].time && restoreRange.to <= bars.at(-1)!.time) {
+        current.chart.timeScale().setVisibleRange({ from: restoreRange.from as Time, to: restoreRange.to as Time });
+      } else current.chart.timeScale().setVisibleLogicalRange(openingRange(bars.length, openingBars()));
       initial.current = false;
     } else if (bars.length && following && logical) {
       const width = logical.to - logical.from;
@@ -911,6 +861,19 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
     retryJump.current();
     if (bars.length) return chartCommitted(symbol, undefined, main);
   }, [panel, pending, dataKey, symbol, interval, main, live.store]); // eslint-disable-line react-hooks/exhaustive-deps -- `openingBars` reads `main` and a ref
+
+  // Match the workspace's opening-history trigger, including panels whose history
+  // request has not started yet. Never count a partial/failed warmup as ready.
+  const timingBars = panel?.bars ?? [];
+  const timingLast = timingBars.at(-1);
+  const timingHistoryReady = history
+    ? history.warmup === "ready" && !history.loading && !history.issue
+    : !intradayInterval(interval) || timingBars.length >= (main ? OPENING_BARS : PANEL_OPENING_BARS);
+  const timingStudiesReady = !!timingLast && ["ema9", "ema20", "ema50", "ema200", "rsi", "vwap"].every((name) =>
+    !indicators[name as keyof typeof indicators] || (name === "vwap" && (!intradayInterval(interval) || timingLast.extended)) ||
+    timingLast[name as keyof typeof timingLast] != null);
+  useInitialPanelTiming(`${id}|${dataKey}`, !pending && timingBars.length > 0,
+    !pending && timingHistoryReady && timingStudiesReady, !pending && timingHistoryReady);
 
   useEffect(() => {
     const current = bundle.current;
@@ -924,15 +887,26 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
     const current = bundle.current;
     if (!current) return;
     for (const name of OVERLAYS) current.lines[name].applyOptions({ color: colors[name] });
-    for (const k of VWAP_BANDS) current.bands[k].applyOptions({ color: bandColor(colors.vwap, k) });
+    for (const k of VWAP_BANDS) current.bands[k].applyOptions({ color: bandColor(colors.vwap) });
     current.rsi?.applyOptions({ color: colors.rsi });
   }, [colors]);
   useEffect(() => {
     const current = bundle.current;
     if (!current) return;
-    for (const k of VWAP_BANDS) current.bands[k].applyOptions({ visible: rangeBands });
-    if (container.current) container.current.dataset.vwapBandsShown = rangeBands ? "true" : "false";
-  }, [rangeBands]);
+    for (const k of VWAP_BANDS) current.bands[k].applyOptions({ visible: vwapBands });
+    if (container.current) container.current.dataset.vwapBandsShown = vwapBands ? "true" : "false";
+  }, [vwapBands]);
+  // Volume candles: the real candles go transparent (they still own the scale, crosshair and last-price label) and the primitive draws the bodies.
+  useEffect(() => {
+    const current = bundle.current;
+    if (!current) return;
+    const clear = "rgba(0,0,0,0)";
+    current.fat.set(volumeCandles);
+    current.candles.applyOptions(volumeCandles
+      ? { upColor: clear, downColor: clear, wickUpColor: clear, wickDownColor: clear, priceLineColor: (barsRef.current.at(-1)?.close ?? 0) >= (barsRef.current.at(-1)?.open ?? 0) ? "#2bc9a4" : "#ee617a" }
+      : { upColor: "#2bc9a4", downColor: "#ee617a", wickUpColor: "#2bc9a4", wickDownColor: "#ee617a", priceLineColor: "" });
+    if (container.current) container.current.dataset.volumeCandles = volumeCandles ? "true" : "false";
+  }, [volumeCandles]);
 
   const markers = panel?.markers;
   // Earnings dates (C2.5) as text, so a tick that leaves them on the same candles changes nothing.
@@ -1022,106 +996,82 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
   // Arming, switching or dropping a tool forgets a half-placed drawing.
   useEffect(() => {
     bundle.current?.layer.setInteractive(!tool);
-    if (!placing.current && !tool) return;
-    placing.current = null;
-    setSecond(false);
-    bundle.current?.layer.setPreview(null);
+    bundle.current?.gestures.forget(tool);
   }, [tool]);
 
-  const bar = (hover && barAt(panel?.bars ?? [], hover.time)) || panel?.bars.at(-1);
+  useEffect(() => {
+    const b = bundle.current;
+    if (!b) return;
+    const format = symbol === "US10Y"
+      ? { type: "custom" as const, minMove: 0.001, formatter: (v: number) => `${v.toFixed(3)}%` }
+      : { type: "price" as const, precision: 2, minMove: 0.01 };
+    b.candles.applyOptions({ priceFormat: format });
+    Object.values(b.lines).forEach((line) => line.applyOptions({ priceFormat: format }));
+  }, [symbol]);
   // Relative volume (C2.4) beside a regular-session candle of today: its value, or why it has none.
   // A compact chart keeps the readout, which costs no room, while it leaves out the volume bars.
   const showRvol = given.volume && intradayInterval(interval);
-  // The main chart's study row says it in full. A smaller chart's row is already tight beside its
-  // countdown, so there RVol takes the volume's place, with the volume and the rest on hover.
-  const volumeText = bar ? Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(bar.volume) : "";
-  const rvolValue = showRvol && bar && bar.rvol !== undefined && !bar.extended ? (typeof bar.rvol === "number"
-    ? <span className="text-slate-400" title={`${main ? "" : `Vol ${volumeText}. `}RVol ${rvolText(bar.rvol)} for ${etTime(bar.time)}. ${rvol ? rvolCoverage(rvol) : "RVol"}: regular-session volume through this candle over their average through the same minute. A candle still forming counts its volume so far.`}>
-      RVol <span className="text-slate-300">{rvolText(bar.rvol)}</span>{main && <> for {etTime(bar.time)}</>}</span>
-    : main ? <span className="text-slate-400" title={rvol && rvol.state !== "ready" && rvol.message ? rvol.message : "Fewer than five of the baseline sessions had traded by this minute."}>RVol —</span> : null) : null;
-  const emas = (["ema9", "ema20", "ema50", "ema200"] as const).filter((key) => indicators[key]);
-  // Why a candle has no VWAP, from how the backend builds it (chart_math.chart_bars): regular-session minutes only, never daily or weekly.
-  const vwapWhy = interval === "1D" || interval === "1W" ? "VWAP is an intraday study: daily and weekly candles have none."
-    : bar?.extended ? "VWAP covers the regular session only: this candle is in extended hours."
-    : "VWAP starts with the session's first regular-hours trade: none has traded yet.";
   const chosenLevel = selected ? levels.find((level) => level.id === selected) : undefined;
   const chosenDrawing = selected ? drawings.find((drawing) => drawing.id === selected) : undefined;
   // Main chart: in the header. Smaller charts: end of the values row, so the
   // header keeps room for its controls at quarter width.
   // A compact chart's header buttons sit closer, so its symbol and interval keep their room.
   const button = compact ? "p-1" : "p-1.5";
-  const timer = !pending && intradayInterval(interval) && <Countdown label={main ? "Main" : id} main={main} interval={interval} bars={panel?.bars} feed={clock} />;
+  const timer = !macro && !pending && intradayInterval(interval) && <Countdown label={main ? "Main" : id} main={main} interval={interval} bars={panel?.bars} feed={clock} />;
   return (
     // isolate: the chart library gives its pane-resize handle z-index 50. Without a stacking
     // context here that handle outranks the app's overlays (the Sync drawer's backdrop is 40).
-    <section ref={box} aria-label={`${symbol} ${interval} chart`} data-compact={main ? undefined : compact ? "true" : "false"} data-quiet-chrome={main ? undefined : ""} className={`relative isolate min-w-0 overflow-hidden rounded-lg border bg-[#10151e] ${height === undefined ? "flex min-h-0 flex-1 flex-col" : ""} ${main ? "border-slate-600/60" : "border-slate-700/50"}`}>
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-slate-700/40 px-3">
+    <section ref={box} aria-label={`${symbol} ${interval} chart`} data-compact={main ? undefined : compact ? "true" : "false"} data-quiet-chrome={main ? undefined : ""} className={`relative isolate min-w-0 overflow-hidden rounded-lg border bg-background ${height === undefined ? "flex min-h-0 flex-1 flex-col" : ""} ${main ? "border-border" : "border-border"}`}>
+      {/* From a tablet's width, like TradingView, the title line sits over the top of the chart rather than above it; only its controls take the pointer, so a click or right-click on its text reaches the chart. */}
+      <div className="relative z-20 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border pl-3 pr-1 md:pointer-events-none md:absolute md:inset-x-0 md:top-0 md:h-7 md:border-b-0">
         {/* A narrow chart (C7.4's dividers allow 160px) clips its symbol and interval, never its buttons. */}
-        <div className="flex min-w-0 items-center gap-2 overflow-hidden text-xs">{onPickSymbol
+        <div className="-ml-1 flex min-w-0 items-center gap-2 overflow-hidden rounded bg-background/90 px-1 text-xs md:[&_button]:pointer-events-auto md:[&_select]:pointer-events-auto">{onPickSymbol
           ? <button aria-label={`${id} symbol`} title={follows ? "Follows the main symbol. Choose a symbol for this chart." : "Holds its own symbol. Change it, or follow the main symbol."} onClick={onPickSymbol}
-            className={`-ml-1 inline-flex items-center gap-1 rounded px-1 py-0.5 font-semibold tracking-wide hover:bg-slate-800 ${follows ? "text-slate-200" : "text-sky-200"}`}>
-            {symbol}{follows ? <Link2 size={11} className="text-slate-500" aria-hidden /> : <Pin size={11} className="text-sky-300" aria-hidden />}</button>
-          : <span className="font-semibold tracking-wide text-slate-200">{symbol}</span>}
-          <select aria-label={`${main ? "Main" : id} interval`} value={interval} onChange={(e) => onInterval(e.target.value as Interval)} className="rounded border-0 bg-slate-800 px-1.5 py-1 text-[11px] text-slate-300">
-            {INTERVALS.map((i) => <option key={i}>{i}</option>)}
+            className={`-ml-1 inline-flex items-center gap-1 rounded px-1 py-0.5 font-semibold tracking-wide hover:bg-secondary ${follows ? "text-foreground" : "text-primary"}`}>
+            {symbol}{follows ? <Link2 size={11} className="text-muted-foreground" aria-hidden /> : <Pin size={11} className="text-primary" aria-hidden />}</button>
+          : <span className="font-semibold tracking-wide text-foreground">{symbol}</span>}
+          <select aria-label={`${main ? "Main" : id} interval`} value={interval} onChange={(e) => onInterval(e.target.value as Interval)} className="rounded border-0 bg-secondary px-1.5 py-1 text-[11px] text-foreground/80">
+            {supportedIntervals(symbol).map((i) => <option key={i}>{i}</option>)}
           </select>
-          {main && <span className="hidden text-[10px] text-slate-500 sm:inline">{interval === "1D" || interval === "1W" ? "REGULAR SESSION" : "NEW YORK"}</span>}
+          {macro && <span className="text-[9px] text-muted-foreground" title="Tradier index observations; 4h clock buckets start at New York midnight">{symbol === "US10Y" ? "Yield %" : "Index pts"}</span>}
+          {!macro && main && <span className="hidden text-[10px] text-muted-foreground sm:inline">{interval === "1D" || interval === "1W" ? "REGULAR SESSION" : "NEW YORK"}</span>}
           {!pending && main && <EarningsBadge earnings={earnings} />}
         </div>
-        <div className={`flex shrink-0 items-center ${compact ? "gap-0" : "gap-1"}`}>
-          {onPlan && <button aria-label="Plan trade" aria-haspopup="dialog" title="Plan trade: what you are taking and your plan, before you enter" onClick={onPlan}
-            className="inline-flex h-7 items-center gap-1 rounded border border-sky-500/40 px-2 text-[11px] text-sky-200 hover:bg-sky-500/15"><NotebookPen size={12} />Plan</button>}
+        <div className={`pointer-events-auto flex shrink-0 items-center rounded bg-background/90 ${compact ? "gap-0" : "gap-1"}`}>
+          {onPlan && !macro && <button aria-label="Plan trade" aria-haspopup="dialog" title="Plan trade: what you are taking and your plan, before you enter" onClick={onPlan}
+            className="inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] text-foreground hover:bg-secondary"><NotebookPen size={12} />Plan</button>}
           {main && timer}
           <span data-quiet-controls={main ? undefined : ""} className={`flex items-center ${compact ? "gap-0" : "gap-1"}`}>
           {onStudies && <ToolbarMenu floating label={`${id} studies`} title={ownStudies ? "This chart's own studies" : compact ? "Studies: slimmed while this chart is small" : "Studies: same as every chart"}
-            className={`rounded ${button} hover:bg-slate-800 hover:text-slate-200 ${ownStudies ? "text-sky-300" : "text-slate-500"}`}
+            className={`rounded ${button} hover:bg-secondary hover:text-foreground ${ownStudies ? "text-primary" : "text-muted-foreground"}`}
             content={() => <div className="flex w-52 flex-col gap-0.5 text-[11px]">
-              <button aria-pressed={!ownStudies} onClick={() => onStudies(null)} className={`rounded px-2 py-1 text-left hover:bg-slate-800 ${ownStudies ? "text-slate-400" : "text-slate-200"}`}>
-                Automatic<span className="block text-[10px] text-slate-500">Same as every chart; only EMA 9 and VWAP while this chart is small</span></button>
-              <p className="mt-1 px-2 text-[10px] uppercase tracking-wide text-slate-500">This chart only</p>
+              <button aria-pressed={!ownStudies} onClick={() => onStudies(null)} className={`rounded px-2 py-1 text-left hover:bg-secondary ${ownStudies ? "text-muted-foreground" : "text-foreground"}`}>
+                Automatic<span className="block text-[10px] text-muted-foreground">{macro ? "Same as every chart; only EMA 9 while this chart is small" : "Same as every chart; only EMA 9 and VWAP while this chart is small"}</span></button>
+              <p className="mt-1 px-2 text-[10px] uppercase tracking-wide text-muted-foreground">This chart only</p>
               {studiesHidden && <p className="px-2 text-[10px] text-amber-300">Indicators are hidden on every chart.</p>}
-              {STUDIES.map((key) => <button key={key} aria-pressed={indicators[key]} disabled={studiesHidden} onClick={() => onStudies({ ...Object.fromEntries(STUDIES.map((k) => [k, indicators[k]])) as PanelStudies, [key]: !indicators[key] })}
-                className={`flex min-h-7 items-center justify-between gap-2 rounded px-2 text-left hover:bg-slate-800 disabled:opacity-50 ${indicators[key] ? "text-slate-200" : "text-slate-500"}`}>{INDICATOR_NAMES[key]}{indicators[key] ? <Eye size={12} aria-hidden /> : <EyeOff size={12} aria-hidden />}</button>)}
+              {STUDIES.filter((key) => !macro || !["volume", "vwap"].includes(key)).map((key) => <button key={key} aria-pressed={indicators[key]} disabled={studiesHidden} onClick={() => onStudies({ ...Object.fromEntries(STUDIES.map((k) => [k, macro ? (ownStudies?.[k] ?? requested[k]) : indicators[k]])) as PanelStudies, [key]: !indicators[key] })}
+                className={`flex min-h-7 items-center justify-between gap-2 rounded px-2 text-left hover:bg-secondary disabled:opacity-50 ${indicators[key] ? "text-foreground" : "text-muted-foreground"}`}>{INDICATOR_NAMES[key]}{indicators[key] ? <Eye size={12} aria-hidden /> : <EyeOff size={12} aria-hidden />}</button>)}
             </div>}><SlidersHorizontal size={13} aria-hidden /><span className="sr-only">{`${id} studies`}</span></ToolbarMenu>}
-          <button title="Latest candles, automatic price scale (Alt+R does every chart)" aria-label={`Latest candles ${id}`} onClick={() => { if (bundle.current) { pinnedLive.current = true; moveView(bundle.current.chart, barsRef.current.length, openingBars(), "reset"); } }} className={`rounded ${button} text-slate-500 hover:bg-slate-800 hover:text-slate-200`}><LocateFixed size={13} /></button>
-          {onMaximize && <button title={maximized ? "Restore every chart (Esc)" : "Maximize this chart for now; Esc restores"} aria-label={maximized ? "Restore charts" : `Maximize ${interval} chart`} onClick={onMaximize} className={`rounded ${button} hover:bg-slate-800 hover:text-slate-200 ${maximized ? "text-sky-300" : "text-slate-500"}`}>{maximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}</button>}
-          {onFocus && <button title="Make main chart" aria-label={`Focus ${interval} chart`} onClick={onFocus} className={`rounded ${button} text-slate-500 hover:bg-slate-800 hover:text-slate-200`}><Expand size={13} /></button>}
+          <button title="Latest candles, automatic price scale (Alt+R does every chart)" aria-label={`Latest candles ${id}`} onClick={() => { if (bundle.current) { actions.current.onUserMove?.(); pinnedLive.current = true; moveView(bundle.current.chart, barsRef.current.length, openingBars(), "reset"); } }} className={`rounded ${button} text-muted-foreground hover:bg-secondary hover:text-foreground`}><LocateFixed size={13} /></button>
+          {onMaximize && <button title={maximized ? "Restore every chart (Esc)" : "Maximize this chart for now; Esc restores"} aria-label={maximized ? "Restore charts" : `Maximize ${interval} chart`} onClick={onMaximize} className={`rounded ${button} hover:bg-secondary hover:text-foreground ${maximized ? "text-primary" : "text-muted-foreground"}`}>{maximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}</button>}
+          {onFocus && <button title="Make main chart" aria-label={`Focus ${interval} chart`} onClick={onFocus} className={`rounded ${button} text-muted-foreground hover:bg-secondary hover:text-foreground`}><Expand size={13} /></button>}
           </span>
         </div>
       </div>
-      <div className={`flex min-w-0 shrink-0 items-center gap-2 whitespace-nowrap px-3 font-mono text-[10px] text-slate-500 ${main ? "min-h-6 flex-wrap gap-y-0.5 pb-1" : "h-6"}`}>
-        <div className="flex min-w-0 items-center gap-2 overflow-hidden" aria-label={`${id} candle values`}>
-        {pending ? null : bar ? <>{main && <><span>O <span className="text-slate-300">{price(bar.open)}</span></span><span>H <span className="text-slate-300">{price(bar.high)}</span></span><span>L <span className="text-slate-300">{price(bar.low)}</span></span></>}<span>C <span className={bar.close >= bar.open ? "text-emerald-400" : "text-rose-400"}>{price(bar.close)}</span></span>{!main && (rvolValue && !bar.volumePending ? rvolValue : <span>Vol {bar.volumePending ? "pending" : volumeText}</span>)}{/* The status strip names Tradier for every chart; a smaller chart names its source only when it differs. */}
-          {(main || bar.source === "alpaca_sip") && <span title={bar.source === "alpaca_sip" ? "Alpaca SIP minutes, stored raw. The price basis chip says how splits are shown." : "Tradier"}>{bar.source === "alpaca_sip" ? "SIP" : "Tradier"}</span>}</> : <span>No candles in this window</span>}
-        </div>
-        {!main && timer}
-        {main && <div aria-label={`${id} study values`} className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-0.5 whitespace-normal font-mono text-[10px]">
-          {indicators.vwap && <span style={{ color: colors.vwap }} title={bar && bar.vwap == null ? vwapWhy : undefined}>VWAP {price(bar?.vwap)}</span>}
-          {indicators.rsi && <span className="text-violet-300">RSI {price(bar?.rsi)}</span>}
-          {/* A phone shows the EMA values in the row; a desktop folds them into one item that opens on hover or focus. */}
-          {emas.map((key) => <span key={key} className="md:hidden" style={{ color: colors[key] }}>{key.toUpperCase()} {price(bar?.[key])}</span>)}
-          {emas.length > 0 && <span tabIndex={0} role="group" aria-label="EMA values" aria-describedby={`${id}-ema-values`} className="group relative hidden cursor-default rounded outline-none focus-visible:ring-1 focus-visible:ring-sky-400/60 md:inline">
-            <span className="text-slate-300">EMA</span>{emas.map((key) => <span key={key} aria-hidden style={{ background: colors[key] }} className="ml-1 inline-block h-1.5 w-1.5 rounded-full align-middle" />)}
-            <span id={`${id}-ema-values`} role="tooltip" data-ema-values className="absolute left-0 top-full z-30 mt-1 hidden gap-x-3 rounded border border-slate-600/60 bg-[#141b26] px-2 py-1 shadow-lg group-hover:flex group-focus:flex">
-              {emas.map((key) => <span key={key} style={{ color: colors[key] }}>{key.toUpperCase()} {price(bar?.[key])}</span>)}</span>
-          </span>}
-          {rvolValue}
-          {showRvol && rvol && <span role="note" aria-label="Relative volume baseline" title={rvol.message ?? undefined} className={rvol.state === "ready" ? "text-slate-400" : "text-amber-300/80"}>
-            {rvol.state === "ready" ? rvolCoverage(rvol) : rvol.state === "building" ? "RVol baseline not built yet" : "RVol unavailable"}</span>}
-        </div>}
-      </div>
+      <CandleValues id={id} symbol={symbol} main={main} pending={!!pending} bars={panel?.bars} hover={hover} interval={interval} indicators={indicators} colors={colors} vwapBands={vwapBands} rvol={rvol} pastRvol={history?.rvol} showRvol={showRvol} timer={!main && timer} />
+      {macro && <p className="shrink-0 px-3 text-[9px] text-muted-foreground md:absolute md:top-12 md:z-10 md:max-w-[calc(100%-4.5rem)] md:rounded md:bg-background/90" title="Provider observations, not trades. No volume/VWAP; recent intraday history only.">Tradier · {indexAsOf ? `observed ${instrumentTime(indexAsOf)}` : interval === "1D" && panel?.bars.length ? `daily through ${nyDay(panel.bars[panel.bars.length - 1].time)}` : "observation time unavailable"} · polling</p>}
       <div className={height === undefined ? "relative min-h-0 flex-1" : "relative"}>
         {/* Keep the library's pane-resize handle below sibling cards and selection controls. */}
         <div ref={container} data-testid={`canvas-${id}`} data-pending={pending ? "" : undefined} data-selected={selected ?? undefined} style={height === undefined ? undefined : { height }} className={`isolate select-none transition-opacity [-webkit-touch-callout:none] ${height === undefined ? "absolute inset-0" : ""} ${tool ? "cursor-crosshair" : ""} ${pending ? "opacity-40" : ""}`} />
         {/* TradingView's "A": shown only once the price axis has been dragged (the candles may be off the pane); one click fits the candles again. */}
         {manualScale && !pending && <button type="button" data-testid={`${id}-price-auto`} aria-label="Auto price scale: fit the candles again" title="Fit the price scale to the candles"
           onClick={() => autoScale.current()} style={{ top: manualScale.top }}
-          className="absolute right-1 z-10 h-[18px] rounded border border-sky-400/50 bg-[#141b26]/90 px-1.5 text-[10px] font-semibold leading-none text-sky-300 hover:bg-sky-400/10 focus-visible:outline focus-visible:outline-1 focus-visible:outline-sky-400">Auto</button>}
+          className="absolute right-1 z-10 h-[18px] rounded border border-primary/50 bg-card/90 px-1.5 text-[10px] font-semibold leading-none text-primary hover:bg-primary/10 focus-visible:outline focus-visible:outline-1 focus-visible:outline-ring">Auto</button>}
         {/* A smaller chart's header has no room: its badge, only when it holds a symbol of its own, sits on the canvas. */}
-        {!pending && !main && follows === false && <EarningsBadge earnings={earnings} compact className="absolute left-2 top-1 z-10" />}
-        {cardZone && card && compact && !card.pinned ? <div role="tooltip" aria-label="Level" className="pointer-events-none absolute left-2 z-10 max-w-[calc(100%-1rem)] truncate rounded border border-slate-600/60 bg-[#141b26] px-2 py-0.5 font-mono text-[10px] text-slate-200 shadow-lg"
+        {!pending && !main && follows === false && <EarningsBadge earnings={earnings} compact className="absolute left-2 top-1 z-10 md:top-14" />}
+        {cardZone && card && compact && !card.pinned ? <div role="tooltip" aria-label="Level" className="pointer-events-none absolute left-2 z-10 max-w-[calc(100%-1rem)] truncate rounded border border-border bg-card px-2 py-0.5 font-mono text-[10px] text-foreground shadow-lg"
           style={card.above ? { top: Math.max(2, Math.round(card.y) - 26) } : { top: Math.round(card.y) + 8 }}>
-          {chartLabel(cardZone)} {cardZone.low === cardZone.high ? price(cardZone.low) : `${price(cardZone.low)}–${price(cardZone.high)}`}<span className="text-slate-500"> · click for more</span></div>
+          {chartLabel(cardZone)} {cardZone.low === cardZone.high ? price(cardZone.low) : `${price(cardZone.low)}–${price(cardZone.high)}`}<span className="text-muted-foreground"> · click for more</span></div>
         : cardZone && autoLevels && card && <LevelCard zone={cardZone} auto={autoLevels} interaction={levelEvents?.[cardZone.id]} interval={interval} pinned={card.pinned}
           // Never past the chart's edge: a long card (an option strike's numbers) scrolls once kept open.
           style={card.above ? { bottom: `calc(100% - ${Math.round(card.y) - 12}px)`, maxHeight: Math.max(80, Math.round(card.y) - 20) }
@@ -1130,39 +1080,40 @@ export default function PriceChart({ id, symbol, follows, onPickSymbol, interval
           const { group } = fillTip;
           const when = `${etTime(group.time, true)} ${intradayInterval(interval) ? `${etTime(group.time)} ET candle` : ""}`;
           const place = { left: Math.max(4, Math.min(fillTip.x + 10, fillTip.width - 240)), top: Math.max(4, fillTip.y - (group.fills.length > 1 ? 30 + group.fills.length * 18 : 30)) };
-          const frame = "absolute z-10 max-w-[calc(100%-1rem)] rounded border border-slate-600/60 bg-[#141b26] px-2 py-1 text-[11px] text-slate-200 shadow-lg";
+          const frame = "absolute z-10 max-w-[calc(100%-1rem)] rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground shadow-lg";
           // One fill reads on a line; several are listed, and a pinned list's rows each open their own trade.
           if (group.fills.length === 1) return <div role="tooltip" aria-label="Fill summary" className={`pointer-events-none truncate ${frame}`} style={place}>
             {group.fills[0].label} · {when}{onFill ? " · click for the trade" : ""}</div>;
           return <div role={fillTip.pinned ? "dialog" : "tooltip"} aria-label="Fill summary" data-fill-tip={group.id} className={`${frame} w-56 ${fillTip.pinned ? "" : "pointer-events-none"}`} style={place}>
-            <p className="text-[10px] text-slate-400">{group.fills.length} {group.buy ? "buys" : "sells"} · {when}</p>
+            <p className="text-[10px] text-muted-foreground">{group.fills.length} {group.buy ? "buys" : "sells"} · {when}</p>
             <ul className="mt-0.5">{group.fills.map((fill) => <li key={fill.id}>{fillTip.pinned && onFill
-              ? <button onClick={() => { setFillTip(null); onFill(fill.id); }} className="flex min-h-9 w-full items-center text-left text-sky-300 hover:text-sky-200">{fill.label}</button>
+              ? <button onClick={() => { setFillTip(null); onFill(fill.id); }} className="flex min-h-9 w-full items-center text-left text-foreground underline">{fill.label}</button>
               : <span className="block truncate leading-[18px]">{fill.label}</span>}</li>)}</ul>
-            {!fillTip.pinned && onFill && <p className="text-[10px] text-sky-300">Click to pick a trade</p>}
-            {fillTip.pinned && <button onClick={() => setFillTip(null)} className="mt-0.5 min-h-9 w-full rounded border border-slate-700 text-slate-300">Close</button>}</div>;
+            {!fillTip.pinned && onFill && <p className="text-[10px] text-muted-foreground">Click to pick a trade</p>}
+            {fillTip.pinned && <button onClick={() => setFillTip(null)} className="mt-0.5 min-h-9 w-full rounded border border-border text-foreground/80">Close</button>}</div>;
         })()}
         {newsOpen && !pending && <div role={newsOpen.pinned ? "dialog" : "tooltip"} aria-label="News headlines" data-news-tip={newsOpen.mark.time}
-          className={`absolute z-10 w-64 max-w-[calc(100%-1rem)] space-y-1 rounded border border-slate-600/60 bg-[#141b26] px-2 py-1.5 text-[11px] text-slate-200 shadow-lg ${newsOpen.pinned ? "" : "pointer-events-none"}`}
+          className={`absolute z-10 w-64 max-w-[calc(100%-1rem)] space-y-1 rounded border border-border bg-card px-2 py-1.5 text-[11px] text-foreground shadow-lg ${newsOpen.pinned ? "" : "pointer-events-none"}`}
           style={{ left: Math.max(4, Math.min(newsOpen.x + 10, newsOpen.width - 264)), top: Math.max(4, Math.min(newsOpen.y + 14, newsOpen.height - 40 - newsTip(newsOpen.mark).lines.length * 34)) }}>
-          <p className="text-[10px] text-slate-400">{newsSpan(newsOpen.mark, interval)} · {newsOpen.mark.articles.length} {newsOpen.mark.articles.length === 1 ? "headline" : "headlines"}</p>
+          <p className="text-[10px] text-muted-foreground">{newsSpan(newsOpen.mark, interval)} · {newsOpen.mark.articles.length} {newsOpen.mark.articles.length === 1 ? "headline" : "headlines"}</p>
           <ul className="space-y-1">{newsTip(newsOpen.mark).lines.map((line, index) => <li key={index} className="line-clamp-2">{line}</li>)}</ul>
-          {newsTip(newsOpen.mark).more > 0 && <p className="text-[10px] text-slate-400">+{newsTip(newsOpen.mark).more} more</p>}
+          {newsTip(newsOpen.mark).more > 0 && <p className="text-[10px] text-muted-foreground">+{newsTip(newsOpen.mark).more} more</p>}
           {newsOpen.pinned ? <div className="flex gap-2 pt-1">
-            {onNews && <button onClick={() => { const ids = newsOpen.mark.articles.map((article) => article.id); setNewsOpen(null); onNews(ids); }} className="min-h-11 flex-1 rounded border border-sky-400/50 px-2 text-sky-300">Read in News</button>}
-            <button onClick={() => setNewsOpen(null)} className="min-h-11 rounded border border-slate-700 px-3 text-slate-300">Close</button></div>
-            : onNews && <p className="text-[10px] text-sky-300">Click to read in News</p>}</div>}
+            {onNews && <button onClick={() => { const ids = newsOpen.mark.articles.map((article) => article.id); setNewsOpen(null); onNews(ids); }} className="min-h-11 flex-1 rounded border px-2 text-foreground">Read in News</button>}
+            <button onClick={() => setNewsOpen(null)} className="min-h-11 rounded border border-border px-3 text-foreground/80">Close</button></div>
+            : onNews && <p className="text-[10px] text-muted-foreground">Click to read in News</p>}</div>}
         {(chosenLevel || chosenDrawing) && showSelection && !pending && <SelectionBar key={`${selected}|${chosenDrawing?.text ?? ""}`} panel={id} level={chosenLevel} drawing={chosenDrawing} focusText={fresh === selected}
           onDelete={() => onDelete?.(selected!)} onDeselect={() => onSelect?.(null)} onEdit={(patch) => onEditDrawing?.(selected!, patch)} onUnlock={() => onUnlock?.(selected!)} />}
+        {!pending && overlay}
       </div>
       {history && (history.loading || history.issue || history.warmup === "insufficient" || history.calendarNote || history.adjustmentNote || (history.exhausted && history.historyStart)) && <div className="flex shrink-0 items-center gap-2 px-3 py-1 text-[10px] text-amber-300" role="status">
-        {history.loading ? "Loading older candles and indicator warmup…" : history.issue ? history.issue : history.warmup === "insufficient" ? "Earlier indicator history is insufficient." : [history.exhausted && history.historyStart ? `Tradier daily history starts ${history.historyStart}.` : null, history.calendarNote, history.adjustmentNote].filter(Boolean).join(" ")}
+        {history.loading ? "Loading older candles and indicator warmup…" : history.issue ? history.issue : history.warmup === "insufficient" ? "Earlier indicator history is insufficient." : [history.exhausted && history.historyStart ? `${history.provider === "alpaca_sip" ? "Alpaca SIP" : "Tradier"} daily history starts ${history.historyStart}.` : null, history.calendarNote, history.adjustmentNote].filter(Boolean).join(" ")}
         {history.issue && <button className="underline" onClick={onRetryHistory}>Retry history</button>}
       </div>}
       {notice && !pending && <p className="shrink-0 px-3 py-1 text-[10px] text-amber-300">{notice}</p>}
-      {pending ? <div role="status" className="pointer-events-none absolute inset-x-0 top-1/2 flex -translate-y-1/2 justify-center"><span className="rounded-md border border-slate-700/60 bg-[#10151e]/90 px-3 py-1.5 text-sm text-slate-200">{pending}</span></div>
-        : !panel?.bars.length && <div className="pointer-events-none absolute inset-x-0 top-1/2 text-center text-sm text-slate-500">No candles available</div>}
-      {tool && <div role="status" aria-label="Drawing tool" className="pointer-events-none absolute left-3 top-24 rounded bg-blue-500/90 px-3 py-1.5 text-xs text-white">{(second && SECOND_TEXT[tool]) || PLACE_TEXT[tool]}</div>}
+      {pending ? <div role="status" className="pointer-events-none absolute inset-x-0 top-1/2 flex -translate-y-1/2 justify-center"><span className="rounded-md border border-border bg-background/90 px-3 py-1.5 text-sm text-foreground">{pending}</span></div>
+        : !panel?.bars.length && <div className="pointer-events-none absolute inset-x-0 top-1/2 text-center text-sm text-muted-foreground">No candles available</div>}
+      {tool && <div role="status" aria-label="Drawing tool" className="pointer-events-none absolute left-3 top-24 rounded-md bg-primary/90 px-3 py-1.5 text-xs text-primary-foreground">{(second && SECOND_TEXT[tool]) || PLACE_TEXT[tool]}</div>}
     </section>
   );
 }

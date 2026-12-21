@@ -54,6 +54,7 @@ MIN_FREE_BYTES = 2 * 1024 ** 3
 # uploader has run (it leaves UPLOADER_SEEN), only it deletes days, after R2 confirms them.
 LOCAL_DAYS = 14
 UPLOADER_SEEN = ".uploader"
+HEARTBEAT = "heartbeat.json"  # in the unit's RuntimeDirectory, world-readable: see write_heartbeat
 UPLOADED = ".uploaded"
 BACKOFF = (15, 300)
 STATE = Path(os.environ.get("STATE_DIRECTORY", "/var/lib/tradejournal-depth"))
@@ -158,6 +159,7 @@ class Store:
         self.root = root
         self.pending: dict[tuple[str, str], list[dict]] = {}
         self.checked: set[Path] = set()
+        self.written_ms: int | None = None  # the newest line (its receive time) to reach a day file: the heartbeat's proof
 
     def add(self, day: str, ticker: str, line: dict) -> None:
         self.pending.setdefault((day, ticker), []).append(line)
@@ -181,6 +183,9 @@ class Store:
             member = gzip.compress("".join(json.dumps(line, separators=(",", ":"), allow_nan=False) + "\n" for line in lines).encode())
             with path.open("ab") as file:
                 file.write(member)
+        newest = [line["rx"] for lines in self.pending.values() for line in lines if isinstance(line.get("rx"), (int, float))]
+        if newest:
+            self.written_ms = max(int(max(newest)), self.written_ms or 0)
         self.pending.clear()
         return True
 
@@ -194,11 +199,29 @@ class Store:
                     shutil.rmtree(folder)
 
 
-def write_status(root: Path, status: dict) -> None:
+def write_status(root: Path, status: dict, clock=time.time) -> None:
     root.mkdir(parents=True, exist_ok=True)
     temporary = root / ".status.json.tmp"
     temporary.write_text(json.dumps(status, separators=(",", ":")))
     temporary.replace(root / "status.json")
+    write_heartbeat(status, clock)
+
+
+def write_heartbeat(status: dict, clock=time.time) -> None:
+    """The public copy of the status for the API's job health check, which cannot read the private state directory:
+    the state and two times, nothing else (no tickers, books or credentials). ``last_write_ms`` is the receive time
+    of the newest line that reached a day file, not of the newest thing the provider sent: a recorder paused on a full disk, or receiving only
+    empty batches, has written nothing. systemd's RuntimeDirectory names the folder; without one (a local run) nothing
+    is written. A heartbeat that cannot be written never stops recording."""
+    folder = os.environ.get("RUNTIME_DIRECTORY", "").split(":")[0]
+    if not folder:
+        return
+    beat = {"state": status.get("state"), "updated_ms": int(clock() * 1000), "last_write_ms": status.get("last_write_ms")}
+    with suppress(OSError):
+        temporary = Path(folder) / f".{HEARTBEAT}.tmp"
+        temporary.write_text(json.dumps(beat, separators=(",", ":")))
+        temporary.chmod(0o644)  # the unit's umask is 0027; the API runs as another user
+        temporary.replace(Path(folder) / HEARTBEAT)
 
 
 def correlated(message: dict, request_id: str) -> dict | None:
@@ -281,6 +304,7 @@ async def record_window(appkey, key, tickers: list[str], until: datetime, store:
                         status["state"] = "paused: disk space low"
                     elif status["state"].startswith("paused"):
                         status["state"] = "recording"
+                    status["last_write_ms"] = store.written_ms
                     write_status(store.root, status)
                     next_flush = now + FLUSH_SECONDS
                 if pending is None and now >= next_refresh:
@@ -308,6 +332,7 @@ async def record_window(appkey, key, tickers: list[str], until: datetime, store:
             for (ticker, _), line in latest.items():
                 store.add(datetime.fromtimestamp(line["rx"] / 1000, NEW_YORK).date().isoformat(), ticker, line)
             store.flush()
+            status["last_write_ms"] = store.written_ms  # the reconnect's status must not read as "wrote nothing"
             if subscribed:
                 with suppress(OSError, WebSocketException, asyncio.TimeoutError, ValueError, diagnostic.DiagnosticError):
                     await socket.send(json.dumps({"id": "unsub-1", "action": "unsubscribe", "order_book": symbols, "ticker": symbols}))
@@ -336,14 +361,16 @@ async def run(tickers: list[str], loader=lab.credentials, connector=diagnostic.N
             delay = BACKOFF[0]
         except asyncio.CancelledError:
             raise
-        except (OSError, WebSocketException, asyncio.TimeoutError, ValueError, TypeError, KeyError, diagnostic.DiagnosticError):
-            # Fixed text only: provider and credential errors are never logged.
+        except (OSError, WebSocketException, asyncio.TimeoutError, ValueError, TypeError, KeyError, diagnostic.DiagnosticError) as error:
+            # Fixed text only: provider and credential errors are never logged. A DiagnosticError carries one of this
+            # code's own fixed sentences; anything else is named by its type alone, never its message.
+            why = str(error) if isinstance(error, diagnostic.DiagnosticError) else type(error).__name__
             if status["state"] == "recording":
                 delay = BACKOFF[0]  # a connection that recorded starts the back-off over
             status["reconnects"] += 1
-            status["state"] = f"reconnecting in {delay}s"
+            status["state"] = f"reconnecting in {delay}s ({why})"
             write_status(root, status)
-            LOG.warning("Depth connection ended; reconnecting in %ss.", delay)
+            LOG.warning("Depth connection ended (%s); reconnecting in %ss.", why, delay)
             await asyncio.sleep(delay + random.uniform(0, 5))
             delay = min(BACKOFF[1], delay * 2)
 

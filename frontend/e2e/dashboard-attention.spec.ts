@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import type { DecisionRecord, GmailHealth, PositionQuote, SyncJob, Trade } from "../lib/api";
+import type { DecisionRecord, GmailHealth, PositionQuote, SyncJob, Trade, TradePhoneAlert } from "../lib/api";
 import type { LevelAlert } from "../lib/alerts";
 import type { OpenPositionMeta, OpenPositionRow } from "../lib/dashboard";
 import type { Earnings } from "../lib/symbolInfo";
@@ -34,7 +34,7 @@ const fired = (id: string, minutesAgo: number, over: Partial<LevelAlert> = {}): 
     event_at: (NOW - minutesAgo * 60000) / 1000, detected_at: 0, delivery: "sent", attempts: 1, delivered_at: null, error: null }, ...over } as LevelAlert);
 const health = (status: GmailHealth["status"]): GmailHealth => ({ status, message: `Gmail ${status}`, action: null, listener_enabled: true,
   last_notification_at: null, last_import_at: null, watch_expires_at: null, data_version: "x" });
-const base = (over: Partial<AttentionInputs> = {}): AttentionInputs => ({ rows: [], quotes: {}, quoteError: false, today: TODAY, now: NOW,
+const base = (over: Partial<AttentionInputs> = {}): AttentionInputs => ({ rows: [], accountNames: {}, quotes: {}, quoteError: false, today: TODAY, now: NOW,
   decisions: [], alerts: [], jobs: [], gmail: health("live"), earnings: {}, ...over });
 
 test("attention rules: each trigger, its non-trigger twin, priority order and stable ties", () => {
@@ -74,16 +74,47 @@ test("attention rules: each trigger, its non-trigger twin, priority order and st
   expect(byId["earnings:far"].title).toBe("MU earnings 10/14, before expiry");
   expect(byId["earnings:far"].href).toBe("/charts?symbol=MU");
   expect(byId["job:trade_rebuild"].detail).toBe("boom");
-  expect(byId["job:trade_rebuild"].href).toBe("/?sync=open");
+  expect(byId["job:trade_rebuild"].href).toBe("/dashboard?sync=open&job=trade_rebuild");
+  expect(byId["no-basis:basis"].href).toBe("/trades/basis#fills");
   expect(byId["alert:recent"].title).toBe("SPY crossed 700.00");
   expect(byId["alert:recent"].when).toBe("30m ago");
-  expect(byId["wait:open"].href).toBe("/?decision=open#saved-decisions");
+  expect(byId["wait:open"].href).toBe("/practice?decision=open#saved-decisions");
   expect(byId["wait:open"].detail).toContain("Reclaims VWAP on volume");
   // Expired options get no "no price" noise; AMD 10/16 is outside the 3-day window and its earnings fall after expiry.
   expect(items.some((item) => item.id === "no-price:expired" || item.id === "expiring:later" || item.id === "earnings:later")).toBe(false);
   // Same inputs, same order.
   expect(buildAttention(base({ rows: [...rows].reverse(), quotes, gmail: health("down") })).items.map((i) => i.id))
     .toEqual(buildAttention(base({ rows, quotes, gmail: health("down") })).items.map((i) => i.id));
+});
+
+test("positions in the same contract identify the account and remaining size", () => {
+  const roth = option("first", "AAPL", "2026-12-18");
+  roth.trade.account_id = "roth";
+  const individual = option("second", "AAPL", "2026-12-18", { qtyLeft: 1 });
+  individual.trade.account_id = "individual";
+  const { items } = buildAttention(base({ rows: [roth, individual], accountNames: { roth: "Roth IRA", individual: "Individual" } }));
+  expect(items.map(item => item.position)).toEqual(["Roth IRA · 2 contracts open", "Individual · 1 contract open"]);
+});
+
+const phoneAlert = (id: string, minutesAgo: number, over: Partial<TradePhoneAlert> = {}): TradePhoneAlert => ({ id, kind: "giveback",
+  detected_at: (NOW - minutesAgo * 60000) / 1000, contracts: 2, gain: 24, gain_pct: 0.03, peak_gain: 204, peak_gain_pct: 0.255, ...over });
+
+test("a give-back alert stays listed for the rest of its day while the position is open", () => {
+  const rows = [option("nvda", "NVDA", "2026-10-30"), option("amd", "AMD", "2026-10-30"), option("mu", "MU", "2026-10-30"), option("x", "X", "2026-10-30")];
+  const quotes = { nvda: mark(1), amd: mark(1), mu: mark(1), x: mark(1) };
+  const { items, unavailable } = buildAttention(base({ rows, quotes, phoneAlerts: {
+    // The later of two give-backs today is the one listed; an expiry alert is not a give-back.
+    nvda: [phoneAlert("first", 90, { gain: 10 }), phoneAlert("second", 20), phoneAlert("expiry", 5, { kind: "expiry_first" })],
+    amd: [phoneAlert("yesterday", 16 * 60)], // 23:00 ET the day before
+    mu: null,
+  } }));
+  expect(items.map((item) => item.id)).toEqual(["giveback:second"]);
+  expect(items[0]).toMatchObject({ priority: "alert", title: "NVDA 100C 10/30 gave back its gain", when: "20m ago", href: "/trades/nvda?alert=second",
+    detail: "Peak +$204 (+26%), +$24 (+3%) at the alert. 2 open now." });
+  expect(unavailable).toEqual(["Phone alerts for MU 100C 10/30"]);
+  // Newer give-backs sort ahead of older price alerts, like the price alerts among themselves.
+  expect(buildAttention(base({ rows, quotes, alerts: [fired("price", 30)], phoneAlerts: { nvda: [phoneAlert("g", 10)] } })).items.map((i) => i.id))
+    .toEqual(["giveback:g", "alert:price"]);
 });
 
 test("attention discloses failed sources instead of reading them as quiet", () => {
@@ -97,6 +128,49 @@ test("attention discloses failed sources instead of reading them as quiet", () =
   expect(buildAttention(base({ gmail: health("degraded") })).items[0].title).toBe("Fill import is degraded");
   expect(buildAttention(base({ rows: [option("n", "X", null)], quotes: { n: mark(1) } })).items.map((i) => i.id)).toEqual(["no-expiry:n"]);
   expect(buildAttention(base({ rows: [stock("u", "X", { direction: "unknown" })], quotes: { u: mark(null, 1) } })).items.map((i) => i.id)).toEqual(["no-basis:u"]);
+});
+
+test("a give-back alert from today opens its exact alert from Attention at phone width", async ({ page }) => {
+  const seeded = JSON.parse(execFileSync(python, ["-c", `
+import json
+from datetime import datetime,timedelta
+from sqlmodel import Session,select
+from app.database import engine
+from app.engine.position_alerts import anchor
+from app.models import Account,Fill,PositionAlert,Trade,TradeFill
+assert engine.url.database.endswith('/data/e2e_seed.db')
+with Session(engine) as db:
+    roth=db.exec(select(Account.id).where(Account.type=='roth_ira')).one()
+    trade=db.exec(select(Trade).where(Trade.ticker=='AAPL',Trade.account_id==roth,Trade.status=='open',Trade.instrument_type=='option')).one()
+    entries=db.exec(select(Fill).join(TradeFill,TradeFill.fill_id==Fill.id).where(TradeFill.trade_id==trade.id,TradeFill.role=='entry')).all()
+    alert=PositionAlert(account_id=roth,source_key=anchor(entries),kind='giveback',generation=99,trade_id=trade.id,contract='AAPL 230C',
+        contracts=6,avg_cost=200,mark=206,bid=205,gain=36,gain_pct=0.03,peak_gain=660,peak_gain_pct=0.55,
+        detected_at=datetime.utcnow()-timedelta(minutes=1),delivery='sent')
+    db.add(alert);db.commit()
+    print(json.dumps({"alert":str(alert.id),"trade":str(trade.id)}))
+`], { cwd: backend, env: seedEnv, encoding: "utf8" }).trim()) as { alert: string; trade: string };
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    const panel = page.getByRole("region", { name: "Attention" });
+    const item = panel.locator(`[data-attention-id="giveback:${seeded.alert}"]`);
+    await expect(item).toContainText("gave back its gain");
+    await expect(item).toContainText("Peak +$660 (+55%), +$36 (+3%) at the alert.");
+    await expect(item).toHaveAttribute("href", `/trades/${seeded.trade}?alert=${seeded.alert}`);
+    await panel.screenshot({ path: test.info().outputPath("dashboard-attention-giveback-phone.png"), animations: "disabled" });
+    await item.click();
+    await expect(page.getByTestId("selected-position-alert")).toContainText("Give-back triggered");
+  } finally {
+    // Leave no alert behind: the Exit Habits seed only runs on a database without one.
+    execFileSync(python, ["-c", `
+import sys,uuid
+from sqlmodel import Session,delete
+from app.database import engine
+from app.models import PositionAlert
+with Session(engine) as db:
+    db.exec(delete(PositionAlert).where(PositionAlert.id==uuid.UUID(sys.argv[1])));db.commit()
+`, seeded.alert], { cwd: backend, env: seedEnv });
+  }
 });
 
 test("attention panel streams in, links to its records and opens Sync from a job item", async ({ page }) => {
@@ -127,8 +201,10 @@ with Session(engine) as db:
     await expect(alert).toHaveAttribute("href", "/charts?symbol=SPY");
     // Seeded positions have no dated earnings source offline; the panel says so rather than staying silent.
     await expect(panel).toContainText("Could not check: Earnings dates for AAPL");
-    const bounds = await Promise.all([page.getByRole("region", { name: "Today's Session" }).boundingBox(), panel.boundingBox()]);
-    expect(Math.abs(bounds[0]!.y - bounds[1]!.y)).toBeLessThan(2); // side by side on wide screens
+    const bounds = await Promise.all([page.getByLabel("Market and discovery", { exact: true }).boundingBox(), panel.boundingBox(),
+      page.getByRole("region", { name: "Active Options" }).boundingBox()]);
+    expect(Math.abs(bounds[0]!.y - bounds[1]!.y)).toBeLessThan(2); // Attention beside market context on wide screens.
+    expect(bounds[1]!.y + bounds[1]!.height).toBeLessThan(bounds[2]!.y); // Warnings before positions and stats.
     await panel.screenshot({ path: test.info().outputPath("dashboard-attention-desktop.png"), animations: "disabled" });
     await page.screenshot({ path: test.info().outputPath("dashboard-attention-page-desktop.png"), animations: "disabled" });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -137,7 +213,10 @@ with Session(engine) as db:
     await expect(panel).not.toContainText("Position checks cover");
     await page.goto("/?account=roth_ira&type=option");
     await expect(panel).toContainText("Position checks cover Roth IRA · options only");
-    await page.goto("/?type=option&sync=open");
+    await page.goto("/?type=option&sync=open&job=trade_rebuild");
+    const jobRow = page.locator("#sync-job-trade_rebuild");
+    await expect(jobRow).toBeFocused();
+    await expect(jobRow).toBeInViewport();
     await expect(page.getByRole("heading", { name: "Data Sync Center" })).toBeVisible();
     await expect.poll(() => new URL(page.url()).search).toBe("?type=option"); // the sync flag is cleared just after the dialog opens
     expect(errors).toEqual([]);

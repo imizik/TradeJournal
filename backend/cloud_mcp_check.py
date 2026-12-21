@@ -48,41 +48,76 @@ from cloud_mcp_check_common import (CREDENTIAL_NAMES, NOTE_SCOPE, READ_SCOPE, RE
 from cloud_mcp_check_ledger import FORMAT, SHADOW_LABELS, Conflict, Ledger, NotFound, digest, new_check_id
 from cloud_mcp_d0 import RequestLimits, activated_socket
 import pretrade_features
+from jo_briefing_exchange import READ_SCOPE as JO_READ_SCOPE, SUBMIT_SCOPE as JO_SUBMIT_SCOPE
 
 UNAVAILABLE = "Check permission unavailable; reconnect or contact the owner. No fallback."
-CONTEXT_TIMEOUT = 6.0
-CANDLES_TIMEOUT = 4.0  # Entire file/provider work, below the proxy response-header budget.
+CONTEXT_TIMEOUT = 10.0
+CANDLES_TIMEOUT = 4.0  # Entire file read, below the proxy response-header budget.
 MAX_CONCURRENT = 4
 CACHE_TTL = 10.0
 MAX_PROVIDER_BYTES = 8 * 1024 * 1024
 TOOL_ARGUMENTS = {
-    "market_watch_snapshot": (set(), set()),
-    "market_watch_submit": ({"operation_id", "input_id", "view", "main", "alternative", "invalidation", "change_summary", "forecasts", "message_intent", "prompt_version"}, {"previous_read_id", "correction_of_read_id", "model_id"}),
+    "company_research_assignments": (set(), set()),
+    "company_research_context": ({"assignment_id"}, set()),
+    "company_research_submit": ({"assignment_id", "result"}, set()),
+    "company_research_receipt": ({"operation_id"}, set()),
+    "jo_context": ({"packet_id"}, set()),
+    "jo_morning_context": (set(), set()),
+    "jo_memory_propose": ({"packet_id", "memory"}, set()),
+    "jo_briefing_submit": ({"briefing"}, set()),
+    "jo_receipt": ({"operation_id"}, set()),
+    "jo_research_context": ({"kind"}, set()),
+    "jo_research_submit": ({"operation_id", "kind", "symbols", "title", "body", "sources", "as_of"}, {"request_id"}),
+    "followup_create": ({"followup"}, set()),
+    "followup_list": (set(), {"followup_id"}),
+    "followup_due": (set(), set()),
+    "followup_review": ({"review"}, set()),
+    "followup_cancel": ({"followup_id"}, set()),
+    "conditional_plan_create": ({"operation_id", "source_kind", "source_id", "direction", "trigger_price", "invalidation_price", "confirm_bars", "expires_at", "rationale"}, set()),
+    "conditional_plan_status": ({"plan_id"}, set()),
+    "conditional_plan_list": (set(), set()),
+    "conditional_plan_cancel": ({"plan_id"}, set()),
+    "stock_alert": ({"alert_id"}, set()),
+    "stock_alert_submit": ({"alert_id", "stance", "summary", "invalidation", "notify"}, set()),
+    "market_watch_snapshot": (set(), {"scheduled_slot"}),
+    "market_watch_submit": ({"operation_id", "input_id", "view", "main", "alternative", "invalidation", "change_summary", "forecasts", "message_intent", "prompt_version"}, {"previous_read_id", "correction_of_read_id", "model_id", "phone_summary"}),
     "candles": ({"symbol", "interval"}, {"bars"}),
     "shadow_setup": ({"candidate_id"}, set()),
     "shadow_decide": ({"candidate_id", "decision", "reason"}, set()),
     "pre_trade_check": ({"ticker", "side", "instrument", "horizon"},
-        {"entry", "stop", "option_type", "expiration", "strike", "free_text", "operation_id"}),
+        {"entry", "stop", "option_type", "expiration", "strike", "setup", "free_text", "operation_id"}),
     "attach_model_verdict": ({"check_id", "verdict", "summary"}, set()),
     "review_checks": (set(), {"day"}),
     "position_check": (set(), {"ticker", "stop"}),
+    "add_check": (set(), {"ticker", "setup"}),
     "get_notes": (set(), {"ticker"}),
     "preopen_watchlist": (set(), {"tickers"}),
     "grade_checks": (set(), {"days"}),
 }
-READ_ONLY_TOOLS = ("candles", "review_checks", "position_check", "get_notes", "preopen_watchlist", "grade_checks")
+READ_ONLY_TOOLS = ("candles", "review_checks", "position_check", "add_check", "get_notes", "preopen_watchlist", "grade_checks")
 POSITION_LIMIT = 5
 PREOPEN_LIMIT = 8
 PREOPEN_BUDGET = 20.0  # Seconds for the whole pass; tickers left over are named, not guessed.
 SETTLE_BUDGET = 20.0  # Seconds of minute-bar reads per review/grade call; the rest stay unmeasured until next time.
 GRADE_LIMIT = 1000
 CONTEXT_MAX_AGE = 30 * 60  # Positions change during a session; older than this is labelled stale.
+ADDS_MAX_AGE = 24 * 60 * 60  # Closed positions only; a day-old record still answers, labelled stale.
+TAGS_MAX_AGE = ADDS_MAX_AGE  # Tags change only when a batch is loaded.
+SETUP = r"^[A-Za-z][A-Za-z_ -]{0,39}$"  # The owner's own name for the setup, matched to the trade tags.
 MARKET_MAX_AGE = 60 * 60  # The publisher runs every 10 minutes; past an hour the snapshot itself is stale.
 
 
 def scopes(name):
-    if name in ("market_watch_snapshot", "market_watch_submit"):
-        return [READ_SCOPE, MARKET_READ_SCOPE] + ([MARKET_SUBMIT_SCOPE] if name == "market_watch_submit" else [])
+    if name.startswith("company_research_"):
+        return [READ_SCOPE, "company-research:read"] + (["company-research:submit"] if name == "company_research_submit" else [])
+    if name.startswith("followup_"):
+        return [READ_SCOPE, MARKET_READ_SCOPE] + ([MARKET_SUBMIT_SCOPE] if name in ("followup_create", "followup_review", "followup_cancel") else [])
+    if name.startswith("jo_"):
+        return [READ_SCOPE, JO_READ_SCOPE] + ([JO_SUBMIT_SCOPE] if name in ("jo_memory_propose", "jo_briefing_submit", "jo_research_submit") else [])
+    if name.startswith("conditional_plan_"):
+        return [READ_SCOPE, MARKET_READ_SCOPE] + ([MARKET_SUBMIT_SCOPE] if name in ("conditional_plan_create", "conditional_plan_cancel") else [])
+    if name in ("market_watch_snapshot", "market_watch_submit", "stock_alert", "stock_alert_submit"):
+        return [READ_SCOPE, MARKET_READ_SCOPE] + ([MARKET_SUBMIT_SCOPE] if name in ("market_watch_submit", "stock_alert_submit") else [])
     if name in ("shadow_setup", "shadow_decide"):
         return [READ_SCOPE, SHADOW_SCOPE]
     if name in READ_ONLY_TOOLS:
@@ -114,6 +149,8 @@ class Provider:
         self.calls = 0
 
     def get(self, path, params):
+        if path.startswith("/v2/stocks/") and params.get("feed") != "sip":
+            raise ProviderError("insufficient_data: full-market stock data required; no IEX fallback")
         key = (path, tuple(sorted((name, str(value)) for name, value in params.items())))
         stamp = time.monotonic()
         with self.lock:
@@ -153,13 +190,13 @@ def bind_provider(provider, *, feed, cache_dir):
     news._alpaca_get = news._alpaca_get_fast = provider.get
 
 
-def read_credentials(directory):
+def read_credentials(directory, names=CREDENTIAL_NAMES):
     """Read the provider key pair from systemd's read-only credential directory."""
     directory = Path(directory)
     if not directory.is_absolute():
         raise ValueError("Credential directory must be absolute")
     values = []
-    for name in CREDENTIAL_NAMES:
+    for name in names:
         descriptor = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
             info = os.fstat(descriptor)
@@ -202,7 +239,7 @@ def jo_view(record, *, replayed):
         "idea": record["idea"], "verdict": answer["verdict"], "wait_for": answer["wait_for"],
         "reasons": answer["reasons"], "would_change": answer["would_change"], "risk_check": answer["risk_check"],
         "history": history, "live": answer["live"], "option": answer.get("option"), "macro": answer.get("macro"),
-        "market": answer.get("market"),
+        "market": answer.get("market"), "setup_record": answer.get("setup_record"),
         "caveats": answer["caveats"],
         "timings_ms": record["timings_ms"],
         "advice_only": "Rules verdict for one idea. Nothing places, sizes or arms an order.",
@@ -237,15 +274,13 @@ def read_shadow_setup(directory, candidate_id, now):
     return body
 
 
-def candle_unavailable(reason, *, source="alpaca_data_api", feed="iex"):
-    return {"candles_unavailable": reason, "source": source, "feed": feed,
+def candle_unavailable(reason, *, source="tradier_timesales_1min", feed="full_market"):
+    return {"status": "insufficient_data", "candles_unavailable": reason, "source": source, "feed": feed,
         "last_bar_time": None, "age_seconds": None}
 
 
-def candle_read(setups_dir, provider, symbol, interval, count, now):
-    """One bounded file read, then at most one direct provider request. No pagination/retries."""
-    from zoneinfo import ZoneInfo
-    seconds = 60 if interval == "1m" else 300
+def candle_read(setups_dir, provider, symbol, interval, count, now, tradier_source=None):
+    """Read existing full-market scanner candles only; never substitute another feed."""
     stamp = now.timestamp()
     if setups_dir:
         try:
@@ -266,49 +301,56 @@ def candle_read(setups_dir, provider, symbol, interval, count, now):
                     and packet["1m"][-1]["end_time"] == last.timestamp()):
                 rows = packet[interval]
                 end_key = "end_time" if interval == "1m" else "end"
+                start_key = "time" if interval == "1m" else "start"
+                duration = 60 if interval == "1m" else 300
                 if rows and all(row[end_key] <= stamp for row in rows):
                     selected = rows[-count:]
+                    for i, row in enumerate(selected):
+                        values = [row[k] for k in (start_key, end_key, "open", "high", "low", "close", "volume")]
+                        if (any(type(v) not in (int, float) or not math.isfinite(v) for v in values)
+                                or row[end_key] - row[start_key] != duration
+                                or row["low"] <= 0 or row["volume"] < 0
+                                or not row["low"] <= min(row["open"], row["close"]) <= max(row["open"], row["close"]) <= row["high"]
+                                or (i and row[start_key] < selected[i - 1][end_key])):
+                            raise ValueError("invalid completed candle")
+                    if not 0 <= stamp - selected[-1][end_key] <= duration + 120:
+                        raise ValueError("requested interval is stale")
                     selected_last = datetime.fromtimestamp(selected[-1][end_key], timezone.utc)
                     return {"candles": selected, "source": packet["source"], "feed": packet["feed"],
                         "symbol": symbol, "interval": interval, "last_bar_time": selected_last.isoformat(),
                         "age_seconds": round(stamp - selected_last.timestamp(), 3)}
-        except (OSError, ValueError, TypeError, KeyError, IndexError):
-            pass  # Missing/stale/invalid scanner data falls back to the isolated provider.
-    # RTH only; server supplies an explicit completed-bar cutoff and bounded window.
-    local = now.astimezone(ZoneInfo("America/New_York"))
-    opening = local.replace(hour=9, minute=30, second=0, microsecond=0)
-    close = local.replace(hour=16, minute=0, second=0, microsecond=0)
-    end = min(now, close).replace(second=0, microsecond=0)
-    if interval == "5m":
-        end -= timedelta(minutes=end.minute % 5)
-    start = max(opening, end - timedelta(seconds=seconds * count))
-    if end <= start:
-        return candle_unavailable("no completed regular-session bars")
-    try:
-        body = provider.get("/v2/stocks/bars", {"symbols": symbol, "timeframe": "1Min" if interval == "1m" else "5Min",
-            "start": start.isoformat(), "end": (end - timedelta(microseconds=1)).isoformat(),
-            "feed": "iex", "sort": "desc", "limit": count, "adjustment": "raw"})
-        rows = []
-        for row in body.get("bars", {}).get(symbol, []):
-            at = datetime.fromisoformat(row["t"].replace("Z", "+00:00"))
-            if at.tzinfo is None:
-                raise ValueError("bar time has no timezone")
-            if start <= at and at + timedelta(seconds=seconds) <= end:
-                rows.append({"time" if interval == "1m" else "start": at.timestamp(),
-                    "end_time" if interval == "1m" else "end": at.timestamp() + seconds,
-                    **{k: row[v] for k, v in (("open", "o"), ("high", "h"), ("low", "l"), ("close", "c"), ("volume", "v"))}})
-        rows.sort(key=lambda row: row["time" if interval == "1m" else "start"])
-        rows = rows[-count:]
-        if not rows:
-            return candle_unavailable("provider returned no completed bars")
-        last = datetime.fromtimestamp(rows[-1]["end_time" if interval == "1m" else "end"], timezone.utc)
-        return {"candles": rows, "source": "alpaca_data_api", "feed": "iex", "symbol": symbol,
-            "interval": interval, "last_bar_time": last.isoformat(),
-            "age_seconds": round(stamp - last.timestamp(), 3), "truncated": bool(body.get("next_page_token"))}
-    except ProviderError as exc:
-        return candle_unavailable(str(exc))
-    except Exception as exc:
-        return candle_unavailable(f"provider response invalid ({type(exc).__name__})")
+        except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError):
+            pass
+    if tradier_source is not None:
+        from tradier_stock_data import ET, TradierDataError
+        try:
+            minutes = tradier_source.minutes(symbol, now.astimezone(ET).date())
+            rows = []
+            duration = 60 if interval == "1m" else 300
+            groups = {}
+            for bar in minutes:
+                start = datetime.fromisoformat(bar["t"]).timestamp()
+                if start + 60 > stamp:
+                    continue
+                groups.setdefault(int(start // duration) * duration, []).append((start, bar))
+            for start, group in sorted(groups.items()):
+                if len(group) != duration // 60 or [v[0] for v in group] != [start + i * 60 for i in range(duration // 60)]:
+                    continue
+                bars = [v[1] for v in group]
+                rows.append({"time" if interval == "1m" else "start": start,
+                    "end_time" if interval == "1m" else "end": start + duration,
+                    "open": bars[0]["o"], "high": max(b["h"] for b in bars),
+                    "low": min(b["l"] for b in bars), "close": bars[-1]["c"], "volume": sum(b["v"] for b in bars)})
+            end_key = "end_time" if interval == "1m" else "end"
+            if not rows or not 0 <= stamp - rows[-1][end_key] <= duration + 120:
+                return candle_unavailable("tradier_no_fresh_completed_bars")
+            return {"candles": rows[-count:], "source": "tradier_timesales_1min", "feed": "full_market",
+                "delivery": "direct_refresh", "symbol": symbol, "interval": interval,
+                "last_bar_time": datetime.fromtimestamp(rows[-1][end_key], timezone.utc).isoformat(),
+                "age_seconds": stamp - rows[-1][end_key]}
+        except TradierDataError as exc:
+            return candle_unavailable(str(exc))
+    return candle_unavailable("tradier_refresh_not_configured; scanner candles missing or stale")
 
 
 def write_shadow_decision(directory, decision):
@@ -355,7 +397,9 @@ class CheckMCP(FastMCP):
             # offline_access makes the client request it, so Auth0 issues a refresh token and the
             # five-minute access token renews without a reconnect. The tools never require it.
             authorization_servers=[self.settings.auth.issuer_url],
-            scopes_supported=[READ_SCOPE, RUN_SCOPE, NOTE_SCOPE, SHADOW_SCOPE, "offline_access"] + ([MARKET_READ_SCOPE, MARKET_SUBMIT_SCOPE] if getattr(self, "market_watch_enabled", False) else []))
+            scopes_supported=[READ_SCOPE, RUN_SCOPE, NOTE_SCOPE, SHADOW_SCOPE, "offline_access"] + ([MARKET_READ_SCOPE, MARKET_SUBMIT_SCOPE] if getattr(self, "market_watch_enabled", False) else [])
+            + ([JO_READ_SCOPE, JO_SUBMIT_SCOPE] if getattr(self, "jo_briefing_enabled", False) else [])
+            + (["company-research:read", "company-research:submit"] if getattr(self, "company_research_enabled", False) else []))
         paths = {route.path for route in metadata}
         app.routes[:] = [route for route in app.routes if route.path not in paths] + metadata
         return RequestLimits(app)
@@ -378,7 +422,7 @@ class CheckMCP(FastMCP):
         return await super().call_tool(name, arguments)
 
 
-def create_server(config_path, *, provider, cache_dir, clock=None):
+def create_server(config_path, *, provider, cache_dir, clock=None, tradier_source=None):
     reject_credentials()
     verifier = CheckVerifier(config_path)
     config = verifier.config
@@ -386,6 +430,8 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
     bind_provider(provider, feed=config.provider_feed, cache_dir=cache_dir)
     from app.engine.alpaca import ET
     from app.engine.alpaca import fetch_minute_bars_live
+    from app.engine.add_check import add_view
+    from app.engine.trade_ai_tags import add_setup_record
     from app.engine.pretrade_check import (check_outcome, grade_results, macro_context, market_facts, position_view,
         preopen_tickers, preopen_view,
         price_after, result_final, run_check)
@@ -397,16 +443,52 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
     resource = urlsplit(config.resource_url)
     server = CheckMCP("tradejournal-pretrade-check", json_response=True, stateless_http=True,
         streamable_http_path=RESOURCE_PATH,
-        instructions="Pre-trade check for Isaac's own ideas, intraday or swing (multi-day, scored from daily bars). "
-        "Call pre_trade_check once per idea; it "
+        instructions="Help Isaac research and discuss his own ideas naturally. Lead with a direct, concise answer; "
+        "challenge unsupported assumptions, investigate relevant counterarguments, and revise your view when evidence warrants. "
+        "Separate a recovery thesis from entry timing and option-contract viability. Exploration is not an actionable verdict: "
+        "do not call pre_trade_check, attach_model_verdict or save monitoring just because a ticker or possible trade is discussed. "
+        "Reuse already retrieved context while its authorization and freshness remain valid; retrieve narrowly when the question "
+        "or evidence changes. Missing evidence stays explicit, but routine receipts and diagnostics need not dominate the reply. "
+        "Do not search Gmail as a prerequisite for ordinary discussion; known pending Shadow commitments and email-workflow "
+        "guards still apply. Never interleave personal tools between shadow_setup and shadow_decide. "
+        "For an explicit pre-trade check or actual actionable entry, wait or pass advice on a specific idea, "
+        "call pre_trade_check (intraday or swing, scored from daily bars); it "
         "returns a deterministic rules verdict (go/wait/pass/insufficient_data), reasons, what would change it, "
         "the stop check, live market context and how his own similar closed trades went, plus a saved check ID. "
         "Narrate on top, and for every check save your own verdict and short summary once with "
         "attach_model_verdict before you answer, so it can be graded later. Free text is stored as "
-        "data and never changes the computation. Before the open use preopen_watchlist; while holding use "
-        "position_check; after the close use review_checks. Advice only: nothing places, sizes or arms an "
+        "data and never changes the computation. When relevant, use preopen_watchlist for pre-open facts, "
+        "position_check for published holdings, get_notes for selected captures, or review_checks for saved advice. "
+        "When he asks whether to add to a position he holds, call add_check and lead with its answer and dollar record. "
+        "Discussion never establishes an actual position. Advice only: nothing places, sizes or arms an "
         "order. Reuse the same operation_id only to recover an uncertain call; it returns the saved answer. "
-        "For a fresh read (for example after insufficient_data from a data outage) use a new operation_id.",
+        "For a fresh read (for example after insufficient_data from a data outage) use a new operation_id. "
+        "Actionable entry, wait or pass advice on a specific idea is a check: save it with pre_trade_check and "
+        "attach_model_verdict before you answer so it reopens in review_checks; if a save fails, say the advice "
+        "is unrecorded. A vague request such as 'let's watch this recovery' starts plan development, not activation. "
+        "Distinguish a research-only follow-up from an exact price watch; propose the supported terms and resolve "
+        "material ambiguity before saving. Do not invent levels or silently approximate a discretionary condition. "
+        "Save only the responsibility the owner has approved; a complete explicit request already supplies approval, "
+        "so do not ask again for unchanged terms. Promise monitoring only through a mechanism TradeJournal can see"
+        + (": a saved conditional plan that conditional_plan_status reports as monitoring. "
+        if config.conditional_plan_enabled else
+        ". Only periodic personal follow-up reviews are available; no continuous price monitor is active. "
+        if config.followup_enabled else
+        ". None is active on this connection, so say \"I can't monitor this\" instead of offering checks later. ")
+        + "ChatGPT tasks or reminders you create are invisible to TradeJournal and are not monitoring. "
+        + ("Conditional price-plan follow-through is enabled: save approved numeric close conditions and expiry "
+        "with conditional_plan_create, using its required fresh own check or stock-alert source. "
+        "Report pending until conditional_plan_status confirms monitoring. Use the saved timeline for "
+        "follow-up and cancel on request; never say you are watching solely because you described a plan. "
+        "This does not alter S1; all pending shadow commits must precede conditional-plan calls."
+        if config.conditional_plan_enabled else "")
+        + (" Personal follow-ups are enabled: research-only questions need no price watch. Agree on the question, "
+        "review time and expiry before followup_create; preserve the owner's words separately from your interpretation. Recover "
+        "responsibilities with followup_list, and reassess due inputs with followup_due/followup_review. "
+        "These are periodic evidence reviews, not continuous discretionary monitoring. Known pending "
+        "shadow work still comes first; no Gmail search is a prerequisite for standalone follow-up reviews. "
+        "Never promise a follow-up without a saved receipt and acknowledged worker status."
+        if config.followup_enabled else ""),
         token_verifier=verifier, auth=AuthSettings(issuer_url=AnyHttpUrl(config.issuer_url),
             resource_server_url=AnyHttpUrl(config.resource_url), required_scopes=[READ_SCOPE]),
         transport_security=TransportSecuritySettings(allowed_hosts=["127.0.0.1:*", "localhost:*", resource.netloc],
@@ -425,24 +507,108 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
         return checked
 
     server.audit_call = lambda name: authenticated(name, log=True)
+    server.company_research_enabled = config.company_research_enabled
+    if config.company_research_enabled:
+        from company_research_tools import register as register_company_research
+        register_company_research(server, config, authenticated, scopes, clock)
+    server.jo_briefing_enabled = config.jo_briefing_enabled
+    if config.jo_briefing_enabled:
+        from jo_briefing_tools import register as register_jo
+        register_jo(server, config, authenticated, scopes, clock)
+        from jo_research_tools import register as register_research
+        register_research(server, config, authenticated, scopes, clock)
     server.market_watch_enabled = bool(config.market_watch_snapshots_dir)
+    if config.followup_enabled:
+        from followup_tools import register as register_followups
+        register_followups(server, config, ledger, authenticated, scopes, clock)
+    if config.conditional_plan_enabled:
+        from conditional_plan_tools import register as register_plans
+        register_plans(server, config, ledger, authenticated, scopes, clock)
     if config.market_watch_snapshots_dir:
-        from market_watch_ledger import MarketWatchLedger, MessageBudgetExceeded, write_read_notice
+        from stock_watch_common import identifier as stock_identifier, validate_alert
+        from stock_watch_ledger import StockWatchLedger, write_review
+        from app.engine.market_watch_snapshot import _read_bounded
+        stock_ledger = StockWatchLedger(ledger)
+
+        def stock_input(alert_id, now, *, current_session=True):
+            stock_identifier(alert_id, 'sta')
+            value = json.loads(_read_bounded((Path(config.market_watch_snapshots_dir) / f'stock-{alert_id}.json').absolute(), 1024*1024))
+            validate_alert(value)
+            if value['alert_id'] != alert_id or (current_session and value['session_date'] != now.astimezone(ET).date().isoformat()):
+                raise ValueError('Stock alert identity/session mismatch')
+            return value
+
+        @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False),
+            meta={"securitySchemes": [{"type": "oauth2", "scopes": scopes("stock_alert")}]})
+        async def stock_alert(alert_id: str) -> dict[str, Any]:
+            """Read one email's frozen selected-stock alert, including when no option qualifies.
+            Stock awareness only; no provider calls, journal/position data or trade authority.
+            For paper-eligible scanner mail finish shadow_setup -> shadow_decide FIRST.
+            Then save stock_alert_submit with an independent stock assessment and optional phone intent."""
+            checked = await authenticated('stock_alert')
+            try:
+                now = clock()
+                alert = await asyncio.to_thread(stock_input, alert_id, now)
+                return await asyncio.to_thread(stock_ledger.serve, checked.claims['profile_id'], alert, now)
+            except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+                raise ToolError('Stock alert unavailable or invalid') from None
+
+        @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False, idempotentHint=True),
+            meta={"securitySchemes": [{"type": "oauth2", "scopes": scopes("stock_alert_submit")}]})
+        async def stock_alert_submit(alert_id: str, stance: Literal['watch', 'avoid', 'no_view'],
+                summary: Annotated[str, Field(min_length=1, max_length=2000)],
+                invalidation: Annotated[str, Field(min_length=1, max_length=1000)], notify: bool) -> dict[str, Any]:
+            """Save stock advice, never a TAKE/SKIP or order. notify=true requests one phone update.
+            Use no_view/notify=false for insufficient evidence. Exact retry recovers a saved receipt;
+            never regenerate text after uncertainty. Expired new reviews refuse. Delivery diagnostics
+            must explicitly name the diagnostic code and say diagnostic, never invent a live setup."""
+            checked = await authenticated('stock_alert_submit')
+            try:
+                if not config.market_watch_outbox_dir:
+                    raise ValueError('Stock review outbox not enabled')
+                # Historical exact retries may recover a committed export; the
+                # ledger still refuses every expired NEW assessment.
+                alert = await asyncio.to_thread(stock_input, alert_id, clock(), current_session=False)
+                result = await asyncio.to_thread(stock_ledger.submit, checked.claims['profile_id'], alert,
+                    stance, summary, invalidation, notify, clock)
+                await asyncio.to_thread(write_review, config.market_watch_outbox_dir, result)
+                return result
+            except Conflict as exc:
+                raise ToolError(str(exc)) from None
+            except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+                raise ToolError('Stock review/export refused; retry identical content only to recover') from None
+
+        from market_watch_ledger import (MarketWatchLedger, MessageBudgetExceeded, FullMarketRequired, write_read_notice,
+            InvalidSubmission, ParentConflict, OperationConflict, InputUnavailable, InputSessionMismatch,
+            ScheduledReadNotDue)
         from app.engine.market_watch_snapshot import read_latest_snapshot
         market_ledger = MarketWatchLedger(ledger)
 
         @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False),
             meta={"securitySchemes": [{"type": "oauth2", "scopes": scopes("market_watch_snapshot")}]})
-        async def market_watch_snapshot() -> dict[str, Any]:
+        async def market_watch_snapshot(scheduled_slot: Literal['09:50', '11:00', '12:30', '14:00'] | None = None) -> dict[str, Any]:
             """Freeze an actor-bound market input receipt. Never call between shadow_setup and shadow_decide.
             Public SPY/QQQ evidence and own latest read/message-intent context only.
-            No provider requests, trades or delivery. Context recovers the same-session parent and message budget."""
+            No provider requests, trades or delivery. Context recovers the same-session parent and message budget.
+            For a scheduled run, pass its scheduled_slot. An early wake returns not_due and retry_at,
+            without issuing input. Wait until retry_at using the host's wait capability, then read once.
+            If waiting is unavailable, report an early-wake timing gap; never save an early slot or invent a retry."""
             checked = await authenticated("market_watch_snapshot")
             try:
-                snapshot = await asyncio.to_thread(read_latest_snapshot, config.market_watch_snapshots_dir, clock())
+                now = clock()
+                if scheduled_slot is not None:
+                    hour, minute = map(int, scheduled_slot.split(':'))
+                    due = now.astimezone(ET).replace(hour=hour, minute=minute, second=0, microsecond=0)
+                    if now < due:
+                        return {"status": "not_due", "reason": "scheduled_slot_not_due",
+                            "server_time": now.isoformat(), "retry_at": due.isoformat()}
+                snapshot = await asyncio.to_thread(read_latest_snapshot, config.market_watch_snapshots_dir, now)
                 if snapshot is None:
                     context = await asyncio.to_thread(market_ledger.context, checked.claims["profile_id"], clock)
                     return {"status": "unavailable", "reason": "no_current_session_snapshot", "context": context}
+                if snapshot["protocol_id"] != "mw-tradier-v2":
+                    return {"status": "insufficient_data", "reason": "full_market_snapshot_unavailable",
+                        "detail": "Publisher has not supplied a Tradier full-market snapshot."}
                 return await asyncio.to_thread(market_ledger.serve, checked.claims["profile_id"], snapshot, clock)
             except (ValueError, OSError, sqlite3.Error):
                 raise ToolError("Market snapshot unavailable; no input receipt issued") from None
@@ -452,21 +618,60 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
         async def market_watch_submit(operation_id: str, input_id: str, view: str, main: dict, alternative: dict,
                 invalidation: dict, change_summary: str, forecasts: list[dict], message_intent: str,
                 prompt_version: str, previous_read_id: str | None = None,
-                correction_of_read_id: str | None = None, model_id: str | None = None) -> dict[str, Any]:
+                correction_of_read_id: str | None = None, model_id: str | None = None,
+                phone_summary: Any = None) -> dict[str, Any]:
             """Append a market read, forecasts and optional message intent; never sends anything.
             Exact retries recover the receipt; use the latest same-session read as parent.
-            Never insert this call between shadow_setup and shadow_decide."""
+            A confirmed invalid_content refusal permits one corrected submission with the
+            same operation_id. For parent_conflict/input_unavailable/input_not_current_session,
+            refresh market_watch_snapshot once, reconsider the view, evidence and intent
+            against its snapshot/context, then resubmit once with the same operation_id.
+            If its latest read already has this operation_id, report that existing receipt
+            without submitting again. Allow at most one repair per run, not per error.
+            Never merely swap the parent or invent evidence. operation_conflict means stop:
+            that ID already committed; never use a new ID to bypass it. For a timeout,
+            ledger_unavailable or notice failure, retry EXACT fields once; never change
+            uncertain content. Stop after failed recovery. Only read_id plus received_at
+            confirms a save; late recovery remains late. Preserve shadow-pair ordering.
+            phone_summary: optional short text (target 500-700 characters) for the phone;
+            include takeaway, reason, key conditions and material limitations. Full reasoning
+            belongs in main/alternative/invalidation. Unusable summaries fall back to those
+            saved fields; they never block a valid read. Never insert this call between
+            shadow_setup and shadow_decide."""
             checked = await authenticated("market_watch_submit")
             request = dict(operation_id=operation_id, input_id=input_id, view=view, main=main,
                 alternative=alternative, invalidation=invalidation, change_summary=change_summary,
                 forecasts=forecasts, message_intent=message_intent, prompt_version=prompt_version,
                 previous_read_id=previous_read_id, correction_of_read_id=correction_of_read_id, model_id=model_id)
+            # Omitting the new field preserves legacy request hashes on retries.
+            if phone_summary is not None:
+                request['phone_summary'] = phone_summary
             try:
-                receipt = await asyncio.to_thread(market_ledger.submit, checked.claims["profile_id"], request, clock)
+                receipt = await asyncio.to_thread(market_ledger.submit, checked.claims["profile_id"], request, clock, full_market_only=True)
+            except FullMarketRequired:
+                return {"status": "insufficient_data", "reason": "full_market_snapshot_unavailable",
+                    "detail": "Cannot submit a new read against IEX evidence."}
             except MessageBudgetExceeded:
                 raise ToolError("Daily message-intent budget exhausted; resubmit the read with message_intent=none") from None
-            except (ValueError, Conflict, NotFound, sqlite3.Error):
-                raise ToolError("Market read refused: invalid input, parent, content or unavailable ledger") from None
+            except ScheduledReadNotDue:
+                raise ToolError("Market read refused [scheduled_read_not_due]; not saved. Wait until the named ET slot, "
+                                "then fetch market_watch_snapshot with scheduled_slot and reconsider from its fresh input. "
+                                "Keep the same operation_id. If waiting is unavailable, report a timing gap; never relabel the run.") from None
+            except InvalidSubmission as exc:
+                # Only this typed validator error contains safe server-authored fields/rules.
+                # Never expose arbitrary ValueError/SQLite text or submitted values.
+                raise ToolError(f"Market read refused [invalid_content]; not saved. {exc}. Correct once with the same operation_id; preserve evidence.") from None
+            except ParentConflict:
+                raise ToolError("Market read refused [parent_conflict]; not saved. Refresh market_watch_snapshot once; reconsider the view, evidence and message intent against its latest context, then resubmit once with the same operation_id and returned parent. Never just swap the parent.") from None
+            except (InputUnavailable, InputSessionMismatch) as exc:
+                code = "input_not_current_session" if isinstance(exc, InputSessionMismatch) else "input_unavailable"
+                raise ToolError(f"Market read refused [{code}]; not saved. Refresh market_watch_snapshot once and rebuild from its input_id, snapshot and context using the same operation_id. If unavailable, stop and report the gap.") from None
+            except OperationConflict:
+                raise ToolError("Market read refused [operation_conflict]. This operation_id already committed different content. Stop; do not change the ID or claim these submitted fields were saved. Recover the original receipt only with the EXACT original fields.") from None
+            except sqlite3.Error:
+                raise ToolError("Market read save unconfirmed [ledger_unavailable]. Retry EXACT fields and operation_id once; if still unconfirmed, stop and report the gap. Never change content or claim a save without read_id and received_at.") from None
+            except (ValueError, Conflict, NotFound):
+                raise ToolError("Market read save unconfirmed [ledger_state_invalid]. Stop and report the gap for owner investigation; no save receipt confirmed.") from None
             if config.market_watch_outbox_dir:
                 # MW-2: the app reads this notice to deliver any message; this process sends nothing.
                 try:
@@ -478,10 +683,15 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
 
 
     def live_context(idea, receipt):
+        # The legacy analysis needs snapshots and daily/minute history. Rolling Tradier
+        # candles cannot supply that whole packet. Do not read an IEX disk cache either.
+        if tradier_source is None and config.provider_feed != "sip":
+            reason = "insufficient_data: full-market analysis unavailable; IEX is disabled"
+            return clock_only_analysis(receipt, [reason]), [reason]
         # Swing ideas use the same packet; their verdict reads its completed daily bars.
         try:
             analysis = build_scalp_analysis(idea["ticker"], direction=idea["side"], instrument=idea["instrument"],
-                option_type=idea["option_type"], expiration=idea["expiration"], strike=idea["strike"])
+                option_type=idea["option_type"], expiration=idea["expiration"], strike=idea["strike"], stock_source=tradier_source)
             return analysis, []
         except Exception as exc:
             # Provider/network errors can echo request details; keep the type only.
@@ -492,7 +702,13 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
         return pretrade_features.read_current(config.features_pointer,
             max_age_seconds=config.max_feature_age_seconds, now=receipt)
 
-    async def compute(actor, profile_id, operation_id, idea, free_text, request_sha256):
+    def tag_rows(now):
+        """Published trade review tags, or None when missing (a stale file still reads: tags change rarely)."""
+        held = pretrade_features.read_tags(Path(config.features_pointer).parent / "tags.json",
+            max_age_seconds=TAGS_MAX_AGE, now=now)
+        return held["rows"]
+
+    async def compute(actor, profile_id, operation_id, idea, free_text, request_sha256, setup=None):
         started = time.perf_counter()
         receipt = clock()
         try:
@@ -503,8 +719,9 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
         context_done = time.perf_counter()
         features = await asyncio.to_thread(history, receipt)
         market = await asyncio.to_thread(market_items, receipt)
+        tags = await asyncio.to_thread(tag_rows, receipt)
         history_done = time.perf_counter()
-        answer = run_check(idea, analysis, features["rows"] or [], receipt, market)
+        answer = run_check(idea, analysis, features["rows"] or [], receipt, market, tags, setup)
         if features["state"] == "missing":
             answer["history"]["available"] = False
             answer["caveats"].append("own-trade history file is missing or unreadable; no history was used")
@@ -538,16 +755,17 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
     async def candles(symbol: Annotated[str, Field(pattern=r"^[A-Za-z]{1,6}(\.[A-Za-z])?$")],
             interval: Literal["1m", "5m"], bars: Annotated[int, Field(ge=1, le=120)] = 60) -> dict[str, Any]:
         """Fresh candles for manual questions AFTER shadow_decide. Before committing, use shadow_setup's
-        frozen candles only: calling this tool before commit makes clean_order false. Never forward-fills.
+        frozen candles only: calling this tool before commit makes clean_order false. Tradier full-market
+        candles only; missing/stale data returns insufficient_data. Never forward-fills or falls back to IEX.
         """
         await authenticated("candles")
         now = clock()
         def read():
-            # Timed-out synchronous reads keep their slot until the provider actually finishes.
+            # Timed-out synchronous reads keep their slot until the file read actually finishes.
             if not candle_slots.acquire(blocking=False):
                 return candle_unavailable("candle reader busy")
             try:
-                return candle_read(config.shadow_setups_dir, provider, symbol.upper(), interval, bars, now)
+                return candle_read(config.shadow_setups_dir, provider, symbol.upper(), interval, bars, now, tradier_source)
             finally:
                 candle_slots.release()
         try:
@@ -630,13 +848,25 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
             option_type: Optional[Literal["call", "put"]] = None,
             expiration: Annotated[Optional[str], Field(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
             strike: Annotated[Optional[float], Field(gt=0, lt=1_000_000)] = None,
+            setup: Annotated[Optional[str], Field(pattern=SETUP)] = None,
             free_text: Annotated[Optional[str], Field(max_length=500)] = None,
             operation_id: Annotated[Optional[str], Field(pattern=r"^[0-9a-f-]{36}$")] = None) -> dict[str, Any]:
         """Check one trade idea now: rules verdict, reasons, stop check, live context and own similar trades.
 
+        setup: Isaac's own name for the setup when he gives one (e.g. vwap reclaim, trend pullback, momentum chase);
+        setup_record then shows his tagged record on it, or on trades with no clear setup when he names none, and
+        on chases when price is extended past VWAP. Lead with setup_record.headline when it warns. It never changes
+        the verdict, and the tags carry hindsight. Never invent a setup he did not state.
+
         Same operation_id + same idea returns the original saved check (never recomputed); a different idea under
         that ID conflicts. Use a new operation_id to re-check after a data outage. After every check, save
         your own verdict with attach_model_verdict (see next_step in the result).
+        Run this for actionable entry, wait or pass advice on a specific idea so it is saved; chat-only advice is unrecorded.
+        This check alone activates no monitoring. For owner-approved exact price conditions use a saved
+        conditional plan when offered; for an approved research-only reassessment use followup_create when
+        offered, without a price watch. Claim coverage only after the relevant worker acknowledgement.
+        If the required capability is unavailable, say so; do not substitute a different responsibility.
+        ChatGPT tasks are invisible to TradeJournal.
         """
         checked = await authenticated("pre_trade_check")
         if any(value is not None and not math.isfinite(value) for value in (entry, stop, strike)):
@@ -652,16 +882,17 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
             raise ToolError("operation_id must be a canonical lowercase UUID")
         idea = {"ticker": ticker.upper(), "side": side, "instrument": instrument, "horizon": horizon,
             "entry": entry, "stop": stop, "option_type": option_type, "expiration": expiration, "strike": strike}
-        request_sha256 = digest({"idea": idea, "free_text": free_text})
+        request_sha256 = digest({"idea": idea, "free_text": free_text, **({"setup": setup} if setup else {})})
         operation_id = operation_id or str(uuid.uuid4())
         try:
-            original = await asyncio.to_thread(ledger.find, checked.subject, operation_id, request_sha256)
+            original = await asyncio.to_thread(ledger.find, checked.claims["actor"], operation_id, request_sha256)
             if original is not None:
                 return jo_view(original, replayed=True)
             if slots.locked():
                 raise ToolError("Check service busy; retry with the same operation_id")
             async with slots:
-                record = await compute(checked.subject, checked.claims["profile_id"], operation_id, idea, free_text, request_sha256)
+                record = await compute(checked.claims["actor"], checked.claims["profile_id"], operation_id, idea, free_text,
+                    request_sha256, setup)
                 stored = await asyncio.to_thread(ledger.insert, record)
         except Conflict:
             raise ToolError("This operation_id already holds a different idea; use a new operation_id") from None
@@ -675,11 +906,12 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
     async def attach_model_verdict(check_id: Annotated[str, Field(pattern=r"^chk_[0-9a-f-]{36}$")],
             verdict: Literal["go", "wait", "pass", "insufficient_data"],
             summary: Annotated[str, Field(min_length=1, max_length=2000)]) -> dict[str, Any]:
-        """Save your narrated verdict once for a saved check. Identical retries return the original."""
+        """Save your narrated verdict once for a saved check. Identical retries return the original.
+        Include the trigger, invalidation and recheck condition. Unsaved advice cannot be reopened in review_checks."""
         checked = await authenticated("attach_model_verdict")
         try:
-            saved = await asyncio.to_thread(ledger.attach, checked.subject, check_id, verdict, summary)
-            record = await asyncio.to_thread(ledger.get, checked.subject, check_id)
+            saved = await asyncio.to_thread(ledger.attach, checked.claims["actor"], check_id, verdict, summary)
+            record = await asyncio.to_thread(ledger.get, checked.claims["actor"], check_id)
         except NotFound:
             raise ToolError("Unknown check_id for this connection") from None
         except Conflict:
@@ -712,11 +944,11 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
         start = datetime.combine(target, datetime.min.time(), ET)
         span = (start.astimezone(timezone.utc).isoformat(), (start + timedelta(days=1)).astimezone(timezone.utc).isoformat())
         try:
-            saved = await asyncio.to_thread(ledger.between, checked.subject, *span, REVIEW_LIMIT + 1)
+            saved = await asyncio.to_thread(ledger.between, checked.claims["actor"], *span, REVIEW_LIMIT + 1)
         except (ValueError, OSError, sqlite3.Error):
             raise ToolError("Checks could not be read") from None
         truncated = len(saved) > REVIEW_LIMIT
-        settled, features = await settle(checked.subject, saved[:REVIEW_LIMIT], now)
+        settled, features = await settle(checked.claims["actor"], saved[:REVIEW_LIMIT], now)
         checks, counts = [], {}
         for record, model, result in settled:
             answer = record["answer"]
@@ -748,20 +980,23 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
                 day = datetime.fromisoformat(record["received_at"]).astimezone(ET).date()
                 wanted.setdefault(day, set()).add(record["idea"]["ticker"].upper())
         bars, deadline = {}, time.monotonic() + SETTLE_BUDGET
-        if wanted:
+        if wanted and (tradier_source is not None or config.provider_feed == "sip"):
             if slots.locked():
                 raise ToolError("Check service busy; retry shortly")
             async with slots:  # Same provider bound as the other live calls.
                 for day, tickers in sorted(wanted.items(), reverse=True):  # Newest first within the budget.
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 1:
-                        break
-                    try:
-                        fetched = await asyncio.wait_for(asyncio.to_thread(fetch_minute_bars_live, sorted(tickers), day),
-                            min(CONTEXT_TIMEOUT, remaining))
-                    except Exception:
-                        continue  # Unread days stay "unavailable" and are retried next time.
-                    bars.update({(day, ticker): fetched.get(ticker) or [] for ticker in tickers})
+                    ordered = sorted(tickers)
+                    for offset in range(0, len(ordered), 8):
+                        batch = ordered[offset:offset + 8]
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 1:
+                            break
+                        try:
+                            fetched = await asyncio.wait_for(asyncio.to_thread(tradier_source.fetch_minute_bars_live if tradier_source else fetch_minute_bars_live, batch, day),
+                                min(CONTEXT_TIMEOUT, remaining))
+                        except Exception:
+                            continue  # Unread batches stay unavailable and are retried next time.
+                        bars.update({(day, ticker): fetched.get(ticker) or [] for ticker in batch})
         settled = []
         for record, model in saved:
             if record["check_id"] in done:
@@ -792,10 +1027,10 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
         now = clock()
         start = now - timedelta(days=days or 30)
         try:
-            saved = await asyncio.to_thread(ledger.between, checked.subject, start.isoformat(), now.isoformat(), GRADE_LIMIT)
+            saved = await asyncio.to_thread(ledger.between, checked.claims["actor"], start.isoformat(), now.isoformat(), GRADE_LIMIT)
         except (ValueError, OSError, sqlite3.Error):
             raise ToolError("Checks could not be read") from None
-        settled, features = await settle(checked.subject, saved, now)
+        settled, features = await settle(checked.claims["actor"], saved, now)
         # Saved results only, the same set /advisor-review grades, so the two always agree.
         final = [(record, model, result) for record, model, result in settled if result.get("saved")]
         grade = grade_results([{"verdict": record["answer"]["verdict"], "model_verdict": (model or {}).get("verdict"),
@@ -815,6 +1050,18 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
             max_age_seconds=CONTEXT_MAX_AGE, now=now)
 
     read_hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True, idempotentHint=True)
+
+    async def live_position(position, rows, now, stop=None):
+        """One open position with its live read (position_view); a provider timeout leaves the clock only."""
+        put = position.get("option_type") == "put"
+        idea = {"ticker": position["ticker"].upper(), "side": "short" if put else "long",
+            "instrument": position["instrument_type"], "option_type": position.get("option_type"),
+            "expiration": position.get("expiration"), "strike": position.get("strike"), "horizon": "intraday"}
+        try:
+            analysis, _ = await asyncio.wait_for(asyncio.to_thread(live_context, idea, now), CONTEXT_TIMEOUT)
+        except asyncio.TimeoutError:
+            analysis = clock_only_analysis(now, ["live market data timed out"])
+        return position_view(position, rows, analysis, now, stop)
 
     @server.tool(title="Check open positions", annotations=read_hints, structured_output=True,
         meta={"securitySchemes": [{"type": "oauth2", "scopes": scopes("position_check")}]})
@@ -838,15 +1085,7 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
         stop_applies = stop is not None and len(positions) == 1
 
         async def one(position):
-            put = position.get("option_type") == "put"
-            idea = {"ticker": position["ticker"].upper(), "side": "short" if put else "long",
-                "instrument": position["instrument_type"], "option_type": position.get("option_type"),
-                "expiration": position.get("expiration"), "strike": position.get("strike"), "horizon": "intraday"}
-            try:
-                analysis, _ = await asyncio.wait_for(asyncio.to_thread(live_context, idea, now), CONTEXT_TIMEOUT)
-            except asyncio.TimeoutError:
-                analysis = clock_only_analysis(now, ["live market data timed out"])
-            view = position_view(position, features["rows"] or [], analysis, now, stop if stop_applies else None)
+            view = await live_position(position, features["rows"] or [], now, stop if stop_applies else None)
             view["market"], notes = market_facts(position["ticker"], market, now, "swing", position.get("expiration"))
             view["caveats"] = [*notes, *view["caveats"]]
             return view
@@ -861,6 +1100,50 @@ def create_server(config_path, *, provider, cache_dir, clock=None):
             "history": {key: features[key] for key in ("state", "generated_at")},
             "note": "Decision support only; nothing here places, sizes or closes a position."
                 + ("" if stop is None or stop_applies else " A stop applies only when exactly one position matches; it was ignored.")}
+
+    @server.tool(title="Should I add?", annotations=read_hints, structured_output=True,
+        meta={"securitySchemes": [{"type": "oauth2", "scopes": scopes("add_check")}]})
+    async def add_check(ticker: Annotated[Optional[str], Field(pattern=r"^[A-Za-z]{1,6}(\.[A-Za-z])?$")] = None,
+            setup: Annotated[Optional[str], Field(pattern=SETUP)] = None) -> dict[str, Any]:
+        """Should Isaac add to an open option position (optionally one ticker)? For each: days to expiry, percent
+        against his average entry at the live mid, time held, whether it is his known leak spot (3 or fewer days
+        to expiry, down 20% or more, held over an hour), and his own closed positions where he bought more below
+        cost in the same kind of spot: how many, how many ended green, their P&L and what the added contracts
+        themselves made or lost. answer is no (those adds lost money), no_clear_record (they did not, or too few),
+        not_below_cost, not_covered (shares) or insufficient_data. Lead with headline. Advice only; places nothing.
+        setup_record adds his trade-tag history: the setup he names (its record and his adds below cost on it) and
+        how many of the positions where he added below cost in this spot broke the cut rule. Pass setup only when
+        he names it; tags carry hindsight and never change answer.
+        """
+        await authenticated("add_check")
+        now = clock()
+        held = await asyncio.to_thread(context, now)
+        if held["positions"] is None:
+            return {"schema_version": SCHEMA, "state": "missing", "positions": [],
+                "note": "Open positions are not published yet; nothing was invented."}
+        positions = [p for p in held["positions"] if ticker is None or p["ticker"].upper() == ticker.upper()]
+        adds = await asyncio.to_thread(pretrade_features.read_adds, Path(config.features_pointer).parent / "adds.json",
+            max_age_seconds=ADDS_MAX_AGE, now=now)
+        tags = await asyncio.to_thread(tag_rows, now)
+        features = await asyncio.to_thread(history, now) if tags is not None else {"rows": []}
+        cutoff = now.astimezone(ET).replace(tzinfo=None)
+
+        def with_tags(answer):
+            if answer["answer"] == "not_covered":
+                return answer
+            return {**answer, "setup_record": add_setup_record(answer, adds["rows"], features["rows"] or [], tags,
+                cutoff, setup)}
+        if slots.locked():
+            raise ToolError("Check service busy; retry shortly")
+        async with slots:  # Same bound as pre_trade_check; lookups run one at a time.
+            views = [with_tags(add_view(await live_position(p, [], now), adds["rows"], cutoff))
+                for p in positions[:POSITION_LIMIT]]
+        return {"schema_version": SCHEMA, "state": held["state"], "positions_as_of": held["generated_at"],
+            "open_positions": len(positions), "shown": len(views), "positions": views,
+            "record": {key: adds[key] for key in ("state", "generated_at")},
+            "tags": {"state": "fresh" if tags is not None else "missing"},
+            "note": "His own record, not a forecast, and decision support only: nothing here places, sizes or closes "
+                "a position. A position bought in the last 10 minutes may not be published yet."}
 
     @server.tool(title="Pre-open watchlist pass", annotations=read_hints, structured_output=True,
         meta={"securitySchemes": [{"type": "oauth2", "scopes": scopes("preopen_watchlist")}]})
@@ -946,7 +1229,11 @@ def main():
         fd = activated_socket(config)
         key_id, secret_key = read_credentials(os.environ["CREDENTIALS_DIRECTORY"])
         provider = Provider(key_id, secret_key, timeout=config.provider_timeout_seconds)
-        app = create_server(args.config, provider=provider, cache_dir=os.environ["CACHE_DIRECTORY"]).streamable_http_app()
+        from tradier_stock_data import TradierStockData
+        token, = read_credentials(os.environ["CREDENTIALS_DIRECTORY"], ("tradier-api-key",))
+        source = TradierStockData(token, timeout=config.provider_timeout_seconds)
+        app = create_server(args.config, provider=provider, cache_dir=os.environ["CACHE_DIRECTORY"],
+            tradier_source=source).streamable_http_app()
     except (OSError, ValueError, KeyError):
         parser.error("Check configuration, keys, credential or socket is missing, invalid or disabled")
     uvicorn.run(app, fd=fd, access_log=False, proxy_headers=False, ws="none", loop="asyncio",

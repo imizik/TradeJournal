@@ -49,9 +49,9 @@ test("the sidebar is replaced by a menu that navigates", async ({ page }) => {
 
   await page.getByRole("button", { name: "Open menu" }).click();
   const menu = page.getByRole("dialog", { name: "Menu" });
-  await expect(menu.getByRole("heading", { name: "Research & labs" })).toBeVisible();
-  expect((await menu.getByRole("link").allTextContents()).slice(0, 5)).toEqual(["Dashboard", "Charts", "Daily Review", "Trades", "Analytics"]);
-  for (const name of ["Fills", "Signals", "Scanner", "Advisor review", "Strategy Lab", "Research Studio", "Level 2 lab", "AI Buildout"]) {
+  expect((await menu.getByRole("link").allTextContents()).filter((text) => ["Today", "Dashboard", "Charts"].includes(text)).slice(0, 2)).toEqual(["Dashboard", "Charts"]);
+  for (const group of ["More pages", "Journal"]) await menu.getByRole("button", { name: group, exact: true }).click();
+  for (const name of ["Fills", "Scanner", "Theses", "Company Research"]) {
     await menu.getByRole("link", { name, exact: true }).scrollIntoViewIfNeeded();
     await expect(menu.getByRole("link", { name, exact: true })).toBeInViewport();
   }
@@ -66,11 +66,13 @@ test("a tab bar at the bottom reaches the main pages in one tap and never covers
   await page.goto("/");
   const tabs = page.getByRole("navigation", { name: "Main tabs" });
   await expect(tabs).toBeInViewport();
-  for (const name of ["Dashboard", "Charts", "Daily", "Trades", "More"]) {
+  for (const name of ["Dashboard", "Charts", "Trades", "More"]) {
     const target = name === "More" ? tabs.getByRole("button", { name: "Open menu" }) : tabs.getByRole("link", { name });
     expect(Math.min(...Object.values((await target.boundingBox())!).slice(2)), name).toBeGreaterThanOrEqual(44);
   }
   await expect(tabs.getByRole("link", { name: "Dashboard" })).toHaveAttribute("aria-current", "page");
+  await expect(tabs.getByRole("link", { name: "Today" })).toHaveCount(0); // retired: its address opens home
+  await expect(tabs.getByRole("link", { name: "Daily Review" })).toHaveCount(0); // the owner's Daily Review is under More
   await tabs.getByRole("link", { name: "Trades" }).click();
   await expect(page).toHaveURL(/\/trades$/);
   await expect(tabs.getByRole("link", { name: "Trades" })).toHaveAttribute("aria-current", "page");
@@ -89,6 +91,7 @@ test("main content gets the width, and key numbers are readable", async ({ page 
   const viewport = page.viewportSize()?.width ?? 0;
   expect(mainWidth).toBeGreaterThan(viewport * 0.9);
 
+  await page.getByTestId("journal-details").locator(":scope > summary").click();
   // The seeded all-time P&L must render in full, not clipped to "+$1,0...".
   // exact: the chart's own tooltip label also contains this number.
   await expect(page.getByText("+$1,019.00", { exact: true }).first()).toBeVisible();
@@ -120,7 +123,7 @@ test("a trade opens to a readable detail page", async ({ page }) => {
   // squeezed to a few pixels.
   const widths = await page.evaluate(() => ({
     content: Math.max(
-      ...[...document.querySelectorAll("main h2")].map((el) => el.getBoundingClientRect().width),
+      ...[...document.querySelectorAll("main h2")].map((el) => (el.closest("section") ?? el).getBoundingClientRect().width), // the card, as a card's title is only as wide as its text
     ),
     viewport: window.innerWidth,
     scrollWidth: document.documentElement.scrollWidth,

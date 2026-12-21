@@ -8,7 +8,7 @@ granted; no provider or database credential is written (activation is a
 separate approval). `check` reports state, `stop` stops every check unit and
 `remove` retires the units while preserving the ledger, keys and features.
 `upgrade` (all units stopped, exact manifest approval) replaces only the
-runtime code and keeps the previous one.
+runtime code and explicitly hash-approved units, preserving backups.
 Never called by normal deployment. See docs/agent/advisor-pretrade-check-contract.md.
 """
 from __future__ import annotations
@@ -30,7 +30,8 @@ import time
 import advisor_mcp_control as old
 from advisor_mcp_stage import SOURCE, digest, exact, inventory, reviewed_git
 from check_network import check_policy
-from check_scope import CAPTURE_VIEW, MARKET_VIEW, POSITION_VIEW, context_view_sql, market_view_sql, view_sql
+from check_scope import (ADD_VIEW, CAPTURE_VIEW, MARKET_VIEW, POSITION_VIEW, TAG_VIEW, add_view_sql, context_view_sql,
+    market_view_sql, tag_view_sql, view_sql)
 
 FORMAT = "check-disabled-bundle-v1"
 ROOT = Path("/opt/tradejournal-check")
@@ -42,26 +43,32 @@ KEYS = Path("/var/lib/tradejournal-check-keys")
 FEATURES = Path("/var/lib/tradejournal-check-features")
 RUN = Path("/run/tradejournal-check")
 OWNER_RUN = Path("/run/tradejournal-check-owner")
+JOURNAL_RUN = Path("/run/tradejournal-check-journal")
 RECORD = ROOT / "installation.json"
 UNIT_DIR = old.UNIT_DIR
 GROUP = "tj-check"
 ACCOUNTS = {"service": "tj-check", "keys": "tj-check-keys", "features": "tj-check-features"}
 # The private owner frontend (advisor trial) is the only peer of the owner reader.
 OWNER_WEB = "tj-advisor-web-owner"
+# The private journal frontend reads saved checks through its own socket and
+# reader instance (Dots step 5), so neither frontend joins the other's group.
 TEMPLATES = SOURCE / "deploy/cloud-mcp-check"
 UNITS = ("tradejournal-check.socket", "tradejournal-check.service", "tradejournal-check-network.service",
     "tradejournal-check-keys.service", "tradejournal-check-keys.timer",
     "tradejournal-check-features.service", "tradejournal-check-features.timer",
-    "tradejournal-check-owner.socket", "tradejournal-check-owner.service")
-RUNTIME_FILES = ("market_watch_owner.py", "market_watch_common.py", "market_watch_ledger.py", "cloud_check_owner.py", "cloud_mcp_check.py", "cloud_mcp_check_common.py", "cloud_mcp_check_ledger.py", "cloud_mcp_d0.py",
+    "tradejournal-check-owner.socket", "tradejournal-check-owner.service",
+    "tradejournal-check-journal.socket", "tradejournal-check-journal.service")
+RUNTIME_FILES = ("followup_common.py", "followup_ledger.py", "followup_tools.py", "tradier_stock_data.py", "jo_briefing_common.py", "jo_briefing_exchange.py", "jo_briefing_tools.py", "jo_research_common.py", "jo_research_exchange.py", "jo_research_tools.py", "company_research_common.py", "company_research_exchange.py", "company_research_tools.py", "conditional_plan_common.py", "conditional_plan_ledger.py", "conditional_plan_tools.py", "stock_watch_common.py", "stock_watch_ledger.py", "market_watch_owner.py", "market_watch_common.py", "market_watch_ledger.py", "cloud_check_owner.py", "cloud_mcp_check.py", "cloud_mcp_check_common.py", "cloud_mcp_check_ledger.py", "cloud_mcp_d0.py",
     "cloud_mcp_d0_refresh.py", "pretrade_features.py", "pretrade_feature_publish.py",
     "journal_coach_publication.py", "journal_coach_snapshot.py", "journal_coach_refresh.py")
-SETTINGS = ("config.json", "refresh-keys.json", "network.nft", "feature-view.sql", "owner")
+SETTINGS = ("config.json", "refresh-keys.json", "network.nft", "feature-view.sql", "owner", "journal")
 # Activation edits config.json and refresh-keys.json (real issuer, grant,
 # client) and enables owner/config.json; the network policy and view SQL stay pinned.
-PINNED_SETTINGS = ("network.nft", "feature-view.sql", "context-views.sql", "market-view.sql")
+PINNED_SETTINGS = ("network.nft", "feature-view.sql", "context-views.sql", "market-view.sql", "add-view.sql",
+    "tag-view.sql")
 # Database changes an upgrade may add, each applied only under its own SHA-256 approval.
-ADDITIVE_SQL = {"context-views.sql": (POSITION_VIEW, CAPTURE_VIEW), "market-view.sql": (MARKET_VIEW,)}
+ADDITIVE_SQL = {"context-views.sql": (POSITION_VIEW, CAPTURE_VIEW), "market-view.sql": (MARKET_VIEW,),
+    "add-view.sql": (ADD_VIEW,), "tag-view.sql": (TAG_VIEW,)}
 
 
 def stage(destination, *, wheels):
@@ -96,7 +103,8 @@ def stage(destination, *, wheels):
             target.write_bytes(source.read_bytes())
         generated = {"config/config.json": json.dumps(config, indent=2) + "\n",
             "config/feature-view.sql": view_sql(), "config/context-views.sql": context_view_sql(),
-            "config/market-view.sql": market_view_sql()}
+            "config/market-view.sql": market_view_sql(), "config/add-view.sql": add_view_sql(),
+            "config/tag-view.sql": tag_view_sql()}
         for relative, body in generated.items():
             target = destination / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -143,7 +151,7 @@ def preflight(bundle, approved, *, dns_servers, host_ips):
     distro = platform.freedesktop_os_release()
     if distro.get("ID") != "ubuntu" or distro.get("VERSION_ID") != "24.04" or platform.machine() != "x86_64":
         raise ValueError("Require artifact-matched Ubuntu 24.04 x86_64 host")
-    for path in (ROOT, CONFIG, STATE, KEYS, FEATURES, RUN, OWNER_RUN, *[UNIT_DIR / u for u in UNITS],
+    for path in (ROOT, CONFIG, STATE, KEYS, FEATURES, RUN, OWNER_RUN, JOURNAL_RUN, *[UNIT_DIR / u for u in UNITS],
             *[UNIT_DIR / (u + ".d") for u in UNITS]):
         exact(path.parent)
         if path.exists() or path.is_symlink():
@@ -210,6 +218,7 @@ def install(bundle, approved, *, dns_servers, host_ips):
         (CONFIG / "owner").mkdir(mode=0o750)
         old.run("chown", f"root:{GROUP}", CONFIG / "owner")
         private_file(CONFIG / "owner/config.json", (json.dumps(owner, indent=2) + "\n").encode(), mode=0o640, group=GROUP)
+        journal_config(config["ledger_file"])
         for path, owner, mode in ((STATE, ACCOUNTS["service"], 0o700), (KEYS, ACCOUNTS["keys"], 0o750),
                 (FEATURES, ACCOUNTS["features"], 0o750)):
             path.mkdir(mode=mode)
@@ -317,15 +326,26 @@ def add_context_views(bundle, sql_approval):
     return installed()
 
 
-def upgrade(bundle, approved, sql_approvals=()):
-    """Replace only the stopped runtime code. Config, credentials, ledger, keys,
-    features, identities, policy and units stay byte-identical; nothing starts.
+def journal_config(ledger_file):
+    """The journal reader's own bound directory with a disabled config; enabling it is the owner's grant."""
+    journal = {"enabled": False, "peer_uid": pwd.getpwnam(API_USER).pw_uid,
+        "socket_path": str(JOURNAL_RUN / "owner.sock"), "ledger_path": ledger_file}
+    (CONFIG / "journal").mkdir(mode=0o750)
+    old.run("chown", f"root:{GROUP}", CONFIG / "journal")
+    private_file(CONFIG / "journal/config.json", (json.dumps(journal, indent=2) + "\n").encode(), mode=0o640, group=GROUP)
+
+
+def upgrade(bundle, approved, sql_approvals=(), unit_approvals=()):
+    """Replace stopped runtime and individually hash-approved units. Config,
+    credentials, ledger, keys, features, identities and policy stay unchanged; nothing starts.
 
     The replaced runtime is kept under ROOT/previous-runtime/. After a hard kill
     mid-swap (SIGKILL, power loss) every action refuses on inventory drift; move
     the partial ROOT/backend aside and move previous-runtime/<newest>/backend
-    back to ROOT/backend. A bundle whose
-    units or pinned feature view differ is refused: those need their own review.
+    back to ROOT/backend, restore saved previous-runtime/<newest>/units files
+    into UNIT_DIR, delete any unit the old record lacks (and a new
+    CONFIG/journal) and run daemon-reload before inventory verification. Changed
+    units require --approve-unit per hash; pinned SQL changes retain their own approval.
     """
     record = installed()
     old.approval(exact(bundle) / "manifest.json", approved)
@@ -336,8 +356,10 @@ def upgrade(bundle, approved, sql_approvals=()):
             raise ValueError("Require root-owned immutable reviewed bundle/ancestors")
     if approved == record["manifest_sha256"]:
         raise ValueError("Bundle is already the installed runtime")
-    if {u: digest(bundle / "units" / u) for u in UNITS} != record["units"]:
-        raise ValueError("Bundle changes check units; review that replacement separately")
+    # A unit the installation never had counts as changed and needs its own approval too.
+    changed_units = [u for u in UNITS if digest(bundle / "units" / u) != record["units"].get(u)]
+    if any(digest(bundle / "units" / u) not in unit_approvals for u in changed_units):
+        raise ValueError("Bundle changes check units; approve each reviewed SHA-256 with --approve-unit")
     additions = []
     for name in PINNED_SETTINGS:
         if name not in record["settings"] and name in ADDITIVE_SQL:
@@ -351,11 +373,23 @@ def upgrade(bundle, approved, sql_approvals=()):
         check=False).stdout.decode().strip() not in {"inactive", "failed"}]
     if running:
         raise ValueError("Stop every check unit first (check_control.py stop): " + ", ".join(running))
+    # A unit added by this upgrade gets the same collision checks as a fresh install.
+    for unit in [u for u in changed_units if u not in record["units"]]:
+        if (UNIT_DIR / unit).exists() or (UNIT_DIR / unit).is_symlink() or (UNIT_DIR / (unit + ".d")).exists() \
+                or old.run("systemctl", "cat", unit, check=False).returncode == 0:
+            raise ValueError("Refuse a pre-existing check unit: " + unit)
+    if not (CONFIG / "journal").exists() and (CONFIG / "journal").is_symlink():
+        raise ValueError("Refuse a symlinked journal config")
     for name in additions:  # Additive database change first: on refusal nothing else has moved.
         apply_additive(name, (bundle / "config" / name).read_bytes())
     previous = ROOT / "previous-runtime" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + record["manifest_sha256"][:12])
     previous.mkdir(parents=True, mode=0o700)
+    (previous / "units").mkdir()
+    for unit in changed_units:
+        if unit in record["units"]:
+            shutil.copyfile(UNIT_DIR / unit, previous / "units" / unit)
     (ROOT / "backend").rename(previous / "backend")
+    added_journal = False
     scratch = ROOT / "upgrade-unrecorded.json"  # normalize_new_runtime refuses an existing record path.
 
     def interrupted(signum, frame):
@@ -363,10 +397,21 @@ def upgrade(bundle, approved, sql_approvals=()):
     handlers = {s: signal.signal(s, interrupted) for s in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)}
     try:
         build_runtime(bundle, scratch)
+        for unit in changed_units:
+            replacement = UNIT_DIR / (unit + ".new")
+            replacement.write_bytes((bundle / "units" / unit).read_bytes())
+            replacement.chmod(0o644)
+            replacement.replace(UNIT_DIR / unit)
+        if not (CONFIG / "journal").exists():
+            # Additive and disabled, as on a fresh install; nothing starts.
+            added_journal = True  # Set first so a partial directory is rolled back too.
+            journal_config(json.loads((CONFIG / "owner/config.json").read_text())["ledger_path"])
+        if changed_units:
+            old.run("systemctl", "daemon-reload")
         settings = dict(record["settings"])
         for name in additions:
             settings[name] = digest(CONFIG / name)  # Written only by apply_additive, byte-equal to the bundle.
-        updated = {**record, "manifest_sha256": approved, "settings": settings, "source_commit": manifest["source_commit"],
+        updated = {**record, "units": {u: digest(UNIT_DIR / u) for u in UNITS}, "manifest_sha256": approved, "settings": settings, "source_commit": manifest["source_commit"],
             "runtime_inventory": old.runtime_inventory(root=ROOT, roles=("backend",), python_roles=("backend",)),
             "previous_runtimes": [*record.get("previous_runtimes", []), {"path": str(previous),
                 "manifest_sha256": record["manifest_sha256"], "source_commit": record["source_commit"]}]}
@@ -379,6 +424,16 @@ def upgrade(bundle, approved, sql_approvals=()):
         if (ROOT / "backend").exists():
             (ROOT / "backend").rename(previous / "failed-backend")
         (previous / "backend").rename(ROOT / "backend")
+        for unit in changed_units:
+            if unit in record["units"]:
+                shutil.copyfile(previous / "units" / unit, UNIT_DIR / unit)
+                (UNIT_DIR / unit).chmod(0o644)
+            else:
+                (UNIT_DIR / unit).unlink(missing_ok=True)
+        if added_journal:
+            shutil.rmtree(CONFIG / "journal", ignore_errors=True)
+        if changed_units:
+            old.run("systemctl", "daemon-reload")
         raise
     finally:
         for number, handler in handlers.items():
@@ -403,7 +458,7 @@ def check():
         keys["expires_in_seconds"] = int(snapshot["expires_at"] - time.time())
     except (OSError, ValueError, KeyError, TypeError):
         keys["expires_in_seconds"] = None
-    credentials = {name: (CONFIG / name).exists() for name in ("alpaca-key-id", "alpaca-secret-key", "features-database-url")}
+    credentials = {name: (CONFIG / name).exists() for name in ("alpaca-key-id", "alpaca-secret-key", "tradier-api-key", "features-database-url")}
     policy_loaded = old.run("nft", "list", "table", "inet", "tj_check", check=False).returncode == 0
     if active["tradejournal-check.service"] and not policy_loaded:
         raise RuntimeError("Check service is running without its UID network policy; stop it")
@@ -414,12 +469,16 @@ def check():
 
 def stop():
     old.root_only()
-    json.loads(exact(RECORD).read_text())  # Fixed names stay stoppable after drift.
-    timers = [u for u in UNITS if u.endswith(".timer")]
+    # Fixed names stay stoppable after drift.
+    record = json.loads(exact(RECORD).read_text())
+    # Units an older installation never had (the journal reader) are skipped; recorded ones never are.
+    units = [u for u in UNITS if u in record.get("units", {}) or (UNIT_DIR / u).exists()]
+    timers = [u for u in units if u.endswith(".timer")]
     results = [old.run("systemctl", "stop", *group, check=False) for group in (
-        timers, [u for u in UNITS if u.endswith(".socket")], [u for u in UNITS if u.endswith(".service")])]
-    if any(old.run("systemctl", "is-active", "--quiet", u, check=False).returncode == 0 for u in UNITS) \
-            or (RUN / "mcp.sock").exists() or (OWNER_RUN / "owner.sock").exists() or any(r.returncode for r in results):
+        timers, [u for u in units if u.endswith(".socket")], [u for u in units if u.endswith(".service")])]
+    if any(old.run("systemctl", "is-active", "--quiet", u, check=False).returncode == 0 for u in units) \
+            or (RUN / "mcp.sock").exists() or (OWNER_RUN / "owner.sock").exists() or (JOURNAL_RUN / "owner.sock").exists() \
+            or any(r.returncode for r in results):
         raise RuntimeError("Check shutdown incomplete; all groups were attempted")
 
 
@@ -428,7 +487,7 @@ def remove():
     record = installed()
     old.run("systemctl", "disable", *[u for u in UNITS if u.endswith(".timer")], check=False)
     stop()
-    for name in UNITS:
+    for name in record["units"]:
         (UNIT_DIR / name).unlink()
     RECORD.rename(ROOT / ("removed-" + str(int(time.time())) + "-installation.json"))
     old.run("systemctl", "daemon-reload")
@@ -544,6 +603,7 @@ def main():
     parser.add_argument("--wheels", type=Path, help="Already verified release wheels; no downloading")
     parser.add_argument("--approve-install")
     parser.add_argument("--approve-upgrade")
+    parser.add_argument("--approve-unit", action="append", default=[], help="SHA-256 of each reviewed replacement unit; requires all check services stopped")
     parser.add_argument("--approve-sql", action="append", default=[], help="SHA-256 of a reviewed additive SQL file")
     parser.add_argument("--dns", action="append", default=[], help="Resolver IP literal the check UIDs may query")
     parser.add_argument("--host-ip", action="append", default=[], help="This host's own IPs, denied to the check UIDs")
@@ -561,7 +621,7 @@ def main():
     elif args.action == "upgrade":
         if not args.bundle:
             parser.error("upgrade requires a reviewed --bundle")
-        record = upgrade(args.bundle, args.approve_upgrade, tuple(args.approve_sql))
+        record = upgrade(args.bundle, args.approve_upgrade, tuple(args.approve_sql), tuple(args.approve_unit))
         print(json.dumps({"upgraded": True, "started": False, "source_commit": record["source_commit"]}))
     elif args.action == "add-context-views":
         if not args.bundle or len(args.approve_sql) != 1:

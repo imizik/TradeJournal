@@ -41,7 +41,7 @@ import sqlite3
 import uuid
 from zoneinfo import ZoneInfo
 
-from market_watch_common import digest, parse_time, seal, session_bounds, validate_snapshot, verify
+from market_watch_common import PHONE_SUMMARY_MAX_CHARS, digest, parse_time, seal, session_bounds, validate_snapshot, verify
 
 log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
@@ -76,7 +76,7 @@ WAKE_POLICY = {
     "read_attribution_minutes": 30,
 }
 MESSAGE_POLICY = {
-    "message_policy_version": "mw-message-v1",
+    "message_policy_version": "mw-message-v2",
     "channel": "push",
     "transport": "ntfy",
     "discretionary_per_session": 3,
@@ -84,16 +84,23 @@ MESSAGE_POLICY = {
     "freshness_minutes": 10,
     "max_attempts": 3,
     "retry_seconds": 60,
-    "max_chars": 3500,
+    "max_bytes": 3500,
     "budget_free_corrections_per_session": 3,
     "cautions": ["puts in the first 15 minutes", "chasing extended moves", "late-day holds"],
 }
 POLICY_SHA256 = digest({"detector": DETECTOR, "wakes": WAKE_POLICY, "messages": MESSAGE_POLICY})
-KINDS = ("event", "wake", "wake_attempt", "read_notice", "notice_refusal", "message_decision", "message_attempt")
+KINDS = ("followup_record", "followup_push", "followup_wake", "plan", "plan_cancel", "plan_event", "plan_observation", "plan_push_attempt",
+         "event", "wake", "wake_attempt", "read_notice", "notice_refusal", "message_decision", "message_attempt",
+         "stock_alert", "stock_mail_attempt", "stock_review_notice", "stock_push_attempt", "stock_status", "stock_observation")
 NO_WAKE_EVENTS = ("minute_gap",)  # recorded so a blind spot is visible, never a reason to wake Jo
 TERMINAL = ("accepted", "expired", "unknown")
 APPLICATION_ID = 0x4D574431  # MWD1: the isolated MW-2 wake/delivery file.
 NOTICE_LIMIT = 64 * 1024
+# Owner reliability only, outside the hashed policies: a scheduled read is on time when the
+# Check service received it within this many minutes of its slot. A proposal (October 21,
+# 2026), not yet confirmed by Isaac; reads observed Oct 15-21 arrived 18 s to 12.4 min after
+# their slot. It ends before the 30-minute attribution window, so a late read still links.
+SCHEDULED_READ_DEADLINE_MINUTES = 15
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS record(id TEXT PRIMARY KEY, kind TEXT NOT NULL, session_date TEXT NOT NULL,
@@ -182,6 +189,11 @@ class MarketWatchWakeStore:
         for row in rows:
             verify(row)
         return rows
+
+    def session_dates(self) -> set[str]:
+        """Every session that has a record, without reading the payloads (132k stock observations by December 2026)."""
+        with self._db() as db:
+            return {row[0] for row in db.execute("SELECT DISTINCT session_date FROM record")}
 
 
 # --------------------------------------------------------------- detector
@@ -327,7 +339,10 @@ NOTICE_FIELDS = {"schema_version", "created_at", "content_sha256", "notice_versi
 def validate_notice(notice: dict, snapshots_dir: str | Path, now: datetime) -> dict:
     """Verify one outbox notice against its seal and the snapshot this app published."""
     verify(notice)
-    if set(notice) != NOTICE_FIELDS or notice["notice_version"] != "mw-read-notice-v1" or notice["protocol_id"] != "mw-v1":
+    version = notice.get("notice_version")
+    fields = NOTICE_FIELDS | {"phone_summary"} if version == "mw-read-notice-v2" else NOTICE_FIELDS
+    if (set(notice) != fields or version not in {"mw-read-notice-v1", "mw-read-notice-v2"}
+            or notice["protocol_id"] not in {"mw-v1", "mw-tradier-v2"}):
         raise ValueError("read notice fields are invalid")
     if not re.fullmatch(r"mwr_[0-9a-f-]{36}", notice["read_id"]) or not re.fullmatch(r"check_[0-9a-f-]{36}", notice["actor"]):
         raise ValueError("read notice identity is invalid")
@@ -372,23 +387,81 @@ def load_snapshot(snapshots_dir: str | Path, sha: str) -> dict:
     return snapshot
 
 
-def message_text(notice: dict) -> tuple[str, str]:
-    """Title and body: the read in one line, named forecast, what proves it wrong, cautions as flags."""
+def _data_limits(notice: dict, snapshot: dict | None) -> str:
+    """Use source observations, not receipt time or freshness labels as quote times."""
+    parts = []
+    names = {"SPY": "SPY", "QQQ": "QQQ", "volatility": "VIX", "calendar": "Calendar", "headlines": "News"}
+    for name, label in names.items():
+        group = (snapshot["indices"][name] if name in ("SPY", "QQQ") else snapshot[name]) if snapshot else None
+        if group is not None:
+            status = group.get("status", "missing")
+            stamp = group.get("retrieved_at") if name == "headlines" else group.get("observed_at")
+            if status != "fresh":
+                parts.append(f"{label} {status}")
+            if stamp and name in ("SPY", "QQQ", "volatility"):
+                parts.append(f"{label} observed {parse_time(stamp).astimezone(ET):%H:%M:%S %Z}")
+    # Submission can be later than collection. Keep its stale/field-level
+    # flags even when the snapshot's collection-time group status was fresh.
+    for flag in notice["quality_flags"]:
+        if flag == "independence-unverified":
+            continue
+        source, sep, status = flag.partition(":")
+        label = names.get(source, source.replace(".", " "))
+        disclosure = f"{label} {status}" if sep else {
+            "snapshot-stale": "snapshot stale", "not-rth-eligible": "outside regular session"
+        }.get(flag, flag)
+        if disclosure not in parts:
+            parts.append(disclosure)
+    if snapshot is None:
+        parts.append("source observation times unavailable")
+    parts.append("analysis independence unverified")
+    return "Data: " + "; ".join(parts) + "."
+
+
+def message_text(notice: dict, snapshot: dict | None = None) -> tuple[str, str]:
+    """Short phone summary; cosmetic failures fall back without changing send eligibility.
+
+    Keep whole sections, never a cut-off condition. Extreme legacy fields may
+    not fit in ntfy's text budget; disclose that omission rather than silently
+    slicing a sentence. The complete sealed read and notice remain saved.
+    """
     label = {"up": "UP", "down": "DOWN", "mixed": "MIXED", "no_view": "NO VIEW"}[notice["view"]]
     title = ("Jo correction: " if notice["is_correction"] else "Jo market read: ") + label
-    probabilities = " · ".join(f"{f['horizon']} {f['probability']:.2f}" if f.get("probability") is not None else f"{f['horizon']} —"
-                               for f in sorted(notice["forecasts"], key=lambda f: ("30m", "60m", "close").index(f["horizon"])))
-    lines = [notice["main_text"].strip(),
-             f"P(SPY lower than at the read): {probabilities}",
-             f"Wrong if: {notice['invalidation_text'].strip()}",
-             f"Alternative: {notice['alternative_text'].strip()}",
-             f"Changed: {notice['change_summary'].strip()}",
-             "Your cautions (flags, not rules): " + "; ".join(MESSAGE_POLICY["cautions"]),
-             f"Read {notice['read_id']}" + (f" corrects message {notice['corrects_message_id']}" if notice["is_correction"] else "")]
-    body = "\n".join(lines)
-    if len(body) > MESSAGE_POLICY["max_chars"]:
-        body = body[: MESSAGE_POLICY["max_chars"] - 1] + "…"
-    return title, body
+    title += f" · {parse_time(notice['received_at']).astimezone(ET):%H:%M %Z} saved"
+    limits = _data_limits(notice, snapshot)
+    summary = notice.get("phone_summary")
+    usable = (isinstance(summary, str) and bool(summary.strip()) and len(summary) <= PHONE_SUMMARY_MAX_CHARS
+              and not any(ord(c) < 32 and c not in "\n\t" for c in summary))
+    forecasts = [f"{f['horizon']} {f['probability']:.0%}" for f in sorted(notice["forecasts"],
+                 key=lambda f: ("30m", "60m", "close").index(f["horizon"])) if f["probability"] is not None]
+    forecast = "Chance SPY return is negative (post-read anchor): " + " · ".join(forecasts) if forecasts else ""
+    budget = MESSAGE_POLICY["max_bytes"]
+    def size(lines):
+        return len("\n\n".join(lines).encode("utf-8"))
+    if usable and size([summary.strip(), limits]) <= budget:
+        lines = [summary.strip()]
+        if forecast and size([*lines, forecast, limits]) <= budget:
+            lines.append(forecast)
+        return title, "\n\n".join([*lines, limits])
+
+    lines = ["Short summary unavailable; showing saved read."]
+    # Reserve the complete invalidation before spending space on the main read.
+    condition = "What changes this view: " + notice["invalidation_text"].strip()
+    omitted = "Full alternative and detailed reasoning are saved."
+    tail = [limits, omitted]
+    if size([*lines, condition, *tail]) > budget:
+        condition = "What changes this view: too long for this notification; see saved reasoning."
+    main = notice["main_text"].strip()
+    if size([*lines, main, condition, *tail]) <= budget:
+        lines.append(main)
+    else:
+        lines.append("Main read too long for this notification; see saved reasoning.")
+    lines.append(condition)
+    changed = "Changed: " + notice["change_summary"].strip()
+    for optional in (changed, forecast):
+        if optional and size([*lines, optional, *tail]) <= budget:
+            lines.append(optional)
+    return title, "\n\n".join([*lines, *tail])
 
 
 # ----------------------------------------------------------------- runner
@@ -397,7 +470,7 @@ def _classify(exc: BaseException) -> tuple[str, str]:
     """``failed`` when the request surely never reached the transport, else ``unknown`` (never resent)."""
     import httpx
     import smtplib
-    if str(exc) in ("mail_not_configured", "ntfy_not_configured"):
+    if str(exc) in ("mail_not_configured", "ntfy_not_configured", "phone_not_configured"):
         return "failed", str(exc)
     chain, seen = [], exc
     while seen is not None and len(chain) < 5:
@@ -421,10 +494,10 @@ def _default_mail(subject: str, body: str) -> str | None:
 
 
 def _default_push(title: str, body: str) -> str | None:
-    from app.engine import ntfy
-    if not ntfy.configured():
-        raise RuntimeError("ntfy_not_configured")
-    return ntfy.publish(title, body, priority=4, tags=("chart_with_downwards_trend",))
+    from app.engine import phone
+    if not phone.configured():
+        raise RuntimeError("phone_not_configured")
+    return phone.ntfy_style("market_watch")(title, body, priority=4, tags=("chart_with_downwards_trend",))
 
 
 def _default_setup_window(now: datetime) -> bool:
@@ -453,11 +526,8 @@ def _default_setup_window(now: datetime) -> bool:
 
 
 def _default_daily(day: date) -> list[dict]:
-    from app.engine import alpaca
-    result = alpaca._alpaca_get_fast("/v2/stocks/bars", {
-        "symbols": "SPY", "timeframe": "1Day", "start": (day - timedelta(days=40)).isoformat(),
-        "end": day.isoformat(), "adjustment": "split", "feed": "iex", "limit": 10000})
-    return result.get("bars", {}).get("SPY", [])
+    from app.engine.market_watch_snapshot import tradier_source
+    return tradier_source().fetch_daily_bars(["SPY"], day - timedelta(days=40), day).get("SPY", [])
 
 
 class MarketWatchRunner:
@@ -473,6 +543,7 @@ class MarketWatchRunner:
         self.bounds = bounds
         self.mail, self.push, self.daily, self.setup_window = mail, push, daily, setup_window
         self._atr: dict[date, dict | None] = {}
+        self.last_ingest: str | None = None  # last outbox pass that finished, for the owner screen and watchdog
 
     # The real exchange calendar is warmed once per pass; tests inject bounds.
     def _session(self, day: date):
@@ -487,7 +558,8 @@ class MarketWatchRunner:
 
     def run_once(self) -> None:
         day = self.clock().astimezone(ET).date()
-        for step in (self.ingest_notices, lambda n: self.pass_session(n, day), self.deliver_messages):
+        from app.engine.followups import FollowupRunner
+        for step in (self.ingest_notices, lambda n: self.pass_session(n, day), self.deliver_messages, lambda n: FollowupRunner(self).run_once()):
             try:
                 step(self.clock())  # freshness is judged when each step starts, not when the pass began
             except Exception:
@@ -645,6 +717,7 @@ class MarketWatchRunner:
         # Receipt order decides the message budget, so store notices in the order Jo submitted them.
         for notice in sorted(found, key=lambda n: (parse_time(n["received_at"]), n["read_id"])):
             self.store.append("read_notice", notice, ident=notice["read_id"], ref=notice["message_id"])
+        self.last_ingest = _iso(now)
 
     def deliver_messages(self, now: datetime) -> None:
         decided = {d["message_id"]: d for d in self.store.records("message_decision")}
@@ -694,7 +767,12 @@ class MarketWatchRunner:
             if d["decision"] != "send" or message_id not in notices:
                 continue
             notice = notices[message_id]
-            title, body = message_text(notice)
+            try:
+                snapshot = load_snapshot(self.snapshots_dir, notice["snapshot_sha256"])
+            except (ValueError, OSError):
+                # A missing archived snapshot must not lose an imported correction.
+                snapshot = None
+            title, body = message_text(notice, snapshot)
             self._deliver("message_attempt", now, d["session_date"], "message_id", message_id, parse_time(notice["received_at"]),
                           MESSAGE_POLICY["freshness_minutes"], MESSAGE_POLICY, MESSAGE_POLICY["channel"],
                           lambda: self.push(title, body),
@@ -733,8 +811,7 @@ def session_report(store: MarketWatchWakeStore, outcome_store=None) -> dict:
         session_outcomes = outcome_store.session_outcomes()
     exported = {r["read_id"]: r for r in exported_reads}
     by_session: dict[str, dict] = {}
-    rows = store.records()
-    sessions = sorted({r["session_date"] for r in rows} | {r["session_date"] for r in exported_reads})
+    sessions = sorted(store.session_dates() | {r["session_date"] for r in exported_reads})
     window = timedelta(minutes=WAKE_POLICY["read_attribution_minutes"])
     for session in sessions:
         wakes = store.records("wake", session)
@@ -805,7 +882,8 @@ def session_report(store: MarketWatchWakeStore, outcome_store=None) -> dict:
                                  "attempts": sum(a["result"] == "sending" for a in results),
                                  "delivery": final["result"] if final else ("failed_pending" if results else "pending" if d["decision"] == "send" else "not_sent"),
                                  "transport_receipt_id": final.get("transport_receipt_id") if final else None,
-                                 "error_code": final.get("error_code") if final else None})
+                                 "error_code": final.get("error_code") if final else None,
+                                 "decided_at": d["created_at"], "settled_at": final["occurred_at"] if final else None})
         session_reads = [rid for rid, _ in sorted(read_times.items(), key=lambda kv: kv[1])]
         read_outcomes = [o for o in outcomes if o["read_id"] in read_times]
         status_counts: dict[str, int] = {}
@@ -858,3 +936,124 @@ def session_report(store: MarketWatchWakeStore, outcome_store=None) -> dict:
                   "without an imported export the session close is unknown, so slots after an early close show no_read_seen",
                        "independence-unverified: reads are advice to Isaac and never feed Shadow Isaac or S1",
                        "message delivery is ntfy acceptance, not proof Isaac saw it; ratings are owner-reported"]}
+
+
+def _read_text(read: dict | None) -> dict | None:
+    """Jo's own words for a read as Check saved them; None when only an export without the text is known."""
+    if not read or not isinstance(read.get("main_text"), str):
+        return None
+    return {k: read.get(k) for k in ("view", "main_text", "alternative_text", "invalidation_text", "change_summary", "is_correction")}
+
+
+def reliability_report(store: MarketWatchWakeStore | None, receipt_directory: str | Path | None, days: list[date], *,
+                       hours, now: datetime, outcome_store=None, reads_through: datetime | None = None) -> dict:
+    """Jo's expected scheduled reads per session: publisher packet, read seen, receipt delay and delivery.
+
+    Built only from existing records: #315's publisher receipts, the read links of
+    ``session_report`` and the exchange calendar (``hours(day)`` → the
+    calendar row or None). ``delivery`` judges the Check receipt time against
+    the slot plus ``SCHEDULED_READ_DEADLINE_MINUTES``: on_time, late, missing,
+    pending, not_expected or unknown. ``reads_through`` is when read notices were
+    last imported (default ``now``); a slot is missing only once an import that
+    started a minute after its deadline found no read, else unknown. ``store=None``
+    or a missing receipt directory means that evidence is unknown, never that
+    nothing happened.
+    """
+    import market_watch_schedule as schedule
+
+    receipts = Path(receipt_directory) if receipt_directory else None
+    reads_through = now if reads_through is None else reads_through
+    receipts_available = bool(receipts and receipts.is_dir())
+    linked = session_report(store, outcome_store)["sessions"] if store is not None else {}
+    exported = [r for e in (outcome_store.imported_exports() if outcome_store is not None else []) for r in e["reads"]]
+    sessions = []
+    for day in days:
+        session = day.isoformat()
+        try:
+            row = hours(day)
+        except Exception:
+            log.exception("Exchange calendar unavailable for %s", session)
+            row = None
+        known = isinstance(row, dict) and row.get("status") in ("open", "closed")
+        report = linked.get(session, {})
+        reads = {r["read_id"]: r for r in exported if r["session_date"] == session}
+        reads.update({n["read_id"]: n for n in (store.records("read_notice", session) if store is not None else [])})
+        by_slot = {r["slot"]: r for r in report.get("scheduled_reads", [])}
+        slot_rows = []
+        for slot in WAKE_POLICY["jo_scheduled_local_times"]:
+            at = _at_local(day, slot)
+            if not known:
+                expected, reason = None, "exchange_calendar_unavailable"
+            elif row["status"] == "closed":
+                expected, reason = False, "exchange_closed"
+            elif _local_minutes(slot) >= row["close"]:
+                expected, reason = False, "after_close"
+            else:
+                expected, reason = True, None
+            prep = f"{(_local_minutes(slot) - schedule.READ_MINUTES) // 60:02d}-{(_local_minutes(slot) - schedule.READ_MINUTES) % 60:02d}"
+            packet = {"slot": prep, "status": "unknown" if not receipts_available else "no_receipt", "attempts": 0,
+                      "recorded_at": None, "snapshot_id": None, "error_code": None, "quality_flags": []}
+            if receipts_available:
+                try:
+                    history = schedule._attempt_records(receipts / session / prep)
+                except (OSError, ValueError):
+                    log.exception("Publisher receipts unreadable for %s %s", session, prep)
+                    history, packet["status"] = [], "unreadable"
+                if history:
+                    latest = history[-1]
+                    packet.update({"status": latest.get("status"), "attempts": max(r.get("attempt", 0) for r in history),
+                                   "recorded_at": latest.get("recorded_at"), "snapshot_id": latest.get("snapshot_id"),
+                                   "error_code": latest.get("error_code"), "quality_flags": latest.get("quality_flags", [])})
+            read_id, link = (by_slot.get(slot) or {}).get("read_id"), (by_slot.get(slot) or {}).get("attribution")
+            read = reads.get(read_id) if read_id else None
+            received = read["received_at"] if read else None
+            # A read near a slot that was not expected stays visible but never makes the slot "read".
+            status = ("not_expected" if expected is False else "unknown" if store is None else "read_seen" if read_id
+                      else "upcoming" if at > now else "unknown" if expected is None else "no_read_seen")
+            deadline = at + timedelta(minutes=SCHEDULED_READ_DEADLINE_MINUTES)
+            if expected is False:
+                delivery = "not_expected"
+            elif received:
+                delivery = "on_time" if parse_time(received) <= deadline else "late"
+            elif expected is None or store is None or read_id:
+                delivery = "unknown"
+            elif now < deadline:
+                delivery = "pending"
+            else:
+                # A read Check saved just before the deadline may not be imported yet.
+                delivery = "missing" if reads_through >= deadline + timedelta(minutes=1) else "unknown"
+            if packet["status"] == "no_receipt" and at - timedelta(minutes=schedule.READ_MINUTES) > now:
+                packet["status"] = "not_due"
+            slot_rows.append({"slot": slot, "scheduled_at": _iso(at), "expected": expected, "not_expected_reason": reason,
+                              "operation_id": f"{WAKE_POLICY['jo_scheduled_operation_prefix']}:{session}:{slot}",
+                              "packet": packet, "status": status, "read_id": read_id, "attribution": link,
+                              "received_at": received, "read": _read_text(read),
+                              "receipt_delay_seconds": round((parse_time(received) - at).total_seconds()) if received else None,
+                              "deadline": _iso(deadline) if expected is not False else None, "delivery": delivery,
+                              "late_by_seconds": max(0, round((parse_time(received) - deadline).total_seconds())) if delivery == "late" else None,
+                              "read_used_slot_packet": (read.get("snapshot_id") == packet["snapshot_id"]
+                                                        if read and packet["snapshot_id"] else None)})
+        credited = {r["read_id"] for r in slot_rows if r["read_id"]}
+        wake_reads = {w["read_id"]: w["wake_id"] for w in report.get("wakes", []) if w["read_id"]}
+        others = sorted(({"read_id": rid, "received_at": r["received_at"], "event_wake_id": wake_reads.get(rid), "read": _read_text(r)}
+                         for rid, r in reads.items() if rid not in credited), key=lambda r: r["received_at"])
+        sessions.append({"session_date": session,
+                         "hours": ({"status": row["status"], "open": row.get("open"), "close": row.get("close")} if known else None),
+                         "slots": slot_rows, "reads_not_credited_to_a_slot": others,
+                         # Jo's notify reads pushed to the phone; "accepted" is ntfy taking it, not the phone showing it.
+                         "messages": report.get("messages", []),
+                         "summary": {k: sum(r["status"] == k for r in slot_rows)
+                                     for k in ("read_seen", "no_read_seen", "upcoming", "not_expected", "unknown")},
+                         "delivery_summary": {k: sum(r["delivery"] == k for r in slot_rows)
+                                              for k in ("on_time", "late", "missing", "pending", "not_expected", "unknown")}})
+    return {"checked_at": _iso(now), "reads_available": store is not None, "receipts_available": receipts_available,
+            "reads_through": _iso(reads_through), "attribution_window_minutes": WAKE_POLICY["read_attribution_minutes"],
+            "deadline_minutes": SCHEDULED_READ_DEADLINE_MINUTES, "sessions": sessions,
+            "limits": ["received_at is when the Check service committed the read, not when Jo started; the delay is measured from the slot time",
+                       f"on time means received within {SCHEDULED_READ_DEADLINE_MINUTES} minutes of the slot, a proposed tolerance the owner has not confirmed",
+                       "a read later than the attribution window is not credited, so its slot stays missing",
+                       f"without an exported operation ID a read is linked by time: the first unclaimed read within {WAKE_POLICY['read_attribution_minutes']} minutes "
+                       "of the slot and before the next wake; a later read is listed as not credited and the slot shows no read seen",
+                       "without an export, any read in the window is linked by time, so a manual or setup-context read there can stand in for a missed scheduled read",
+                       "a slot with no read seen has no visible cause: Jo's hosted run history is outside the app",
+                       "a publisher receipt proves the packet attempt, not that Jo was woken"]}

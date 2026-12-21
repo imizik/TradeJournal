@@ -1,0 +1,883 @@
+/*
+ * The Copilot desk (/copilot-lab), laid out as a cockpit (docs/copilot-lab.md § The desk). Its palette and type are the
+ * app's (globals.css, app/layout.tsx) since the restyle; the tokens are restated here so the desk reads the same under
+ * either theme, and every component inside (bg-card, text-muted-foreground, bg-primary) picks them up. Warm graphite
+ * surfaces; amber is the one accent and means "needs you". Numbers set in tabular-nums use Plex Mono.
+ *
+ * Layout by the screen's width: from 1180 px the book, the centre and the side (the copilot, with the Feed behind its
+ * tab) sit side by side and each scrolls on its own; from 768 px the book and the centre do, and the copilot and the
+ * Feed each open as a sheet on the right; below that one view shows at a time, picked on the desk's own tab bar at the
+ * bottom (Positions, the ticker's Chart, Chain, Orders) or the Feed chip, and the copilot is a full-screen sheet. The thread list is a drawer at every width.
+ */
+.desk {
+  --background: 240 6% 6%;
+  --foreground: 240 5% 93%;
+  --card: 240 5% 8%;
+  --card-foreground: 240 5% 93%;
+  --popover: 240 5% 8%;
+  --popover-foreground: 240 5% 93%;
+  --primary: 36 88% 59%;
+  --primary-foreground: 36 68% 6%;
+  --secondary: 240 5% 11%;
+  --secondary-foreground: 240 5% 93%;
+  --muted: 240 5% 11%;
+  --muted-foreground: 240 4% 57%;
+  --accent: 240 5% 11%;
+  --accent-foreground: 240 5% 93%;
+  --border: 240 4% 16%;
+  --input: 240 4% 16%;
+  --ring: 36 88% 59%;
+  position: relative;
+  font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  border: 1px solid hsl(var(--border));
+  border-radius: 12px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.desk :global(.tabular-nums) {
+  font-family: var(--font-mono), ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: -0.01em;
+}
+
+/* The head: the top bar, one row (Menu, Desk, the mode switch) with the desk's buttons at its right. The buttons come first
+   in the page (a phone puts their row on top), so here they are ordered after the bar. */
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px 14px;
+  min-height: 52px;
+  padding: 8px 14px;
+  border-bottom: 1px solid hsl(var(--border));
+}
+
+.topRow {
+  display: contents;
+}
+
+.bar {
+  order: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.title svg {
+  color: hsl(var(--muted-foreground));
+}
+
+.barActions {
+  order: 2;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.strip {
+  grid-area: strip;
+  min-width: 0;
+}
+
+.moving {
+  min-width: 0;
+}
+
+.cockpit {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "strip" "book" "centre";
+  gap: 10px;
+  padding: 10px 12px 12px;
+}
+
+.desk[data-on="false"] .cockpit {
+  grid-template-areas: "thread";
+}
+
+.book,
+.centre,
+.thread {
+  min-width: 0;
+}
+
+.book {
+  grid-area: book;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.centre {
+  grid-area: centre;
+  border: 1px solid hsl(var(--border));
+  border-radius: 10px;
+  background: hsl(var(--card));
+}
+
+/* The desk's Paper mode (DeskMode.tsx): the centre wears the dashed PAPER frame (ModeMark's violet), with its chip on
+   the frame's top-right corner from 768 px, laid over the centre's own grid area so it never takes the chart's room. */
+.centre[data-mode="paper"] {
+  border-style: dashed;
+  border-color: rgb(167 139 250 / 0.45);
+}
+
+.paperChip,
+.statusLine {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .paperChip {
+    display: block;
+    grid-area: centre;
+    align-self: start;
+    justify-self: end;
+    z-index: 3;
+    margin: -9px 16px 0 0;
+    padding: 0 4px;
+    background: hsl(var(--background));
+    pointer-events: none;
+  }
+
+  /* The status line along the desk's bottom: its own row under the cockpit, so it never covers what is above it. */
+  .statusLine {
+    display: block;
+    flex: none;
+    min-width: 0;
+    border-top: 1px solid hsl(var(--border));
+    background: hsl(var(--background));
+  }
+}
+
+/* Inside the centre: the chart on top, then the dock of the selected ticker's tools under it (its tab row, then the
+   tab's content). From 1024 px the chart keeps its share of the centre's height (``--desk-share``, the splitter's) and
+   only the dock's content scrolls; from 768 px the dock's content scrolls in its own box; a phone runs them one after
+   the other. The Grid takes the whole centre while open. */
+.chartPart {
+  padding: 12px 12px 6px;
+}
+
+.dock {
+  min-width: 0;
+  border-top: 1px solid hsl(var(--border));
+}
+
+.dockPanel {
+  padding: 12px;
+}
+
+.splitter {
+  display: none;
+}
+
+.thread {
+  grid-area: thread;
+  container-type: inline-size;
+  padding: 4px 4px 0;
+  /* Where the copilot scrolls on its own, whatever is scrolled into view (a card's Confirm, a focused field, the
+     latest turn) stops clear of the sticky breadcrumb above and the message box below. */
+  scroll-padding: 56px 0 50%;
+}
+
+.sheetBar,
+.ask,
+.views,
+.sideTabs,
+.feedBar,
+.feedButton,
+.feed,
+.value,
+.orders,
+.chainPick {
+  display: none;
+}
+
+/* Below 1180 px the side's two panes lay out as the cockpit's own children (each a sheet, or a phone's view). */
+.side {
+  display: contents;
+}
+
+.feed {
+  min-width: 0;
+}
+
+/* The thread list: a drawer opened from the top bar or with [: over the whole screen on a phone, over the book's column
+   under the top bar from 768 px. */
+.rail {
+  display: none;
+}
+
+.desk[data-threads="shown"] .rail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  position: fixed;
+  z-index: 46;
+  inset: 0;
+  overflow-y: auto;
+  padding: calc(12px + env(safe-area-inset-top)) 12px 12px;
+  background: hsl(var(--background));
+  scrollbar-width: thin;
+}
+
+@media (min-width: 768px) {
+  .desk[data-threads="shown"] .rail {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 320px;
+    padding: 10px 12px 12px;
+    border-right: 1px solid hsl(var(--border));
+    box-shadow: 24px 0 48px rgb(0 0 0 / 0.5);
+  }
+}
+
+/* Below 1180 px the copilot is a sheet: hidden until opened, then over the page. */
+@media (max-width: 1179px) {
+  .desk[data-on="true"] .thread {
+    display: none;
+  }
+
+  .desk[data-on="true"][data-sheet="open"] .thread {
+    display: block;
+    position: fixed;
+    z-index: 45;
+    inset: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0 12px;
+    background: hsl(var(--background));
+  }
+
+  /* The message box sits on the sheet's bottom edge, clear of the home indicator. */
+  .desk[data-on="true"][data-sheet="open"] .thread [data-composer] {
+    bottom: 0;
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+  }
+
+  .desk[data-on="true"] .sheetBar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    margin: 0 -12px 8px;
+    padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+    border-bottom: 1px solid hsl(var(--border));
+    background: hsl(var(--background));
+  }
+
+  .desk[data-on="true"][data-sheet="closed"] .ask {
+    display: inline-flex;
+    position: sticky;
+    bottom: calc(4.5rem + env(safe-area-inset-bottom));
+    z-index: 30;
+    margin: 0 12px 12px auto;
+    float: right;
+  }
+}
+
+@media (min-width: 768px) and (max-width: 1023px) {
+  /* The page scrolls here, so the dock's content scrolls in its own box under the chart. */
+  .dockPanel {
+    max-height: max(260px, calc(100dvh - 600px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+}
+
+@media (min-width: 768px) and (max-width: 1179px) {
+  .cockpit {
+    grid-template-columns: 330px minmax(0, 1fr);
+    grid-template-areas: "strip strip" "book centre";
+    align-items: start;
+  }
+
+  .desk[data-on="true"][data-sheet="open"] .thread {
+    left: auto;
+    width: min(460px, 100%);
+    border-left: 1px solid hsl(var(--border));
+    box-shadow: -24px 0 48px rgb(0 0 0 / 0.5);
+  }
+
+  /* The Feed: a drawer on the right, opened from the top bar. */
+  .feedButton {
+    display: inline-flex;
+  }
+
+  .desk[data-feed="shown"] .feed {
+    display: block;
+    position: fixed;
+    z-index: 45;
+    inset: 0 0 0 auto;
+    width: min(460px, 100%);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0 12px 12px;
+    border-left: 1px solid hsl(var(--border));
+    background: hsl(var(--background));
+    box-shadow: -24px 0 48px rgb(0 0 0 / 0.5);
+    scrollbar-width: thin;
+  }
+
+  .feedBar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    margin: 0 -12px 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid hsl(var(--border));
+    background: hsl(var(--background));
+  }
+
+  .desk[data-on="true"][data-sheet="closed"] .ask {
+    bottom: 16px;
+  }
+}
+
+@media (min-width: 1180px) {
+  /* The copilot runs the full height beside the strip, the book and the centre. */
+  .cockpit {
+    grid-template-columns: 330px minmax(0, 1fr) clamp(380px, 33vw, 480px);
+    grid-template-areas: "strip strip thread" "book centre thread";
+    grid-template-rows: auto minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .desk[data-on="false"] .cockpit {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "thread";
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  /* The side: the copilot, or the Feed while its tab is picked, under the two tabs. */
+  .side {
+    grid-area: thread;
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    min-width: 0;
+    min-height: 0;
+    border-left: 1px solid hsl(var(--border));
+    padding-left: 12px;
+  }
+
+  .desk[data-on="true"] .sideTabs {
+    display: flex;
+    flex: none;
+    gap: 4px;
+    margin-bottom: 8px;
+    box-shadow: inset 0 -1px 0 hsl(var(--border));
+  }
+
+  .thread {
+    flex: 1;
+    min-height: 0;
+    padding: 0;
+  }
+
+  .desk[data-feed="shown"] .thread {
+    display: none;
+  }
+
+  .desk[data-feed="shown"] .feed {
+    display: block;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 2px;
+    scrollbar-width: thin;
+  }
+}
+
+/* A phone: the desk runs edge to edge inside the page's 8 px padding. The top bar is its one row of buttons, so the
+   value block, the strip and the book come first. */
+@media (max-width: 767px) {
+  .desk {
+    margin-inline: -8px;
+    border-inline: 0;
+    border-radius: 0;
+  }
+
+  /* The first row is the Feed chip and the desk's buttons; it stays at the top of the screen. No second row (the day's
+     money and the accounts are the value block's; the market's line is ⌘K's). The views are the desk's tab bar's, at
+     the bottom (Nav.tsx keeps its slot). */
+  .head {
+    display: contents;
+  }
+
+  .topRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    position: sticky;
+    top: env(safe-area-inset-top);
+    z-index: 25;
+    padding: 4px 8px;
+    border-bottom: 1px solid hsl(var(--border));
+    background: hsl(var(--background));
+  }
+
+  /* Under the notch of the installed app, nothing shows through above it. */
+  .topRow::before {
+    content: "";
+    position: absolute;
+    inset: auto 0 100%;
+    height: env(safe-area-inset-top);
+    background: hsl(var(--background));
+  }
+
+  /* Tighter on a phone, so the Day button fits beside the others and the views keep their names. */
+  .topRow,
+  .barActions {
+    gap: 4px;
+  }
+
+  .topRow {
+    padding-inline: 4px;
+  }
+
+  /* The calm pass: no second row on a phone either. The bar's title stays for a screen reader; the 9:40 scalp-picks
+     link, the only other piece a phone shows here, sits under the top row in its window. */
+  .bar {
+    display: contents;
+  }
+
+  .bar > a {
+    margin: 6px 12px 0;
+    align-self: flex-start;
+  }
+
+  .title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* The copilot's Ask is the desk's tab bar's on a phone: no round button over the page (it covered the Grid's icon). */
+  .desk[data-on="true"][data-sheet="closed"] .ask {
+    display: none;
+  }
+
+  /* The day's money and the accounts are the value block's. */
+  .desk .wideOnly {
+    display: none;
+  }
+
+  /* One view at a time, picked on the desk's own tab bar at the bottom (Positions, the ticker's chart, Chain, Orders)
+     or the Feed chip in the head's first row, which stays at the top of the screen. Positions: the value block, what
+     needs a decision, the positions, Watching, the day's block, What's moving. The Needs-you strip shows on Positions. */
+  .cockpit {
+    display: flex;
+    flex-direction: column;
+    padding-inline: 8px;
+    /* A view starts right under the top row (52 px with its border). */
+    scroll-margin-top: calc(52px + env(safe-area-inset-top));
+  }
+
+  /* A Ticket opened on a phone scrolls the dock up to just under the top row. */
+  .dock {
+    scroll-margin-top: calc(52px + env(safe-area-inset-top));
+  }
+
+  .views {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    gap: 2px;
+  }
+
+  .strip {
+    display: contents;
+  }
+
+  .value {
+    display: block;
+    order: 0;
+  }
+
+  .value:empty {
+    display: none;
+  }
+
+  .needs {
+    order: 1;
+  }
+
+  .book {
+    order: 2;
+  }
+
+  .moving {
+    order: 3;
+  }
+
+  .centre,
+  .feed,
+  .orders {
+    order: 4;
+  }
+
+  .thread {
+    order: 5;
+  }
+
+  .desk[data-on="true"]:is([data-view="feed"], [data-view="chain"], [data-view="orders"]) .book,
+  .desk[data-on="true"]:not([data-view="book"]) .value,
+  .desk[data-on="true"]:not([data-view="book"]) .needs,
+  .desk[data-on="true"]:not([data-view="book"]) .moving,
+  .desk[data-on="true"]:not([data-view="ticker"]):not([data-view="chain"]) .centre {
+    display: none;
+  }
+
+  .desk[data-view="feed"] .feed,
+  .desk[data-on="true"][data-view="orders"] .orders,
+  .desk[data-on="true"][data-view="chain"] .chainPick {
+    display: block;
+  }
+
+  /* The Chain view: the chips, then the Chain itself; the chart and the dock's tab row wait on the Chart tab. */
+  .desk[data-on="true"][data-view="chain"] .chartPart,
+  .desk[data-on="true"][data-view="chain"] .dockTabs {
+    display: none;
+  }
+
+  .desk[data-on="true"][data-view="chain"] .dock {
+    border-top: 0;
+  }
+
+  /* The ticker's view keeps a held position's own row above its chart (its P&L and its standing line; the Position
+     panel with its buttons sits under the chart), and nothing else of the book's column; a ticker he does not hold shows none. */
+  .desk[data-on="true"][data-view="ticker"] .book:not(:has(li[data-selected])),
+  .desk[data-on="true"][data-view="ticker"] .book > :not([data-desk-book]):not([data-use="book"]),
+  .desk[data-on="true"][data-view="ticker"] .book [data-desk-book] > :not(ul),
+  .desk[data-on="true"][data-view="ticker"] .book [data-desk-book] > ul > li:not([data-selected]) {
+    display: none;
+  }
+
+  .desk[data-on="true"][data-view="ticker"] .book [data-desk-book] > ul > li[data-selected]:first-of-type,
+  .desk[data-on="true"][data-view="ticker"] .book [data-desk-book] > ul > li[data-selected] {
+    border-top: 0;
+  }
+
+  /* A short row above the chart: the standing's words (break-even, time value, decay; the full standing follows the
+     chart), the track and the sparkline wait, because the chart under it draws the plan's lines and the price. The
+     contract, its tags, the P&L (the percent beside the dollars) and the notes stay. */
+  .desk[data-on="true"][data-view="ticker"] .book [data-desk-book] li[data-selected] [data-testid="book-standing"],
+  .desk[data-on="true"][data-view="ticker"] .book [data-desk-book] li[data-selected] > button > span:first-child > [role="img"],
+  .desk[data-on="true"][data-view="ticker"] .book [data-desk-book] li[data-selected] > button > :not(:first-child):not([data-testid="book-pnl"]) {
+    display: none;
+  }
+
+  .desk[data-on="true"][data-view="ticker"] .book [data-desk-book] li[data-selected] > button {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-top: 0.375rem;
+    padding-bottom: 0.375rem;
+  }
+
+  .desk[data-on="true"][data-view="ticker"] .book [data-desk-book] li[data-selected] > button > span:first-child {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 0.375rem;
+  }
+
+  .desk[data-on="true"][data-view="ticker"] .book [data-desk-book] li[data-selected] [data-testid="book-pnl"] > span:last-child {
+    display: inline;
+    margin-left: 0.25rem;
+  }
+}
+
+/* A wide screen: the desk fills the height beside the nav rail and under the banner; the book, the centre and the
+   copilot each scroll on their own. */
+@media (min-width: 1024px) {
+  .desk {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: clip; /* only the columns scroll; script can never shift the desk itself */
+    border: 0;
+    border-radius: 0;
+  }
+
+  .cockpit {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .book,
+  .centre {
+    align-self: stretch;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+
+  /* The centre fills its row: the chart keeps its share of the height on top (``--desk-candles`` sizes its candles,
+     DeskChart.tsx), the dock takes the rest and only its content scrolls. If the chart's own lines grow (a drawing bar,
+     an alert list), the centre scrolls rather than squeeze the dock below its floor. */
+  .centre {
+    display: flex;
+    flex-direction: column;
+    container-type: size;
+  }
+
+  .centreBody {
+    flex: 1 0 auto;
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
+    --desk-candles: max(200px, calc(var(--desk-share, 0.62) * 100cqh - 112px));
+  }
+
+  .chartPart {
+    flex: none;
+  }
+
+  .dock {
+    flex: 1 1 0;
+    min-height: 190px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .dockPanel {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+
+  /* The splitter: a thin grab line on the dock's top edge. */
+  .splitter {
+    display: block;
+    flex: none;
+    height: 7px;
+    margin: -4px 0 -3px;
+    position: relative;
+    z-index: 2;
+    cursor: row-resize;
+    touch-action: none;
+  }
+
+  .splitter:hover,
+  .splitter:focus-visible {
+    background: hsl(var(--primary) / 0.35);
+    outline: none;
+  }
+
+  .gridView {
+    flex: 1 0 auto;
+  }
+}
+
+@media (min-width: 1180px) {
+  .thread {
+    align-self: stretch;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
+
+/* A ping owns its landing; the ordinary phone preview and toolbar return when it is put away. */
+@media (max-width: 767px) {
+  .desk[data-card="open"][data-view="ticker"] .head,
+  .desk[data-card="open"][data-on="true"][data-view="ticker"] .book {
+    display: none;
+  }
+}
+
+/* A card starts at the top of the centre, even when another contract has a warning. */
+@media (min-width: 768px) and (max-width: 1179px) {
+  .desk[data-card="open"] .cockpit {
+    grid-template-areas: "strip centre" "book centre";
+  }
+}
+
+/* On a card link the wide side waits for an explicit Ask or Feed. */
+@media (min-width: 1180px) {
+  .desk[data-card="open"] .cockpit {
+    grid-template-areas: "strip centre thread" "book centre thread";
+  }
+
+  .desk[data-card="open"][data-sheet="closed"][data-feed="hidden"] .cockpit {
+    grid-template-columns: 330px minmax(0, 1fr);
+    grid-template-areas: "strip centre" "book centre";
+  }
+
+  .desk[data-card="open"][data-sheet="closed"][data-feed="hidden"] .side {
+    display: none;
+  }
+
+  .desk[data-card="open"][data-sheet="closed"][data-feed="hidden"] .feedButton {
+    display: inline-flex;
+  }
+
+  .desk[data-card="open"][data-sheet="closed"][data-feed="hidden"] .ask {
+    display: inline-flex;
+    position: absolute;
+    right: 16px;
+    bottom: 36px;
+    z-index: 30;
+  }
+}
+
+/* The laptop's two seats (rework, thesis v2). Desk is the full desk above. Chart (from 1024 px) is the TradingView
+   seat: a slim position strip over the chart at full size, the copilot beside it (from 1180 px) folding to a thin
+   edge. The book, the needs strip and the dock step aside; the strip's chips select a position as the book's rows do. */
+.seatSwitch,
+.seatStrip,
+.sideFold {
+  display: none;
+}
+
+@media (min-width: 1024px) {
+  .seatSwitch {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 8px;
+  }
+
+  .desk[data-seat] .seatTitle {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .desk[data-seat="chart"] .cockpit {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "seatstrip" "centre";
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .desk[data-seat="chart"] .seatStrip {
+    display: block;
+    grid-area: seatstrip;
+    min-width: 0;
+  }
+
+  .desk[data-seat="chart"] .book,
+  .desk[data-seat="chart"] .strip,
+  .desk[data-seat="chart"] .dock {
+    display: none;
+  }
+
+  .desk[data-seat="chart"] .seatDay {
+    display: block;
+  }
+
+  .desk[data-seat="chart"] .centreBody {
+    --desk-candles: max(260px, calc(100cqh - 72px));
+  }
+}
+
+/* Keep candles in view below a wide ping. The side can narrow the centre independently of the viewport. */
+@container (min-width: 900px) {
+  .desk[data-seat="chart"] .pingDecision {
+    grid-template-columns: minmax(0, 1fr) minmax(340px, 36%);
+    padding-right: 52px;
+  }
+
+  .desk[data-seat="chart"] .pingActions {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+}
+
+@media (min-width: 1180px) {
+  .desk[data-seat="chart"] .cockpit,
+  .desk[data-seat="chart"][data-card="open"] .cockpit {
+    grid-template-columns: minmax(0, 1fr) clamp(340px, 28vw, 420px);
+    grid-template-areas: "seatstrip thread" "centre thread";
+  }
+
+  .desk[data-seat="chart"][data-side="folded"] .cockpit {
+    grid-template-columns: minmax(0, 1fr) 36px;
+  }
+
+  /* A ping hides the side until Ask or Feed. Chart has no book column. */
+  .desk[data-seat="chart"][data-card="open"][data-sheet="closed"][data-feed="hidden"] .cockpit {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "seatstrip" "centre";
+  }
+
+  .desk[data-seat="chart"] .side {
+    display: flex;
+  }
+
+  .desk[data-seat="chart"] .sideFold {
+    display: inline-flex;
+    align-self: flex-end;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 0 8px;
+    margin-bottom: -40px; /* sits on the tab row's right end */
+    position: relative;
+    z-index: 2;
+    border-radius: 6px;
+    color: hsl(var(--muted-foreground));
+  }
+
+  .desk[data-seat="chart"] .sideFold:hover {
+    background: hsl(var(--secondary));
+    color: hsl(var(--foreground));
+  }
+
+  .desk[data-seat="chart"][data-side="folded"] .side {
+    padding-left: 0;
+  }
+
+  .desk[data-seat="chart"][data-side="folded"] .sideFold {
+    align-self: stretch;
+    flex-direction: column;
+    margin: 0;
+    padding: 10px 0;
+  }
+
+  .sideFoldWord {
+    writing-mode: vertical-rl;
+    font-size: 12px;
+  }
+
+  .desk[data-seat="chart"][data-side="folded"] .sideTabs,
+  .desk[data-seat="chart"][data-side="folded"] .thread,
+  .desk[data-seat="chart"][data-side="folded"] .feed {
+    display: none !important;
+  }
+}
+
+/* The day's block in the copilot column: only the Chart seat at laptop widths, where the book column is hidden. */
+.seatDay {
+  display: none;
+}

@@ -67,6 +67,23 @@ contains bounded first/last diagnostic samples, total received counts and
 refresh counts. Reload starts without an active provider session. The lab's
 own heatmap uses invented replay data only.
 
+Trade prints from the same `ticker` subscription are forwarded too, after
+authentication: price, size, source time and sequence only (the provider's
+direction and type are dropped, and prints without a positive price and size are
+left out). Between flushes the bridge keeps at most the newest 200 and sends
+them as one `trades` line with a `dropped` count, so a burst never queues
+without bound. Charts and the lab ignore these lines; the desk's Tape shows them.
+
+## Desk tape
+
+The copilot desk's **Tape** ([desk contract](copilot-lab.md#the-desk)) opens the
+same session for its selected US stock or ETF ticker, without a Connect click:
+opening the panel is the start, and closing it, changing symbol or hiding the
+tab stops it. It shares the bridge's one-session rule; a 409 that does not follow
+its own stop is reported as another stream holding the bridge and is never
+retried by itself. Refused responses are read to their end. Only the
+ARCA-labelled book is shown; nothing is recorded.
+
 ## Charts dock panel and heatmap
 
 The owner's Charts dock has an optional **Level 2** tab (a phone reaches it from
@@ -94,10 +111,14 @@ updates that fell in it, and a gap with no updates stays blank, which is not
 zero. The provider alternates two books on this subscription, one with ARCA
 MPIDs (one row per price) and one with other market-maker IDs (NSDQ, NASD,
 ETMM; sometimes several rows per price). They are never merged; the dock picks
-which one is drawn, ARCA-labelled by default. Brightness is relative to the
-95th-percentile size in view (square root). It shows where displayed size sat,
-not consolidated or executable liquidity, and no spread/imbalance signal is
-derived from it.
+which one is drawn, ARCA-labelled by default. Bids are drawn blue and asks
+orange, like the depth profile and walls (amber when an older recorder did not
+send its columns' bid count). Brightness is relative to the size in view: the
+smallest 70% of cells are left out and the scale runs linearly to the 98th
+percentile. Rows are at least 3 pixels tall; zoomed out, neighbouring cents are
+summed into one row of a round price step. It shows where displayed size stood
+out, not consolidated or executable liquidity, and no spread/imbalance signal
+is derived from it.
 
 ## Depth recorder
 
@@ -130,6 +151,14 @@ and only the uploader removes days R2 confirmed. A failed connection reconnects
 with a back-off from 15 seconds to 5 minutes, starting over after a connection
 that recorded; provider and credential text is never logged. The phone alerts
 report a failed recorder or upload, and a disabled upload timer.
+
+A recorder the provider keeps refusing never fails: it stays active and
+reconnects. So each status write also puts a public heartbeat in the unit's
+runtime directory, `/run/tradejournal-depth-status/heartbeat.json`: the state
+and two times (`updated_ms`, `last_write_ms`), no tickers, books or credentials.
+The API's [output health check](agent/background-jobs.md#output-health-check)
+reads it at 10:45 and 19:00 New York on trading days and pings when the
+recorder is enabled and its newest written row is more than 15 minutes older than the sweep (or than the regular close, for a sweep after it).
 
 `backend/scripts/depth_upload.py` (`tradejournal-depth-upload.timer`, 20:30 New
 York) PUTs each finished day to `depth/v1/<TICKER>/<YYYY>/<YYYY-MM-DD>.jsonl.gz`

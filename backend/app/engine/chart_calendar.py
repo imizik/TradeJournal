@@ -86,6 +86,14 @@ class ChartCalendar:
             entry = self._months.get((day.year, day.month))
         return entry[1].get(day) if entry else None
 
+    def stored(self, day: date) -> dict | None:
+        """An already known session from memory or disk, without a provider request."""
+        hours = self.cached(day)
+        if hours is not None:
+            return hours
+        entry = self._load((day.year, day.month))
+        return entry[1].get(day) if entry else None
+
     def hours(self, day: date) -> dict | None:
         """The normalized day, or None when the calendar is unavailable."""
         key = (day.year, day.month)

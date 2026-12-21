@@ -99,10 +99,10 @@ export default function StrategyRunTradesTable({
 
   return (
     <section className="overflow-hidden rounded-lg border bg-card">
-      <div className="border-b px-5 py-4">
+      <div className="border-b px-3.5 py-2.5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+            <h2 className="text-[13.5px] font-semibold tracking-tight">
               Simulated trades
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -155,7 +155,7 @@ export default function StrategyRunTradesTable({
               className="h-9 rounded-md border bg-background px-3 text-base sm:text-sm outline-none focus:border-ring"
             />
           </FilterField>
-          <Button type="submit" size="sm" disabled={loading}>
+          <Button type="submit" size="sm" variant="outline" disabled={loading}>
             {loading ? "Loading" : "Apply filters"}
           </Button>
           <Button type="button" size="sm" variant="ghost" onClick={reset} disabled={loading}>
@@ -170,9 +170,33 @@ export default function StrategyRunTradesTable({
           No simulated trades match these filters.
         </div>
       ) : (
-        <div className={`overflow-x-auto transition-opacity ${loading ? "opacity-60" : ""}`}>
+        <>
+          <div className={`divide-y divide-border sm:hidden ${loading ? "opacity-60" : ""}`}>
+            {page.items.map(trade => <details key={trade.id} className="group">
+              <summary className="flex min-h-11 cursor-pointer items-center gap-2 px-4 py-3 text-sm">
+                <span className="font-medium">#{trade.trade_number} · {trade.direction}</span>
+                <span className="text-xs text-muted-foreground">{outcomeLabel(trade)}</span>
+                <span className={`ml-auto tabular-nums ${pnlClass(trade.net_pnl)}`}>{formatMoney(trade.net_pnl, currency)}</span>
+                <span aria-hidden className="text-muted-foreground group-open:rotate-90">›</span>
+              </summary>
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 px-4 pb-4 text-xs">
+                {[
+                  ["Entry", formatStrategyDateTime(trade.entry_at, sourceTimezone)],
+                  ["Exit", formatStrategyDateTime(trade.exit_at, sourceTimezone)],
+                  ["Entry price", formatMoney(trade.entry_price, currency, 4)],
+                  ["Exit price", formatMoney(trade.exit_price, currency, 4)],
+                  ["Quantity", formatDecimal(trade.quantity, 6)],
+                  ["Return", formatPercentPoints(trade.return_pct, 2)],
+                  ["MFE", formatMoney(trade.mfe, currency)], ["MAE", formatMoney(trade.mae, currency)],
+                  ["Hold", formatDurationMinutes(trade.duration_minutes)],
+                  ["Entry signal", trade.entry_signal ?? "—"], ["Exit signal", trade.exit_signal ?? "—"],
+                ].map(([label, value]) => <div key={label} className="contents"><dt className="text-muted-foreground">{label}</dt><dd className="break-words">{value}</dd></div>)}
+              </dl>
+            </details>)}
+          </div>
+        <div className={`hidden overflow-x-auto transition-opacity sm:block ${loading ? "opacity-60" : ""}`}>
           <table className="w-full min-w-[1380px] text-sm">
-            <thead className="bg-muted/70 text-xs uppercase text-muted-foreground">
+            <thead className="border-b text-xs font-medium text-muted-foreground">
               <tr>
                 <Th>#</Th>
                 <Th>Side</Th>
@@ -196,10 +220,10 @@ export default function StrategyRunTradesTable({
                   <Td><span className="font-medium tabular-nums">{trade.trade_number}</span></Td>
                   <Td>
                     <span
-                      className={`rounded px-2 py-0.5 text-xs font-medium ${
+                      className={`inline-flex h-[22px] items-center rounded-md px-2 text-[11.5px] font-medium ${
                         trade.direction === "long"
-                          ? "bg-sky-900/40 text-sky-300"
-                          : "bg-purple-900/40 text-purple-300"
+                          ? "bg-secondary text-foreground"
+                          : "bg-secondary text-muted-foreground"
                       }`}
                     >
                       {trade.direction}
@@ -231,6 +255,7 @@ export default function StrategyRunTradesTable({
             </tbody>
           </table>
         </div>
+        </>
       )}
 
       <div className="flex items-center justify-between gap-3 border-t px-5 py-3">

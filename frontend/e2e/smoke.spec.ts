@@ -41,8 +41,11 @@ test.describe("dashboard", () => {
 
     await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
 
-    // Today comes first: today's P&L and the open positions sit above the all-time performance.
+    // Active options precede the optional journal summary and all-time performance.
     const main = page.locator("main").first();
+    // The shell arrives first; wait for the initially collapsed journal stream.
+    await expect(main.getByText("Today's Closed P&L", { exact: true })).toBeAttached();
+    await expect(main.getByText("Trading Performance", { exact: true })).toBeAttached();
     const order = await main.evaluate((root) => {
       const text = root.textContent ?? "";
       return { today: text.indexOf("Today's Closed P&L"), positions: text.indexOf("Active Options"), performance: text.indexOf("Trading Performance") };
@@ -59,17 +62,18 @@ test.describe("dashboard", () => {
     await page.screenshot({ path: test.info().outputPath("dashboard-phone.png") });
     await page.setViewportSize({ width: 1440, height: 1100 });
 
+    await page.getByTestId("journal-details").locator(":scope > summary").click();
     // Aggregates computed from the seeded, reconstructed closed trades.
     await expect(page.getByText("+$1,019.00").first()).toBeVisible();
     await expect(page.getByText("4.40", { exact: true })).toBeVisible();
     await expect(page.getByText("+$339.67", { exact: true })).toBeVisible();
 
     // A period selection recomputes the total and trader metrics from the
-    // closes inside that window. The seed's TSLA expiry and RCAT close are in 1M.
+    // closes inside that window. Only RCAT's close (19 days before the run) is in 1M;
+    // NVDA and TSLA are fixed history from before the alerts went live.
     await page.getByRole("button", { name: "1M" }).click();
-    await expect(page.getByText("1M Closed P&L")).toBeVisible();
-    await expect(page.getByText("-$281.00", { exact: true })).toBeVisible();
-    await expect(page.getByText("2 closed trades in the selected period", { exact: true })).toBeVisible();
+    await expect(page.getByText("1M Closed P&L").locator("xpath=following-sibling::p[1]")).toHaveText("+$19.00");
+    await expect(page.getByText("1 closed trade in the selected period", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "ALL" }).click();
     await expect(page.getByText("+$1,019.00", { exact: true }).first()).toBeVisible();
 
@@ -132,9 +136,10 @@ test.describe("trades", () => {
     await expect(table.getByRole("row").filter({ has: page.getByRole("link", { name: "NVDA", exact: true }) })).toContainText("5 contracts");
     await expect(table.getByRole("row").filter({ has: page.getByRole("link", { name: "RCAT", exact: true }) })).toContainText("9.5 shares");
     await expect(table.getByRole("link", { name: "AAPL", exact: true }).first().locator("..")).toContainText(/AAPL 230C · [A-Z][a-z]{2} \d{1,2} '\d{2}/);
-    await expect(page.getByRole("heading", { name: "Research & labs" })).toBeVisible();
-    const nav = page.getByRole("navigation").filter({ has: page.getByRole("heading", { name: "Research & labs" }) });
-    expect((await nav.getByRole("link").allTextContents()).slice(0, 5)).toEqual(["Dashboard", "Charts", "Daily Review", "Trades", "Analytics"]);
+    // The sidebar: four primary links (Trades among them, Today is retired), then the groups, folded: none holds this page.
+    const nav = page.getByRole("navigation").filter({ has: page.getByRole("button", { name: "Journal", exact: true }) });
+    expect((await nav.getByRole("link").allTextContents()).slice(0, 4)).toEqual(["Dashboard", "Proof", "Charts", "Trades"]);
+    for (const name of ["Journal", "More pages"]) await expect(nav.getByRole("button", { name, exact: true })).toHaveAttribute("aria-expanded", "false");
     await page.screenshot({ path: test.info().outputPath("trades-desktop.png") });
     // Seed dates move with the run date, so the check is on the form, not a fixed day.
     await expect(table.getByRole("cell", { name: /^[A-Z][a-z]{2} \d{1,2}(, \d{4})?$/ }).first()).toBeVisible();
@@ -182,6 +187,10 @@ test.describe("fills", () => {
     // The table is server-rendered; Sync Center above covers browser fetches.
     await expect(page.getByText("RNXT").first()).toBeVisible();
     await expect(page.getByText("RCAT").first()).toBeVisible();
+
+    // Sides read as words and no raw database value leaks into the table.
+    await expect(page.getByRole("cell", { name: "Buy to open" }).first()).toBeVisible();
+    await expect(page.getByRole("cell", { name: /^(buy|sell)_to_(open|close)$/ })).toHaveCount(0);
   });
 });
 
@@ -224,4 +233,14 @@ test("no page throws an uncaught error or fails a request", async ({ page }) => 
   }
 
   expect(problems, `pages reported errors:\n${problems.join("\n")}`).toEqual([]);
+});
+
+test("an unknown route shows the in-app not-found page", async ({ page }) => {
+  for (const [name, size] of [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }]] as const) {
+    await page.setViewportSize(size);
+    await page.goto("/no-such-page");
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Back home" })).toHaveAttribute("href", "/");
+    await page.screenshot({ path: test.info().outputPath(`not-found-${name}.png`) });
+  }
 });

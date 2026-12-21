@@ -10,9 +10,10 @@ notices when this server goes quiet altogether.
 
 import argparse
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from http.client import HTTPException
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -20,6 +21,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -32,6 +34,13 @@ STATE_FILE = Path("/var/lib/tradejournal/alerts/state.json")
 API_GRACE = 5 * 60
 GMAIL_GRACE = 10 * 60
 TIMER_GRACE = 15 * 60
+# A deploy briefly holds an extra ~1.7 GB release; only a lasting warning counts.
+DISK_GRACE = 30 * 60
+
+# PostgreSQL, releases, runtimes and backups share these; each disk is checked once.
+DISK_PATHS = ("/", "/var/lib/postgresql", "/var/backups/tradejournal")
+DISK_WARNING = 80
+DISK_CRITICAL = 90
 
 # Listeners are not finite jobs. Gmail's has its own check; Webull is dormant.
 LISTENER_JOBS = {"gmail_listener", "webull_listener"}
@@ -59,7 +68,7 @@ SERVICES = {
         "Earnings and VIX for Jo", "The earnings and VIX refresh couldn't be started; Jo's checks show the older values with their age."
     ),
     "tradejournal-plan-reviews.service": (
-        "Nightly AI reviews", "Tonight's daily reviews on the Claude plan didn't run; the Daily page says why."
+        "Nightly AI reviews", "Tonight's daily reviews didn't run; the Daily page says why."
     ),
     "tradejournal-depth-recorder.service": (
         "Depth recorder", "The Level 2 depth recorder stopped, so the watchlist isn't being recorded."
@@ -84,6 +93,25 @@ OPT_IN_TIMERS = {
 }
 
 
+# Jo's morning brief, opt-in with JO_MORNING_ALERTS=true. Judged from the API's own
+# GET /jo/morning delivery state; this check schedules, publishes and imports nothing.
+ET = ZoneInfo("America/New_York")
+MORNING_RUNNER_STALE = 3 * 60  # the runner passes every 30 s; six missed passes
+MORNING_IMPORT_STALL = 2 * 60  # a submission with no receipt after four import passes
+# The first pass after publication time takes up to 30 s plus two short provider reads;
+# five minutes also covers a deploy restart, like API_GRACE.
+MORNING_PUBLICATION_GRACE = 5 * 60
+MORNING_CALENDAR_GRACE = TIMER_GRACE  # the calendar retries on its own; a lasting gap counts
+MORNING_STATUS_GRACE = 10 * 60  # /jo/morning unreadable while the rest of the API answers
+MORNING_KEEP_DAYS = 7  # long enough to review a five-session acceptance run
+
+# Jo's scheduled market reads (09:50, 11:00, 12:30, 14:00 ET), opt-in with
+# JO_MARKET_READ_ALERTS=true. Judged from GET /jo/market-reads, whose per-slot deadline
+# (slot + 15 min, a proposal for the owner) and exchange calendar decide what is due.
+MARKET_READ_IMPORT_STALE = 3 * 60  # the API checks Jo's read outbox every 30 s
+MARKET_READ_STATUS_GRACE = MORNING_STATUS_GRACE
+
+
 @dataclass
 class Problem:
     title: str
@@ -102,7 +130,7 @@ def load_config() -> dict[str, str]:
                 config[key.strip()] = value.strip().strip("'\"")
     except OSError:
         pass
-    config.update({key: value for key, value in os.environ.items() if key in {"NTFY_URL", "NTFY_TOKEN", "NTFY_IPV4_ONLY", "ALERT_APP_URL", "HEALTHCHECK_PING_URL"}})
+    config.update({key: value for key, value in os.environ.items() if key in {"NTFY_URL", "NTFY_TOKEN", "NTFY_IPV4_ONLY", "ALERT_APP_URL", "HEALTHCHECK_PING_URL", "JO_MORNING_ALERTS", "JO_MARKET_READ_ALERTS"}})
     return config
 
 
@@ -188,6 +216,37 @@ def unit_problems(units: dict[str, dict[str, str]]) -> dict[str, Problem | None]
     return observed
 
 
+def disk_problems(paths=DISK_PATHS) -> dict[str, Problem | None]:
+    """Percent used as df reports it. While critical, the warning keeps its state."""
+    observed: dict[str, Problem | None] = {}
+    seen = set()
+    for path in paths:
+        try:
+            device = os.stat(path).st_dev
+            usage = os.statvfs(path)
+        except OSError:
+            continue
+        if device in seen:
+            continue
+        seen.add(device)
+        used = usage.f_blocks - usage.f_bfree
+        percent = math.ceil(100 * used / (used + usage.f_bavail)) if used + usage.f_bavail else 0
+        free = f"{usage.f_bavail * usage.f_frsize / 1024**3:.1f} GB free on {path}"
+        observed[f"disk:{path}:critical"] = Problem(
+            f"Server disk is {percent}% full",
+            f"Only {free}. Installs, backups and the database can fail soon; ask Claude what to clear.",
+            recovered="Server disk is back under 90%",
+        ) if percent >= DISK_CRITICAL else None
+        if percent < DISK_CRITICAL:
+            observed[f"disk:{path}:warning"] = Problem(
+                f"Server disk is {percent}% full",
+                f"{free}. Each deploy needs about 2 GB (a 1.7 GB release plus its download); ask Claude what to clear.",
+                DISK_GRACE,
+                "Server disk is back under 80%",
+            ) if percent >= DISK_WARNING else None
+    return observed
+
+
 def systemd_units() -> dict[str, dict[str, str]]:
     output = subprocess.run(
         ["systemctl", "show", *SERVICES, *TIMERS, *OPT_IN_TIMERS,
@@ -221,7 +280,178 @@ def observe(watching_since: float) -> dict[str, Problem | None]:
         observed["gmail"] = gmail_problem(gmail)
         observed.update(job_problems(runs, watching_since, gmail_down=observed["gmail"] is not None))
     observed.update(unit_problems(systemd_units()))
+    observed.update(disk_problems())
     return observed
+
+
+def et_clock(value: str | None) -> str:
+    moment = datetime.fromisoformat(value) if value else None
+    return moment.astimezone(ET).strftime("%-I:%M %p ET") if moment else "the deadline"
+
+
+def morning_problems(view: dict, now: float) -> dict[str, Problem | None]:
+    """Morning-brief conditions from one /jo/morning read; a key left out is unknown this pass."""
+    day = view["day"]
+    automation, delivery = view.get("automation") or {}, view.get("delivery") or {}
+    brief, publication = f"jo_morning:{day}:brief", f"jo_morning:{day}:publication"
+    if not automation.get("enabled"):
+        # Settings that fail to load stop the runner; that is a problem, not "turned off".
+        # The brief and its packet stay unknown rather than being reported resolved.
+        return {"jo_morning:runner": Problem(
+            "Morning brief automation can't load its settings",
+            "The app can't read the morning brief configuration, so it isn't publishing or importing.",
+            API_GRACE, "Morning brief automation is running again",
+        )} if automation.get("configuration_error") else {}
+    observed: dict[str, Problem | None] = {}
+    last = timestamp(automation.get("last_pass"))
+    if last is None or now - last > MORNING_RUNNER_STALE:
+        observed["jo_morning:runner"] = Problem(
+            "Morning brief automation stopped",
+            "The app hasn't published or imported Jo's morning brief for a few minutes, so a brief Jo sends may not reach TradeJournal.",
+            API_GRACE, "Morning brief automation is running again",
+        )
+    else:
+        # Pending and calendar facts come from the runner's last pass; only a fresh pass counts.
+        observed["jo_morning:runner"] = None
+        pending = automation.get("pending") or {}
+        oldest = timestamp(pending.get("oldest_submitted_at"))
+        observed["jo_morning:import"] = Problem(
+            "A Jo submission is waiting to be imported",
+            f"Check received it at {et_clock(pending.get('oldest_submitted_at'))}, but it isn't in the journal yet.",
+            recovered="Jo's waiting submission was imported",
+        ) if oldest is not None and now - oldest > MORNING_IMPORT_STALL else None
+        observed["jo_morning:unreadable"] = Problem(
+            "A Jo submission can't be read",
+            "A file in the morning outbox is unreadable, so it can't be imported. Ask Claude to look at it.",
+            recovered="No unreadable Jo submissions remain",
+        ) if (pending.get("unreadable") or 0) > 0 else None
+        # Weekends say nothing about the calendar either way, so the condition keeps its state.
+        if date.fromisoformat(day).weekday() < 5:
+            observed["jo_morning:calendar"] = Problem(
+                "Market calendar unavailable for the morning brief",
+                "The app can't confirm today's session, so it won't publish Jo's packet. Nothing is published on a guess.",
+                MORNING_CALENDAR_GRACE, "The market calendar is available again",
+            ) if automation.get("last_status") == "calendar_unavailable" else None
+    state, fulfilment = delivery.get("publication"), delivery.get("fulfilment")
+    if state == "missing":
+        observed[publication] = Problem(
+            "Jo's morning packet wasn't published",
+            f"No packet for {day} by {et_clock(delivery.get('publish_at'))}. Jo can only report the gap.",
+            MORNING_PUBLICATION_GRACE, "Jo's morning packet was published",
+        )
+    elif state in ("published", "pending", "not_expected"):
+        observed[publication] = None
+    if fulfilment == "missing":
+        # Only the first alert is sent, so a read recorded later never triggers a resend.
+        read = {"recorded": f" Jo read the packet at {et_clock(delivery.get('context_read_at'))} but nothing was saved"
+                    " (a read doesn't show who started the run).",
+                "not_recorded": " No read of the packet was recorded."}.get(delivery.get("context_read"), "")
+        # A missing packet already explains the missing brief; one message, not two.
+        observed[brief] = None if state == "missing" else Problem(
+            "Jo's morning brief is missing",
+            f"No brief for {day} was in TradeJournal by {et_clock(delivery.get('deadline'))}.{read} A later save will still show as late.",
+            recovered="Jo's morning brief arrived late",
+        )
+    elif fulfilment in ("on_time", "late", "pending", "not_expected"):
+        observed[brief] = None
+    return observed
+
+
+def observe_morning(now: float) -> tuple[dict[str, Problem | None], str | None, bool]:
+    """Read today's morning state: (conditions, read error, automation deliberately off).
+
+    A failed read leaves the other morning conditions unknown and is a condition itself.
+    """
+    day = datetime.fromtimestamp(now, ET).date().isoformat()
+    unreadable = Problem(
+        "Morning brief status unreadable",
+        "The app answers, but its morning brief status doesn't, so the watchdog can't tell whether Jo's brief arrived.",
+        MORNING_STATUS_GRACE, "Morning brief status is readable again",
+    )
+    try:
+        view = get(f"/jo/morning?day={day}")
+        automation = view.get("automation") or {}
+        off = not automation.get("enabled") and not automation.get("configuration_error")
+        return {**morning_problems(view, now), "jo_morning:status": None}, None, off
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException) as exc:
+        return {"jo_morning:status": unreadable}, f"Morning status unreadable ({type(exc).__name__})", False
+
+
+def market_read_problems(view: dict, day: str, now: float) -> dict[str, Problem | None]:
+    """Scheduled market-read conditions from one /jo/market-reads read; a key left out is unknown."""
+    importer = view.get("importer") or {}
+    stopped = Problem(
+        "Jo's market reads aren't being checked",
+        "The app isn't checking for Jo's market reads, so a missed read can't be seen.",
+        API_GRACE, "Jo's market reads are being checked again",
+    )
+    if not importer.get("outbox_configured"):
+        return {"jo_market_read:importer": stopped}
+    last = timestamp(importer.get("last_ingest"))
+    if last is None or now - last > MARKET_READ_IMPORT_STALE:
+        # Without fresh imports a read may have arrived unseen; the slots stay unknown.
+        return {"jo_market_read:importer": stopped}
+    observed: dict[str, Problem | None] = {"jo_market_read:importer": None}
+    session = next((s for s in view.get("sessions") or [] if s.get("session_date") == day), None)
+    for slot in (session or {}).get("slots") or []:
+        key, state = f"jo_market_read:{day}:{slot['slot'].replace(':', '')}", slot.get("delivery")
+        label = et_clock(slot.get("scheduled_at")).removesuffix(" ET")
+        if state == "missing":
+            packet = (slot.get("packet") or {}).get("status")
+            cause = {"failed": " The app's packet for this read failed, so Jo had no fresh data.",
+                     "no_receipt": " The app has no record of preparing this read's packet."}.get(packet, "")
+            observed[key] = Problem(
+                f"Jo's {label} market read is missing",
+                f"No read for the {label} slot was seen in TradeJournal by {et_clock(slot.get('deadline'))}.{cause}"
+                " A read saved within 30 minutes of the slot will still be shown.",
+                # Usually late, but a read Check saved in time can be imported after a failed handoff.
+                recovered=f"Jo's {label} market read arrived; see the reliability screen for on time or late",
+            )
+        elif state in ("on_time", "late", "pending", "not_expected"):
+            observed[key] = None
+    return observed
+
+
+def observe_market_reads(now: float) -> tuple[dict[str, Problem | None], str | None, bool]:
+    """Read today's scheduled market reads: (conditions, read error, market watch deliberately off)."""
+    day = datetime.fromtimestamp(now, ET).date().isoformat()
+    unreadable = Problem(
+        "Market read status unreadable",
+        "The app answers, but its scheduled market read status doesn't, so the watchdog can't tell whether Jo's reads arrived.",
+        MARKET_READ_STATUS_GRACE, "Market read status is readable again",
+    )
+    try:
+        view = get("/jo/market-reads")
+        if not view.get("market_watch_enabled"):
+            return {"jo_market_read:status": None}, None, True
+        return {**market_read_problems(view, day, now), "jo_market_read:status": None}, None, False
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException) as exc:
+        return {"jo_market_read:status": unreadable}, f"Market read status unreadable ({type(exc).__name__})", False
+
+
+# Opt-in Jo watchdogs: state section, condition prefix, alerts.env flag, observer.
+JO_WATCHES = (
+    ("jo_morning", "jo_morning:", "JO_MORNING_ALERTS", lambda now: observe_morning(now)),
+    ("jo_market_reads", "jo_market_read:", "JO_MARKET_READ_ALERTS", lambda now: observe_market_reads(now)),
+)
+
+
+def notice_day(key: str, today: str) -> str:
+    parts = key.split(":")
+    return parts[1] if len(parts) == 3 else today
+
+
+def uncertain(exc: BaseException) -> bool:
+    """A timeout once the request may have reached ntfy: delivery is unknown, not failed.
+
+    urlopen wraps connect/send errors (nothing reached ntfy) in URLError, and raises a bare
+    TimeoutError while waiting for the reply. The IPv4 path names the httpx timeout instead.
+    """
+    if isinstance(exc, HTTPError):
+        return False
+    if isinstance(exc, URLError):
+        return any(name in str(exc.reason) for name in ("ReadTimeout", "WriteTimeout"))
+    return isinstance(exc, TimeoutError)
 
 
 def evaluate(observed: dict[str, Problem | None], state: dict, now: float) -> tuple[list[dict], dict]:
@@ -322,21 +552,58 @@ def check(config: dict[str, str], now: float | None = None) -> bool:
     state = read_state()
     # Failures that finished before the first pass are history, not news.
     state.setdefault("watching_since", now)
-    notices, following = evaluate(observe(state["watching_since"]), state, now)
+    observed = observe(state["watching_since"])
+    today = datetime.fromtimestamp(now, ET).date().isoformat()
+    watches, logs = {}, {}
+    for section, prefix, flag, observer in JO_WATCHES:
+        on = config.get(flag, "").strip().lower() == "true"
+        record = dict(state.get(section) or {}, enabled=on)
+        found, off = {}, False
+        if on and observed.get("api", False) is None:
+            found, error, off = observer(now)
+            record.update(error=error, **({} if error else {"checked_at": datetime.fromtimestamp(now, timezone.utc).isoformat()}))
+        # Yesterday's conditions end with their day, and switching a watchdog or the
+        # automation it watches off ends them all: silently, neither "resolved" nor repeated.
+        state["conditions"] = {key: value for key, value in state.get("conditions", {}).items()
+            if not key.startswith(prefix) or (on and not off and notice_day(key, today) == today)}
+        observed.update(found)
+        watches[prefix] = (section, record)
+        logs[prefix] = {day: entries for day, entries in (record.get("notices") or {}).items()
+            if (date.fromisoformat(today) - date.fromisoformat(day)).days < MORNING_KEEP_DAYS}
+    notices, following = evaluate(observed, state, now)
     delivered = True
     for notice in notices:
+        prefix = next((p for p in watches if notice["keys"][0].startswith(p)), None)
+        is_jo = prefix is not None
         try:
             publish(config, notice["title"], notice["message"], recovered=notice["recovered"])
             print(f"Sent: {notice['title']}")
+            outcome = "sent"
         except OSError as exc:
-            delivered = False
             print(f"Could not send '{notice['title']}': {first_line(str(exc), 120)}")
-            # Leave the condition as it was so the next pass tries again.
-            for key in notice["keys"]:
-                if notice["recovered"]:
-                    following["conditions"][key] = state["conditions"][key]
-                else:
-                    following["conditions"][key]["alerted"] = False
+            outcome = "unknown" if is_jo and uncertain(exc) else "failed"
+            if outcome == "failed":
+                delivered = False
+                # Leave the condition as it was so the next pass tries again.
+                for key in notice["keys"]:
+                    if notice["recovered"]:
+                        following["conditions"][key] = state["conditions"][key]
+                    else:
+                        following["conditions"][key]["alerted"] = False
+            # An unknown Jo send may have reached the phone; it is recorded, never resent.
+        if is_jo:
+            key = notice["keys"][0]
+            entries = logs[prefix].setdefault(notice_day(key, today), [])
+            entry = {"kind": key.split(":")[-1], "title": notice["title"], "recovered": notice["recovered"],
+                "outcome": outcome, "at": datetime.fromtimestamp(now, timezone.utc).isoformat(), "attempts": 1}
+            last = entries[-1] if entries else None
+            if last and last["outcome"] == "failed" and (last["kind"], last["recovered"]) == (entry["kind"], entry["recovered"]):
+                # A retry replaces its failed attempt instead of adding a line per pass.
+                entries[-1] = dict(entry, attempts=last.get("attempts", 1) + 1)
+            else:
+                entries.append(entry)
+    for prefix, (section, record) in watches.items():
+        following[section] = dict(record, notices=logs[prefix])
     following["checked_at"] = now
     write_state(following)
     ping(config, delivered)

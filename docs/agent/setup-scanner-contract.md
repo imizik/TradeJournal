@@ -168,6 +168,19 @@ pass when `SETUP_SCANNER_ENABLED=true` (default off, and level alerts must
 also be running). Migration `a7c3e9f1b2d4` adds `scanner_candidate` and
 `scanner_event`. The owner page is `/scanner` (`GET /scanner/day`).
 
+The page lists the day's setups first, one phone-width card each: setup bar
+close, paper entry (ask) and exit (bid, reason) times, the stock stop/target,
+option premium and the exit deadline (60-minute time stop, or flat-by-close
+when earlier); the Shadow/Isaac comparison sits behind an expansion and the
+scorecards follow. It refreshes every 60 s only while showing today's date in
+a visible tab. `GET /scanner/day` also returns read-only `session`
+(`open`/`closed`/`unknown`; weekends are closed) and `monitoring`, taken from
+the newest 5-minute bar this process's scanner has judged today: `fresh`,
+`stale` (no judged bar for longer than one bar plus the lateness and delay
+allowances), `outside_window`, `market_closed`, `calendar_unknown`,
+`not_running` or `off`. A page load never counts as monitoring; after a
+restart nothing is fresh until a bar is judged.
+
 Implementation choices within this contract: session VWAP uses each
 minute's typical price; daily ATR is the simple mean of 14 true ranges from
 Tradier daily bars; the scanner judges only the newest completed 5-minute
@@ -213,8 +226,11 @@ At most 15 a day; a setup past its 10-minute expiry is never sent; a failed
 send is retried each pass while fresh. Each send is a `ScannerEvent` with key
 `email` (`sent`, `expired` or `skipped_daily_cap`).
 Gmail's iPhone app cannot notify for one label, so each sent email is also
-pushed once to the phone through ntfy (`app/engine/ntfy.py`, the topic in
-`alerts.env`; tapping opens `/scanner`). The push is best effort and not
+pushed once to the phone through `phone.send` (kind `setup_scanner`: the
+app's own notifications when Web Push is on, else ntfy with the topic in
+`alerts.env`; tapping opens `/scanner`). Before December 14, 2026 it called
+ntfy directly and missed Web Push; stock watch, conditional plans and the
+market watch's wakes were moved the same way (`phone.ntfy_style`). The push is best effort and not
 retried: the `email` event records `push` as `sent`, `failed` or `off`, and a
 failed push never holds back the email.
 
@@ -258,3 +274,229 @@ count as live decision/entry evidence.
 
 Co-pilot alerts, Dot wake-ups, shadow decisions, real orders, intraday
 re-entry rules and any change to Isaac's own trade records.
+
+## Selected-stock awareness, separate from option eligibility
+
+Owner-selected October 15, 2026 after NBIS's large rebound received no Jo setup
+review. Two saved NBIS short-fade candidates were `no_contract`: October 16 was
+1 DTE and October 23 was 8 DTE. Both original email and shadow handoff paths
+required a selected contract. This was a stock-awareness coverage failure;
+absence of a Jo decision did not mean Jo reviewed and rejected the move.
+
+The 0-or-3–7-DTE policy remains only the original rules-only paper baseline.
+Its motivating aggregate journal results above do not establish a causal DTE
+edge or justify suppressing stock observations. The new advisory path does not
+change that baseline's contract choice, entry/exit pricing, cooldowns, replay
+identity, eligibility, or Shadow Isaac TAKE/SKIP records.
+
+With `STOCK_WATCH_ENABLED=true` (default off and independent of the paper
+scanner enable flag), [stock_watch.py](../../backend/app/engine/stock_watch.py):
+
+- Captures a stock setup **before** option selection and before the baseline's
+  open-trade/cooldown gates. Option errors or no qualifying option cannot erase
+  this input. The frozen record says option eligibility is `not_evaluated` by
+  this advisory path; it grants no trade authority.
+- Monitors the same explicitly saved selected tickers once per minute through
+  the exchange calendar's regular-session close, independently of the paper
+  scanner's 15:00 cutoff. Empty selection pauses new stock alerts; removed
+  tickers receive no new stock email/push. Existing selected settings and
+  original paper monitoring retain their semantics.
+- Detects a completed 15-minute move of at least max(1%, 0.35 prior daily ATR),
+  or a rebound/drawdown from an **observed** session extreme of at least
+  max(3%, 0.5 ATR). It requires 16 contiguous completed minute bars for the
+  recent window, valid prices, prior ATR and source/bar freshness within 180 s.
+  No missing-minute filling, future bars, retrospective backfill or implicit
+  paid-feed fallback. It reads the existing shared Tradier minute/daily data.
+- Uses a 30-minute per-symbol email cooldown through the regular session,
+  without a shared or per-ticker daily quota that can exhaust later coverage.
+  With an unchanged selection this permits at most thirteen stock-only wakes
+  per ticker during a normal 390-minute session. A same-direction subsequent move
+  must additionally differ from its sent/reviewed anchor by max(1%, 0.25 ATR).
+  Shadow-pending setup guards take priority. Budget/cooldown/guard/source gaps
+  are recorded as immutable stock status, not disguised as a Jo assessment.
+- Records each actual selected-symbol check as private immutable
+  `stock_observation` evidence: session minute, selection revision, source/bar
+  timestamps, prior ATR, completion time and outcome. Missing records are coverage
+  gaps, never backfilled or inferred healthy from an enabled flag. Source gaps,
+  cooldowns, insufficient windows and no qualifying setup are distinguishable.
+- Publishes immutable, bounded `stock-alert-v1` files beside the existing public
+  market snapshots, and appends stock records to the existing explicitly
+  configured MW-2 store. The frozen selection/revision, evidence and hard
+  ten-minute expiry survive retries/restarts. Interrupted publication recovers
+  the original input, never extends its expiry.
+- Sends stock-only mail through the existing scanner/Outlook relay:
+  `TJ Setup: STOCK SYMBOL sta_UUID`, body only `Stock alert ID: sta_UUID`.
+  Eligible paper candidates retain their single original setup email, with the
+  separate stock-alert ID appended. The saved Jo task must use the
+  [stock branch](../../deploy/market-watch/jo-stock-task.md), with its existing
+  source checks and shadow-first ordering, before activation.
+- Exposes `stock_alert` / `stock_alert_submit` on the existing isolated Check
+  service under existing market-watch read/submit scopes. Public stock inputs
+  only; no journal/position access or provider calls. Actor-bound input
+  receipts and one immutable assessment per alert live in additive SQLite
+  `stock_watch_input` / `stock_watch_review` tables, separate from shadow
+  decisions and SPY forecast records. Exact retries recover a receipt; changed
+  retries conflict. Expired new assessments refuse.
+- Passes sealed reviews through the existing private outbox to the app.
+  `watch`/`avoid` with `notify=true` may deliver one phone update; `no_view`
+  stays quiet. New paper eligibility and TAKE/SKIP cannot be granted here.
+  Phone messages explicitly separate stock awareness from option eligibility.
+  Source expiry also bounds phone delivery; accepted or uncertain sends are
+  never resent. Receipt IDs prove ntfy acceptance, not owner-observed display.
+
+Activation and acceptance: merge reviewed green source, deploy normally, perform
+its controlled code-only Check upgrade (new root helper modules included), and
+preserve existing credentials, scopes, pinned SQL/units and original records.
+The two additive Check SQLite tables appear on startup; PostgreSQL needs no
+migration. Prepare/read back the native Jo stock branch while the flag is off,
+then enable the flag in the existing private API environment and restart only
+through the authorized service procedure. Never publish unreviewed runtime code
+or weaken a source check to make a test pass.
+
+After deployment, an explicit owner command
+`stock_watch_owner.py delivery-diagnostic --symbol NBIS --code STK-...` creates
+one labelled invented-data input for a selected ticker. The normal email relay
+must wake the actual saved Jo task, which reads the frozen diagnostic, commits
+its labelled assessment, and lets the app/ntfy deliver it. No typed replacement
+submission counts as wake proof. Match input/review IDs and hashes through the
+original native task history, isolated ledger, app notice, transport receipt and
+owner's phone confirmation. Distinguish that full-flow diagnostic from a natural
+market-session acceptance. Never relabel historical NBIS bars as live.
+
+Passive acceptance audits follow the inspection boundary in the
+[stock task runbook](../../deploy/market-watch/jo-stock-task.md#passive-acceptance-audits).
+Code checks, deployed configuration, natural automatic execution and
+owner-observed phone reception remain separate acceptance evidence.
+
+## Conditional price-plan follow-through
+
+Selected by Isaac October 17, 2026 after the Jo weekly review. This bounded
+personal-coach capability is separate from S1 selection, its immutable decisions,
+option eligibility, and the independent shadow comparator. It is implemented by
+[the conditional-plan monitor](../../backend/app/engine/conditional_plans.py), with
+actor-bound Check receipts in
+[`conditional_plan_ledger.py`](../../backend/conditional_plan_ledger.py).
+The [Jo instructions and activation checklist](../../deploy/market-watch/jo-conditional-plans.md)
+are prepared instructions, not evidence of an activated responsibility.
+
+### Saved responsibility
+
+Jo saves a numeric trigger, numeric invalidation, long/short direction, one to
+three confirming completed one-minute closes, rationale, and explicit expiry.
+A fresh own pre-trade check or previously served real stock alert anchors the
+source ID, digest, price and cutoff. Only currently selected scanner tickers are
+eligible. Readiness requires the app monitor's heartbeat within 90 seconds and
+verified regular-session hours. Plans expire within four hours and no later
+than that session's actual close, including early closes. No overnight plan or
+unverified calendar fallback is accepted. Up to 24 new plans per actor/session
+are accepted; reaching that bound refuses new saves explicitly and never drops
+an already accepted plan's alerts.
+
+The authenticated grant supplies ownership; the caller cannot supply an actor.
+Pre-trade checks are subject-owned and stock inputs profile-owned; both must
+match the verified identity. New records are append-only. Exact operation-key
+retries recover the same plan/export even after expiry; changed content conflicts.
+Changing a plan means cancelling it and saving a new, explicitly explained plan
+from fresh evidence. No historical receipt or S1 rule is rewritten.
+
+### Conditions and state
+
+- Long: N consecutive completed minute closes strictly above the trigger;
+  invalidation is one close strictly below the invalidation level. Short reverses
+  both comparisons. Equality satisfies neither condition; a nonqualifying close
+  resets the confirmation count. Invalidation is evaluated first.
+- Only full minutes beginning at or after commitment may count. Expiry is
+  exclusive. A forming candle, pre-commitment move, intrabar touch, natural-language
+  pattern or later revised source cannot establish a trigger.
+- `pending_activation` is a saved request, not monitoring proof. The app records
+  `watching` only after accepting fresh source evidence. `triggered` continues
+  monitoring for invalidation until expiry; it does not imply an entry or Go.
+- `invalidated`, `expired`, `cancelled` and `unavailable` stop the plan. Missing
+  minutes, a monitoring gap beyond three minutes, stale/unavailable source or an
+  unknown session produces `unavailable`, never an invented price invalidation.
+  Recovery requires a new plan; a failed plan does not resume silently.
+- Cancellation is durable and acknowledged on the next monitor pass. Removing
+  a ticker cancels its plans. A cancellation cannot recall a send already in
+  flight. Disabling the running monitor cancels its loaded active plans; stopping
+  the process leaves an explicitly stale heartbeat, not claimed active coverage.
+
+### Monitoring and notification
+
+The existing scanner pass checks accepted plans before discretionary stock-alert
+work, reuses its minute cache and shared provider budget, and finishes observing
+plans before phone delivery. No new scanner, email subscription, paid model call,
+options call, paper exchange or broker action is introduced. Missing cached data
+uses the same selected-symbol minute reader already used by stock awareness.
+The explicit app flag requires stock awareness to be enabled.
+
+Transitions and each evaluated bar are immutable records in the existing private
+market-watch wake store. Derived atomic status publications let Jo read her own
+conditions, timeline, last evaluated bar and delivery attempts using
+`conditional_plan_status` or the bounded latest-50 `conditional_plan_list`.
+These tools make no provider calls. The status never labels an unacknowledged
+plan, stale heartbeat, terminal state or elapsed expiry as actively monitored.
+
+Trigger, invalidation, monitoring failure and expiry notifications use the
+existing ntfy transport directly; no additional Dot turn is needed for delivery.
+Each message identifies the saved condition, observation time and plan. A queued
+trigger superseded by invalidation/expiry/failure is suppressed. Three-minute
+freshness, three bounded attempts and existing unknown-outcome handling apply:
+an uncertain send is never blindly repeated. Accepted provider delivery is not
+phone-display proof. No discretionary stock wake quota suppresses a plan event.
+A global file lock prevents overlapping plan workers from duplicating sends.
+Delivery uses at most six concurrent plan workers and stops starting batches
+after twenty seconds per pass; an in-flight batch finishes under the existing
+transport timeout. Remaining events stay durable for the next scanner pass.
+Delivery projections preserve the actual observation timestamp and cannot renew
+monitoring proof. The 24-plan burst regression covers ten-second concurrent
+requests across two passes without dropping fresh queued triggers.
+
+### Owner view and refusals
+
+The owner-only, read-only `GET /jo/conditional-plans` route (Morning → Jo's price
+watches, `/morning/watches`) lists the latest 50 plans from the wake store plus
+exports still waiting in the Check outbox, with saved conditions, source anchor,
+state and reason, last evaluated bar, push attempts (sent means ntfy accepted it;
+unknown is never resent) and the monitor heartbeat, eligible tickers and session.
+It claims active monitoring only from the derived status's fresh heartbeat with
+the app flag on; a stale heartbeat, a failed or ended plan, or a switched-off
+feature never reads as watching. It adds no store and no assistant or service grant.
+
+A refused `conditional_plan_create` saves no plan and returns the specific reason
+(monitor off, never reported or stale; no open session; ticker not selected,
+with the selected list; stale or missing source; levels or expiry; the 24-plan
+cap) so Jo can say what it cannot watch and why. It also writes a refusal
+receipt (`conditional-plan-refusal-v1`) to the new append-only
+`conditional_plan_refusal` Check-ledger table and exports it to the outbox as a
+`conditional-plan-refusal-` file named by its `cpr_` ID: time, ET session date, symbol (null when
+refused before the source was read), source kind, direction, levels, confirm
+bars and expiry as Jo sent them, the reason (≤300 characters) and a reason code
+(`ticker_not_selected`, `monitor_off`, `no_session`, `daily_cap`, `other`). No
+rationale, source ID, operation ID or credential is kept. An exact retry
+returns the same receipt; at most 24 are recorded per actor and session, after
+which refusals still return their reason but are not recorded. Recording or
+export failure never masks the reason Jo receives. The owner view validates
+these files and returns the latest 50 as `refusals`; Morning → Jo's price
+watches lists them as refused requests and the Daily Review's Jo's day shows
+each as a Done row ("Jo couldn't watch TSLA: not one of your scanner tickers").
+They are never counted or monitored as plans.
+
+### Activation and acceptance
+
+Default off: app `CONDITIONAL_PLAN_ENABLED=false`; Check
+`conditional_plan_enabled=false`. Enabling Check tools requires the existing
+explicit market-watch publication/outbox paths; calls reuse `check:read` and
+`market-watch:read`, with `market-watch:submit` additionally required for save
+and cancel. No OAuth grant, identity, native task, production flag or service is
+changed merely by merging this implementation. Deployment must include the three
+new Check runtime modules. An opt-in change requires the normal authorized
+service restart; disabled/rebound grants refuse old calls.
+
+Before live acceptance, verify one actual Jo save against an observed fresh
+source, an app acknowledgement, a natural future trigger or invalidation, matching
+immutable evidence and one owner-confirmed phone notification. Verify cancellation
+and restart without duplicate transitions/accepted pushes. Monitor failure and
+unknown delivery stay visible. Fixture tests do not establish these live gates
+or trading edge. Coordination: the selected-stock wake-cap/coverage owner keeps
+its repair and passive acceptance; the pilot-study owner keeps rubric/factory
+work. This slice adds no changes to those decision rules or experiments.

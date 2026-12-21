@@ -7,14 +7,20 @@ source of truth; fix relevant documentation when behavior changes.
 
 ## Current product priority
 
-The owner selected **Dots functionality first on October 11, 2026**. Before
-selecting new roadmap work, read [the shared priorities](docs/product-roadmap.md#selected-priorities--october-11-2026)
-and [Dots delivery board](docs/agent/dots-integration.md#current-delivery-board).
-On October 12, 2026 the owner declared the advisor done and moved the Dots
-priority to the shadow trader ([shadow S1](docs/agent/shadow-s1-contract.md)).
-Already-selected Research Studio work may close;
-new adjacent expansion follows Dots. Detailed feature contracts still own scope
-and acceptance; this priority does not activate services or broaden grants.
+On October 22, 2026 the owner set [TradeJournal's end goal](docs/product-roadmap.md#end-goal--october-22-2026):
+first prove that position alerts and Radar help, then connect the loop. Weigh
+new work against it.
+
+The working priority since late November 2026 is **the desk plus exit pings,
+with the cut-line and leak-bill proof first**: show on `/proof` and in the
+Sunday leak bill that the cut-line pings get followed and save money before
+adding surfaces, pings or pages. The owner stopped using Jo on November 27,
+2026, so the October 11 "Dots functionality first" selection no longer directs
+work; [the shared priorities](docs/product-roadmap.md#selected-priorities--october-11-2026)
+and the [Dots delivery board](docs/agent/dots-integration.md#current-delivery-board)
+remain the record of what was built and switched on there. Detailed feature
+contracts still own scope and acceptance; this priority does not activate
+services or broaden grants.
 
 ## Work directly; look up only what you need
 
@@ -36,8 +42,9 @@ is a trading app. [Review policy](docs/agent/pr-review.md) supplies the detail.
 
 - **Ordinary, bounded work:** localized fixes, UI tweaks, routine tests and
   documentation. Make the smallest change, run focused checks, push/update the
-  PR. No mandatory subagent, independent review or full local suite. CI may
-  finish asynchronously; report pending checks honestly, not as merge-ready.
+  PR, repair actionable failures and finish through passing CI and automatic
+  merge unless it is user-gated. No mandatory subagent, independent review or
+  full local suite.
 - **Broad work:** cross-system features or refactors need relevant integration
   coverage and one independent reviewer. Broader tests follow affected behavior,
   not every layer in the system.
@@ -45,6 +52,10 @@ is a trading app. [Review policy](docs/agent/pr-review.md) supplies the detail.
   real-data mutation, auth/security, migrations, deployment, and verification,
   review or CI policy/tooling retain the stronger review and full applicable
   verification in the shared guides. Small diffs are not an exemption here.
+
+Broad and consequential PRs also finish through CI and automatic merge once
+their required reviews are clean, unless they are
+[user-gated](docs/agent/pr-review.md#user-gated-changes).
 
 For changed UI, inspect the affected screen in a running app and exercise any
 changed interaction. For a bug, use a focused reproducer/regression when useful.
@@ -69,11 +80,22 @@ feature-specific safety and acceptance gates; fixture proof is not live proof.
 ## Delivery
 
 Develop on a branch, never directly on `main`. Pushes, PR updates and bounded
-repairs are authorized; the user alone merges. Never merge or enable auto-merge.
-CI remains enabled for every PR; only call work merge-ready after required checks
-pass on its final head and any required review is complete. Ordinary work may
-be handed back earlier with CI explicitly pending. Do not rerun a failure until
-it passes without diagnosing it, weaken tests, or conceal missing proof.
+repairs are authorized for both Codex and Claude Code. PRs are authorized for
+automatic repair and squash merge under the
+[PR completion rules](docs/agent/pr-review.md#automatic-repair-and-merge): once
+the review a PR's tier requires is clean, arm GitHub auto-merge and the
+required checks land it; the Land workflow keeps armed branches current with
+`main`.
+[User-gated changes](docs/agent/pr-review.md#user-gated-changes) (agent rules,
+CI and verification tooling, deployment and activation, destructive data
+changes, and auth/security) still require the user's approval and merge; never
+merge or arm auto-merge for them. Changes to this policy are user-gated.
+CI remains enabled for every PR; call work armed until the PR shows as merged,
+and merge-ready only after required checks pass on its final head and any
+required review is complete. If interrupted or blocked, disarm auto-merge and
+report that state honestly.
+Do not rerun a failure until it passes without diagnosing it, weaken tests, or
+conceal missing proof.
 
 Use `bash scripts/setup.sh` when dependencies are missing, `bash startdev.sh`
 to run the app, and the focused commands in the verification reference for
@@ -87,7 +109,9 @@ schema work. Preserve its backup, migration and market-hours safeguards.
 ## Hard constraints
 
 - Never expose or tunnel the production private API (8080/8000). Its default
-  profile has no auth and production remains private. A separately approved
+  profile has no auth and production remains private. The optional
+  [owner lock](docs/owner-lock.md) asks browsers for the owner passphrase when
+  switched on, but trusts processes on the server and does not make exposure safe. A separately approved
   isolated sample trial may publish only its authenticated assistant frontend;
   see the cloud-browser contract for its data and namespace boundaries.
 - Never weaken the database pin in `backend/tests/conftest.py`. Without it the
@@ -100,6 +124,7 @@ schema work. Preserve its backup, migration and market-hours safeguards.
 - Keep `docs/agent/` true when scope changes materially.
   `backend/tests/test_docs_links.py` fails when a document names a file or a
   heading that no longer exists, and `backend/tests/test_docs_freshness.py`
-  fails when the drift pass is overdue. Neither can see a sentence that is
-  merely no longer true — that pass is `.claude/skills/docs-drift/SKILL.md`,
-  and running it is what clears the freshness test.
+  warns (does not fail) when the drift pass is overdue. Neither can see a
+  sentence that is merely no longer true — that pass is
+  `.claude/skills/docs-drift/SKILL.md`. A daily cloud routine runs it and opens
+  a pull request, so do not stop other work to run it.

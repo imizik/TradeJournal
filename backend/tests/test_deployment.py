@@ -3,6 +3,7 @@
 Native systemd and the packaged application have a separate Ubuntu CI smoke.
 """
 
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import io
@@ -593,6 +594,71 @@ def test_undelivered_alert_is_retried_and_reported_to_the_dead_mans_switch(alert
     assert alerts.read_state()["watching_since"] == 100
 
 
+def disk(monkeypatch, alerts, percent_by_path, device_by_path=None):
+    """1000 blocks of 1 MiB; `percent` used as df counts it, no reserved blocks."""
+    devices = device_by_path or {path: 1 for path in percent_by_path}
+
+    def stat(path):
+        if path not in percent_by_path:
+            raise FileNotFoundError(path)
+        return SimpleNamespace(st_dev=devices[path])
+
+    def statvfs(path):
+        used = percent_by_path[path] * 10
+        return SimpleNamespace(f_blocks=1000, f_bfree=1000 - used, f_bavail=1000 - used, f_frsize=1024**2)
+
+    monkeypatch.setattr(alerts.os, "stat", stat)
+    monkeypatch.setattr(alerts.os, "statvfs", statvfs)
+
+
+def test_disk_warning_waits_out_a_deploy_then_fires_once_and_recovers(alerts, monkeypatch):
+    disk(monkeypatch, alerts, {"/": 85})
+    observed = alerts.disk_problems(("/",))
+    assert observed["disk:/:critical"] is None
+    warning = observed["disk:/:warning"]
+    assert warning.title == "Server disk is 85% full" and "0.1 GB free on /" in warning.message
+    notices, state = alerts.evaluate(observed, {}, now=0)
+    assert notices == []
+    notices, state = alerts.evaluate(alerts.disk_problems(("/",)), state, now=alerts.DISK_GRACE)
+    assert [n["title"] for n in notices] == ["Server disk is 85% full"]
+    notices, state = alerts.evaluate(alerts.disk_problems(("/",)), state, now=alerts.DISK_GRACE + 120)
+    assert notices == []
+    disk(monkeypatch, alerts, {"/": 60})
+    notices, state = alerts.evaluate(alerts.disk_problems(("/",)), state, now=alerts.DISK_GRACE + 240)
+    assert [(n["title"], n["recovered"]) for n in notices] == [("Server disk is back under 80%", True)]
+
+
+def test_disk_critical_fires_at_once_without_a_second_warning(alerts, monkeypatch):
+    disk(monkeypatch, alerts, {"/": 85})
+    _, state = alerts.evaluate(alerts.disk_problems(("/",)), {}, now=0)
+    notices, state = alerts.evaluate(alerts.disk_problems(("/",)), state, now=alerts.DISK_GRACE)
+    assert [n["title"] for n in notices] == ["Server disk is 85% full"]
+    disk(monkeypatch, alerts, {"/": 92})
+    observed = alerts.disk_problems(("/",))
+    assert "disk:/:warning" not in observed  # unknown this pass: keeps its alerted state
+    notices, state = alerts.evaluate(observed, state, now=alerts.DISK_GRACE + 120)
+    assert [n["title"] for n in notices] == ["Server disk is 92% full"]
+    assert state["conditions"]["disk:/:warning"]["alerted"] is True
+    disk(monkeypatch, alerts, {"/": 70})
+    notices, _ = alerts.evaluate(alerts.disk_problems(("/",)), state, now=alerts.DISK_GRACE + 240)
+    assert sorted(n["title"] for n in notices) == ["Server disk is back under 80%", "Server disk is back under 90%"]
+
+
+def test_each_disk_is_checked_once_and_missing_paths_are_skipped(alerts, monkeypatch):
+    disk(monkeypatch, alerts, {"/": 50, "/var/lib/postgresql": 50, "/var/backups/tradejournal": 95},
+         {"/": 1, "/var/lib/postgresql": 1, "/var/backups/tradejournal": 2})
+    observed = alerts.disk_problems(("/", "/var/lib/postgresql", "/var/backups/tradejournal", "/missing"))
+    assert sorted(observed) == ["disk:/:critical", "disk:/:warning", "disk:/var/backups/tradejournal:critical"]
+    assert observed["disk:/var/backups/tradejournal:critical"].title == "Server disk is 95% full"
+
+
+def test_disk_is_part_of_every_alert_pass(alerts, monkeypatch):
+    monkeypatch.setattr(alerts, "get", lambda path: (_ for _ in ()).throw(OSError("refused")))
+    monkeypatch.setattr(alerts, "systemd_units", lambda: {})
+    monkeypatch.setattr(alerts, "disk_problems", lambda: {"disk:/:critical": None})
+    assert "disk:/:critical" in alerts.observe(0)
+
+
 def test_notification_is_posted_as_json_to_the_ntfy_server(alerts, monkeypatch):
     requests = []
 
@@ -840,7 +906,7 @@ def test_practice_timer_is_packaged_but_never_enabled_by_install():
     assert "EnvironmentFile=/etc/tradejournal/backend.env" in service
 
 
-def test_plan_reviews_are_packaged_opt_in_with_a_pinned_claude_code_and_the_token_file():
+def test_plan_reviews_are_packaged_opt_in_and_use_the_backends_api_key_not_a_plan_token_file():
     root = Path(__file__).resolve().parents[2]
     systemd = root / "deploy/systemd"
     control = load("control")
@@ -849,21 +915,48 @@ def test_plan_reviews_are_packaged_opt_in_with_a_pinned_claude_code_and_the_toke
     assert "tradejournal-plan-reviews.timer" in control.OPT_IN_TIMERS
     service = (systemd / "tradejournal-plan-reviews.service").read_text()
     assert "-m app.jobs.plan_reviews" in service
-    assert "EnvironmentFile=/etc/tradejournal/claude-plan.env" in service  # required: no token, no run
-    assert "TJ_CLAUDE_BIN=/opt/tradejournal/current/bin/claude" in service
+    # The nightly run reads ANTHROPIC_API_KEY from the backend's own env file: no plan token file, no Claude Code.
+    assert "EnvironmentFile=/etc/tradejournal/backend.env" in service
+    assert "claude-plan.env" not in service and "CLAUDE_CODE_OAUTH_TOKEN" not in service
+    assert "TJ_CLAUDE_BIN" not in service and "TJ_CLAUDE_CONFIG_DIR" not in service
     assert "ReadWritePaths=/var/lib/tradejournal" in service and "ProtectHome=true" in service
     timer = (systemd / "tradejournal-plan-reviews.timer").read_text()
     assert "20:10:00 America/New_York" in timer and "Persistent=true" in timer
     api = (systemd / "tradejournal-api.service").read_text()
     assert "ReadWritePaths=-/var/lib/tradejournal-shadow" in api
-    assert "EnvironmentFile=-/etc/tradejournal/claude-plan.env" in api  # optional for the API
+    assert "claude-plan.env" not in api and "TJ_CLAUDE_BIN" not in api and "TJ_CLAUDE_CONFIG_DIR" not in api
     pinned = json.loads((root / "deploy/claude-code/package.json").read_text())["dependencies"]["@anthropic-ai/claude-code"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", pinned)
     lock = json.loads((root / "deploy/claude-code/package-lock.json").read_text())
     assert lock["packages"]["node_modules/@anthropic-ai/claude-code"]["version"] == pinned
     assert "claude-code-linux-{arch}/claude" in (root / "deploy/build.py").read_text()
-    example = (root / "deploy/claude-plan.env.example").read_text()
-    assert "CLAUDE_CODE_OAUTH_TOKEN=\n" in example and "ANTHROPIC_API_KEY" not in example
+
+
+def test_company_research_units_quiesce_and_are_removed_on_rollback(control, tmp_path, monkeypatch):
+    timer = "tradejournal-company-research.timer"
+    service = "tradejournal-company-research.service"
+    assert timer in control.OPT_IN_TIMERS and timer not in control.TIMERS
+    assert {timer, service} <= set(control.OPTIONAL_UNITS)
+    calls = []
+    monkeypatch.setattr(control, "run", lambda *args: calls.append(args))
+    monkeypatch.setattr(control.subprocess, "run", lambda args, **kwargs: SimpleNamespace(
+        stdout="loaded\n", returncode=1 if "is-enabled" in args else 0, check_returncode=lambda: None))
+    control.stop_services()
+    assert ("systemctl", "stop", timer) in calls
+    assert ("systemctl", "stop", service) in calls
+    units = tmp_path / "units"
+    units.mkdir()
+    for name in (timer, service):
+        (units / name).write_text("new unit")
+    old = tmp_path / "old-release"
+    (old / "deploy/systemd").mkdir(parents=True)
+    monkeypatch.setattr(control, "UNITS", units)
+    removed = []
+    monkeypatch.setattr(control.subprocess, "run", lambda args, **kwargs: removed.append(args))
+    control.install_units(old)
+    assert not (units / timer).exists() and not (units / service).exists()
+    assert ["systemctl", "disable", "--now", timer] in removed
+    assert ["systemctl", "disable", "--now", service] in removed
 
 
 def test_moomoo_provisioning_preserves_existing_state_and_cleans_partial_creation(tmp_path, monkeypatch):
@@ -936,3 +1029,302 @@ def test_moomoo_native_readiness_wait_is_bounded_and_rejects_auth_and_invalid_st
     monkeypatch.setattr(smoke.urllib.request, "urlopen", lambda *args, **kwargs: io.BytesIO(b'{"enabled":false}'))
     with pytest.raises(ValueError, match="Unexpected bridge readiness"):
         smoke.moomoo_status("fixture-token")
+
+
+# Morning brief watchdog: 2026-10-20 is a Tuesday; 13:15 UTC is the 09:15 ET deadline.
+MORNING_DEADLINE = datetime(2026, 10, 20, 13, 15, tzinfo=timezone.utc).timestamp()
+
+
+def morning_view(publication="published", fulfilment="pending", last_pass=MORNING_DEADLINE, pending=None,
+                 status="published", day="2026-10-20", enabled=True, configuration_error=False):
+    iso = lambda value: datetime.fromtimestamp(value, timezone.utc).isoformat() if value else None  # noqa: E731
+    return {"day": day, "automation": {"enabled": enabled, "configuration_error": configuration_error,
+            "last_pass": iso(last_pass), "last_status": status,
+            "pending": pending or {"count": 0, "oldest_submitted_at": None, "unreadable": 0}},
+            "delivery": {"publication": publication, "fulfilment": fulfilment, "deadline": "2026-10-20T13:15:00+00:00",
+                         "publish_at": "2026-10-20T12:45:00+00:00"}}
+
+
+def test_morning_conditions_name_one_cause_and_leave_unknowns_alone(alerts):
+    now = MORNING_DEADLINE + 30
+    brief, publication = "jo_morning:2026-10-20:brief", "jo_morning:2026-10-20:publication"
+    missing = alerts.morning_problems(morning_view(fulfilment="missing"), now)
+    assert missing[brief].title == "Jo's morning brief is missing" and "9:15 AM ET" in missing[brief].message
+    assert missing[publication] is None and missing[brief].grace == 0
+    assert "read" not in missing[brief].message  # Older API: no trace field, no claim either way.
+    traced = morning_view(fulfilment="missing")
+    traced["delivery"].update(context_read="recorded", context_read_at="2026-10-20T13:02:00+00:00")
+    assert "Jo read the packet at 9:02 AM ET but nothing was saved (a read doesn't show who started the run)." in alerts.morning_problems(traced, now)[brief].message
+    traced["delivery"].update(context_read="not_recorded", context_read_at=None)
+    assert "No read of the packet was recorded." in alerts.morning_problems(traced, now)[brief].message
+    unpublished = alerts.morning_problems(morning_view(publication="missing", fulfilment="missing"), now)
+    assert unpublished[publication].grace == alerts.MORNING_PUBLICATION_GRACE and unpublished[brief] is None
+    for done in ("late", "on_time", "pending", "not_expected"):
+        assert alerts.morning_problems(morning_view(fulfilment=done), now)[brief] is None
+    unknown = alerts.morning_problems(morning_view(publication="unknown", fulfilment="unknown"), now)
+    assert brief not in unknown and publication not in unknown
+    assert alerts.morning_problems(morning_view(fulfilment="missing", enabled=False), now) == {}
+    broken = alerts.morning_problems(morning_view(fulfilment="not_expected", enabled=False, configuration_error=True), now)
+    assert list(broken) == ["jo_morning:runner"] and broken["jo_morning:runner"].grace == alerts.API_GRACE
+
+
+def test_a_stopped_runner_hides_its_stale_pending_and_calendar_facts(alerts):
+    old = {"count": 1, "oldest_submitted_at": "2026-10-20T13:00:00+00:00", "unreadable": 1}
+    stale = alerts.morning_problems(morning_view(last_pass=MORNING_DEADLINE - 600, pending=old, status="calendar_unavailable"), MORNING_DEADLINE)
+    assert stale["jo_morning:runner"].grace == alerts.API_GRACE
+    assert {"jo_morning:import", "jo_morning:unreadable", "jo_morning:calendar"}.isdisjoint(stale)
+    assert alerts.morning_problems(morning_view(last_pass=None), MORNING_DEADLINE)["jo_morning:runner"] is not None
+    fresh = alerts.morning_problems(morning_view(pending=old, status="calendar_unavailable"), MORNING_DEADLINE + 60)
+    assert fresh["jo_morning:runner"] is None
+    assert "9:00 AM ET" in fresh["jo_morning:import"].message
+    assert fresh["jo_morning:unreadable"] is not None
+    assert fresh["jo_morning:calendar"].grace == alerts.MORNING_CALENDAR_GRACE
+    recent = {"count": 1, "oldest_submitted_at": "2026-10-20T13:14:30+00:00", "unreadable": 0}
+    assert alerts.morning_problems(morning_view(pending=recent), MORNING_DEADLINE + 60)["jo_morning:import"] is None
+    saturday = alerts.morning_problems(morning_view(day="2026-10-24", status="calendar_unavailable"), MORNING_DEADLINE + 60)
+    assert "jo_morning:calendar" not in saturday
+
+
+def morning_pass(alerts, monkeypatch, view, sends, fail=None):
+    monkeypatch.setattr(alerts, "observe", lambda since: {"api": None})
+    monkeypatch.setattr(alerts, "get", lambda path: view)
+    monkeypatch.setattr(alerts, "ping", lambda config, healthy: None)
+
+    def publish(config, title, message, *, recovered=False):
+        if fail:
+            raise fail
+        sends.append(title)
+    monkeypatch.setattr(alerts, "publish", publish)
+
+
+def test_missed_brief_alerts_once_then_late_recovery_keeps_the_record(alerts, monkeypatch):
+    sends, config = [], {"JO_MORNING_ALERTS": "true"}
+    morning_pass(alerts, monkeypatch, morning_view(fulfilment="missing"), sends)
+    assert alerts.check(config, now=MORNING_DEADLINE + 10)
+    assert alerts.check(config, now=MORNING_DEADLINE + 130)
+    assert sends == ["Jo's morning brief is missing"]
+    morning_pass(alerts, monkeypatch, morning_view(fulfilment="late"), sends)
+    assert alerts.check(config, now=MORNING_DEADLINE + 720)
+    assert sends == ["Jo's morning brief is missing", "Jo's morning brief arrived late"]
+    record = alerts.read_state()["jo_morning"]
+    assert record["enabled"] is True and record["error"] is None and record["checked_at"]
+    assert [(n["kind"], n["recovered"], n["outcome"]) for n in record["notices"]["2026-10-20"]] == [("brief", False, "sent"), ("brief", True, "sent")]
+
+
+def test_yesterdays_unrecovered_miss_ends_silently_and_old_notices_age_out(alerts, monkeypatch):
+    sends, config = [], {"JO_MORNING_ALERTS": "true"}
+    morning_pass(alerts, monkeypatch, morning_view(fulfilment="missing"), sends)
+    alerts.check(config, now=MORNING_DEADLINE + 10)
+    tomorrow = MORNING_DEADLINE + 86400 - 3600
+    morning_pass(alerts, monkeypatch, morning_view(fulfilment="pending", day="2026-10-21"), sends)
+    alerts.check(config, now=tomorrow)
+    assert sends == ["Jo's morning brief is missing"]
+    assert not [key for key in alerts.read_state()["conditions"] if "2026-10-20" in key]
+    alerts.check(config, now=MORNING_DEADLINE + 8 * 86400)
+    assert "2026-10-20" not in alerts.read_state()["jo_morning"]["notices"]
+
+
+def test_uncertain_morning_send_is_recorded_and_never_resent(alerts, monkeypatch):
+    sends, config = [], {"JO_MORNING_ALERTS": "true"}
+    # A bare TimeoutError is urlopen waiting for ntfy's reply: the request may have arrived.
+    morning_pass(alerts, monkeypatch, morning_view(fulfilment="missing"), sends, fail=TimeoutError("timed out"))
+    assert alerts.check(config, now=MORNING_DEADLINE + 10)
+    morning_pass(alerts, monkeypatch, morning_view(fulfilment="missing"), sends)
+    alerts.check(config, now=MORNING_DEADLINE + 130)
+    assert sends == []
+    assert [n["outcome"] for n in alerts.read_state()["jo_morning"]["notices"]["2026-10-20"]] == ["unknown"]
+
+
+def test_failed_morning_send_is_retried_and_reported(alerts, monkeypatch):
+    sends, config = [], {"JO_MORNING_ALERTS": "true"}
+    # urlopen wraps a connect timeout in URLError: nothing reached ntfy, so it is retried.
+    for failure in (alerts.URLError(ConnectionRefusedError("refused")), alerts.URLError(TimeoutError("timed out"))):
+        morning_pass(alerts, monkeypatch, morning_view(fulfilment="missing"), sends, fail=failure)
+        assert alerts.check(config, now=MORNING_DEADLINE + 10) is False
+        assert alerts.check(config, now=MORNING_DEADLINE + 130) is False
+    morning_pass(alerts, monkeypatch, morning_view(fulfilment="missing"), sends)
+    assert alerts.check(config, now=MORNING_DEADLINE + 250)
+    assert sends == ["Jo's morning brief is missing"]
+    log = alerts.read_state()["jo_morning"]["notices"]["2026-10-20"]
+    assert [(n["outcome"], n["attempts"]) for n in log] == [("sent", 5)]  # retries collapse into one line
+    assert alerts.uncertain(alerts.URLError("ntfy could not be reached (ReadTimeout)"))
+    assert not alerts.uncertain(alerts.URLError("ntfy could not be reached (ConnectTimeout)"))
+    assert not alerts.uncertain(alerts.HTTPError("https://ntfy.sh/", 503, "unavailable", {}, None))
+
+
+def test_morning_watchdog_is_opt_in_and_skips_an_unreachable_api(alerts, monkeypatch):
+    sends, reads = [], []
+    morning_pass(alerts, monkeypatch, morning_view(fulfilment="missing"), sends)
+    monkeypatch.setattr(alerts, "get", lambda path: reads.append(path) or morning_view(fulfilment="missing"))
+    alerts.check({}, now=MORNING_DEADLINE + 10)
+    assert reads == [] and sends == [] and alerts.read_state()["jo_morning"]["enabled"] is False
+    monkeypatch.setattr(alerts, "observe", lambda since: {"api": alerts.Problem("down", "x", 300)})
+    alerts.check({"JO_MORNING_ALERTS": "true"}, now=MORNING_DEADLINE + 20)
+    assert reads == []
+    monkeypatch.setattr(alerts, "observe", lambda since: {"api": None})
+    monkeypatch.setattr(alerts, "get", lambda path: (_ for _ in ()).throw(OSError("refused")))
+    alerts.check({"JO_MORNING_ALERTS": "true"}, now=MORNING_DEADLINE + 30)
+    assert alerts.read_state()["jo_morning"]["error"] == "Morning status unreadable (OSError)"
+    alerts.check({"JO_MORNING_ALERTS": "true"}, now=MORNING_DEADLINE + 30 + alerts.MORNING_STATUS_GRACE)
+    assert sends == ["Morning brief status unreadable"]
+
+
+def test_disabled_automation_ends_quietly_but_broken_settings_alert(alerts, monkeypatch):
+    sends, config = [], {"JO_MORNING_ALERTS": "true"}
+    morning_pass(alerts, monkeypatch, morning_view(fulfilment="missing"), sends)
+    alerts.check(config, now=MORNING_DEADLINE + 10)
+    morning_pass(alerts, monkeypatch, morning_view(fulfilment="not_expected", enabled=False, configuration_error=True), sends)
+    alerts.check(config, now=MORNING_DEADLINE + 130)
+    alerts.check(config, now=MORNING_DEADLINE + 130 + alerts.API_GRACE)
+    assert sends == ["Jo's morning brief is missing", "Morning brief automation can't load its settings"]
+    assert "jo_morning:2026-10-20:brief" in alerts.read_state()["conditions"]  # still missing, not "arrived"
+    morning_pass(alerts, monkeypatch, morning_view(fulfilment="not_expected", enabled=False), sends)
+    alerts.check(config, now=MORNING_DEADLINE + 900)
+    assert len(sends) == 2 and not [k for k in alerts.read_state()["conditions"] if k.startswith("jo_morning:")]
+
+
+def test_weekend_keeps_an_unresolved_calendar_condition(alerts, monkeypatch):
+    sends, config = [], {"JO_MORNING_ALERTS": "true"}
+    friday = datetime(2026, 10, 23, 22, 0, tzinfo=timezone.utc).timestamp()
+    morning_pass(alerts, monkeypatch, morning_view(day="2026-10-23", last_pass=friday, status="calendar_unavailable"), sends)
+    alerts.check(config, now=friday)
+    later = friday + alerts.MORNING_CALENDAR_GRACE
+    morning_pass(alerts, monkeypatch, morning_view(day="2026-10-23", last_pass=later, status="calendar_unavailable"), sends)
+    alerts.check(config, now=later)
+    saturday = datetime(2026, 10, 24, 4, 30, tzinfo=timezone.utc).timestamp()
+    morning_pass(alerts, monkeypatch, morning_view(day="2026-10-24", last_pass=saturday, status="calendar_unavailable", fulfilment="not_expected"), sends)
+    alerts.check(config, now=saturday)
+    assert sends == ["Market calendar unavailable for the morning brief"]
+
+
+# Scheduled market-read watchdog: 2026-10-21 is a Wednesday; 15:15 UTC is the 11:00 ET slot's 11:15 deadline.
+READ_DEADLINE = datetime(2026, 10, 21, 15, 15, tzinfo=timezone.utc).timestamp()
+
+
+def market_reads_view(delivery="pending", last_ingest=READ_DEADLINE, enabled=True, outbox=True, day="2026-10-21", packet="published"):
+    iso = lambda value: datetime.fromtimestamp(value, timezone.utc).isoformat() if value else None  # noqa: E731
+    slot = {"slot": "11:00", "scheduled_at": f"{day}T15:00:00+00:00", "deadline": f"{day}T15:15:00+00:00",
+            "delivery": delivery, "packet": {"status": packet}}
+    return {"market_watch_enabled": enabled,
+            "importer": {"running": True, "outbox_configured": outbox, "last_ingest": iso(last_ingest)},
+            "sessions": [{"session_date": day, "slots": [slot]}]}
+
+
+def test_market_read_conditions_alert_only_on_a_judged_miss(alerts):
+    now, key = READ_DEADLINE + 90, "jo_market_read:2026-10-21:1100"
+    missing = alerts.market_read_problems(market_reads_view("missing"), "2026-10-21", now)
+    assert missing[key].title == "Jo's 11:00 AM market read is missing" and missing[key].grace == 0
+    assert "by 11:15 AM ET" in missing[key].message and missing[key].recovered.startswith("Jo's 11:00 AM market read arrived;")
+    assert "packet" not in missing[key].message
+    failed = alerts.market_read_problems(market_reads_view("missing", packet="failed"), "2026-10-21", now)
+    assert "packet for this read failed" in failed[key].message
+    for done in ("on_time", "late", "pending", "not_expected"):
+        assert alerts.market_read_problems(market_reads_view(done), "2026-10-21", now)[key] is None
+    assert key not in alerts.market_read_problems(market_reads_view("unknown"), "2026-10-21", now)
+    # A stale importer or no outbox: slots stay unknown and the gap itself is the condition.
+    for view in (market_reads_view("missing", last_ingest=now - 600), market_reads_view("missing", last_ingest=None),
+                 market_reads_view("missing", outbox=False)):
+        stale = alerts.market_read_problems(view, "2026-10-21", now)
+        assert list(stale) == ["jo_market_read:importer"] and stale["jo_market_read:importer"].grace == alerts.API_GRACE
+    # A day without a session row (weekend, outside the list) says nothing about slots.
+    assert alerts.market_read_problems(market_reads_view("missing"), "2026-10-24", now) == {"jo_market_read:importer": None}
+
+
+def market_pass(alerts, monkeypatch, view, sends, fail=None):
+    morning_pass(alerts, monkeypatch, view, sends, fail)
+
+
+def test_missed_market_read_alerts_once_then_late_recovery_is_logged(alerts, monkeypatch):
+    sends, config = [], {"JO_MARKET_READ_ALERTS": "true"}
+    market_pass(alerts, monkeypatch, market_reads_view("missing", last_ingest=READ_DEADLINE + 80), sends)
+    assert alerts.check(config, now=READ_DEADLINE + 90)
+    market_pass(alerts, monkeypatch, market_reads_view("missing", last_ingest=READ_DEADLINE + 200), sends)
+    assert alerts.check(config, now=READ_DEADLINE + 210)
+    assert sends == ["Jo's 11:00 AM market read is missing"]
+    market_pass(alerts, monkeypatch, market_reads_view("late", last_ingest=READ_DEADLINE + 400), sends)
+    assert alerts.check(config, now=READ_DEADLINE + 410)
+    assert sends == ["Jo's 11:00 AM market read is missing", "Jo's 11:00 AM market read arrived; see the reliability screen for on time or late"]
+    record = alerts.read_state()["jo_market_reads"]
+    assert record["enabled"] is True and record["error"] is None
+    assert [(n["kind"], n["recovered"], n["outcome"]) for n in record["notices"]["2026-10-21"]] == [("1100", False, "sent"), ("1100", True, "sent")]
+    assert alerts.read_state()["jo_morning"]["enabled"] is False  # the morning watchdog stays separate
+
+
+def test_market_read_watchdog_is_opt_in_and_off_with_market_watch(alerts, monkeypatch):
+    sends, reads = [], []
+    market_pass(alerts, monkeypatch, None, sends)
+    monkeypatch.setattr(alerts, "get", lambda path: reads.append(path) or market_reads_view("missing", last_ingest=READ_DEADLINE + 80))
+    alerts.check({}, now=READ_DEADLINE + 90)
+    assert reads == [] and sends == [] and alerts.read_state()["jo_market_reads"]["enabled"] is False
+    config = {"JO_MARKET_READ_ALERTS": "true"}
+    alerts.check(config, now=READ_DEADLINE + 90)
+    assert reads == ["/jo/market-reads"] and sends == ["Jo's 11:00 AM market read is missing"]
+    # Market watch switched off on the server: open conditions end silently.
+    monkeypatch.setattr(alerts, "get", lambda path: market_reads_view("missing", enabled=False))
+    alerts.check(config, now=READ_DEADLINE + 210)
+    assert len(sends) == 1 and not [k for k in alerts.read_state()["conditions"] if k.startswith("jo_market_read:")]
+
+
+def test_uncertain_market_read_send_is_never_resent_and_unreadable_status_alerts(alerts, monkeypatch):
+    sends, config = [], {"JO_MARKET_READ_ALERTS": "true"}
+    market_pass(alerts, monkeypatch, market_reads_view("missing", last_ingest=READ_DEADLINE + 80), sends, fail=TimeoutError("timed out"))
+    assert alerts.check(config, now=READ_DEADLINE + 90)
+    market_pass(alerts, monkeypatch, market_reads_view("missing", last_ingest=READ_DEADLINE + 200), sends)
+    alerts.check(config, now=READ_DEADLINE + 210)
+    assert sends == []
+    assert [n["outcome"] for n in alerts.read_state()["jo_market_reads"]["notices"]["2026-10-21"]] == ["unknown"]
+    monkeypatch.setattr(alerts, "get", lambda path: (_ for _ in ()).throw(OSError("refused")))
+    alerts.check(config, now=READ_DEADLINE + 300)
+    assert alerts.read_state()["jo_market_reads"]["error"] == "Market read status unreadable (OSError)"
+    alerts.check(config, now=READ_DEADLINE + 300 + alerts.MARKET_READ_STATUS_GRACE)
+    assert sends == ["Market read status unreadable"]
+    assert "jo_market_read:2026-10-21:1100" in alerts.read_state()["conditions"]  # unknown, not resolved
+
+
+def test_yesterdays_market_read_miss_ends_silently(alerts, monkeypatch):
+    sends, config = [], {"JO_MARKET_READ_ALERTS": "true"}
+    market_pass(alerts, monkeypatch, market_reads_view("missing", last_ingest=READ_DEADLINE + 80), sends)
+    alerts.check(config, now=READ_DEADLINE + 90)
+    tomorrow = READ_DEADLINE + 86400 - 3600
+    market_pass(alerts, monkeypatch, market_reads_view("pending", last_ingest=tomorrow, day="2026-10-22"), sends)
+    alerts.check(config, now=tomorrow)
+    assert sends == ["Jo's 11:00 AM market read is missing"]
+    assert not [key for key in alerts.read_state()["conditions"] if "2026-10-21" in key]
+
+
+def test_market_read_flag_reaches_the_config_from_systemd(alerts, monkeypatch, tmp_path):
+    monkeypatch.setattr(alerts, "ENV_FILE", tmp_path / "absent.env")
+    monkeypatch.setenv("JO_MARKET_READ_ALERTS", "true")
+    monkeypatch.setenv("JO_MORNING_ALERTS", "true")
+    config = alerts.load_config()
+    assert config["JO_MARKET_READ_ALERTS"] == "true" and config["JO_MORNING_ALERTS"] == "true"
+
+
+def test_research_jobs_ship_with_the_plain_api_client_and_no_agent_sdk_extra():
+    """Research jobs and shadow turns call the Messages API through the ``anthropic`` package the backend already
+    depends on: no copilot-plan extra, no Agent SDK wheel built from its sdist, and no Claude Code env for the API."""
+    root = Path(__file__).resolve().parents[2]
+    pyproject = (root / "backend/pyproject.toml").read_text()
+    assert "copilot-plan" not in pyproject and "claude-agent-sdk" not in pyproject
+    assert re.search(r'"anthropic[>=~]', pyproject)  # the client the runner needs is a plain dependency
+    build = (root / "deploy/build.py").read_text()
+    control_source = (root / "deploy/control.py").read_text()
+    assert "copilot-plan" not in build and "claude-agent-sdk" not in build and "claude_agent_sdk" not in build
+    assert "copilot-plan" not in control_source and "claude-agent-sdk" not in control_source
+    assert '"trade-journal-backend==0.1.0"' in control_source
+    api = (root / "deploy/systemd/tradejournal-api.service").read_text()
+    assert "claude-plan.env" not in api and "TJ_CLAUDE_BIN" not in api and "CLAUDE_CODE_OAUTH_TOKEN" not in api
+    smoke = (root / "deploy/smoke.py").read_text()
+    assert "assert_research_job_ready(release)" in smoke and "claude_agent_sdk" not in smoke and "research_job.prepare" not in smoke
+    assert "api_runner" in smoke
+
+
+def test_offsite_forget_groups_by_tag_so_old_daily_snapshots_are_pruned(monkeypatch):
+    # Each day's backup has its own dated path; restic's default grouping (host, paths) kept every snapshot forever.
+    offsite = load("offsite")
+    calls = []
+    monkeypatch.setattr(offsite, "latest_backup", lambda: offsite.BACKUP_ROOT / "20261203T052000Z")
+    monkeypatch.setattr(offsite, "restic", lambda _env, *args: calls.append(args))
+    offsite.backup_offsite({})
+    forget = next(args for args in calls if args[0] == "forget")
+    assert forget == ("forget", "--group-by", "host,tags", "--tag", "tradejournal", "--keep-daily", "30", "--prune")

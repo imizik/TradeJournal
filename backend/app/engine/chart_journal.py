@@ -49,6 +49,24 @@ def contract_label(ticker: str, instrument: str, option_type: str | None, strike
     return f"{ticker} {when} {number(strike):g}{kind}" if strike is not None else f"{ticker} {when} ?{kind}"
 
 
+def fifo_lots(fills: list[dict]) -> list[list[float]]:
+    """The open lots ``[contracts, price]``, oldest first, after replaying a long position's fills first in, first out
+    (the order ``open_lots`` uses). The size guard's sell count reads them, oldest first, as a sale would close them."""
+    lots: list[list[float]] = []
+    for f in sorted(fills, key=lambda f: (f["executed_at"], 0 if f["side"] in OPEN_SIDES else 1, str(f.get("id")))):
+        qty = float(f["contracts"])
+        if f["side"] in OPEN_SIDES:
+            lots.append([qty, float(f["price"])])
+            continue
+        while qty > 1e-9 and lots:
+            used = min(lots[0][0], qty)
+            lots[0][0] -= used
+            qty -= used
+            if lots[0][0] <= 1e-9:
+                lots.pop(0)
+    return lots
+
+
 def open_lots(fills: list[dict]) -> dict:
     """What is still open after replaying one trade's fills first in, first out,
     in the reconstructor's order (time, opens before closes, then id).
@@ -217,6 +235,8 @@ def positions(db: Session, symbol: str) -> list[dict]:
         lots = open_lots([{"id": f.id, "side": f.side, "contracts": f.contracts, "price": f.price, "executed_at": f.executed_at} for f in fills])
         if not lots["open"]:
             continue
+        held = fifo_lots([{"id": f.id, "side": f.side, "contracts": f.contracts, "price": f.price, "executed_at": f.executed_at} for f in fills]) \
+            if trade.instrument_type == "option" and lots["direction"] == "long" else []
         entries = [f for f in fills if f.role == "entry"]
         underlying = None
         if trade.instrument_type == "option" and entries:
@@ -230,7 +250,7 @@ def positions(db: Session, symbol: str) -> list[dict]:
             "trade_id": str(trade.id), "account": account_name, "last4": last4, "instrument": trade.instrument_type,
             "contract": contract_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike, trade.expiration),
             "direction": lots["direction"], "open": lots["open"], "avg_cost": lots["avg_cost"], "realized": lots["realized"],
-            "opened_at": stamp(trade.opened_at),
+            "lots": held, "opened_at": stamp(trade.opened_at),
             "exits": [stamp(f.executed_at) for f in fills if f.role == "exit"],
             # Stock: the chart line is avg_cost. Option: never the premium; the underlying at the first entry, or no line.
             "line": lots["avg_cost"] if trade.instrument_type == "stock" else (underlying["price"] if underlying else None),
