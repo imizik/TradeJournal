@@ -1085,6 +1085,18 @@ def test_a_monday_expiry_is_alerted_friday_and_a_half_day_moves_it_before_the_cl
     assert position_alerts.trading_days_after(Weekdays(), friday, 2) == [monday, date(2026, 10, 27)]
 
 
+def test_new_years_eve_looks_past_new_years_day_though_the_calendar_has_no_january_yet():
+    from app.engine.week_review_auto import last_trading_day
+    class ThisMonth(Weekdays):
+        def hours(self, day):
+            return None if day > date(2026, 12, 31) else super().hours(day)
+    assert position_alerts.trading_days_after(ThisMonth(), date(2026, 12, 31), 1) == [date(2027, 1, 4)]
+    assert last_trading_day(ThisMonth(), date(2026, 12, 31)) and not last_trading_day(ThisMonth(), date(2026, 12, 30))
+    # With no calendar at all the holiday itself is not a second last day.
+    assert last_trading_day(None, date(2026, 12, 31)) and not last_trading_day(None, date(2027, 1, 1))
+    assert position_alerts.trading_days_after(None, date(2026, 12, 23), 3) == [date(2026, 12, 24), date(2026, 12, 28), date(2026, 12, 29)]
+
+
 # ------------------------------------------------------------ the give-back record
 
 def peaked(db, pnl, peak_pct=20.0, peak_dollars=120.0, path=True, side="buy_to_open"):

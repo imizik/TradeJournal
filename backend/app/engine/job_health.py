@@ -105,9 +105,8 @@ class Ctx:
 
     def week_end(self) -> bool:
         """Today is the week's last trading day (Friday, or the day before a Friday holiday)."""
-        if not self.trading():
-            return False
-        return not any(self.trading(self.day + timedelta(days=k)) for k in range(1, 5 - self.day.weekday()))
+        from app.engine.week_review_auto import last_trading_day
+        return last_trading_day(self.calendar, self.day)
 
     def utc_since(self, hhmm: dtime, day: date | None = None) -> datetime:
         """A New York clock time on ``day`` as naive UTC, the database's convention."""

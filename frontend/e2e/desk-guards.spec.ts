@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { guardsFor, heldClock, sizeWords, tradingDaysTo } from "../lib/guards";
+import { closeOn, guardsFor, heldClock, sizeWords, tradingDaysTo } from "../lib/guards";
 import type { DeskBook } from "../lib/desk";
 
 // The two guards of thesis v2 as the desk reads them from a book row (lib/guards.ts): the size guard (over $1,000 of
@@ -65,6 +65,10 @@ test("hour guard: waiting until the hour mark, then up, amber under the cut line
   expect(guardsFor(BOOK({ expiry: "2026-12-18" }), "x", ny("2026-12-07T11:13:00"), false).hour).toBeNull();
   // After the close there is no hour left to watch.
   expect(guardsFor(book, "x", ny("2026-12-07T16:05:00"), true).hour).toBeNull();
+  // A half day ends at the server's close: 13:05 is after it. A row still held from that day says nothing about the next.
+  const half = BOOK({ session_close: 780, next_session: "2026-12-08" });
+  expect(guardsFor(half, "x", ny("2026-12-07T13:05:00"), true).hour).toBeNull();
+  expect([closeOn(half, "2026-12-07"), closeOn(half, "2026-12-08"), closeOn(BOOK({}), "2026-12-07")]).toEqual([780, 960, 960]);
 });
 
 test("cut, don't add: an add below cost on a 0-3 DTE option over the cap is guarded, whatever the expiry", () => {

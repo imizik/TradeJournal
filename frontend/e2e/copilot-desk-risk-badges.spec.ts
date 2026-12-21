@@ -106,6 +106,7 @@ test("the badges' rules: today's expiry, minutes to 16:00 New York, and no exit 
   expect(zeroDte(row({ expiry: "2026-11-13", option: {} }), "2026-11-13")).toBe(true);
   expect(zeroDte(row({ expiry: "2026-11-14", option: {} }), "2026-11-13")).toBe(false);
   expect(minutesToClose(epoch("2026-11-13T19:55:00Z"))).toBe(65); // 14:55 New York
+  expect(minutesToClose(epoch("2026-12-24T17:30:00Z"), 780)).toBe(30); // 12:30 on Christmas Eve, a 13:00 close
   const long = { live: "matched", option: { direction: "long" }, orders: [{ working: true, action: "Buy to open" }] };
   expect(noExit(row(long), true)).toBe(true);
   expect(noExit(row(long), false)).toBe(false); // the order read is off or partial: say nothing
