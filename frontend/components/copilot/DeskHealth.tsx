@@ -4,7 +4,7 @@
  * Is everything behind the desk live? (docs/copilot-lab.md § Data health) Said once: from 768 px the status line says
  * it and the top bar's dot shows only while a money source is behind; a phone keeps the dot. The dot: green alone
  * when every running source is live ("All live" is its name and tooltip), red naming it when a source that moves money
- * (``MONEY``: Robinhood, Prices, Fill emails) is stale, down or low, amber naming any other, grey alone when one cannot
+ * (``MONEY``: Robinhood, Prices, Fill emails, Phone pings) is stale, down or low, amber naming any other, grey alone when one cannot
  * be told. A tap opens the list: each source, its state and last good time in plain words; a tap on a source says what
  * it affects and, where one already exists, the fix. From 768 px the status line along the desk's bottom
  * (``DeskStatusLine``) shows the same rows as a dot and a name each, and opens the same list.
@@ -49,8 +49,8 @@ export function level2Row(state: Level2Health): HealthRow {
 // --------------------------------------------------------------------------- the server's rows, one read for the desk
 
 const BAD: HealthState[] = ["stale", "down", "low"];
-/** Sources whose being behind leaves positions, fills or prices wrong: red, on the dot and the status line. The rest are amber. */
-const MONEY = new Set(["robinhood", "prices", "gmail"]);
+/** Sources whose being behind leaves positions, fills or prices wrong, or a guard ping with no phone to reach: red, on the dot and the status line. The rest are amber. */
+const MONEY = new Set(["robinhood", "prices", "gmail", "pings"]);
 const SETTLE_MS = 8_000; // after an open or a return to the page: the desk's own first reads have landed by then
 
 type HealthRead = { data: DeskHealth | null; failed: boolean };
@@ -158,15 +158,16 @@ export function useRobinhoodBehind(): HealthRow | null {
 
 /** A feed the guards cannot work without is down (the owner's pick, Dec 8, 2026: the one red bar, and a line in the
  * bell). Fill emails disconnected: a new buy is not seen. Robinhood down: positions and orders are old. No option
- * prices while he holds an option: the cut line cannot be checked. A source that is only behind stays a dot in the
+ * prices while he holds an option: the cut line cannot be checked. No phone signed up: nothing can reach him. A source that is only behind stays a dot in the
  * status line. ``unpriced``: held options the desk has no price for now. */
 export type Blind = { key: string; title: string; detail: string | null };
 export function blindFeeds(rows: HealthRow[] | null, holding: number, unpriced: number): Blind[] {
   if (!rows) return [];
   const row = (id: string) => rows.find(r => r.id === id);
   const out: Blind[] = [];
-  const gmail = row("gmail"), robinhood = row("robinhood"), prices = row("prices");
+  const gmail = row("gmail"), robinhood = row("robinhood"), prices = row("prices"), pings = row("pings");
   if (gmail?.state === "down") out.push({ key: "gmail", title: "Fill emails are down: a new buy will not be seen, so no guard fires on it.", detail: gmail.line });
+  if (pings?.state === "down") out.push({ key: "pings", title: "No phone is signed up for pings: a cut-line ping has nowhere to go.", detail: pings.fix?.kind === "text" ? pings.fix.text : pings.line });
   if (robinhood?.state === "down") out.push({ key: "robinhood", title: "Robinhood is not answering: positions and orders here may be old.", detail: robinhood.line });
   if (holding > 0 && (prices?.state === "down" || (prices?.state === "live" && unpriced > 0)))
     out.push({ key: "prices", title: prices.state === "down" ? "No live prices: your cut lines are not being checked."

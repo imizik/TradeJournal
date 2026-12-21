@@ -56,7 +56,7 @@ def test_every_source_has_a_row_and_nothing_switched_on_is_never_green(desk, reg
     monkeypatch.setattr(desk_health, "gmail", lambda db, now: desk_health._row("gmail", "Fill emails", "off", "Real-time off", None, ""))
     body = read(desk)
     rows = by_id(body)
-    assert list(rows) == ["robinhood", "prices", "chatter", "tradingview", "gmail", "radar", "budget", "self_check"]
+    assert list(rows) == ["robinhood", "prices", "chatter", "tradingview", "gmail", "pings", "radar", "budget", "self_check"]
     assert rows["self_check"]["state"] == "quiet"  # no run yet: never green
     assert rows["robinhood"]["state"] == "off"
     assert rows["prices"]["state"] == "unknown"  # in the session with no price read yet: unknown, not live
@@ -64,6 +64,22 @@ def test_every_source_has_a_row_and_nothing_switched_on_is_never_green(desk, reg
     assert rows["radar"]["state"] == "off" and rows["budget"]["state"] == "off"
     assert all(r["state"] != "live" for r in body["sources"])
     assert body["overall"] == "unknown"
+
+
+def test_phone_pings_are_down_when_app_notifications_have_no_phone_left(engine, monkeypatch):  # noqa: F811
+    from app.engine import phone, web_push
+    monkeypatch.setattr(phone, "transport", lambda: "web_push")
+    with Session(engine) as db:
+        row = desk_health.pings(db)
+        assert (row["state"], row["line"]) == ("down", "No phone is signed up") and "turn notifications on" in row["fix"]["text"]
+        web_push._save(db, [{"endpoint": "https://push.example/1", "label": "iPhone", "categories": ["guards"]}])
+        assert (desk_health.pings(db)["state"], desk_health.pings(db)["line"]) == ("live", "Live · iPhone")
+        web_push.set_categories(db, "https://push.example/1", ["reviews"])  # his choice, not a fault
+        assert desk_health.pings(db)["state"] == "off"
+        monkeypatch.setattr(phone, "transport", lambda: "telegram")
+        assert desk_health.pings(db)["state"] == "live"
+        monkeypatch.setattr(phone, "transport", lambda: None)
+        assert desk_health.pings(db)["state"] == "off"
 
 
 def test_closed_hours_say_closed_not_stale(desk, regular, monkeypatch):  # noqa: F811

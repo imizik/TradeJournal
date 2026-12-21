@@ -275,9 +275,10 @@ test.describe("the desk he picked", () => {
 
   test("one red bar, only while the guards are blind", async ({ page }) => {
     const source = (id: string, name: string, state: string, line: string) => ({ id, name, state, line, last_at: null, affects: "", fix: null });
-    let gmail = "live";
+    let gmail = "live", pings = "live";
     await page.route("**/copilot/desk/health", route => route.fulfill({ json: { as_of: "", now: epoch("2026-11-13T16:00:00Z"), phase: "regular", overall: gmail === "live" ? "ok" : "bad",
-      sources: [source("robinhood", "Robinhood", "live", "Live"), source("prices", "Prices", "stale", "Last price 2 min ago"), source("gmail", "Fill emails", gmail, gmail === "live" ? "Live" : "Gmail disconnected · 10:40 AM")] } }));
+      sources: [source("robinhood", "Robinhood", "live", "Live"), source("prices", "Prices", "stale", "Last price 2 min ago"), source("gmail", "Fill emails", gmail, gmail === "live" ? "Live" : "Gmail disconnected · 10:40 AM"),
+        source("pings", "Phone pings", pings, pings === "live" ? "Live · iPhone" : "No phone is signed up")] } }));
     await picked(page, { width: 1440, height: 900, ready: "position-strip" });
     await expect(page.getByTestId("desk-bell")).toBeVisible();
     await expect(page.getByTestId("desk-blind-bar")).toHaveCount(0); // prices only behind: the status line's dot
@@ -286,5 +287,9 @@ test.describe("the desk he picked", () => {
     await expect(page.getByTestId("desk-blind-bar")).toContainText("Fill emails are down");
     await page.getByTestId("desk-blind-bar").getByRole("button", { name: "See it" }).click();
     await expect(page.getByTestId("bell-blind")).toContainText("Gmail disconnected");
+    gmail = "live";
+    pings = "down";
+    await page.reload();
+    await expect(page.getByTestId("desk-blind-bar")).toContainText("No phone is signed up for pings");
   });
 });
