@@ -2,6 +2,7 @@
 import sqlite3
 from fastapi import APIRouter, HTTPException, Response
 from app.engine import level_replay as replay
+from app.engine import step_replay as step
 
 router = APIRouter()
 
@@ -29,3 +30,23 @@ def save(body: replay.Choice, response: Response):
 @router.get("/level-replay/results")
 def results(response: Response):
     return respond(response, replay.results)
+
+
+@router.get("/level-replay/step")
+def step_view(response: Response):
+    return respond(response, step.view)
+
+
+@router.post("/level-replay/step/wait")
+def step_wait(body: step.Wait, response: Response):
+    return respond(response, step.save, body)
+
+
+@router.post("/level-replay/step")
+def step_lock(body: step.Decision, response: Response):
+    return respond(response, step.save, body)
+
+
+@router.get("/level-replay/step/results")
+def step_results(response: Response):
+    return respond(response, step.results)

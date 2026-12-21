@@ -1,20 +1,20 @@
-"""Blind replay v1. Historical price scenarios only, independent of the journal."""
+"""Historical stock replay scenarios only, independent of the journal."""
 from collections import defaultdict
 from datetime import date
 
-# Bar 0 opens at 09:30 ET. Decisions use candles 0..14, through 09:45.
+# Bar 0 opens at 09:30 ET. Blind replay always uses 0..14, through 09:45.
 OPENING = 15
-DEADLINE = 45
+WINDOW = 30
 EXPOSURE = 1000
 
 
-def _levels(scene):
-    bars = scene["bars"][:OPENING]
+def _levels(scene, minute):
+    bars = scene["bars"][:minute]
     return max(b[1] for b in bars), min(b[2] for b in bars), bars[-1][3]
 
 
-def crossing(scene, level):
-    high, low, last = _levels(scene)
+def crossing(scene, level, *, minute=OPENING):
+    high, low, last = _levels(scene, minute)
     if not 0 < level <= 10_000_000:
         return None
     if level != last:
@@ -32,9 +32,9 @@ def _flat(status, plan=None, unknown=False):
     return dict(status=status, plan=plan, net=net, stress=net)
 
 
-def _leg(bars, level, cross, side):
+def _leg(bars, level, cross, side, minute):
     plan = dict(level=level, cross=cross, side=side)
-    for i in range(OPENING, DEADLINE):
+    for i in range(minute, minute + WINDOW):
         if not bars[i]:
             return _flat("Missing", plan, unknown=True)
         if (bars[i][3] - level) * cross <= 0:
@@ -58,19 +58,19 @@ def _leg(bars, level, cross, side):
     return _flat("No trigger", plan)
 
 
-def outcome(scene, choice):
+def outcome(scene, choice, *, minute=OPENING):
     """Evaluate both plans on the same tape and attribute the paired difference in order."""
-    high, low, last = _levels(scene)
+    high, low, last = _levels(scene, minute)
     side = 1 if high - last <= last - low + 1e-10 else -1
     bars = scene["bars"]
-    auto = _leg(bars, high if side == 1 else low, side, side)
+    auto = _leg(bars, high if side == 1 else low, side, side, minute)
     kind = choice["kind"]
     if kind == "trade":
         level = choice["level"]
-        cross = crossing(scene, level)
+        cross = crossing(scene, level, minute=minute)
         if cross is None:
             raise ValueError("Invalid saved trigger")
-        own = _leg(bars, level, cross, choice["side"])
+        own = _leg(bars, level, cross, choice["side"], minute)
     else:
         own = _flat("Pass") if kind == "pass" else _flat("Recognized", unknown=True)
 
@@ -79,7 +79,7 @@ def outcome(scene, choice):
         delta = own["net"] - auto["net"]
         delta6 = own["stress"] - auto["stress"]
         after_pass = 0 if kind == "pass" else auto["net"]
-        follow = 0 if kind == "pass" else _leg(bars, level, cross, cross)["net"]
+        follow = 0 if kind == "pass" else _leg(bars, level, cross, cross, minute)["net"]
         parts = {"pass": after_pass - auto["net"], "level": follow - after_pass,
                  "bias": own["net"] - follow}
     return dict(d=scene, t=choice, a=own, b=auto, parts=parts, delta=delta, delta6=delta6)
