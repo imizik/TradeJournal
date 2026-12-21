@@ -109,10 +109,6 @@ The nightly daily reviews run on the server itself
 The following off-server workflows do not touch a database. Activation notes
 are historical records, not a current scheduler-health check:
 
-- The strategy factory's weekly run (`scripts/factory_week.sh`, in a checkout
-  on branch `factory/ledger`). It reads the local market-data cache, calls
-  Alpaca and ntfy, asks the signed-in Codex CLI for structured ideas and writes
-  only to that branch, which is never merged (`docs/strategy-factory.md`).
 - The research-only continuous supervisor (`backend/scripts/factory_search.py`)
   runs in the Mac `factory/ledger` checkout, sharing writer locks with the weekly
   run. It reserves each attempt before starting a bounded worker; all distinct
@@ -122,6 +118,10 @@ are historical records, not a current scheduler-health check:
   [continuous search](../../research/CONTINUOUS_SEARCH.md). The offline
   [opportunity pilot](../../research/OPPORTUNITY_FEED.md) uses sealed sequential
   cards and a separate local choice record; it is not a Factory pass or live S1.
+- The strategy factory's weekly run (`scripts/factory_week.sh`, in a checkout
+  on branch `factory/ledger`). It reads the local market-data cache, calls
+  Alpaca and ntfy, asks the signed-in Codex CLI for structured ideas and writes
+  only to that branch, which is never merged (`docs/strategy-factory.md`).
 - The daily documentation drift pass runs through Codex on the Mac at 06:00
   local time. After 20 code commits it checks a fresh worktree from `main`,
   runs the docs tests and opens a draft `codex/docs-drift-<date>` PR for review.
