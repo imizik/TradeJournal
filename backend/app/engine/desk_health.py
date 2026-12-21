@@ -221,10 +221,10 @@ PINGS_TURN_ON = {"kind": "text", "text": "Open the app from your phone's home sc
 def pings(db: Session) -> dict:
     """Whether a guard ping has a phone to reach. With app notifications as the only transport, a phone the push service
     has dropped leaves every guard failing with nothing else to say so (the job-health ping uses the same path)."""
-    from app.engine import phone, web_push
+    from app.engine import phone, position_alerts, web_push
     name, transport = "Phone pings", phone.transport()
-    if transport is None:
-        return _row("pings", name, "off", "Not set up", None, PINGS_AFFECTS)
+    if transport is None:  # guards switched on with nowhere to send (a lost push key, say) are a fault
+        return _row("pings", name, "down" if position_alerts.enabled() else "off", "Not set up", None, PINGS_AFFECTS)
     if transport != "web_push":
         return _row("pings", name, "live", f"Live · {'Telegram' if transport == 'telegram' else 'ntfy'}", None, PINGS_AFFECTS)
     devices = web_push.devices(db)

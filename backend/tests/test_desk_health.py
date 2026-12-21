@@ -79,7 +79,10 @@ def test_phone_pings_are_down_when_app_notifications_have_no_phone_left(engine, 
         monkeypatch.setattr(phone, "transport", lambda: "telegram")
         assert desk_health.pings(db)["state"] == "live"
         monkeypatch.setattr(phone, "transport", lambda: None)
+        monkeypatch.delenv("POSITION_ALERTS_ENABLED", raising=False)
         assert desk_health.pings(db)["state"] == "off"
+        monkeypatch.setenv("POSITION_ALERTS_ENABLED", "true")  # guards on with no way to send
+        assert desk_health.pings(db)["state"] == "down"
 
 
 def test_closed_hours_say_closed_not_stale(desk, regular, monkeypatch):  # noqa: F811

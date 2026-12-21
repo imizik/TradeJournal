@@ -210,6 +210,18 @@ def test_refusal_and_truncated_tool_input_never_run_tools():
         assert not [e for e in events if e["type"] == "tool" and e["name"] != "owner_context"]
 
 
+def test_an_answer_cut_short_for_another_reason_says_so():
+    class Says:
+        model = "s"
+
+        async def stream_round(self, system, messages, tools, allow_tools=True):
+            yield "text", "Half an ans"
+            yield "final", copilot.Round([{"type": "text", "text": "Half an ans"}], "model_context_window_exceeded", copilot._zero_usage())
+
+    events = _turn([{"role": "user", "content": "x"}], Says())
+    assert [e["code"] for e in events if e["type"] == "error"] == ["model_output"]
+
+
 def test_unexpected_failures_still_end_with_an_error_and_done():
     class Crashes:
         model = "crash"

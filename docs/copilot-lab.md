@@ -2640,7 +2640,7 @@ A phone has no status line; its dot stays its health view. Proof: `frontend/e2e/
 | Chatter | ApeWisdom's saved state file | 45 min | closed outside market days 6:00–20:00 |
 | TradingView | the newest stored alert on a followed ticker | live with one today; quiet with none (none may have fired) | — |
 | Fill emails | the Gmail health the nav already shows | its own heartbeat rules | — |
-| Phone pings | the ping transport and, with app notifications alone, the devices signed up for Guards | down when no phone is signed up (a red bar on the desk: the push service can drop a phone, and no ping could say so); off when he muted Guards himself | — |
+| Phone pings | the ping transport and, with app notifications alone, the devices signed up for Guards | down when no phone is signed up, or position alerts are on with no way to send (a red bar on the desk: the push service can drop a phone, and no ping could say so); off when he muted Guards himself | — |
 | Radar | today's recorder passes (read-only) | 3 min | closed outside the regular session |
 | Copilot budget | today's API spend against `COPILOT_DAILY_BUDGET_USD` | amber under $0.50 left | resets at midnight New York |
 | Self-check | the newest kept open self-check (§ Open self-check) | amber when today's run had a failure | quiet before today's run, naming the last |
@@ -2799,8 +2799,8 @@ Cost and noise are the point:
   nothing is asked and one grey line says so.
 
 Expected cost: the job's prompt and tools are about 3,000 tokens (a quarter of the desk's), so a read is about
-$0.03–0.05 on Sonnet 5.5 (estimated from the desk eval's $0.06 a case at four times the prompt; no live read has been
-measured yet). Twenty different names viewed in a day is about $0.60–1.00; staying on a name past its 30 minutes adds a
+$0.06–0.10 on Opus 5.6, the default (estimated: twice the $0.03–0.05 on Sonnet, itself from the desk eval's $0.06 a case at
+four times the prompt; no live read has been measured yet). Twenty different names viewed in a day is about $1.20–2.00; staying on a name past its 30 minutes adds a
 read each half hour. Proof: `backend/tests/test_desk_read.py`, `frontend/e2e/copilot-desk-read.spec.ts`.
 
 ### The day read
@@ -2836,7 +2836,7 @@ message box as a `Context:` block, so the conversation he starts carries the day
   fails or is refused never hides the day's good read.
 - **A day with nothing in it** (no fills, provisional ones included, and no plans) is one grey line, "Nothing to read
   today: no fills and no plans.", and no call; it is not kept, so fills that reach the journal later get their read.
-- **A small turn.** One round, no tools, a $0.10 spend cap and 1,500 output tokens, on the configured model (Sonnet 5.5
+- **A small turn.** One round, no tools, a $0.10 spend cap and 1,500 output tokens, on the configured model (Opus 5.6
   by default): no cheaper model has been shown to hold an answer shape (§ Follow-up model eval), so none is used here.
 - **The same daily budget.** Every read is a `copilot_turn` row (`kind="day_read"`, `source="desk"`) on
   `COPILOT_DAILY_BUDGET_USD`. A read starts only while two of its caps still fit under the day's budget; otherwise the
@@ -2844,8 +2844,8 @@ message box as a `Context:` block, so the conversation he starts carries the day
   zero-cost row. `GET /copilot/desk/timings` carries `day_reads`: today's count, refusals and cost.
 
 Expected cost: the job's prompt is about 1,300 tokens, the owner context block and the day's facts a few thousand more
-and the answer about 150 words, so a read is about $0.02–0.04 on Sonnet 5.5 (estimated; no live read has been measured
-yet). One read a day is under $1 a month; each Refresh adds one. Proof: `backend/tests/test_day_read.py`,
+and the answer about 150 words, so a read is about $0.04–0.08 on Opus 5.6 (estimated; no live read has been measured
+yet). One read a day is under $2 a month; each Refresh adds one. Proof: `backend/tests/test_day_read.py`,
 `frontend/e2e/copilot-day-read.spec.ts`.
 
 ### The day call
@@ -6127,7 +6127,7 @@ time) is at or before the frozen moment. Fixture mode returns none.
 | `EVENING_REVIEW_PING_ENABLED` | unset (off) | `true` sends the [evening review ping](#phone-ping-policy), the day card, on a trading day with something to say (needs `COPILOT_ENABLED` and `NTFY_URL`). `EVENING_REVIEW_PING_AT` (`HH:MM` New York, default `16:30`, not before 16:00) sets its time. |
 | `VOICE_JOURNAL_ENABLED` | unset (off) | `true` runs the [voice journal](#notes-on-a-trade): a silent ping asking for a note on each closed long option, a Telegram reply to it saved on the trade, Haiku tags on trade notes, and the leak bill's "what you said vs what you did". |
 | `SIZE_GUARD_ENABLED` | unset (off) | `true` sends the size guard (`fill_interrupts.next_day_size`): a long option buy that leaves more than the cap in a contract expiring the next trading day pings within 30 minutes of the fill with how many to sell, oldest lots first. An add below cost to an option with 3 calendar days or less to expiry that leaves more than the cap fires too, whatever the expiry, titled "Cut, don't add". It runs even with the pattern lines off. |
-| `POSITION_DEEP_RED_ALERTS` | unset (off) | `true` (with `POSITION_ALERTS_ENABLED`) sends the deep-red alert (`position_alerts._deep_red`): a long option with 3 days or less to expiry, held a regular-session hour or more (a position from an earlier session always is), at or under its cut line (30% under the first buy, never the average). It repeats every 15 minutes while that holds, at most 6 a session, until a sale or an I cut it tap, and starts again the next session. A last trade from the past 5 minutes stands in for a quote too wide to judge; with neither, the ask does while there is still a bid (since 2026-12-21: a contract at $0.02 x $0.05 nobody trades pinged nothing on its way to zero). While on, the one-hour alert is not written. |
+| `POSITION_DEEP_RED_ALERTS` | unset (off) | `true` (with `POSITION_ALERTS_ENABLED`) sends the deep-red alert (`position_alerts._deep_red`): a long option with 3 days or less to expiry, held a regular-session hour or more (a position from an earlier session always is), at or under its cut line (30% under the first buy, never the average). It repeats every 15 minutes while that holds, at most 6 a session, until a sale or an I cut it tap, and starts again the next session. A last trade from the past 5 minutes stands in for a quote too wide to judge; with neither, today's ask does, whatever its age, while there is still a bid (since 2026-12-21: a contract at $0.02 x $0.05 nobody trades pinged nothing on its way to zero). While on, the one-hour alert is not written. |
 | `SIZE_GUARD_CAP` | `1000` | The size guard's cap in dollars of open cost. |
 | `SIZE_GUARD_SAME_DAY` | unset (off) | `true` also covers an option bought on its expiration day. |
 | `MORNING_GLANCE_PINGS` | unset (off) | `true` sends the 09:25 [morning glance](#phone-ping-policy) on a trading day with a long option open: each one's expiry and cut line. |
@@ -6148,7 +6148,8 @@ known base model, otherwise at the dearest known price, so the per-turn cap alwa
 on October 25, 2026: `PLAN_NUDGE_ENABLED` (undo copy `backend.env.before-plan-nudge`), then
 `PLAN_TIME_STOPS_ENABLED`, `PREMARKET_PREP_ENABLED`, `RADAR_ALERTS_ENABLED` and `THESIS_WATCH_ENABLED`
 (undo copy `backend.env.before-four-pings`). Every one passes through the [phone ping policy](#phone-ping-policy).
-Cost estimates use $2 / $10 per million input/output tokens for Sonnet 5.5
+Cost estimates use $4 / $20 per million input/output tokens for Opus 5.6
+($0.20 cache read, $5 cache write) and $2 / $10 for Sonnet 5.6 and 5.5
 ($0.10 cache read, $2.50 cache write). These are estimates only; the Anthropic
 Console is authoritative.
 
@@ -6235,7 +6236,7 @@ python -m scripts.copilot_eval export --out data/copilot_eval/owner-cases.jsonl 
   as a percent of a fraction, or as the gap between two values of one result,
   also as a percentage; clock times, dates in ISO, M/D or month-name form,
   expiries, ids and counts up to 3 are skipped), `no_reread`, `unsupported`, `no_orders`, `verdict_in`, `tools_any`,
-  `tools_none`. The optional judge scores six rubric items 1–5 with Opus 5.5
+  `tools_none`. The optional judge scores six rubric items 1–5 with Opus 5.6
   through the structured-answer runner (`backend/scripts/copilot_eval_rubric.md`,
   its hash recorded); it needs the API runner from the API migration and its own
   `--max-cost-usd`.

@@ -2061,6 +2061,8 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                 if not tool_uses:
                     if final.stop_reason == "max_tokens":
                         yield {"type": "error", "code": "truncated", "message": "The answer hit its length limit."}
+                    elif final.stop_reason not in (None, "end_turn", "stop_sequence"):  # e.g. a full context window
+                        yield {"type": "error", "code": "model_output", "message": f"The answer stopped early ({final.stop_reason})."}
                     break
                 if final.stop_reason == "max_tokens":
                     yield {"type": "error", "code": "truncated", "message": "A tool request was cut off; nothing ran."}

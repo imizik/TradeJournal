@@ -120,10 +120,15 @@ def ask(system: str, message: str, schema: dict, *, model: str | None = None, ti
     provider = provider or ("anthropic" if client is not None else providers.selected())
     if client is None and not providers.configured(provider):
         raise ApiUnavailable(providers.missing(provider))
-    exceeded, monthly_spent, monthly_cap = copilot_spend.monthly_status()
-    if exceeded:
-        copilot_spend.record_refused(kind=kind, source=source, backend="api_background", code="monthly_budget")
-        raise ApiUnavailable(copilot_spend.monthly_budget_message(monthly_spent, monthly_cap))
+
+    def check_month():
+        exceeded, monthly_spent, monthly_cap = copilot_spend.monthly_status()
+        if exceeded:
+            copilot_spend.record_refused(kind=kind, source=source, backend="api_background", code="monthly_budget")
+            raise ApiUnavailable(copilot_spend.monthly_budget_message(monthly_spent, monthly_cap))
+
+    check_month()
+    wasted_usd = 0.0
     model = copilot.model_id(model or os.environ.get("TJ_PLAN_REVIEW_MODEL") or DEFAULT_MODEL)
     limit = timeout or float(os.environ.get("TJ_PLAN_REVIEW_TIMEOUT") or DEFAULT_TIMEOUT)
     model = providers.model_for(provider, model)
@@ -156,11 +161,12 @@ def ask(system: str, message: str, schema: dict, *, model: str | None = None, ti
         final = send()
         if final.stop_reason == SCHEMA_FAILED:
             wasted = _usage_of(final)
+            wasted_usd = copilot.cost_usd(final.model or model, wasted)
             copilot_spend.record(
-                {"backend": "api_background", "model": final.model or model, "rounds": 1, "usage": wasted,
-                 "cost_usd": copilot.cost_usd(final.model or model, wasted),
+                {"backend": "api_background", "model": final.model or model, "rounds": 1, "usage": wasted, "cost_usd": wasted_usd,
                  "total_ms": round((time.monotonic() - started) * 1000)},
                 kind=kind, source=source, error=SCHEMA_FAILED, effort=effort)
+            check_month()
             final = send()
         usage = _usage_of(final)
         text = next((b.text for b in reversed(final.content) if b.type == "text"), "")
@@ -180,7 +186,7 @@ def ask(system: str, message: str, schema: dict, *, model: str | None = None, ti
         raise ApiCallFailed("The answer was not JSON.") from exc
     if not isinstance(data, dict):
         raise ApiCallFailed("The answer was not an object.")
-    return ApiAnswer(data=data, model=used_model, usd=usd, provider=provider,
+    return ApiAnswer(data=data, model=used_model, usd=usd + wasted_usd, provider=provider,
                      input_tokens=usage["input_tokens"] + usage["cache_read_input_tokens"] + usage["cache_creation_input_tokens"],
                      output_tokens=usage["output_tokens"], seconds=elapsed_s)
 

@@ -94,12 +94,25 @@ def test_ask_sends_an_answer_that_missed_its_schema_once_more_and_records_both(m
     monkeypatch.setattr("app.ai.copilot_spend.record", lambda metrics, **kw: rows.append((kw["error"], metrics["cost_usd"])))
     cut = message(text('{"verdict": "o'), stop_reason="schema_enforcement_failed", model="claude-opus-5-6", input_tokens=1000, output_tokens=100)
     client = FakeAnthropic([cut, json_message({"verdict": "ok"}, model="claude-opus-5-6", input_tokens=1000, output_tokens=100)])
-    assert api_runner.ask("s", "m", SCHEMA, client=client).data == {"verdict": "ok"}
+    found = api_runner.ask("s", "m", SCHEMA, client=client)
+    assert found.data == {"verdict": "ok"} and found.usd == pytest.approx(0.012)  # what both attempts cost
     assert client.requests[0] == client.requests[1] and rows == [("schema_enforcement_failed", 0.006), (None, 0.006)]
     again = FakeAnthropic([cut, cut])
     with pytest.raises(api_runner.ApiCallFailed, match="schema_enforcement_failed"):
         api_runner.ask("s", "m", SCHEMA, client=again)
     assert len(again.requests) == 2
+
+
+def test_ask_does_not_resend_once_the_first_attempt_spent_the_month(monkeypatch):
+    spent = [99.9]
+    monkeypatch.setattr("app.ai.copilot_spend.monthly_status", lambda: (spent[0] >= 100, spent[0], 100.0))
+    monkeypatch.setattr("app.ai.copilot_spend.record", lambda metrics, **kw: spent.__setitem__(0, spent[0] + metrics["cost_usd"]))
+    monkeypatch.setattr("app.ai.copilot_spend.record_refused", lambda **kw: None)
+    cut = message(text("{"), stop_reason="schema_enforcement_failed", model="claude-opus-5-6", input_tokens=50_000, output_tokens=100)
+    client = FakeAnthropic([cut, json_message({"verdict": "ok"})])
+    with pytest.raises(api_runner.ApiUnavailable):
+        api_runner.ask("s", "m", SCHEMA, client=client)
+    assert len(client.requests) == 1
 
 
 def test_ask_reads_the_last_text_block():

@@ -113,7 +113,8 @@ monitor's loop (``level_alert_monitor.py``), at most every ``RUN_SECONDS``:
   position from an earlier day always has) and whose price is at or under the cut line (30% under the FIRST buy, never
   the average) gets one alert, then another every ``DEEP_RED_REPEAT_MINUTES`` while it stays there, at most
   ``DEEP_RED_MAX_PER_DAY`` a session. The price is the quote midpoint, else a last trade from the past
-  ``DEEP_RED_LAST_SECONDS`` (a collapsing option's quote is often too wide to judge). It stops for the day when he sells
+  ``DEEP_RED_LAST_SECONDS`` (a collapsing option's quote is often too wide to judge), else today's ask while there is
+  still a bid (``deep_red_price``). It stops for the day when he sells
   any of it (fewer contracts than at the last alert) or taps I cut it, and starts again the next session if still held
   and still under. The generation is the session's date ordinal times 100 plus the repeat number. With it on, the
   one-hour alert is not written (this covers its only sent case).
@@ -281,18 +282,20 @@ def held_minutes(opened_at: datetime, today: date, minute: int, regular) -> int:
     return minute - max(opened_at.hour * 60 + opened_at.minute, regular[1])
 
 
-def deep_red_price(mark: dict | None, quote, now: float) -> tuple[str, float] | None:
+def deep_red_price(mark: dict | None, quote, now: float, since: float) -> tuple[str, float] | None:
     """The price (dollars a contract) the deep-red state is judged on, and its source: the quote midpoint when it can be
-    judged, else a last trade from the past ``DEEP_RED_LAST_SECONDS``, else the ask while there is still a live bid (a
-    dying contract at $0.02 x $0.05 has no midpoint and may not trade for an hour, and it is worth no more than its ask);
-    None when none. With no bid there is nothing left to sell, so nothing to say."""
+    judged, else a last trade from the past ``DEEP_RED_LAST_SECONDS``, else the ask while there is still a bid (a dying
+    contract at $0.02 x $0.05 has no midpoint and may not trade for an hour, and it is worth no more than its ask); None
+    when none. A dying contract's quote may stand unchanged for a long time, so the ask counts at any age back to
+    ``since`` (today's open, or the first buy): yesterday's ask beside this morning's bid proves nothing. With no bid
+    there is nothing left to sell, so nothing to say."""
     if mark and mark.get("mark") is not None:
         return "quote", float(mark["mark"])
     last, stamp = getattr(quote, "last", None), getattr(quote, "trade_date", None)
     if last and stamp and 0 <= now - stamp / 1000 <= DEEP_RED_LAST_SECONDS:
         return "last_trade", round(float(last) * 100, 6)
-    ask = getattr(quote, "ask", None)
-    if mark and mark.get("bid") and ask and ask * 100 >= mark["bid"]:
+    bid, ask = getattr(quote, "bid", None), getattr(quote, "ask", None)
+    if bid and ask and ask >= bid > 0 and all(at and since <= at / 1000 <= now + MAX_QUOTE_AGE for at in (quote.bid_date, quote.ask_date)):
         return "ask", round(float(ask) * 100, 6)
     return None
 
@@ -1219,9 +1222,13 @@ class PositionAlerts:
             return []
         if held_minutes(position["opened_at"], today, minute, regular) < HOLD_MINUTES:
             return []
-        seen = deep_red_price(mark, quote, now)
+        opens = datetime.combine(today, datetime.min.time(), ET).timestamp() + regular[1] * 60
+        bought = position["opened_at"].replace(second=0, microsecond=0, tzinfo=ET).timestamp()
+        seen = deep_red_price(mark, quote, now, max(opens, bought))
         if seen is None or seen[1] > cut + 1e-9:
             return []
+        if seen[0] == "ask":  # the standing bid beside it, which ``judged_quote`` drops once it is two minutes old
+            mark = {"mark": None, "bid": round(quote.bid * 100, 2), "quoted_at": quote.bid_date / 1000}
         low, high = deep_red_generation(today, 0), deep_red_generation(today, 100)
         sent = db.exec(select(PositionAlert).where(
             PositionAlert.account_id == position["account_id"], PositionAlert.source_key.in_(position["entry_keys"]),
