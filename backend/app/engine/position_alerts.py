@@ -283,12 +283,17 @@ def held_minutes(opened_at: datetime, today: date, minute: int, regular) -> int:
 
 def deep_red_price(mark: dict | None, quote, now: float) -> tuple[str, float] | None:
     """The price (dollars a contract) the deep-red state is judged on, and its source: the quote midpoint when it can be
-    judged, else a last trade from the past ``DEEP_RED_LAST_SECONDS``; None when neither."""
+    judged, else a last trade from the past ``DEEP_RED_LAST_SECONDS``, else the ask while there is still a live bid (a
+    dying contract at $0.02 x $0.05 has no midpoint and may not trade for an hour, and it is worth no more than its ask);
+    None when none. With no bid there is nothing left to sell, so nothing to say."""
     if mark and mark.get("mark") is not None:
         return "quote", float(mark["mark"])
     last, stamp = getattr(quote, "last", None), getattr(quote, "trade_date", None)
     if last and stamp and 0 <= now - stamp / 1000 <= DEEP_RED_LAST_SECONDS:
         return "last_trade", round(float(last) * 100, 6)
+    ask = getattr(quote, "ask", None)
+    if mark and mark.get("bid") and ask and ask * 100 >= mark["bid"]:
+        return "ask", round(float(ask) * 100, 6)
     return None
 
 
@@ -897,9 +902,12 @@ def _base_message(alert: PositionAlert, close_label: str | None = None, minutes_
         cut, first, repeat = facts.get("cut"), facts.get("first_price"), facts.get("repeat") or 0
         price = alert.cross_price
         down = f"{(price / first - 1) * 100:+.0f}% from your first buy" if price is not None and first else "past your cut line"
+        if alert.cross_source == "ask" and price is not None and first:
+            down = f"at least {int((1 - price / first) * 100)}% under your first buy"
         held_for = f", held {facts['held']}" if facts.get("held") else ""
         again = f" (reminder {repeat + 1})" if repeat else ""
-        source = "" if alert.cross_source == "quote" else f"Last trade {_premium(price)} (the quote is too wide to judge). "
+        source = ("" if alert.cross_source == "quote" else f"Bid {_premium(alert.bid)}, ask {_premium(price)}, no recent trade. "
+                  if alert.cross_source == "ask" else f"Last trade {_premium(price)} (the quote is too wide to judge). ")
         line = f"Your cut line ${cut / 100:,.2f}" if cut is not None else "Your cut line"
         return (f"{name} {down}{held_for}. Cut it.{again}",
                 _lines(f"{source}{line}: 30% under the first buy, held past the hour, is out. {held}.",

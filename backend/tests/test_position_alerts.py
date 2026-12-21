@@ -1990,6 +1990,31 @@ def test_deep_red_reads_a_recent_last_trade_when_the_quote_is_too_wide(engine, w
     assert body.startswith("Last trade $1.20 (the quote is too wide to judge).")
 
 
+@pytest.mark.parametrize("bid, ask, fires", [(0.02, 0.05, True), (0.50, 2.50, True), (0.50, 3.50, False), (0.0, 0.05, False)])
+def test_deep_red_reads_the_ask_of_a_dying_contract_nobody_is_trading(engine, world, deep_red_on, bid, ask, fires):
+    """No midpoint to judge and no trade in the last five minutes: an ask at or under the $2.80 cut line still proves it.
+    An ask over the line proves nothing, and with no bid there is nothing left to sell."""
+    clock, _, watcher = world
+
+    def dying(symbols):
+        now = int(clock() * 1000)
+        return {s: TradierQuote(symbol=s, bid=bid, ask=ask, last=1.20, trade_date=now - 3_600_000, bid_date=now, ask_date=now - 900_000)
+                for s in symbols}
+
+    watcher.quotes = dying
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 2, 400, "2026-10-21T09:45")
+    run_at(clock, watcher, WED, "10:45", "10:50")
+    assert len(deep_reds(engine)) == int(fires)
+    if (bid, ask) == (0.02, 0.05):
+        [alert] = alerts(engine)
+        assert (alert.mark, alert.bid, alert.cross_source, alert.cross_price) == (None, 2, "ask", 5)
+        with Session(engine) as db:
+            title, body, _ = position_alerts.message(alert, facts=position_alerts.deep_red_facts(db, alert))
+        assert title.startswith("SNDK 230C at least 98% under your first buy") and title.endswith("Cut it.")
+        assert body.startswith("Bid $0.02, ask $0.05, no recent trade. Your cut line $2.80")
+
+
 def test_deep_red_is_off_by_default_and_skips_longer_dated_options(engine, world, monkeypatch):
     clock, quotes, watcher = world
     monkeypatch.setenv("POSITION_ALERTS_ENABLED", "true")
