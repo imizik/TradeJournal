@@ -117,8 +117,10 @@ export type DeskBook = {
   tick?: { quote: string; scale: number; cost: number; quantity: number; sign: 1 | -1 } | null;
   /** A long option bought at more than one price: its open lots [contracts, dollars a contract], oldest first. */
   lots?: [number, number][] | null;
-  /** For an option: the next trading day (market calendar, holidays known) and the size guard's cap, from the server. */
+  /** For an option: the next trading day (market calendar, holidays known), today's regular close as a minute of the New
+   * York day (780 on an early close; null when closed or unknown) and the size guard's cap, from the server. */
   next_session?: string | null;
+  session_close?: number | null;
   size_cap?: number;
   /** A held option's terms for its standing (``_option_terms`` / ``_live_terms`` in copilot_desk.py; ``optionStanding`` in
    * optionStanding.ts): contract, side, size, cost a contract and the Greeks with their source and time. Null for a stock. */

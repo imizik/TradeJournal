@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 from app.engine import robinhood_book as rb
 from app.engine import robinhood_read as rh
 from app.models import Fill, Trade
+from app.routers import copilot_desk
 from tests.robinhood_fake import GUIDE, SECRETS, FakeRobinhood, instrument, option_position, option_quote, token_file
 from tests.test_copilot_desk import desk, read  # noqa: F401  (fixtures)
 from tests.test_copilot_plans import NBIS, T0, alert, engine, quotes  # noqa: F401  (fixtures)
@@ -396,7 +397,7 @@ def test_robinhood_only_positions_are_new_and_journal_only_ones_not_on_robinhood
                                  "account": {"label": "MCP", "masked": "••7884"}, "live": "new",
                                  "option": {"side": "put", "strike": 30.0, "expiry": "2026-11-27", "direction": "long", "quantity": 1.0,
                                             "multiplier": 100.0, "cost": 120.0,
-                                            "greeks": apld["book"]["option"]["greeks"]}}
+                                            "greeks": apld["book"]["option"]["greeks"]}, **copilot_desk._guard_terms()}
     assert apld["book"]["option"]["greeks"]["source"] == "robinhood" and apld["book"]["option"]["greeks"]["theta"] == -0.12
     assert apld["path"] == "/copilot-lab?symbol=APLD" and apld["close"] is None and apld["horizon"] is None
 

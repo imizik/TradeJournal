@@ -87,9 +87,10 @@ def _lab_on() -> bool:
 
 def last_trading_day(calendar, day: date) -> bool:
     """``day`` is a trading day and no later weekday of its week is one: Friday, or the day before a Friday holiday."""
-    if day.weekday() >= 5 or not _trading_day(calendar, day):
+    from app.engine.position_alerts import trading_days_after
+    if not _trading_day(calendar, day):
         return False
-    return not any(_trading_day(calendar, day + timedelta(days=k)) for k in range(1, 5 - day.weekday()))
+    return trading_days_after(calendar, day, 1)[0] > day + timedelta(days=6 - day.weekday())
 
 
 # --------------------------------------------------------------------------- the review

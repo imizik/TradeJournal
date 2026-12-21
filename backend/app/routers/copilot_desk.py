@@ -449,8 +449,9 @@ def _book_state(kinds: set[str], planned: bool, gave_back: bool, usd: float | No
 
 def _guard_terms(now: datetime | None = None) -> dict:
     """What the desk's guards (``frontend/lib/guards.ts``) take from the server: the next trading day after today in
-    New York from the market calendar's known sessions (so a holiday counts; weekdays when the calendar has none) and the
-    size guard's cap (``SIZE_GUARD_CAP``), so the desk's "sell N" line agrees with the phone's."""
+    New York from the market calendar's known sessions (so a holiday counts; weekdays when the calendar has none), today's
+    regular close as a minute of the New York day (780 on an early close; None when closed or unknown: 16:00 stands) and
+    the size guard's cap (``SIZE_GUARD_CAP``), so the desk's "sell N" line agrees with the phone's."""
     from app.engine.chart_calendar import chart_calendar
     from app.engine.fill_interrupts import size_cap
     from app.engine.position_alerts import trading_days_after
@@ -461,7 +462,8 @@ def _guard_terms(now: datetime | None = None) -> dict:
             return chart_calendar.stored(day)
     day = (now or datetime.now(UTC)).astimezone(ET).date()
     after = trading_days_after(Stored(), day, 1)
-    return {"next_session": after[0].isoformat() if after else None, "size_cap": size_cap()}
+    return {"next_session": after[0].isoformat() if after else None, "session_close": (Stored.hours(day) or {}).get("close"),
+            "size_cap": size_cap()}
 
 
 def _book(row: dict, plan: dict | None, flagged: dict | None) -> dict:
@@ -973,7 +975,7 @@ def _live_book(db: Session, found: dict, rows: list[dict], snapshot: dict, accou
                    path=f"/copilot-lab?{urlencode({'symbol': live['symbol']})}")
         row["book"] = {"usd": live["usd"], "pct": live["pct"], "expiry": live["expiry"], "days_held": None, "track": None,
                        "state": "no_plan", "planned": False, "stop_pct": None, **facts(live), "live": "new",
-                       "option": _live_terms(live, as_of)}
+                       "option": _live_terms(live, as_of), **(_guard_terms() if live["instrument"] == "option" else {})}
         new.append(row)
     return new
 

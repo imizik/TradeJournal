@@ -305,6 +305,11 @@ def test_when_the_plan_ends_today_the_figures_are_folded_for_the_next_close():
     assert swing["show"] is True and swing["until_source"] == "swing horizon"
 
 
+def test_the_next_close_after_christmas_eve_is_mondays():
+    end, source, _ = play_check.hold_until(datetime(2026, 12, 24, 11, 0, tzinfo=ET), None, None)
+    assert (end, source) == (datetime(2026, 12, 28, 16, 0, tzinfo=ET), "next close")
+
+
 def test_a_put_compares_short_shares_said_as_not_in_a_roth():
     put = oc(90, "put", mid=2.00, delta=-0.30, theta=-0.08)
     found = play_check.overnight(symbol="NBIS", traded=put, chain=chain(put, oc(95, mid=4.0, delta=0.55, theta=-0.1),

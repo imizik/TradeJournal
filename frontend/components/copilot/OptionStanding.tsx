@@ -135,7 +135,7 @@ export function OptionStanding({ row, rows, fallback = null, levels = {}, earnin
   const greeks = greeksLine(s.greeks);
   const missing = [s.decayPerDay === null && "decay", s.perDollar === null && "delta", s.ivPct === null && "IV"].filter((part): part is string => !!part);
   const days = s.daysLeft < 0 ? "Expired" : s.expiryNote ? `${s.expiryNote} · ${s.daysLeft}d` : `${s.daysLeft}d left`;
-  const what = whatIfModel(read.terms, { price: stock?.last, worth: s.worth, day: todayNewYork(), nyMinute: nyMinuteNow() });
+  const what = whatIfModel(read.terms, { price: stock?.last, worth: s.worth, day: todayNewYork(), nyMinute: nyMinuteNow(), close: row.book?.session_close });
   return (
     <div className="space-y-2">
     <div data-testid="option-standing" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">

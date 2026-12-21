@@ -201,10 +201,11 @@ export function impliedVol(side: "call" | "put", spot: number, strike: number, y
   return (lo + hi) / 2;
 }
 
-/** Years from now to expiry's 16:00 close: whole days to ``expiry`` from ``day`` plus what is left of today, given the
- * New York minute of the day now (0–1439). Never negative. */
-export const yearsLeft = (expiry: string, day: string, nyMinute: number) =>
-  Math.max(0, daysLeft(expiry, day) * 1440 + CLOSE_MINUTE - nyMinute) / MINUTES_A_YEAR;
+/** Years from now to expiry's close: whole days to ``expiry`` from ``day`` plus what is left of today, given the New York
+ * minute of the day now (0–1439). The close is 16:00, or ``close`` (today's, early on a half day) for an option that
+ * expires today. Never negative. */
+export const yearsLeft = (expiry: string, day: string, nyMinute: number, close: number | null = null) =>
+  Math.max(0, daysLeft(expiry, day) * 1440 + (expiry === day && close ? close : CLOSE_MINUTE) - nyMinute) / MINUTES_A_YEAR;
 
 /** ``day`` (YYYY-MM-DD) moved by ``n`` calendar days. */
 export function addDays(day: string, n: number): string {
@@ -237,8 +238,8 @@ export type WhatIfModel = {
  * The what-if's inputs for one held option, or a plain reason it has none (no IV, no stock price, a model that cannot
  * reproduce today's mark). Null for anything ``optionStanding`` does not read as a single long call or put.
  */
-export function whatIfModel(terms: OptionTerms | null | undefined, { price, worth, day, nyMinute }: {
-  price: number | null | undefined; worth: number | null | undefined; day: string; nyMinute: number;
+export function whatIfModel(terms: OptionTerms | null | undefined, { price, worth, day, nyMinute, close }: {
+  price: number | null | undefined; worth: number | null | undefined; day: string; nyMinute: number; close?: number | null;
 }): WhatIfModel | { reason: string } | null {
   const leg = readable(terms);
   if (!leg) return null;
@@ -247,7 +248,7 @@ export function whatIfModel(terms: OptionTerms | null | undefined, { price, wort
   if (!finite(price) || price <= 0) return { reason: "no stock price" };
   if (leg.expiry < day) return { reason: "expired" };
   const size = leg.quantity * leg.multiplier;
-  const yearsNow = yearsLeft(leg.expiry, day, nyMinute);
+  const yearsNow = yearsLeft(leg.expiry, day, nyMinute, close);
   const base = { side: leg.side, strike: leg.strike, expiry: leg.expiry, size, day, price, yearsNow, givenIv: given,
     cost: leg.cost === null ? null : leg.cost * leg.quantity };
   const mark = finite(worth) && worth > 0 ? worth / size : null;

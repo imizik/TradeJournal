@@ -651,4 +651,8 @@ def test_the_desk_guard_terms_know_holidays_and_the_cap(monkeypatch):
                         else {"status": "open", "open": 570, "close": 960})
     monkeypatch.setenv("SIZE_GUARD_CAP", "1500")
     terms = desk_router._guard_terms(datetime(2026, 12, 7, 15, 0, tzinfo=UTC))
-    assert terms == {"next_session": "2026-12-09", "size_cap": 1500.0}
+    assert terms == {"next_session": "2026-12-09", "session_close": 960, "size_cap": 1500.0}
+    monkeypatch.setattr(chart_calendar, "stored", lambda day: {"status": "closed", "close": None} if day == date(2026, 12, 25) or day.weekday() >= 5
+                        else {"status": "open", "open": 570, "close": 780 if day == date(2026, 12, 24) else 960})
+    terms = desk_router._guard_terms(datetime(2026, 12, 24, 15, 0, tzinfo=UTC))  # Christmas Eve: a 13:00 close, then Monday
+    assert (terms["session_close"], terms["next_session"]) == (780, "2026-12-28")

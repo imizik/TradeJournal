@@ -18,7 +18,8 @@ export const SIZE_CAP = 1000;
 const SHORT_DATED_DAYS = 3;
 const OPEN_MINUTE = 9 * 60 + 30;
 const HOUR = 60;
-const CLOSE_MINUTE = 16 * 60;
+/** The usual close, 16:00 New York, where the server does not say today's (``book.session_close``). */
+export const CLOSE_MINUTE = 16 * 60;
 
 /** New York wall-clock parts of an epoch-milliseconds moment. */
 function nyParts(ms: number): { day: string; minute: number } {
@@ -111,7 +112,7 @@ export function guardsFor(book: DeskBook | undefined, instrument: string | null,
   const opened = book.opened_at ? Date.parse(book.opened_at) : NaN;
   if (Number.isFinite(opened) && days >= 0 && days <= SHORT_DATED_DAYS) {
     const first = nyParts(opened);
-    if (first.day === now.day && now.minute < CLOSE_MINUTE) {  // after the close there is no hour left to watch
+    if (first.day === now.day && now.minute < (book.session_close ?? CLOSE_MINUTE)) {  // after the close there is no hour left to watch
       const due = Math.max(first.minute, OPEN_MINUTE) + HOUR;
       hour = { state: now.minute < due ? "waiting" : pastCut ? "under" : "up", at: clock(due) };
     } else if (first.day < now.day && pastCut) {

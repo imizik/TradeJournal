@@ -328,8 +328,9 @@ def breakeven(legs: list[dict], cost: float, spot: float, at: datetime) -> float
 
 def hold_until(now: datetime, time_stop: dict | None, horizon: str | None) -> tuple[datetime, str, bool]:
     """When the hold ends (aware New York), what set it, and whether it runs past today's close: the plan's pending
-    time stop, else a swing or long horizon's days to that day's close, else the next weekday's close (a day horizon
+    time stop, else a swing or long horizon's days to that day's close, else the next trading day's close (a day horizon
     a time stop due today, or no plan for time: the overnight figures then answer "if I held it to the next close")."""
+    from app.engine.position_alerts import trading_days_after
     today = now.date()
     stop = None
     if time_stop and time_stop.get("state") == "pending" and time_stop.get("due_at"):
@@ -339,10 +340,7 @@ def hold_until(now: datetime, time_stop: dict | None, horizon: str | None) -> tu
     # A time stop due today ends the hold today, whatever the horizon: the folded figures answer the next close.
     if stop is None and horizon in HOLD_DAYS:
         return datetime.combine(today + timedelta(days=HOLD_DAYS[horizon]), CLOSE, ET), f"{horizon} horizon", True
-    day = today + timedelta(days=1)
-    while day.weekday() >= 5:
-        day += timedelta(days=1)
-    return datetime.combine(day, CLOSE, ET), "next close", False
+    return datetime.combine(trading_days_after(None, today, 1)[0], CLOSE, ET), "next close", False
 
 
 # --- Holding overnight: the alternatives -----------------------------------------------------------------------------

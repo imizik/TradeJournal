@@ -39,6 +39,11 @@ def _macro() -> dict:
         return {"market_closed": [], "events": []}
 
 
+def market_closures() -> set[str]:
+    """The published NYSE full-day closures (ISO dates)."""
+    return set(_macro().get("market_closed", []))
+
+
 def trading_days_until(today: date, target: date, closed: Iterable[str]) -> int | None:
     """Trading days after ``today`` through ``target``: 0 on the day itself, None once past. Weekends and the macro
     calendar's NYSE closures are not trading days."""
@@ -97,7 +102,7 @@ def tags(symbols: Iterable[str], held: dict[str, list[date]], today: date, hidde
     except Exception:  # noqa: BLE001 -- the tags are extra; never a guessed one
         log.warning("desk events: the earnings cache could not be read", exc_info=True)
         return {**base, "state": "unavailable"}
-    closed = _macro().get("market_closed", [])
+    closed = market_closures()
     rows = {}
     for symbol in wanted:
         found = tag(symbol, (blocks.get(symbol) or {}).get("next"), today, held.get(symbol, []), closed)

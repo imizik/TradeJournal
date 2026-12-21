@@ -451,11 +451,16 @@ def same_day_due(opened_at: datetime, expiration: date, today: date, regular) ->
 
 
 def trading_days_after(calendar, day: date, count: int) -> list[date]:
-    """The ``count`` trading days after ``day``, from the market calendar (weekdays when it is unavailable)."""
+    """The ``count`` trading days after ``day``, from the market calendar. A day it does not have (it has no later months,
+    or is unavailable) counts as a weekday, less the published NYSE closures: New Year's Eve looks past New Year's Day."""
+    from app.engine.desk_events import market_closures
+    shut = market_closures()
     found, probe = [], day
     while len(found) < count and probe < day + timedelta(days=4 * count + 10):
         probe += timedelta(days=1)
         hours = calendar.hours(probe) if calendar is not None else None
+        if hours is None and probe.isoformat() in shut:
+            continue
         if any(w[0] == "regular" for w in session_windows(probe, hours)):
             found.append(probe)
     return found

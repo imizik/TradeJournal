@@ -65,6 +65,8 @@ test("hour guard: waiting until the hour mark, then up, amber under the cut line
   expect(guardsFor(BOOK({ expiry: "2026-12-18" }), "x", ny("2026-12-07T11:13:00"), false).hour).toBeNull();
   // After the close there is no hour left to watch.
   expect(guardsFor(book, "x", ny("2026-12-07T16:05:00"), true).hour).toBeNull();
+  // A half day ends at the server's close: 13:05 is after it.
+  expect(guardsFor(BOOK({ session_close: 780 }), "x", ny("2026-12-07T13:05:00"), true).hour).toBeNull();
 });
 
 test("cut, don't add: an add below cost on a 0-3 DTE option over the cap is guarded, whatever the expiry", () => {
