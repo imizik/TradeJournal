@@ -38,6 +38,24 @@ def _load_script():
     return module
 
 
+def test_codex_isolated_and_fails_closed(monkeypatch):
+    script = _load_script()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+
+    def fake(cmd, **kwargs):
+        assert set(kwargs["env"]) == {"HOME", "PATH"}
+        assert kwargs["input"] == "system\n\nbrief"
+        assert cmd[cmd.index("--sandbox") + 1] == "read-only"
+        assert "shell_tool" in cmd and 'forced_login_method="chatgpt"' in cmd
+        assert json.loads(Path(cmd[cmd.index("--output-schema") + 1]).read_text()) == IDEAS_SCHEMA
+        Path(cmd[cmd.index("--output-last-message") + 1]).write_text("{}")
+
+    monkeypatch.setattr(script.subprocess, "run", fake)
+    with pytest.raises(SystemExit, match="invalid strategy proposal"):
+        script.codex_proposer("system", "brief")
+
+
 def walk(seed: int, first: date, last: date) -> dict[date, list[dict]]:
     rng = random.Random(seed)
     price, days, day = 100.0, {}, first
@@ -217,7 +235,15 @@ def test_the_ledger_command_prints_the_count_and_the_bar(script, capsys):
 
 
 def test_the_committed_specs_parse_and_keep_their_ids():
-    specs = {path.stem: parse_spec(json.loads(path.read_text())) for path in sorted((RESEARCH / "specs").glob("*.json"))}
+    from scripts import factory_etf
+
+    specs = {}
+    for path in sorted((RESEARCH / "specs").glob("*.json")):
+        raw = json.loads(path.read_text())
+        if path.stem == f"search-{factory_etf.ID}":
+            assert raw == factory_etf.SPEC
+        else:
+            specs[path.stem] = parse_spec(raw)
     assert {"recovery_swing_v0.1", "recovery_swing_v0.1_logistic", "vwap_reclaim_v0.1", "failed_breakout_v0.1"} <= set(specs)
     # The ledger's hand-research line for the NBIS swing shares this id, so it is counted once, and
     # every judged spec keeps the id the ledger recorded for it.

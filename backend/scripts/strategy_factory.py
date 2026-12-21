@@ -11,7 +11,7 @@ exam on the locked holdout) and appends the result to `research/ledger.jsonl`.
 a brief (`app/engine/factory_brief.py`), they are judged, and the week's
 report goes to `research/reports/`; `notify` sends its summary to the phone.
 The idea model answers the brief `--dry-run` wrote, and `--answer` judges that
-answer. `--use-api`, which `scripts/factory_week.sh` passes every week, asks the selected model
+answer. The weekly wrapper uses signed-in Codex (`--codex`). `--use-api` asks the selected model
 through its API on API credits instead; a Claude Code session can answer
 by hand (`/factory-week`).
 See docs/strategy-factory.md.
@@ -46,6 +46,7 @@ import pickle
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -327,6 +328,35 @@ def command_run(args: argparse.Namespace, store: BarStore, progress: Callable[[s
 # --- the weekly loop -----------------------------------------------------------------
 
 Proposer = Callable[[str, str], tuple[dict[str, Any], str]]
+
+
+def codex_proposer(system: str, text: str) -> tuple[dict[str, Any], str]:
+    """Use the Mac's signed-in Codex plan without passing journal credentials or loading .env."""
+    home = Path.home()
+    node = home / ".local/node/bin"
+    env = {"HOME": str(home), "PATH": f"{node}:/usr/bin:/bin:/usr/sbin:/sbin"}
+    with tempfile.TemporaryDirectory() as folder:
+        schema, answer = Path(folder) / "schema.json", Path(folder) / "ideas.json"
+        schema.write_text(json.dumps(IDEAS_SCHEMA))
+        cmd = [str(node / "codex"), "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral",
+               "--skip-git-repo-check", "--sandbox", "read-only", "--model", "gpt-6.2-sol",
+               "-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
+               "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0", "-c", "mcp_servers={}",
+               "-c", "features.skip_host_skill_discovery=true", "--output-schema", str(schema),
+               "--output-last-message", str(answer)]
+        for feature in ("shell_tool", "plugins", "hooks", "multi_agent", "memories", "view_image",
+                        "apps", "browser_use", "computer_use", "image_generation", "code_mode_host",
+                        "workspace_dependencies", "sleep_tool", "goals", "tool_suggest", "multi_agent_v2"):
+            cmd.extend(["--disable", feature])
+        try:
+            subprocess.run([*cmd, "-"], input=system + "\n\n" + text, text=True, cwd=folder, env=env,
+                           timeout=900, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            result = json.loads(answer.read_text())
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise SystemExit("Codex proposal failed. Check the Mac CLI and ChatGPT sign-in.") from exc
+        if answer_problem(result):
+            raise SystemExit("Codex returned an invalid strategy proposal.")
+        return result, "Codex (gpt-6.2-sol)"
 
 
 def claude_proposer(system: str, text: str) -> tuple[dict[str, Any], str]:
@@ -623,6 +653,7 @@ def main(
                                                   "a Claude Code session; no API call")
     week.add_argument("--answer-by", default="Claude in a Claude Code session",
                       help="who wrote --answer, for the report")
+    week.add_argument("--codex", action="store_true", help="ask the signed-in local Codex CLI")
     week.add_argument("--use-api", action="store_true", help="ask the selected API instead, "
                                                              "on API credits")
     week.add_argument("--budget", type=_at_least_one, help="candidates this run may add, in place of what is left "
@@ -636,9 +667,9 @@ def main(
     args = parser.parse_args(argv)
     if args.command == "week":
         ways = [flag for flag, given in (("--dry-run", args.dry_run), ("--answer", args.answer is not None),
-                                         ("--use-api", args.use_api)) if given]
+                                         ("--use-api", args.use_api), ("--codex", args.codex)) if given]
         if len(ways) != 1:
-            parser.error("week needs exactly one of --dry-run, --answer FILE or --use-api "
+            parser.error("week needs exactly one of --dry-run, --answer FILE, --codex or --use-api "
                          f"(given: {' '.join(ways) or 'none'})")
         if args.schema_out is not None and args.brief_out is None:
             parser.error("--schema-out goes with --dry-run --brief-out")
@@ -664,7 +695,8 @@ def main(
         return command_notify(args, sender or publish)
     store = BarStore((source_factory or AlpacaCache)(), args.out, progress)
     if args.command == "week":
-        chosen = proposer or (claude_proposer if args.use_api else answer_file(args.answer, args.answer_by))
+        chosen = proposer or (codex_proposer if args.codex else claude_proposer if args.use_api
+                              else answer_file(args.answer, args.answer_by))
         return command_week(args, store, progress, chosen)
     return command_run(args, store, progress)
 
