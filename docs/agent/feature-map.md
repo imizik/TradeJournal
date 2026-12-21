@@ -321,7 +321,7 @@ see the [prototype notes](../level2-synthetic-prototype.md) and
 - `strategy_factory.py` — judges a strategy spec through the factory's gates
   and appends the result to `research/ledger.jsonl`; `prepare` fetches the SIP
   minute bars it needs (the only step that calls Alpaca); `week` is the weekly
-  loop (it calls Claude) and `notify` sends its summary to the phone. The
+  loop (it calls Codex by default) and `notify` sends its summary to the phone. The
   repository-level `scripts/factory_week.sh` runs them every Sunday from
   launchd in the factory checkout (`docs/strategy-factory.md`)
 
@@ -337,17 +337,10 @@ reason, and ruff lints them without importing them.
   reconciled to. `tests/test_docs_freshness.py` counts code commits past it
   and warns past 30 (it never fails CI); `tests/test_docs_links.py` checks
   names and anchors. The judgement half is `.claude/skills/docs-drift/SKILL.md`.
-  It runs unattended every day as a Claude Code routine in Anthropic's cloud
-  ("Daily docs drift pass" at claude.ai/code/routines), on the Claude plan rather than API
-  credits, so it needs no token, no Mac and no launchd job. From 20 code
-  commits on, and only when no earlier `claude/docs-drift-*` pull request is
-  still open, it runs the pass on a fresh clone of `main`, edits only
-  documentation, moves the marker, runs the docs tests and opens a pull
-  request on `claude/docs-drift-<date>`. It never merges. Its instructions
-  live in the routine, not the repository; each run's log is on its routine
-  page. (Until 2026-10-10 a launchd script on the development Mac ran it
-  with `claude -p`; before that, a desktop scheduled task stalled on a
-  permission prompt on its first run, 2026-09-26.)
+  The TradeJournal daily docs drift automation runs in Codex on the Mac at
+  06:00 local time. With 20 or more code commits and no open drift PR, it
+  reconciles docs in a fresh worktree, updates the marker, runs both docs tests
+  and opens a draft `codex/docs-drift-<date>` PR. It never merges.
 
 ## Reference documents
 
