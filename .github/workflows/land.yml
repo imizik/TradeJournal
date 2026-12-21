@@ -111,7 +111,7 @@ jobs:
             exit 0
           fi
           git fetch --no-tags origin main
-          if git merge --no-edit -m "Merge main into $BRANCH" origin/main; then
+          if git -c merge.conflictStyle=diff3 merge --no-edit -m "Merge main into $BRANCH" origin/main; then
             echo "state=clean" >> "$GITHUB_OUTPUT"
             exit 0
           fi

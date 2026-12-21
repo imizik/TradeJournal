@@ -7,7 +7,7 @@ import re
 import subprocess
 import urllib.request
 
-HUNK = re.compile(r"^<<<<<<< HEAD\n(.*?)^=======\n(.*?)^>>>>>>> origin/main\n?", re.M | re.S)
+HUNK = re.compile(r"^<<<<<<< HEAD\n(.*?)^\|{7} [^\n]*\n^=======\n(.*?)^>>>>>>> origin/main\n?", re.M | re.S)
 MARKER = re.compile(r"^(?:<{7}|={7}|>{7}|\|{7})", re.M)
 ORDERS = ["branch_first", "main_first", "manual"]
 
@@ -59,7 +59,7 @@ def resolve(key):
             raise ValueError("Only ordinary content conflicts are supported")
         source = path.read_bytes().decode()
         matches = list(HUNK.finditer(source))
-        if not matches or "\0" in source or len(MARKER.findall(source)) != 3 * len(matches):
+        if not matches or "\0" in source or len(MARKER.findall(source)) != 4 * len(matches):
             raise ValueError("Unexpected conflict format")
         files[path] = source
         for match in matches:

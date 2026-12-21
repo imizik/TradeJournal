@@ -8,7 +8,8 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[2] / ".github/scripts/land.py"
 
 
-def conflict(root):
+def conflict(root, base=""):
+
     def git(*args, check=True):
         return subprocess.run(["git", *args], cwd=root, check=check, capture_output=True)
 
@@ -16,7 +17,7 @@ def conflict(root):
     git("config", "user.email", "test@example.com")
     git("config", "user.name", "Test")
     path = root / "items.py"
-    path.write_text("items = [\n]\n")
+    path.write_text("items = [\n" + base + "]\n")
     git("add", ".")
     git("commit", "-qm", "base")
     git("checkout", "-qb", "origin/main")
@@ -25,7 +26,7 @@ def conflict(root):
     git("checkout", "-q", "feature")
     path.write_text('items = [\n    "orange",\n]\n')
     git("commit", "-qam", "branch")
-    assert git("merge", "origin/main", check=False).returncode == 1
+    assert git("-c", "merge.conflictStyle=diff3", "merge", "origin/main", check=False).returncode == 1
     return path
 
 
@@ -44,3 +45,14 @@ def test_orders_only(monkeypatch, tmp_path, orders):
         with pytest.raises(ValueError):
             resolve("fixture")
         assert path.read_bytes() == before
+
+
+def test_replacements_never_reach_model(monkeypatch, tmp_path):
+    path = conflict(tmp_path, '    "pear",\n')
+    before = path.read_bytes()
+    monkeypatch.chdir(tmp_path)
+    resolve = runpy.run_path(str(SCRIPT))["resolve"]
+    monkeypatch.setitem(resolve.__globals__, "decide", lambda *_: pytest.fail("sent a replacement"))
+    with pytest.raises(ValueError, match="Unexpected conflict format"):
+        resolve("fixture")
+    assert path.read_bytes() == before
