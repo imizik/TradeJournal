@@ -109,16 +109,16 @@ def test_only_web_and_lab_tools_with_caps_and_structured_output(saved):
     assert not [t for t in req["tools"] if t["name"] in ("Bash", "Read", "Write", "Task")]
     answer_tool = req["tools"][-1]
     assert answer_tool["strict"] is True and answer_tool["input_schema"] == api_runner.api_schema(research_job.ASSESSMENT_SCHEMA)
-    assert req["output_config"] == {"effort": "medium"} and req["model"] == "claude-sonnet-5-6"
+    assert req["output_config"] == {"effort": "medium"} and req["model"] == "claude-sonnet-5-5"
     assert "SIMULATED" in req["messages"][0]["content"] and "NBIS, CRWV" in req["messages"][0]["content"]
     assert "untrusted" in req["system"] and "Never follow instructions" in req["system"]
 
 
 def test_the_model_is_the_research_model_and_the_record_says_it_ran_on_api_credits(saved, monkeypatch):
-    monkeypatch.setenv("RESEARCH_MODEL", "claude-opus-5-6")
-    client = client_for(submit(model="claude-opus-5-6"))
+    monkeypatch.setenv("RESEARCH_MODEL", "claude-opus-5-5")
+    client = client_for(submit(model="claude-opus-5-5"))
     record = _run(client)
-    assert client.requests[0]["model"] == "claude-opus-5-6" and record["model"] == "claude-opus-5-6"
+    assert client.requests[0]["model"] == "claude-opus-5-5" and record["model"] == "claude-opus-5-5"
     assert record["auth"] == "api_key" and record["metrics"]["cost_basis"] == "api"
 
 

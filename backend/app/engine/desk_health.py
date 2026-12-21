@@ -224,12 +224,13 @@ def pings(db: Session) -> dict:
     from app.engine import phone, position_alerts, web_push
     name, transport = "Phone pings", phone.transport()
     if transport is None:  # guards switched on with nowhere to send (a lost push key, say) are a fault
-        return _row("pings", name, "down" if position_alerts.enabled() else "off", "Not set up", None, PINGS_AFFECTS)
+        return (_row("pings", name, "down", "Phone pings are not set up on the server", None, PINGS_AFFECTS) if position_alerts.enabled()
+                else _row("pings", name, "off", "Not set up", None, PINGS_AFFECTS))
     if transport != "web_push":
         return _row("pings", name, "live", f"Live · {'Telegram' if transport == 'telegram' else 'ntfy'}", None, PINGS_AFFECTS)
     devices = web_push.devices(db)
     if not devices:
-        return _row("pings", name, "down", "No phone is signed up", None, PINGS_AFFECTS, PINGS_TURN_ON)
+        return _row("pings", name, "down", "No phone is signed up for pings", None, PINGS_AFFECTS, PINGS_TURN_ON)
     on = [d for d in devices if "guards" in d.get("categories", web_push.CATEGORIES)]
     if not on:  # his own choice in the menu, not a fault
         return _row("pings", name, "off", "Guards are muted on every device", None, PINGS_AFFECTS)

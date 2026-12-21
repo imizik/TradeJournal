@@ -278,7 +278,7 @@ test.describe("the desk he picked", () => {
     let gmail = "live", pings = "live";
     await page.route("**/copilot/desk/health", route => route.fulfill({ json: { as_of: "", now: epoch("2026-11-13T16:00:00Z"), phase: "regular", overall: gmail === "live" ? "ok" : "bad",
       sources: [source("robinhood", "Robinhood", "live", "Live"), source("prices", "Prices", "stale", "Last price 2 min ago"), source("gmail", "Fill emails", gmail, gmail === "live" ? "Live" : "Gmail disconnected · 10:40 AM"),
-        source("pings", "Phone pings", pings, pings === "live" ? "Live · iPhone" : "No phone is signed up")] } }));
+        source("pings", "Phone pings", pings, pings === "live" ? "Live · iPhone" : "No phone is signed up for pings")] } }));
     await picked(page, { width: 1440, height: 900, ready: "position-strip" });
     await expect(page.getByTestId("desk-bell")).toBeVisible();
     await expect(page.getByTestId("desk-blind-bar")).toHaveCount(0); // prices only behind: the status line's dot

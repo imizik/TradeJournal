@@ -2033,6 +2033,19 @@ def test_deep_red_at_the_open_ignores_a_side_left_from_yesterday(engine, world, 
     assert len(deep_reds(engine)) == int(fires)
 
 
+@pytest.mark.parametrize("quoted, traded, last, fires", [("09:50", "09:40", 1.20, True), ("09:40", "09:35", 1.20, False),
+                                                         ("09:50", "10:20", 4.40, False), ("09:50", "10:20", 2.40, True)])
+def test_deep_red_does_not_trust_an_ask_from_before_the_buy_or_under_a_later_trade(engine, world, deep_red_on, quoted, traded, last, fires):
+    clock, _, watcher = world
+    stamp = {at: int(datetime.combine(WED, datetime.strptime(at, "%H:%M").time(), ET).timestamp() * 1000) for at in (quoted, traded)}
+    watcher.quotes = lambda symbols: {s: TradierQuote(symbol=s, bid=1.00, ask=2.60, last=last, trade_date=stamp[traded],
+                                                      bid_date=stamp[quoted], ask_date=stamp[quoted]) for s in symbols}
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T09:45")
+    run_at(clock, watcher, WED, "10:50")
+    assert len(deep_reds(engine)) == int(fires)
+
+
 def test_deep_red_is_off_by_default_and_skips_longer_dated_options(engine, world, monkeypatch):
     clock, quotes, watcher = world
     monkeypatch.setenv("POSITION_ALERTS_ENABLED", "true")

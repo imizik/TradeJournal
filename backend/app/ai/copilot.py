@@ -43,11 +43,9 @@ def _journal_logging() -> None:
 
 _journal_logging()
 
-DEFAULT_MODEL = "claude-opus-5-6"
-# Many-round background jobs on small fixed caps (research jobs, the shadow book) unless RESEARCH_MODEL names another.
-RESEARCH_MODEL = "claude-sonnet-5-6"
+DEFAULT_MODEL = "claude-sonnet-5-5"
 # The models the panel may pick for a turn when COPILOT_MODELS is unset; COPILOT_MODEL is always offered first.
-DEFAULT_MODELS = ("claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2")
+DEFAULT_MODELS = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1")
 DEFAULT_FOLLOWUP_MODEL = "off"  # set from the offline eval (docs/copilot-lab.md § Follow-ups keep the evidence)
 MODEL_ID = re.compile(r"^[a-z0-9][a-z0-9.\-]{0,60}$")
 # "Explain this candle: NBIS 5m at 10:40 ET" (the Charts menu's line), with "on 2026-10-23" for an earlier session.
@@ -58,8 +56,7 @@ BACKENDS = tuple(providers.KEYS)  # what a turn may pick; `fake` is only ever th
 PROGRESS_BETA = "thinking-display-updates-2026-08-18"
 # USD per million tokens: input, output, cache read, 5-minute cache write. Haiku 5.5 is its rate for prompts of
 # 100K tokens or fewer (a copilot turn's prompt stays well under that); longer prompts bill at 5x.
-PRICES = {**providers.OPENAI_PRICES, "claude-sonnet-5-6": (2.00, 10.00, 0.10, 2.50), "claude-opus-5-6": (4.00, 20.00, 0.20, 5.00),
-          "claude-sonnet-5-5": (2.00, 10.00, 0.10, 2.50), "claude-opus-5-5": (4.00, 20.00, 0.20, 5.00),
+PRICES = {**providers.OPENAI_PRICES, "claude-sonnet-5-5": (2.00, 10.00, 0.10, 2.50), "claude-opus-5-5": (4.00, 20.00, 0.20, 5.00),
           "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
           "claude-opus-5": (5.00, 25.00, 0.50, 6.25),
           "claude-fable-5-2": (8.00, 40.00, 0.20, 10.00), "claude-fable-5-1": (10.00, 50.00, 0.25, 12.50)}
@@ -111,7 +108,7 @@ class Settings:
 
 def model_id(name: str) -> str:
     """A full API model id; the short names Claude Code took may still be in an environment."""
-    return {"sonnet": "claude-sonnet-5-6", "opus": "claude-opus-5-6", "haiku": "claude-haiku-5-5"}.get(name, name)
+    return {"sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5", "haiku": "claude-haiku-5-5"}.get(name, name)
 
 
 def settings() -> Settings:
@@ -1863,7 +1860,7 @@ def turn_cap(cfg: Settings, web: bool, deep: bool = False) -> float:
     """A turn's spend cap. The turn budget is set at Opus's price; a dearer model (Fable) gets the same room in tokens,
     so its cap scales with its output price. A ``deep`` (plan or review) turn gets ``DEEP_TURN_FACTOR`` times the budget.
     The daily budget is the same for every model."""
-    scale = max(1.0, _price(cfg.model)[1] / PRICES["claude-opus-5-6"][1])
+    scale = max(1.0, _price(cfg.model)[1] / PRICES["claude-opus-5-5"][1])
     budget = cfg.turn_budget_usd * (DEEP_TURN_FACTOR if deep else 1.0)
     return (budget + (WEB_TURN_EXTRA_USD if web else 0.0)) * scale
 
@@ -1903,6 +1900,13 @@ def web_row(search_id: str | None, query: str | None, found: Any, now: datetime)
         event.update(status="error", summary=f"search failed ({code})")
     event["provenance"] = copilot_tools.provenance("web_search", {"as_of": now.isoformat(timespec="minutes")}, "live")
     return event
+
+
+def open_server_calls(content: list[dict]) -> set[str]:
+    """Server tool calls in a response whose result has not arrived: web search runs inside a code-execution step, and
+    a response can end (tool_use or pause_turn) with that step still running."""
+    done = {str(b.get("tool_use_id")) for b in content if str(b.get("type", "")).endswith("_tool_result")}
+    return {str(b.get("id")) for b in content if b.get("type") == "server_tool_use"} - done
 
 
 def web_events(content: list[dict], now: datetime, pending: dict[str, str]) -> tuple[int, list[dict]]:
@@ -2061,14 +2065,9 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                 if not tool_uses:
                     if final.stop_reason == "max_tokens":
                         yield {"type": "error", "code": "truncated", "message": "The answer hit its length limit."}
-                    elif final.stop_reason not in (None, "end_turn", "stop_sequence"):  # e.g. a full context window
-                        yield {"type": "error", "code": "model_output", "message": f"The answer stopped early ({final.stop_reason})."}
                     break
                 if final.stop_reason == "max_tokens":
                     yield {"type": "error", "code": "truncated", "message": "A tool request was cut off; nothing ran."}
-                    break
-                if final.stop_reason != "tool_use":  # e.g. schema_enforcement_failed: its calls may be cut short
-                    yield {"type": "error", "code": "model_output", "message": "The model produced an unusable tool request; nothing ran."}
                     break
                 if over_budget:
                     yield stopped
@@ -2109,10 +2108,9 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                 if searches and spent_usd >= cap:
                     yield stopped
                     break
-                # The shape reminder rides behind the results: the answer is written right after it. Not when the round
-                # also searched the web: beside a server tool's call the API takes tool results only (a 400 otherwise).
-                searched_too = any(b.get("type") == "server_tool_use" for b in final.content)
-                reminder = [] if searched_too else [{"type": "text", "text": shape}]
+                # The shape reminder rides behind the results: the answer is written right after it. Not while a web
+                # search's code step is still running: text there ends the paused step and the API refuses with a 400.
+                reminder = [] if open_server_calls(final.content) else [{"type": "text", "text": shape}]
                 messages.append({"role": "user", "content": [*results, *reminder]})
             else:  # every round went to a paused search or a tool call: no round was left for the answer
                 yield {"type": "error", "code": "rounds", "message": "The turn ran out of rounds before it finished an answer."}

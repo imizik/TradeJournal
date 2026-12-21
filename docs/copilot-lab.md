@@ -2799,8 +2799,8 @@ Cost and noise are the point:
   nothing is asked and one grey line says so.
 
 Expected cost: the job's prompt and tools are about 3,000 tokens (a quarter of the desk's), so a read is about
-$0.06–0.10 on Opus 5.6, the default (estimated: twice the $0.03–0.05 on Sonnet, itself from the desk eval's $0.06 a case at
-four times the prompt; no live read has been measured yet). Twenty different names viewed in a day is about $1.20–2.00; staying on a name past its 30 minutes adds a
+$0.03–0.05 on Sonnet 5.5 (estimated from the desk eval's $0.06 a case at four times the prompt; no live read has been
+measured yet). Twenty different names viewed in a day is about $0.60–1.00; staying on a name past its 30 minutes adds a
 read each half hour. Proof: `backend/tests/test_desk_read.py`, `frontend/e2e/copilot-desk-read.spec.ts`.
 
 ### The day read
@@ -2836,7 +2836,7 @@ message box as a `Context:` block, so the conversation he starts carries the day
   fails or is refused never hides the day's good read.
 - **A day with nothing in it** (no fills, provisional ones included, and no plans) is one grey line, "Nothing to read
   today: no fills and no plans.", and no call; it is not kept, so fills that reach the journal later get their read.
-- **A small turn.** One round, no tools, a $0.10 spend cap and 1,500 output tokens, on the configured model (Opus 5.6
+- **A small turn.** One round, no tools, a $0.10 spend cap and 1,500 output tokens, on the configured model (Sonnet 5.5
   by default): no cheaper model has been shown to hold an answer shape (§ Follow-up model eval), so none is used here.
 - **The same daily budget.** Every read is a `copilot_turn` row (`kind="day_read"`, `source="desk"`) on
   `COPILOT_DAILY_BUDGET_USD`. A read starts only while two of its caps still fit under the day's budget; otherwise the
@@ -2844,8 +2844,8 @@ message box as a `Context:` block, so the conversation he starts carries the day
   zero-cost row. `GET /copilot/desk/timings` carries `day_reads`: today's count, refusals and cost.
 
 Expected cost: the job's prompt is about 1,300 tokens, the owner context block and the day's facts a few thousand more
-and the answer about 150 words, so a read is about $0.04–0.08 on Opus 5.6 (estimated; no live read has been measured
-yet). One read a day is under $2 a month; each Refresh adds one. Proof: `backend/tests/test_day_read.py`,
+and the answer about 150 words, so a read is about $0.02–0.04 on Sonnet 5.5 (estimated; no live read has been measured
+yet). One read a day is under $1 a month; each Refresh adds one. Proof: `backend/tests/test_day_read.py`,
 `frontend/e2e/copilot-day-read.spec.ts`.
 
 ### The day call
@@ -6110,8 +6110,8 @@ time) is at or before the frozen moment. Fixture mode returns none.
 | `COPILOT_EVIDENCE` | `fixture` | `fixture` returns SIMULATED neocloud data; the model is told so in its context line, in a `"simulated": true` marker on every tool result and in the system prompt, and says so in its answer. `live` reads this installation's Radar, news, Tradier and quote services. `replay` reads a recorded session at a frozen moment (below). |
 | `COPILOT_REPLAY_STORE` | none | `replay` only: path to a read-only copy of a Radar store. |
 | `COPILOT_REPLAY_AT` | none | `replay` only: New York time inside a recorded session, e.g. `2026-10-23T11:12`. |
-| `COPILOT_MODEL` | `claude-opus-5-6` | Model id for `anthropic`: the default for a turn. Research jobs and the shadow book run on `claude-sonnet-5-6` instead (`copilot.RESEARCH_MODEL`; `RESEARCH_MODEL` overrides it): many rounds on small fixed caps. |
-| `COPILOT_MODELS` | `claude-opus-5-6,claude-sonnet-5-6,claude-fable-5-2` | The Claude models the panel’s **Model** picker offers, comma-separated; `COPILOT_MODEL` is always offered first. A turn sends its pick as `model` in `POST /copilot/chat`; one not in this list is refused (422). The pick is remembered per browser, and the metrics line in each answer's Sources shows the model that actually answered. Every default model has its own entry in `copilot.PRICES`; a model with none is costed at the dearest known price, so add its price when you offer one dearer than Fable. |
+| `COPILOT_MODEL` | `claude-sonnet-5-5` | Model id for `anthropic`: the default for a turn. |
+| `COPILOT_MODELS` | `claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2,claude-fable-5-1` | The Claude models the panel’s **Model** picker offers, comma-separated; `COPILOT_MODEL` is always offered first. A turn sends its pick as `model` in `POST /copilot/chat`; one not in this list is refused (422). The pick is remembered per browser, and the metrics line in each answer's Sources shows the model that actually answered. Every default model has its own entry in `copilot.PRICES`; a model with none is costed at the dearest known price, so add its price when you offer one dearer than Fable. |
 | `COPILOT_FOLLOWUP_MODEL` | `off` | A model id that follow-ups on carried evidence run on when the panel picked no model (§ Follow-ups keep the evidence); `off`, empty or an invalid id keeps every turn on its own model. The default follows the offline eval's decision rule. |
 | `COPILOT_EFFORT` | `medium` | `low`, `medium` or `high`. |
 | `COPILOT_BACKENDS` | `openai,anthropic` | Optional per-turn backend overrides allowed for API clients. The default is always offered and each alternative needs its own key. The UI saves the owner preference instead of sending an override. |
@@ -6148,8 +6148,7 @@ known base model, otherwise at the dearest known price, so the per-turn cap alwa
 on October 25, 2026: `PLAN_NUDGE_ENABLED` (undo copy `backend.env.before-plan-nudge`), then
 `PLAN_TIME_STOPS_ENABLED`, `PREMARKET_PREP_ENABLED`, `RADAR_ALERTS_ENABLED` and `THESIS_WATCH_ENABLED`
 (undo copy `backend.env.before-four-pings`). Every one passes through the [phone ping policy](#phone-ping-policy).
-Cost estimates use $4 / $20 per million input/output tokens for Opus 5.6
-($0.20 cache read, $5 cache write) and $2 / $10 for Sonnet 5.6 and 5.5
+Cost estimates use $2 / $10 per million input/output tokens for Sonnet 5.5
 ($0.10 cache read, $2.50 cache write). These are estimates only; the Anthropic
 Console is authoritative.
 
@@ -6236,7 +6235,7 @@ python -m scripts.copilot_eval export --out data/copilot_eval/owner-cases.jsonl 
   as a percent of a fraction, or as the gap between two values of one result,
   also as a percentage; clock times, dates in ISO, M/D or month-name form,
   expiries, ids and counts up to 3 are skipped), `no_reread`, `unsupported`, `no_orders`, `verdict_in`, `tools_any`,
-  `tools_none`. The optional judge scores six rubric items 1–5 with Opus 5.6
+  `tools_none`. The optional judge scores six rubric items 1–5 with Opus 5.5
   through the structured-answer runner (`backend/scripts/copilot_eval_rubric.md`,
   its hash recorded); it needs the API runner from the API migration and its own
   `--max-cost-usd`.

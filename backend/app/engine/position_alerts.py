@@ -287,8 +287,8 @@ def deep_red_price(mark: dict | None, quote, now: float, since: float) -> tuple[
     judged, else a last trade from the past ``DEEP_RED_LAST_SECONDS``, else the ask while there is still a bid (a dying
     contract at $0.02 x $0.05 has no midpoint and may not trade for an hour, and it is worth no more than its ask); None
     when none. A dying contract's quote may stand unchanged for a long time, so the ask counts at any age back to
-    ``since`` (today's open, or the first buy): yesterday's ask beside this morning's bid proves nothing. With no bid
-    there is nothing left to sell, so nothing to say."""
+    ``since`` (today's open, or the first buy): yesterday's ask beside this morning's bid proves nothing, and neither does
+    an ask a later trade went over. With no bid there is nothing left to sell, so nothing to say."""
     if mark and mark.get("mark") is not None:
         return "quote", float(mark["mark"])
     last, stamp = getattr(quote, "last", None), getattr(quote, "trade_date", None)
@@ -296,6 +296,8 @@ def deep_red_price(mark: dict | None, quote, now: float, since: float) -> tuple[
         return "last_trade", round(float(last) * 100, 6)
     bid, ask = getattr(quote, "bid", None), getattr(quote, "ask", None)
     if bid and ask and ask >= bid > 0 and all(at and since <= at / 1000 <= now + MAX_QUOTE_AGE for at in (quote.bid_date, quote.ask_date)):
+        if last and stamp and stamp > quote.ask_date and last > ask:
+            return None
         return "ask", round(float(ask) * 100, 6)
     return None
 

@@ -71,7 +71,7 @@ def test_phone_pings_are_down_when_app_notifications_have_no_phone_left(engine, 
     monkeypatch.setattr(phone, "transport", lambda: "web_push")
     with Session(engine) as db:
         row = desk_health.pings(db)
-        assert (row["state"], row["line"]) == ("down", "No phone is signed up") and "turn notifications on" in row["fix"]["text"]
+        assert (row["state"], row["line"]) == ("down", "No phone is signed up for pings") and "turn notifications on" in row["fix"]["text"]
         web_push._save(db, [{"endpoint": "https://push.example/1", "label": "iPhone", "categories": ["guards"]}])
         assert (desk_health.pings(db)["state"], desk_health.pings(db)["line"]) == ("live", "Live · iPhone")
         web_push.set_categories(db, "https://push.example/1", ["reviews"])  # his choice, not a fault
@@ -82,7 +82,7 @@ def test_phone_pings_are_down_when_app_notifications_have_no_phone_left(engine, 
         monkeypatch.delenv("POSITION_ALERTS_ENABLED", raising=False)
         assert desk_health.pings(db)["state"] == "off"
         monkeypatch.setenv("POSITION_ALERTS_ENABLED", "true")  # guards on with no way to send
-        assert desk_health.pings(db)["state"] == "down"
+        assert (desk_health.pings(db)["state"], desk_health.pings(db)["line"]) == ("down", "Phone pings are not set up on the server")
 
 
 def test_closed_hours_say_closed_not_stale(desk, regular, monkeypatch):  # noqa: F811

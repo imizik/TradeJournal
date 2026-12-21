@@ -167,7 +167,7 @@ export function blindFeeds(rows: HealthRow[] | null, holding: number, unpriced: 
   const out: Blind[] = [];
   const gmail = row("gmail"), robinhood = row("robinhood"), prices = row("prices"), pings = row("pings");
   if (gmail?.state === "down") out.push({ key: "gmail", title: "Fill emails are down: a new buy will not be seen, so no guard fires on it.", detail: gmail.line });
-  if (pings?.state === "down") out.push({ key: "pings", title: "No phone is signed up for pings: a cut-line ping has nowhere to go.", detail: pings.fix?.kind === "text" ? pings.fix.text : pings.line });
+  if (pings?.state === "down") out.push({ key: "pings", title: `${pings.line}: a cut-line ping has nowhere to go.`, detail: pings.fix?.kind === "text" ? pings.fix.text : pings.affects });
   if (robinhood?.state === "down") out.push({ key: "robinhood", title: "Robinhood is not answering: positions and orders here may be old.", detail: robinhood.line });
   if (holding > 0 && (prices?.state === "down" || (prices?.state === "live" && unpriced > 0)))
     out.push({ key: "prices", title: prices.state === "down" ? "No live prices: your cut lines are not being checked."

@@ -103,7 +103,7 @@ CACHE_VERSION = 1
 # The engine code discovery evidence depends on; a change to any of it recomputes the evidence.
 EVIDENCE_MODULES = ("factory_data", "factory_rules", "factory_gates", "factory_brief", "market_map")
 DEFAULT_OUT = BACKEND_ROOT / "data" / "factory"
-IDEA_MODEL = "claude-opus-5-6"
+IDEA_MODEL = "claude-opus-5"
 
 
 class MinuteSource(Protocol):
