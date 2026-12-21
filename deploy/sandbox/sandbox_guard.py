@@ -79,7 +79,7 @@ def _keys(request) -> tuple[str, str]:
         canon = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         tools = sorted(str(t.get("name", t.get("type", ""))) for t in payload.get("tools") or [] if isinstance(t, dict))
         site = json.dumps([request.url.host, request.url.path, payload.get("model"), payload.get("system"),
-                           tools, bool(payload.get("stream"))], sort_keys=True, default=str).encode()
+                           payload.get("instructions"), payload.get("text"), tools, bool(payload.get("stream"))], sort_keys=True, default=str).encode()
     else:
         canon = body
         site = f"{request.url.host}{request.url.path}".encode()

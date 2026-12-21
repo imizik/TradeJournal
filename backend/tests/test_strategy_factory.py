@@ -37,6 +37,24 @@ def _load_script():
     return module
 
 
+def test_codex_isolated_and_fails_closed(monkeypatch):
+    script = _load_script()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+
+    def fake(cmd, **kwargs):
+        assert set(kwargs["env"]) == {"HOME", "PATH"}
+        assert kwargs["input"] == "system\n\nbrief"
+        assert cmd[cmd.index("--sandbox") + 1] == "read-only"
+        assert "shell_tool" in cmd and 'forced_login_method="chatgpt"' in cmd
+        assert json.loads(Path(cmd[cmd.index("--output-schema") + 1]).read_text()) == IDEAS_SCHEMA
+        Path(cmd[cmd.index("--output-last-message") + 1]).write_text("{}")
+
+    monkeypatch.setattr(script.subprocess, "run", fake)
+    with pytest.raises(SystemExit, match="invalid strategy proposal"):
+        script.codex_proposer("system", "brief")
+
+
 def walk(seed: int, first: date, last: date) -> dict[date, list[dict]]:
     rng = random.Random(seed)
     price, days, day = 100.0, {}, first

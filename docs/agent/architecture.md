@@ -108,16 +108,12 @@ first is started by launchd on the development Mac):
 
 - The strategy factory's weekly run (`scripts/factory_week.sh`, in a checkout
   on branch `factory/ledger`). It reads the local market-data cache, calls
-  Alpaca and ntfy, has its selected API (no tools) answer the week's brief
-  on API credits, and writes only to that
-  branch, which is never merged (`docs/strategy-factory.md`).
-- The daily documentation drift pass, a Claude Code routine in Anthropic's
-  cloud on the Claude plan (claude.ai/code/routines, "Daily docs drift
-  pass"), started every day at 13:00 UTC from a fresh clone of `main`. Once 20 code
-  commits have landed since the docs were reconciled, it runs the
-  `docs-drift` skill, editing only documentation, runs the docs tests and
-  opens a pull request on `claude/docs-drift-<date>` for review. It never
-  merges.
+  Alpaca and ntfy, asks the signed-in Codex CLI for structured ideas and writes
+  only to that branch, which is never merged (`docs/strategy-factory.md`).
+- The daily documentation drift pass runs through Codex on the Mac at 06:00
+  local time. After 20 code commits it checks a fresh worktree from `main`,
+  runs the docs tests and opens a draft `codex/docs-drift-<date>` PR for review.
+  It never merges.
 
 ## Data flow
 
