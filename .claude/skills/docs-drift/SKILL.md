@@ -15,8 +15,8 @@ fails when a document names a file or a heading that no longer exists. Do not
 re-do it by hand; run it and move on. What it cannot see is a sentence that is
 still well-formed and no longer true, and that is everything below.
 
-**Usually a routine sends you here, not a person.** Every day a Claude Code
-routine in the cloud runs this pass unattended once 20 code commits have
+**Usually a routine sends you here, not a person.** Every day a Codex automation
+on the development Mac runs this pass unattended once 20 code commits have
 landed since `docs/agent/last-reconciled.json`, and opens a pull request with
 the result. `backend/tests/test_docs_freshness.py` only warns past 30 code
 commits (it never fails CI), and its warning carries the commit range to

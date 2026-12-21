@@ -48,7 +48,7 @@ DENY = re.compile(
     r"|^JOB_|CAPTURE_MODEL_DIR|TJ_PLAN_REVIEW_DIR|HOOK|_TOKEN$|NOTIFY|PUBLIC_URL"
 )
 # research-studio (~600 MB) is left out to spare the disk; pass --with-research to copy it.
-DATA_EXCLUDES = ["*token*", "*credential*", "*.key", "*.pem", "oauth/", "job-locks/", "*.lock", "*.sock"]
+DATA_EXCLUDES = ["ai-provider", "*token*", "*credential*", "*.key", "*.pem", "oauth/", "job-locks/", "*.lock", "*.sock"]
 
 
 def run(*command, **kwargs):
@@ -133,14 +133,14 @@ def write_env() -> list[str]:
         if not line or line.startswith("#") or "=" not in line:
             continue
         name = line.split("=", 1)[0].removeprefix("export ").strip()
-        if DENY.search(name):
+        if DENY.search(name) or name in {"ANTHROPIC_API_KEY", "COPILOT_BACKEND"}:
             continue
         line = re.sub(r"/var/lib/tradejournal-shadow\b", str(STATE / "shadow"), line)
         line = re.sub(r"/var/lib/tradejournal(?![-\w])", str(STATE), line)
         kept.append(name)
         lines.append(line)
     origin = f"https://vps-c6302cfc.tail978c2e.ts.net:{SERVE_PORT}"
-    lines += [f"DATABASE_URL={sandbox_url()}", "TJ_SANDBOX=true", f"FRONTEND_PUBLIC_URL={origin}",
+    lines += ["COPILOT_BACKEND=openai", f"DATABASE_URL={sandbox_url()}", "TJ_SANDBOX=true", f"FRONTEND_PUBLIC_URL={origin}",
               f"BACKEND_PUBLIC_URL={origin}"]
     target = CONFIG / "backend.env"
     target.write_text("\n".join(lines) + "\n")
