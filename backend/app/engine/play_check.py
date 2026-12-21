@@ -47,6 +47,8 @@ from app.engine import expression_recorder
 from app.engine import fill_interrupts as rules
 from app.engine.analytics import wall_time
 from app.engine.chart_math import ET
+from app.engine.desk_events import market_closures, trading_days_until
+from app.engine.factory_data import NYSE_EARLY_CLOSES
 from app.engine.options_positioning import YEAR_SECONDS, expires_at, primary_root
 
 log = logging.getLogger(__name__)
@@ -340,7 +342,9 @@ def hold_until(now: datetime, time_stop: dict | None, horizon: str | None) -> tu
     # A time stop due today ends the hold today, whatever the horizon: the folded figures answer the next close.
     if stop is None and horizon in HOLD_DAYS:
         return datetime.combine(today + timedelta(days=HOLD_DAYS[horizon]), CLOSE, ET), f"{horizon} horizon", True
-    return datetime.combine(trading_days_after(None, today, 1)[0], CLOSE, ET), "next close", False
+    day = trading_days_after(None, today, 1)[0]
+    close = clock_time(NYSE_EARLY_CLOSES[day] // 60) if day in NYSE_EARLY_CLOSES else CLOSE
+    return datetime.combine(day, close, ET), "next close", False
 
 
 # --- Holding overnight: the alternatives -----------------------------------------------------------------------------
@@ -441,7 +445,7 @@ def overnight(*, symbol: str, traded, chain, later, spot: float, now: datetime, 
             legs.append(_leg(contract, part["sign"], quote_for(contract, its_chain), root, closes, spot, now))
         rows.append(_row(name, symbol, legs, base_delta, spot, now, end, expected_pct))
     return {"state": "ok", "show": past_close, "until": int(end.timestamp()), "until_source": source,
-            "expires_first": expires_first, "trading_days": rules.trading_days(now.date(), min(end, expiry).date()),
+            "expires_first": expires_first, "trading_days": trading_days_until(now.date(), min(end, expiry).date(), market_closures()),
             "hold_days": round((min(end, expiry) - now).total_seconds() / 86400, 2),
             "greeks_as_of": traded.greeks_updated_at, "expected_move_pct": expected_pct, "basis": "per contract", "rows": rows}
 
@@ -530,7 +534,7 @@ def spread_overnight(*, symbol: str, legs, chain, spot: float, now: datetime, ti
                "breakeven_move_pct": round(move, 2) if move is not None else None,
                "vs_expected": round(abs(move) / expected_pct, 1) if move is not None and expected_pct else None}
     return {"state": "ok", "show": past_close, "until": int(end.timestamp()), "until_source": source,
-            "expires_first": end >= expiry, "trading_days": rules.trading_days(now.date(), hold_end.date()),
+            "expires_first": end >= expiry, "trading_days": trading_days_until(now.date(), hold_end.date(), market_closures()),
             "hold_days": round((hold_end - now).total_seconds() / 86400, 2), "greeks_as_of": long_c.greeks_updated_at,
             "expected_move_pct": expected_pct, "basis": "per spread", "rows": [row]}
 

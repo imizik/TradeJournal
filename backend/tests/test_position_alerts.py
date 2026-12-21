@@ -1092,6 +1092,8 @@ def test_new_years_eve_looks_past_new_years_day_though_the_calendar_has_no_janua
             return None if day > date(2026, 12, 31) else super().hours(day)
     assert position_alerts.trading_days_after(ThisMonth(), date(2026, 12, 31), 1) == [date(2027, 1, 4)]
     assert last_trading_day(ThisMonth(), date(2026, 12, 31)) and not last_trading_day(ThisMonth(), date(2026, 12, 30))
+    # With no calendar at all the holiday itself is not a second last day.
+    assert last_trading_day(None, date(2026, 12, 31)) and not last_trading_day(None, date(2027, 1, 1))
     assert position_alerts.trading_days_after(None, date(2026, 12, 23), 3) == [date(2026, 12, 24), date(2026, 12, 28), date(2026, 12, 29)]
 
 

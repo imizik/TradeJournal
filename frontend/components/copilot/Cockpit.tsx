@@ -28,7 +28,7 @@ import {
   DESK_MARKET, DESK_TIMEFRAMES, daysTo, deskSymbolThread, getDeskSparks, liveOn, money, nyDay, readLook, saveLook, signedPct, sinceLines,
   type DeskBookState, type DeskChartData, type DeskEvents, type DeskLive, type DeskLook, type DeskTimeframe, type DeskNeed, type DeskSession, type DeskSparks, type DeskThread, type DeskThreadRef,
 } from "@/lib/desk";
-import { CLOSE_MINUTE, guardsFor, heldClock, sizeWords, tradingDaysTo } from "@/lib/guards";
+import { closeOn, guardsFor, heldClock, sizeWords, tradingDaysTo } from "@/lib/guards";
 import { staleSince, tickFor, tickedBook, useDeskTicks } from "@/lib/deskTicks";
 import { Flash, PricesAsOf } from "@/components/copilot/Ticks";
 import { DeskPaperPosition, DeskPosition } from "@/components/copilot/DeskPosition";
@@ -347,7 +347,7 @@ export function RowFacts({ row, day, ticks, nowMs, nowS, mixed = false, ownCut =
     {guard.held ? <span data-testid="row-held" className="tabular-nums">held {guard.held}</span>
       : book.days_held != null && row.instrument !== "stock" && <span data-testid="row-held" className="tabular-nums">held {book.days_held === 0 ? "today" : `${book.days_held}d`}</span>}
     {stop && <span data-testid="book-state" className={cn("rounded border px-1", stop.className)}>{stop.label}</span>}
-    {zeroDte(row, day) && <ZeroDte now={nowS} close={book.session_close} />}
+    {zeroDte(row, day) && <ZeroDte now={nowS} close={closeOn(book, day)} />}
     {left != null && left >= 1 && left <= 2 && <span data-testid="book-left" className="tabular-nums text-amber-300">{left}d left</span>}
     {mixed && book.account && <span data-testid="book-account" title={`${book.account.label} ${book.account.masked}`}>{book.account.label}</span>}
     {book.live === "new" && <span data-testid="book-new" aria-label="New · not in the journal yet" title="New · not in the journal yet" className="text-sky-300">New</span>}
@@ -427,16 +427,15 @@ export function rowNow(book: DeskThread["book"], ticks: ReturnType<typeof useDes
 /** An option that expires today (the book's ``day``, New York). */
 export const zeroDte = (row: DeskThread, day: string) => !!row.book?.expiry && row.instrument !== "stock" && daysTo(row.book.expiry, day) === 0;
 
-/** Minutes to today's New York close at ``now`` (epoch seconds); negative after it. ``close`` is the server's close for
- * today (``book.session_close``, early on a half day), 16:00 without one. */
-export function minutesToClose(now: number, close: number | null | undefined = null) {
+/** Minutes to today's New York ``close`` (a minute of the day, ``closeOn``) at ``now`` (epoch seconds); negative after it. */
+export function minutesToClose(now: number, close = 16 * 60) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     .formatToParts(new Date(now * 1000)).map(p => [p.type, p.value]));
-  return (close ?? CLOSE_MINUTE) - (Number(parts.hour) * 60 + Number(parts.minute));
+  return close - (Number(parts.hour) * 60 + Number(parts.minute));
 }
 
 /** "0DTE · 1h 05m left": amber, red in the last hour. */
-function ZeroDte({ now, close }: { now: number; close?: number | null }) {
+function ZeroDte({ now, close }: { now: number; close: number }) {
   const left = minutesToClose(now, close);
   const words = left <= 0 ? "closed" : left >= 60 ? `${Math.floor(left / 60)}h ${String(left % 60).padStart(2, "0")}m left` : `${left}m left`;
   return <span data-testid="book-0dte" data-urgent={left < 60 || undefined}

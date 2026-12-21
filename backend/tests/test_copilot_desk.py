@@ -656,3 +656,5 @@ def test_the_desk_guard_terms_know_holidays_and_the_cap(monkeypatch):
                         else {"status": "open", "open": 570, "close": 780 if day == date(2026, 12, 24) else 960})
     terms = desk_router._guard_terms(datetime(2026, 12, 24, 15, 0, tzinfo=UTC))  # Christmas Eve: a 13:00 close, then Monday
     assert (terms["session_close"], terms["next_session"]) == (780, "2026-12-28")
+    monkeypatch.setattr(chart_calendar, "stored", lambda day: None)  # no calendar yet: the published early close and closure
+    assert desk_router._guard_terms(datetime(2026, 12, 24, 15, 0, tzinfo=UTC)) == terms

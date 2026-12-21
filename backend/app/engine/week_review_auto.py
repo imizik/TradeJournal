@@ -45,7 +45,7 @@ from sqlmodel import Session, select
 from app.engine import notification_policy, phone
 from app.engine.chart_math import ET
 from app.engine.position_alerts import BACKOFF, CLAIM_SECONDS, _epoch, _surely_unsent, _utc
-from app.engine.premarket_prep import _trading_day, _turn
+from app.engine.premarket_prep import _turn
 from app.models import PracticeGoal, WeekReviewAuto
 
 log = logging.getLogger(__name__)
@@ -88,9 +88,8 @@ def _lab_on() -> bool:
 def last_trading_day(calendar, day: date) -> bool:
     """``day`` is a trading day and no later weekday of its week is one: Friday, or the day before a Friday holiday."""
     from app.engine.position_alerts import trading_days_after
-    if not _trading_day(calendar, day):
-        return False
-    return trading_days_after(calendar, day, 1)[0] > day + timedelta(days=6 - day.weekday())
+    rest = [day + timedelta(days=k) for k in range(5 - day.weekday())]  # today to Friday
+    return [d for d in rest if trading_days_after(calendar, d - timedelta(days=1), 1)[0] == d] == [day]
 
 
 # --------------------------------------------------------------------------- the review

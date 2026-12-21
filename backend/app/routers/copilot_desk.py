@@ -450,9 +450,11 @@ def _book_state(kinds: set[str], planned: bool, gave_back: bool, usd: float | No
 def _guard_terms(now: datetime | None = None) -> dict:
     """What the desk's guards (``frontend/lib/guards.ts``) take from the server: the next trading day after today in
     New York from the market calendar's known sessions (so a holiday counts; weekdays when the calendar has none), today's
-    regular close as a minute of the New York day (780 on an early close; None when closed or unknown: 16:00 stands) and
+    regular close as a minute of the New York day (780 on an early close, the published one when the calendar has no
+    answer; None when closed or unknown: 16:00 stands) and
     the size guard's cap (``SIZE_GUARD_CAP``), so the desk's "sell N" line agrees with the phone's."""
     from app.engine.chart_calendar import chart_calendar
+    from app.engine.factory_data import NYSE_EARLY_CLOSES
     from app.engine.fill_interrupts import size_cap
     from app.engine.position_alerts import trading_days_after
 
@@ -461,9 +463,9 @@ def _guard_terms(now: datetime | None = None) -> dict:
         def hours(day: date) -> dict | None:
             return chart_calendar.stored(day)
     day = (now or datetime.now(UTC)).astimezone(ET).date()
-    after = trading_days_after(Stored(), day, 1)
-    return {"next_session": after[0].isoformat() if after else None, "session_close": (Stored.hours(day) or {}).get("close"),
-            "size_cap": size_cap()}
+    after, today = trading_days_after(Stored(), day, 1), Stored.hours(day)
+    return {"next_session": after[0].isoformat() if after else None,
+            "session_close": today.get("close") if today else NYSE_EARLY_CLOSES.get(day), "size_cap": size_cap()}
 
 
 def _book(row: dict, plan: dict | None, flagged: dict | None) -> dict:
