@@ -619,7 +619,7 @@ class PositionAlert(SQLModel, table=True):
     peak_gain_pct: Optional[float] = None
     quoted_at: Optional[datetime] = None  # UTC, Tradier's bid time
     detected_at: datetime = Field(default_factory=datetime.utcnow)
-    cross_source: Optional[str] = None  # quote | last_trade | minute_bar
+    cross_source: Optional[str] = None  # quote | last_trade | minute_bar | ask
     crossed_at: Optional[datetime] = None  # UTC, evidence time
     cross_price: Optional[float] = None  # dollars per contract, separate from the quote at detection
     # Frozen optional Radar context at detection; legacy alerts remain null.

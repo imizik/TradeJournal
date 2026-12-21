@@ -1990,6 +1990,62 @@ def test_deep_red_reads_a_recent_last_trade_when_the_quote_is_too_wide(engine, w
     assert body.startswith("Last trade $1.20 (the quote is too wide to judge).")
 
 
+@pytest.mark.parametrize("bid, ask, fires", [(0.02, 0.05, True), (0.50, 2.50, True), (0.50, 3.50, False), (0.0, 0.05, False)])
+def test_deep_red_reads_the_ask_of_a_dying_contract_nobody_is_trading(engine, world, deep_red_on, bid, ask, fires):
+    """No midpoint to judge and no trade in the last five minutes: an ask at or under the $2.80 cut line still proves it.
+    An ask over the line proves nothing, and with no bid there is nothing left to sell."""
+    clock, _, watcher = world
+
+    def dying(symbols):
+        now = int(clock() * 1000)
+        return {s: TradierQuote(symbol=s, bid=bid, ask=ask, last=1.20, trade_date=now - 3_600_000, bid_date=now - 600_000, ask_date=now - 900_000)
+                for s in symbols}
+
+    watcher.quotes = dying
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 2, 400, "2026-10-21T09:45")
+    run_at(clock, watcher, WED, "10:45", "10:50")
+    assert len(deep_reds(engine)) == int(fires)
+    if (bid, ask) == (0.02, 0.05):
+        [alert] = alerts(engine)
+        assert (alert.mark, alert.bid, alert.cross_source, alert.cross_price) == (None, 2, "ask", 5)
+        with Session(engine) as db:
+            title, body, _ = position_alerts.message(alert, facts=position_alerts.deep_red_facts(db, alert))
+        assert title.startswith("SNDK 230C at least 98% under your first buy") and title.endswith("Cut it.")
+        assert body.startswith("Bid $0.02, ask $0.05, no recent trade. Your cut line $2.80")
+
+
+@pytest.mark.parametrize("bid_age, ask_age, fires", [(2, 63_000, False), (63_000, 2, False), (2, None, False), (None, 2, False), (2, 2, True)])
+def test_deep_red_at_the_open_ignores_a_side_left_from_yesterday(engine, world, deep_red_on, bid_age, ask_age, fires):
+    """Held overnight it is past the hour at 9:31: yesterday's ask beside this morning's bid says nothing about today."""
+    clock, _, watcher = world
+
+    def opening(symbols):
+        now = int(clock() * 1000)
+        return {s: TradierQuote(symbol=s, bid=0.50, ask=2.60, last=1.20, trade_date=now - 63_000_000,
+                                bid_date=None if bid_age is None else now - bid_age * 1000,
+                                ask_date=None if ask_age is None else now - ask_age * 1000) for s in symbols}
+
+    watcher.quotes = opening
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T14:45")
+    run_at(clock, watcher, THU, "09:31")
+    assert len(deep_reds(engine)) == int(fires)
+
+
+@pytest.mark.parametrize("quoted, traded, last, fires", [("09:50", "09:40", 1.20, True), ("09:40", "09:35", 1.20, False),
+                                                         ("09:50", "10:20", 4.40, False), ("09:50", "10:20", 2.40, True)])
+def test_deep_red_does_not_trust_an_ask_from_before_the_buy_or_under_a_later_trade(engine, world, deep_red_on, quoted, traded, last, fires):
+    clock, _, watcher = world
+    stamp = {at: int(datetime.combine(WED, datetime.strptime(at, "%H:%M").time(), ET).timestamp() * 1000) for at in (quoted, traded)}
+    watcher.quotes = lambda symbols: {s: TradierQuote(symbol=s, bid=1.00, ask=2.60, last=last, trade_date=stamp[traded],
+                                                      bid_date=stamp[quoted], ask_date=stamp[quoted]) for s in symbols}
+    with Session(engine) as db:
+        fill(db, "buy_to_open", 1, 400, "2026-10-21T09:45")
+    run_at(clock, watcher, WED, "10:50")
+    assert len(deep_reds(engine)) == int(fires)
+
+
 def test_deep_red_is_off_by_default_and_skips_longer_dated_options(engine, world, monkeypatch):
     clock, quotes, watcher = world
     monkeypatch.setenv("POSITION_ALERTS_ENABLED", "true")
