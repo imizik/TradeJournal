@@ -1,9 +1,8 @@
-"""Unattended Claude calls through the Anthropic Messages API, on API credits.
+"""Unattended structured answers and tool loops on the owner’s selected API.
 
 ``ask`` is one question with one structured answer (the daily, monthly and trade reviews). ``run_agent`` is a bounded
 tool loop ending in one structured answer (research jobs, shadow-book decisions): it only offers the tools it is given,
-stops at ``max_turns`` or ``budget_usd``, and returns what happened instead of raising. The key is
-``ANTHROPIC_API_KEY``, sent only to api.anthropic.com whatever the environment's base URL says.
+stops at ``max_turns`` or ``budget_usd``, and returns what happened instead of raising. Each key is pinned to its provider’s official endpoint.
 
 Settings for ``ask``: ``TJ_PLAN_REVIEW_MODEL`` (``claude-sonnet-5-5``) and ``TJ_PLAN_REVIEW_TIMEOUT`` (300 seconds).
 """
@@ -16,8 +15,9 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 import anthropic
+import httpx
 
-from app.ai import copilot
+from app.ai import copilot, openai_api, providers
 
 KEY_ENV = "ANTHROPIC_API_KEY"
 BASE_URL = "https://api.anthropic.com"
@@ -35,7 +35,7 @@ class ApiUnavailable(RuntimeError):
 
 
 class ApiCallFailed(RuntimeError):
-    """Claude was asked and gave no usable answer (timeout, error, refusal, or no structured output)."""
+    """The model was asked and gave no usable answer (timeout, error, refusal, or no structured output)."""
 
 
 @dataclass(frozen=True)
@@ -46,10 +46,12 @@ class ApiAnswer:
     output_tokens: int
     usd: float
     seconds: float
+    provider: str = "anthropic"
 
     @property
     def author(self) -> str:
-        return f"{self.model} through the Anthropic API"
+        name = "OpenAI" if self.provider == "openai" else "Anthropic"
+        return f"{self.model} through the {name} API"
 
     @property
     def usage(self) -> dict:
@@ -58,7 +60,7 @@ class ApiAnswer:
 
 
 def configured() -> bool:
-    return bool(os.environ.get(KEY_ENV))
+    return providers.configured(providers.selected())
 
 
 def api_schema(schema):
@@ -108,48 +110,60 @@ def _api_error(exc: Exception) -> tuple[str, str]:
 
 
 def ask(system: str, message: str, schema: dict, *, model: str | None = None, timeout: float | None = None,
-        client=None, kind: str = "ask") -> ApiAnswer:
+        client=None, kind: str = "ask", source: str = "api_runner", max_tokens: int = MAX_TOKENS,
+        effort: str | None = None, provider: str | None = None) -> ApiAnswer:
     """One question, one structured answer. Raises ApiUnavailable or ApiCallFailed. ``kind`` labels its spend row."""
     from app.ai import copilot_spend
-    if client is None and not configured():
-        raise ApiUnavailable(f"No {KEY_ENV} on the private backend.")
+    provider = provider or ("anthropic" if client is not None else providers.selected())
+    if client is None and not providers.configured(provider):
+        raise ApiUnavailable(providers.missing(provider))
     exceeded, monthly_spent, monthly_cap = copilot_spend.monthly_status()
     if exceeded:
-        copilot_spend.record_refused(kind=kind, source="api_runner", backend="api_background", code="monthly_budget")
+        copilot_spend.record_refused(kind=kind, source=source, backend="api_background", code="monthly_budget")
         raise ApiUnavailable(copilot_spend.monthly_budget_message(monthly_spent, monthly_cap))
     model = copilot.model_id(model or os.environ.get("TJ_PLAN_REVIEW_MODEL") or DEFAULT_MODEL)
     limit = timeout or float(os.environ.get("TJ_PLAN_REVIEW_TIMEOUT") or DEFAULT_TIMEOUT)
-    client = client or anthropic.Anthropic(api_key=os.environ[KEY_ENV], base_url=BASE_URL, max_retries=1, timeout=limit)
+    model = providers.model_for(provider, model)
     started = time.monotonic()
-    try:
-        with client.beta.messages.stream(
-            model=model, max_tokens=MAX_TOKENS, system=system, messages=[{"role": "user", "content": message}],
-            thinking={"type": "adaptive"}, cache_control={"type": "ephemeral"},
-            output_config={"format": {"type": "json_schema", "schema": api_schema(schema)}},
-            betas=[FALLBACK_BETA], extra_body={"fallbacks": "default"},
-        ) as stream:
-            final = stream.get_final_message()
-    except anthropic.APIError as exc:
-        raise ApiCallFailed(_api_error(exc)[1]) from exc
+    if provider == "openai":
+        try:
+            final = openai_api.ask(openai_api.structured(model, system, message, schema, max_tokens, effort or "medium"), limit)
+        except openai_api.Error as exc:
+            raise ApiCallFailed(str(exc)) from None
+        usage = final.usage
+        text = final.text
+    else:
+        client = client or anthropic.Anthropic(api_key=os.environ[KEY_ENV], base_url=BASE_URL, max_retries=1, timeout=limit)
+        try:
+            with client.beta.messages.stream(
+                model=model, max_tokens=max_tokens, system=system, messages=[{"role": "user", "content": message}],
+                thinking={"type": "adaptive"}, cache_control={"type": "ephemeral"},
+                output_config={"format": {"type": "json_schema", "schema": api_schema(schema)},
+                               **({"effort": effort} if effort else {})},
+                betas=[FALLBACK_BETA], extra_body={"fallbacks": "default"},
+            ) as stream:
+                final = stream.get_final_message()
+        except anthropic.APIError as exc:
+            raise ApiCallFailed(_api_error(exc)[1]) from exc
+        usage = _usage_of(final)
+        text = next((b.text for b in final.content if b.type == "text"), "")
     elapsed_s = round(time.monotonic() - started, 1)
-    usage = _usage_of(final)
     used_model = final.model or model
     usd = copilot.cost_usd(used_model, usage)
     copilot_spend.record(
         {"backend": "api_background", "model": used_model, "rounds": 1, "usage": usage, "cost_usd": usd,
          "total_ms": round(elapsed_s * 1000)},
-        kind=kind, source="api_runner", error=(None if final.stop_reason == "end_turn" else final.stop_reason),
+        kind=kind, source=source, error=(None if final.stop_reason == "end_turn" else final.stop_reason),
     )
     if final.stop_reason != "end_turn":
-        raise ApiCallFailed(f"Claude gave no answer (stopped: {final.stop_reason}).")
-    text = next((b.text for b in final.content if b.type == "text"), "")
+        raise ApiCallFailed(f"The model gave no answer (stopped: {final.stop_reason}).")
     try:
         data = json.loads(text)
     except ValueError as exc:
-        raise ApiCallFailed(f"Claude's answer was not JSON: {text[:300]!r}") from exc
+        raise ApiCallFailed("The answer was not JSON.") from exc
     if not isinstance(data, dict):
-        raise ApiCallFailed(f"Claude's answer was not an object: {text[:300]!r}")
-    return ApiAnswer(data=data, model=used_model, usd=usd,
+        raise ApiCallFailed("The answer was not an object.")
+    return ApiAnswer(data=data, model=used_model, usd=usd, provider=provider,
                      input_tokens=usage["input_tokens"] + usage["cache_read_input_tokens"] + usage["cache_creation_input_tokens"],
                      output_tokens=usage["output_tokens"], seconds=elapsed_s)
 
@@ -163,6 +177,7 @@ class AgentRun:
     rounds: int = 0
     usage: dict = field(default_factory=zero_usage)
     cost_usd: float = 0.0
+    provider: str | None = None
 
 
 async def run_agent(run: AgentRun, system: str, prompt: str, schema: dict, *, tools: list[dict],
@@ -170,14 +185,15 @@ async def run_agent(run: AgentRun, system: str, prompt: str, schema: dict, *, to
                     on_block: Callable[[dict], None] | None = None, max_turns: int, budget_usd: float,
                     effort: str = "medium", client=None, check_monthly: bool = True, record_spend: bool = True,
                     spend_kind: str = "agent", spend_source: str = "api_runner") -> AgentRun:
-    """Loop until Claude calls the answer tool, updating ``run``. ``execute`` takes a tool_use block and returns
-    ``{"content", "is_error"}``; ``on_block`` sees every block Claude's turn produced, server tool results included."""
+    """Loop until the model calls the answer tool, updating ``run``. ``execute`` takes a tool_use block and returns
+    ``{"content", "is_error"}``; ``on_block`` sees every block the model's turn produced, server tool results included."""
     from app.ai import copilot_spend
     owned = client is None
-    if owned:
-        if not configured():
-            run.error = {"code": "api_not_configured", "message": f"No {KEY_ENV} on the private backend."}
-            return run
+    provider = run.provider or (providers.selected() if owned else "anthropic")
+    run.model = providers.model_for(provider, run.model)
+    if owned and not providers.configured(provider):
+        run.error = {"code": "api_not_configured", "message": providers.missing(provider)}
+        return run
     if check_monthly:
         exceeded, monthly_spent, monthly_cap = copilot_spend.monthly_status()
         if exceeded:
@@ -188,7 +204,8 @@ async def run_agent(run: AgentRun, system: str, prompt: str, schema: dict, *, to
                          "message": copilot_spend.monthly_budget_message(monthly_spent, monthly_cap)}
             return run
     if owned:
-        client = anthropic.AsyncAnthropic(api_key=os.environ[KEY_ENV], base_url=BASE_URL, max_retries=1, timeout=120.0)
+        client = (httpx.AsyncClient(timeout=120, trust_env=False) if provider == "openai" else
+                  anthropic.AsyncAnthropic(api_key=os.environ[KEY_ENV], base_url=BASE_URL, max_retries=1, timeout=120.0))
     answer_tool = {"name": ANSWER_TOOL, "description": "Return your finished answer. Call this once, as your last step.",
                    "input_schema": api_schema(schema), "strict": True}
     request: dict[str, Any] = {
@@ -197,6 +214,9 @@ async def run_agent(run: AgentRun, system: str, prompt: str, schema: dict, *, to
         "betas": [FALLBACK_BETA], "extra_body": {"fallbacks": "default"},
     }
     messages: list[dict] = [{"role": "user", "content": prompt}]
+    # OpenAI groups search and page reading under one allowance. Never offer it without both grants.
+    web = {t["name"]: t for t in server_tools}
+    remaining = {name: web.get(name, {}).get("max_uses", 0) for name in ("web_search", "web_fetch")}
     nudged = False
     try:
         while True:
@@ -206,16 +226,32 @@ async def run_agent(run: AgentRun, system: str, prompt: str, schema: dict, *, to
             if run.cost_usd >= budget_usd:
                 run.error = {"code": "error_max_budget_usd", "message": f"The turn reached its ${budget_usd:.2f} budget without an answer."}
                 return run
-            async with client.beta.messages.stream(model=run.model, messages=messages, **request) as stream:
-                final = await stream.get_final_message()
+            if provider == "openai":
+                body = openai_api.request(run.model, system, messages, [*tools, answer_tool], MAX_TOKENS, effort)
+                if min(remaining.values()) > 0:
+                    body["tools"].append(openai_api.web_tool(web["web_search"]["blocked_domains"]))
+                    body["include"].append("web_search_call.action.sources")
+                    body["max_tool_calls"] = min(remaining.values())
+                final = await openai_api.complete(client, body)
+                usage = final.usage
+                searches = sum(item["type"] == "web_search_call" for item in final.output)
+            else:
+                async with client.beta.messages.stream(model=run.model, messages=messages, **request) as stream:
+                    final = await stream.get_final_message()
+                usage = _usage_of(final)
+                searches = getattr(getattr(final.usage, "server_tool_use", None), "web_search_requests", 0) or 0
             run.rounds += 1
             run.model = final.model or run.model
-            usage = _usage_of(final)
             run.usage = {key: run.usage[key] + usage[key] for key in usage}
-            searches = getattr(getattr(final.usage, "server_tool_use", None), "web_search_requests", 0) or 0
             run.cost_usd = round(run.cost_usd + copilot.cost_usd(run.model, usage) + searches * WEB_SEARCH_USD, 6)
-            blocks = [b.model_dump(mode="json", exclude_none=True) for b in final.content]
-            blocks = [b for b in blocks if not (b.get("type") == "text" and not b.get("text"))]
+            if provider == "openai":
+                blocks = list(openai_api.blocks(final))
+                for block in blocks:
+                    if block["type"] == "server_tool_use":
+                        remaining[block["name"]] -= 1
+            else:
+                blocks = [b.model_dump(mode="json", exclude_none=True) for b in final.content]
+                blocks = [b for b in blocks if not (b.get("type") == "text" and not b.get("text"))]
             if on_block:
                 for block in blocks:
                     on_block(block)
@@ -225,7 +261,7 @@ async def run_agent(run: AgentRun, system: str, prompt: str, schema: dict, *, to
                 run.answer = submitted["input"]
                 return run
             if final.stop_reason in ("refusal", "max_tokens"):
-                run.error = {"code": final.stop_reason, "message": f"Claude stopped without an answer ({final.stop_reason})."}
+                run.error = {"code": final.stop_reason, "message": f"The model stopped without an answer ({final.stop_reason})."}
                 return run
             messages.append({"role": "assistant", "content": blocks})
             if final.stop_reason == "pause_turn":
@@ -234,11 +270,14 @@ async def run_agent(run: AgentRun, system: str, prompt: str, schema: dict, *, to
                 messages.append({"role": "user", "content": [
                     {"type": "tool_result", "tool_use_id": call["id"], **(await execute(call))} for call in calls]})
             elif nudged:
-                run.error = {"code": "no_answer", "message": f"Claude finished without calling {ANSWER_TOOL}."}
+                run.error = {"code": "no_answer", "message": f"The model finished without calling {ANSWER_TOOL}."}
                 return run
             else:
                 nudged = True
                 messages.append({"role": "user", "content": f"Call {ANSWER_TOOL} now with your answer."})
+    except openai_api.Error as exc:
+        run.error = {"code": exc.code, "message": str(exc)}
+        return run
     except anthropic.APIError as exc:
         code, message = _api_error(exc)
         run.error = {"code": code, "message": message}
@@ -251,4 +290,7 @@ async def run_agent(run: AgentRun, system: str, prompt: str, schema: dict, *, to
                 kind=spend_kind, source=spend_source, error=(run.error or {}).get("code") if run.error else None,
             )
         if owned:
-            await client.close()
+            if provider == "openai":
+                await client.aclose()
+            else:
+                await client.close()

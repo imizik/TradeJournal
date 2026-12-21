@@ -1,6 +1,6 @@
 # Copilot Lab
 
-An owner-only experiment: does a Claude conversation embedded in TradeJournal
+An owner-only experiment: does an AI conversation embedded in TradeJournal
 help the owner's research workflow more than hosted Trader Jo? It is a
 read-only sparring partner. It never trades, and it saves a plan, alert,
 revisit or memory only when the owner confirms a proposal card (below). Its
@@ -8,6 +8,29 @@ background research queue and its phone pings are off by default.
 Trader Jo, follow-ups, price watches, Shadow and MCP work are separate and
 untouched, except that a confirmed memory is saved as one of Jo's memories
 (`POST /jo/memories`).
+
+## Choosing the AI provider
+
+Open **More pages → AI provider** or **Model → All AI** in the Desk. The owner can switch between Codex
+(OpenAI Responses API, GPT-6.2 Sol and GPT-6 Luna) and Claude (Anthropic Messages API). The setting applies to all
+clients and workers sharing the installation’s persistent `backend/data` directory. The settings page also works when
+Copilot Lab is off. It does not enable any jobs, change the evidence mode or turn simulated chat into paid chat.
+
+Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or both on the private server and each worker. Restart those processes
+after changing the environment. A key indicator checks presence only. Both APIs use API credits. No CLI login,
+subscription token or browser key is used. Before the first selection, OpenAI is primary and a Claude-only installation
+keeps working. Setting `COPILOT_BACKEND=openai` explicitly requires the OpenAI key until a choice is saved.
+The owner-only `GET /copilot/provider` returns the provider and key-presence flags. `PUT /copilot/provider` saves
+only the provider id in `backend/data/ai-provider` by atomic replacement. A missing key cannot be selected.
+Once saved, a lost key or a failed request never switches providers. In-flight jobs keep their original choice.
+
+This covers questions and images, Telegram, automated reads and prep, companion, paper and shadow turns, practice,
+research, day calls, trade and journal reviews, voice-note tags and news digests. OpenAI uses Luna for small jobs
+and Sol for larger ones. A chat model choice applies only to that provider’s chat. Claude-specific model overrides
+and fallbacks stay on Claude. New leak replay batches follow the selection and existing batches keep their provider.
+Offline evals and the opening lab accept `--model selected` for API runs or a pinned model for reproducibility.
+An independent checkout (such as the scheduled strategy factory on another machine) has its own keys and preference.
+Local transcription, external Jo sessions, Claude Code and repository automation remain independent.
 
 ## What runs
 
@@ -22,7 +45,7 @@ untouched, except that a confirmed memory is saved as one of Jo's memories
   the lab is off.
   - The nav, every panel and every Ask copilot button share one
     `/copilot/status` read per page load (`lib/copilot.ts` `copilotStatus`,
-    `useCopilotOn`). The root layout reads it once on the server too
+    `useCopilotOn`). The panel refreshes it on focus and provider changes. The root layout reads it once on the server too
     (`CopilotOnProvider`), so the nav and the desk paint on or off from the start
     instead of off first; the page's own read still settles it. The message box
     says "Copilot Lab is off" only once the status has been read.
@@ -2563,7 +2586,7 @@ left of the desk's buttons shows only while a money source is behind (red, named
 dot always shows, as below. One dot says whether every source behind the desk is live, so a quiet desk on a bad
 morning can be told from a dead feed. A green dot alone when every running source is live ("All live" is its name and
 tooltip); red naming it when a source that leaves positions, fills or prices wrong is stale, down or low (the `MONEY`
-set: Robinhood, Prices, Fill emails; "Robinhood down", or "Robinhood + 1 behind" when others are behind too, the money
+set: Robinhood, Prices, Fill emails, Phone pings; "Robinhood down", or "Robinhood + 1 behind" when others are behind too, the money
 source named first); amber naming any other ("Chatter behind", "2 sources behind"); a grey dot alone when one cannot be
 told ("Prices unknown", or "Health unknown" when the read itself failed): unknown is never green. Its accessible name
 says the same words ("Data health: Robinhood + 1 behind"). Words show only when something is red or amber, so the top
@@ -2598,7 +2621,7 @@ Scanner and Daily Practice while the lab is off). No page is removed.
 
 From 768 px the **status line** along the desk's bottom (`DeskStatusLine` in `DeskHealth.tsx`) shows the mode's mark
 and whose book, then only what is not fine, in words: a source behind, money first, red when it leaves positions,
-fills or prices wrong (Robinhood, Prices, Fill emails: "Robinhood behind since 10:31"), amber for the rest ("Self-check
+fills or prices wrong or a ping with no phone to reach (Robinhood, Prices, Fill emails, Phone pings: "Robinhood behind since 10:31"), amber for the rest ("Self-check
 down since 09:31"); a source that cannot be told, grey ("Robinhood unknown"); prices that stopped ticking in the
 session ("Prices 10:31:05", amber). With nothing wrong it says so once: "All live", or "Market closed · all fine" when
 the Prices row is closed. Its hover is the market's line; a tap opens the same list above it, every source.
@@ -2617,6 +2640,7 @@ A phone has no status line; its dot stays its health view. Proof: `frontend/e2e/
 | Chatter | ApeWisdom's saved state file | 45 min | closed outside market days 6:00–20:00 |
 | TradingView | the newest stored alert on a followed ticker | live with one today; quiet with none (none may have fired) | — |
 | Fill emails | the Gmail health the nav already shows | its own heartbeat rules | — |
+| Phone pings | the ping transport and, with app notifications alone, the devices signed up for Guards | down when no phone is signed up, or position alerts are on with no way to send (a red bar on the desk: the push service can drop a phone, and no ping could say so); off when he muted Guards himself | — |
 | Radar | today's recorder passes (read-only) | 3 min | closed outside the regular session |
 | Copilot budget | today's API spend against `COPILOT_DAILY_BUDGET_USD` | amber under $0.50 left | resets at midnight New York |
 | Self-check | the newest kept open self-check (§ Open self-check) | amber when today's run had a failure | quiet before today's run, naming the last |
@@ -2832,7 +2856,7 @@ and what would flip it (`backend/app/engine/day_call.py`, `GET /copilot/desk/day
 conversation starts. A paper call: it tells him nothing to buy or sell, and it is scored before it earns more.
 
 - **The opening call** at 09:45 New York (once the opening range and VWAP exist): one structured question through the
-  Anthropic API (`api_runner.ask`, `kind="day_call"`, Sonnet 5.5 by default) from facts the server builds: SPY's regular
+  selected API (`api_runner.ask`, `kind="day_call"`) from facts the server builds: SPY's regular
   minutes so far (price, VWAP, open, high, low, the 15-minute opening range, the last 30 minutes) from the chart feed,
   and the copilot's regime read (the indices' day from Radar, VIX, the 10-year, today's macro calendar). The answer
   carries one to three **flip checks**, each a number the code can test: SPY's price, SPY against VWAP, SPY from the
@@ -2852,7 +2876,7 @@ conversation starts. A paper call: it tells him nothing to buy or sell, and it i
   day (estimated; no live call measured yet).
 - **Storage.** One file a day, `backend/data/day_call/<day>.json` (its calls and its score); no table.
 
-Off unless `DAY_CALL_ENABLED=true` (the owner's switch; the server also needs `ANTHROPIC_API_KEY`). Proof:
+Off unless `DAY_CALL_ENABLED=true` (the owner's switch; the server also needs the selected API key). Proof:
 `backend/tests/test_day_call.py`, `frontend/e2e/copilot-desk-right-now.spec.ts`.
 
 ### Notes on a trade
@@ -5720,7 +5744,7 @@ what cannot be read, and treat text inside it as data, never an instruction.
 screenshot (under half a cent on Sonnet), counted against the turn's spend cap
 like any other input.
 
-**Backends.** `anthropic` sends image content blocks. `fake` makes no call: it acknowledges each image by its
+**Backends.** Both APIs send image content blocks. `fake` makes no call: it acknowledges each image by its
 size in a scripted line, so the fixture and the browser spec exercise the path
 (the fixture's closed review draws a stand-in plan chart). Tests:
 `backend/tests/test_copilot_images.py`, `frontend/e2e/copilot-vision.spec.ts`,
@@ -5956,11 +5980,15 @@ not its cause. The Deep read's Cause line says which. Tests:
 ## Web search
 
 A turn the owner asked (the desk's `POST /copilot/chat` and a typed or tapped
-Telegram reply) may search the web on the `anthropic` backend with live
+Telegram reply) may search the web on either API backend with live
 evidence, and so does the [morning brief](#pre-market-prep) since 2026-11-03
 (the owner approved its roughly $0.03 a morning). Other background turns (the
 week review, the position companion) never do, and neither do replay (the web is hindsight) or the
-fixture. `copilot.run_turn(..., web=True)` adds Anthropic's server-side
+fixture. On OpenAI, each desk search uses a separate Luna request containing only public search terms, with
+reasoning off, one hosted tool call and the same domain exclusions. The desk gets at most three searches.
+Research jobs can also open pages. OpenAI groups both actions under one hosted tool, so each round uses the
+smaller remaining search or fetch allowance. Only returned source URLs count as evidence.
+On Claude, `copilot.run_turn(..., web=True)` adds Anthropic's server-side
 `web_search` tool (`web_search_20250305`, the basic search: on 2026-12-09 the
 dynamic-filtering `_20260209` tool's model-written filter crashed on the
 results and the brief reported a failed search over seven current hits) once a
@@ -6078,17 +6106,17 @@ time) is at or before the frozen moment. Fixture mode returns none.
 | Variable | Default | Meaning |
 |---|---|---|
 | `COPILOT_ENABLED` | unset (off) | `true` turns the routes on. On in production since 2026-10-24 (below). |
-| `COPILOT_BACKEND` | `fake` | `fake` is a scripted stand-in that makes no API call. `anthropic` uses the Messages API and spends credits. The old value `plan` now means `anthropic`. |
+| `COPILOT_BACKEND` | `fake` | `fake` is a scripted stand-in that makes no API call. `openai`, `anthropic` and legacy `plan` enable paid chat through the [selected provider](#choosing-the-ai-provider). |
 | `COPILOT_EVIDENCE` | `fixture` | `fixture` returns SIMULATED neocloud data; the model is told so in its context line, in a `"simulated": true` marker on every tool result and in the system prompt, and says so in its answer. `live` reads this installation's Radar, news, Tradier and quote services. `replay` reads a recorded session at a frozen moment (below). |
 | `COPILOT_REPLAY_STORE` | none | `replay` only: path to a read-only copy of a Radar store. |
 | `COPILOT_REPLAY_AT` | none | `replay` only: New York time inside a recorded session, e.g. `2026-10-23T11:12`. |
 | `COPILOT_MODEL` | `claude-sonnet-5-5` | Model id for `anthropic`: the default for a turn. |
-| `COPILOT_MODELS` | `claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2,claude-fable-5-1` | The models the panel's **Model** picker offers, comma-separated; `COPILOT_MODEL` is always offered first. A turn sends its pick as `model` in `POST /copilot/chat`; one not in this list is refused (422). The pick is remembered per browser, and the metrics line in each answer's Sources shows the model that actually answered. Every default model has its own entry in `copilot.PRICES`; a model with none is costed at the dearest known price, so add its price when you offer one dearer than Fable. |
+| `COPILOT_MODELS` | `claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2,claude-fable-5-1` | The Claude models the panel’s **Model** picker offers, comma-separated; `COPILOT_MODEL` is always offered first. A turn sends its pick as `model` in `POST /copilot/chat`; one not in this list is refused (422). The pick is remembered per browser, and the metrics line in each answer's Sources shows the model that actually answered. Every default model has its own entry in `copilot.PRICES`; a model with none is costed at the dearest known price, so add its price when you offer one dearer than Fable. |
 | `COPILOT_FOLLOWUP_MODEL` | `off` | A model id that follow-ups on carried evidence run on when the panel picked no model (§ Follow-ups keep the evidence); `off`, empty or an invalid id keeps every turn on its own model. The default follows the offline eval's decision rule. |
 | `COPILOT_EFFORT` | `medium` | `low`, `medium` or `high`. |
-| `COPILOT_BACKENDS` | `anthropic` | The backends the panel's **Backend** picker offers, comma-separated; `COPILOT_BACKEND` is always offered first. `anthropic` is offered only when the API key is set. A turn sends its pick as `backend` in `POST /copilot/chat`; one not offered is refused (422). Remembered per browser. |
-| `COPILOT_DAILY_BUDGET_USD` | `4` | Estimated API spend (New York day, `anthropic` turns only) at which `POST /copilot/chat` refuses further API turns with a 429 until tomorrow. Every turn is recorded in `copilot_turn` (`app/ai/copilot_spend.py`: backend, model, rounds, tokens, estimated cost; no text), `GET /copilot/status` reports `spend_today_usd`, and the panel shows "API today $x of $y" while the API backend is picked. Turn metrics also reach the server journal at INFO. |
-| `AI_MONTHLY_BUDGET_USD` | `100` | Shared month-to-date AI spend ceiling (New York calendar month, USD) across every Anthropic call site (copilot turns, morning prep, week review, desk/day/paper reviews, companion, call check, Telegram, shadow book, research jobs, `api_runner` reviews/judge, `practice_agent`, `strategy_factory` and paid evals; the offline `research/opening_lab` harness is outside it), summing `copilot_turn` (`api` and `api_background`), `research_job.spend_json` and `practice_agent_call.cost_usd`. Every call site refuses before calling Anthropic when the month is spent; `GET /copilot/status` reports `spend_this_month_usd` and `monthly_budget_usd`. |
+| `COPILOT_BACKENDS` | `openai,anthropic` | Optional per-turn backend overrides allowed for API clients. The default is always offered and each alternative needs its own key. The UI saves the owner preference instead of sending an override. |
+| `COPILOT_DAILY_BUDGET_USD` | `4` | Estimated API spend (New York day, both API providers) at which `POST /copilot/chat` refuses further API turns with a 429 until tomorrow. Every turn is recorded in `copilot_turn` (`app/ai/copilot_spend.py`: backend, model, rounds, tokens, estimated cost; no text), `GET /copilot/status` reports `spend_today_usd`, and the panel shows "API today $x of $y" while the API backend is picked. Turn metrics also reach the server journal at INFO. |
+| `AI_MONTHLY_BUDGET_USD` | `100` | Shared month-to-date AI spend ceiling (New York calendar month, USD) across both providers (copilot turns, morning prep, week review, desk/day/paper reviews, companion, call check, Telegram, shadow book, research jobs, `api_runner` reviews/judge, `practice_agent`, `strategy_factory` and paid evals; the offline `research/opening_lab` harness is outside it), summing `copilot_turn` (`api` and `api_background`), `research_job.spend_json` and `practice_agent_call.cost_usd`. Every call site refuses before calling Anthropic when the month is spent; `GET /copilot/status` reports `spend_this_month_usd` and `monthly_budget_usd`. |
 | `COPILOT_TURN_BUDGET_USD` | `0.25` | Estimated API spend at which a turn stops between rounds (output is also capped at 4,000 tokens per round). A turn that may [search the web](#web-search) gets $0.15 more. A plan or review turn (a companion or week-review job, or any turn that has asked for `get_trade_review`, `get_week_review`, `get_level_history` or `get_option_candidates`) gets twice the budget, $0.50 by default (`copilot.DEEP_TURN_FACTOR`): on Opus 5.5 they measured $0.19-0.21 against the $0.25 an ordinary question gets, and one that still reaches its cap ends with the same budget error. The figure is set at Opus's price: a dearer model gets the same room in tokens (`copilot.turn_cap`), so a Fable 5.2 turn stops at $0.50 ($1.00 deep, $0.80 with search) and a Fable 5.1 turn at $0.62. The daily budget does not scale. |
 | `COPILOT_FALLBACKS` | on | Sends the server-side refusal fallback (`fallbacks: "default"`). `off` disables it. |
 | `ALERT_POLICY_ENABLED` | `true` | The [phone ping policy](#phone-ping-policy) for the app's own pings. `false` passes every ping through. |
@@ -6099,12 +6127,13 @@ time) is at or before the frozen moment. Fixture mode returns none.
 | `EVENING_REVIEW_PING_ENABLED` | unset (off) | `true` sends the [evening review ping](#phone-ping-policy), the day card, on a trading day with something to say (needs `COPILOT_ENABLED` and `NTFY_URL`). `EVENING_REVIEW_PING_AT` (`HH:MM` New York, default `16:30`, not before 16:00) sets its time. |
 | `VOICE_JOURNAL_ENABLED` | unset (off) | `true` runs the [voice journal](#notes-on-a-trade): a silent ping asking for a note on each closed long option, a Telegram reply to it saved on the trade, Haiku tags on trade notes, and the leak bill's "what you said vs what you did". |
 | `SIZE_GUARD_ENABLED` | unset (off) | `true` sends the size guard (`fill_interrupts.next_day_size`): a long option buy that leaves more than the cap in a contract expiring the next trading day pings within 30 minutes of the fill with how many to sell, oldest lots first. An add below cost to an option with 3 calendar days or less to expiry that leaves more than the cap fires too, whatever the expiry, titled "Cut, don't add". It runs even with the pattern lines off. |
-| `POSITION_DEEP_RED_ALERTS` | unset (off) | `true` (with `POSITION_ALERTS_ENABLED`) sends the deep-red alert (`position_alerts._deep_red`): a long option with 3 days or less to expiry, held a regular-session hour or more (a position from an earlier session always is), at or under its cut line (30% under the first buy, never the average). It repeats every 15 minutes while that holds, at most 6 a session, until a sale or an I cut it tap, and starts again the next session. A last trade from the past 5 minutes stands in for a quote too wide to judge. While on, the one-hour alert is not written. |
+| `POSITION_DEEP_RED_ALERTS` | unset (off) | `true` (with `POSITION_ALERTS_ENABLED`) sends the deep-red alert (`position_alerts._deep_red`): a long option with 3 days or less to expiry, held a regular-session hour or more (a position from an earlier session always is), at or under its cut line (30% under the first buy, never the average). It repeats every 15 minutes while that holds, at most 6 a session, until a sale or an I cut it tap, and starts again the next session. A last trade from the past 5 minutes stands in for a quote too wide to judge; with neither, today's ask does, whatever its age, while there is still a bid (since 2026-12-21: a contract at $0.02 x $0.05 nobody trades pinged nothing on its way to zero). While on, the one-hour alert is not written. |
 | `SIZE_GUARD_CAP` | `1000` | The size guard's cap in dollars of open cost. |
 | `SIZE_GUARD_SAME_DAY` | unset (off) | `true` also covers an option bought on its expiration day. |
 | `MORNING_GLANCE_PINGS` | unset (off) | `true` sends the 09:25 [morning glance](#phone-ping-policy) on a trading day with a long option open: each one's expiry and cut line. |
 | `POSITION_COMPANION_ENABLED` | unset (off) | `true` runs the [position companion](#position-companion): unplanned long options are adopted with a drafted plan, updated and closed in one Telegram thread (needs `COPILOT_ENABLED` and Telegram). `COMPANION_MODEL` (default: `COPILOT_MODEL`), `COMPANION_MOVE_PCT` (3), `COMPANION_MAX_UPDATES` (4 a position a day), `COMPANION_MAX_POSITIONS` (6 watched at once). |
 | `DAY_REPLAY_ENABLED` | unset (off) | `true` builds [Watch your day](#watch-your-day) at 16:20 New York on a trading day with a fill and pings it (needs `NTFY_URL`; not the lab). |
+| `OPENAI_API_KEY` | none | Backend only, for OpenAI. |
 | `ANTHROPIC_API_KEY` | none | Read only by the backend process for `anthropic`. It is never sent to the browser. |
 | `ROBINHOOD_READ_ENABLED` | unset (off) | `true` turns on the desk's [read-only Robinhood feed](robinhood-read-feed.md) when `ROBINHOOD_TOKEN_FILE` is a usable sign-in file. |
 | `ROBINHOOD_TOKEN_FILE` | none | Path of the Robinhood sign-in file (owned by the service user, mode 0600; never in the database). |
@@ -6660,7 +6689,7 @@ It has no scheduler, Radar wake-up or notification yet.
   never reaches a job by default.
   - Allowed: the market reads (group comparison, peer moves, symbol news,
     earnings dates, quotes), `get_saved_research` and `get_chart_context`,
-    plus Anthropic's server-side web search and web fetch, and nothing else.
+    plus the provider’s hosted web search and page access, and nothing else.
   - Not allowed: `propose_plan`, `get_investigation_changes` and the book
     tools. They are never offered to a job's model.
   - Lab tools run in-process with the same validation, timeout and size
@@ -6820,7 +6849,7 @@ off unless the private backend environment sets `RESEARCH_QUEUE_ENABLED=true`.
 
 ### In production (VPS)
 
-Jobs use `ANTHROPIC_API_KEY` from `backend.env`.
+Jobs use the selected provider’s key from `backend.env`.
 
 - **Turning it on, conservatively.** Add `RESEARCH_QUEUE_ENABLED=true`, a
   small `RESEARCH_BUDGET_USD` and `RESEARCH_DAILY_BUDGET_USD`, and leave the

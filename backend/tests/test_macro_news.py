@@ -40,7 +40,7 @@ def flags(monkeypatch, tmp_path):
 def rss(*items: tuple[str, str, float, str | None]) -> str:
     """An RSS document; each item (headline, link, epoch, Google News source or None)."""
     body = "".join(
-        f"<item><title>{t}</title><link>{u}</link><pubDate>{formatdate(at)}</pubDate>"
+        f"<item><title>{t}</title><link>{u}</link><pubDate>{formatdate(at, usegmt=True)}</pubDate>"
         + (f'<source url="https://example.com">{s}</source>' if s else "")
         + "<description>&lt;p&gt;Summary of the story.&lt;/p&gt;</description></item>"
         for t, u, at, s in items)

@@ -272,7 +272,8 @@ def test_a_failed_call_is_recorded_and_the_api_being_unavailable_fails_the_run(f
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     with Session(engine) as session:
         status = plan_reviews.run(session)
-    assert status["state"] == "failed" and "Anthropic API is not available" in status["message"]
+    assert status["state"] == "failed" and "selected API is not available" in status["message"]
+    assert "ANTHROPIC_API_KEY" in status["message"] and "OPENAI_API_KEY" in status["message"]
 
 
 def test_main_writes_the_status_and_exits_1_only_on_failure(fake_claude, engine, monkeypatch):

@@ -1,4 +1,4 @@
-"""The nightly daily reviews through the Anthropic API (``tradejournal-plan-reviews.timer``).
+"""The nightly daily reviews through the selected API (``tradejournal-plan-reviews.timer``).
 
 Finite: one run reviews the latest trading day only (and, on its first run in
 a new month, last month as a whole: app.ai.monthly_reviewer), asking Claude through
@@ -173,7 +173,7 @@ def run(session: Session, dry_run: bool = False, today: date | None = None) -> d
                 _, review = daily_review_service.generate(session, key)
         except api_runner.ApiUnavailable as exc:
             status["failed"].append({"day": _label(key), "reason": reason, "error": str(exc)})
-            status.update(state="failed", message=f"The Anthropic API is not available: {exc}")
+            status.update(state="failed", message=f"The selected API is not available: {exc}")
             break
         except LookupError:
             continue

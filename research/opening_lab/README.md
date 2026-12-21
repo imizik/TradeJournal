@@ -66,6 +66,10 @@ training cutoffs (July 2026 on).
 
 ## Run
 
+For API runs use `--model selected` to follow the local TradeJournal provider, or pin an explicit Claude id,
+`gpt-6.2-sol` or `gpt-6-luna`. The selected API key must be in the lab’s environment file.
+A run keeps its resolved model in its manifest. The separate plan-only `mytrades` command still requires Claude CLI.
+
 From the repository root, with the backend virtualenv:
 
 ```bash

@@ -99,6 +99,8 @@ DOMAIN_ROUTES = frozenset({
     'GET /daily-review',
     'GET /day-journal/{day}',
     'GET /copilot/status',
+    'GET /copilot/provider',
+    'PUT /copilot/provider',  # owner only, stores one provider id and never a credential
     'GET /copilot/quote',
     'GET /copilot/threads',
     'GET /copilot/plans',

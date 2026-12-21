@@ -186,7 +186,7 @@ def test_a_stale_option_quote_names_the_contract(live):
 def test_the_health_check_fails_only_when_a_source_cannot_be_read(engine, kept, monkeypatch):
     monkeypatch.setattr(copilot_desk, "_robinhood_health", lambda now: {"state": "off"})
     holder = {}
-    assert self_check.check_health(engine, AT, holder).startswith("8 sources read")
+    assert self_check.check_health(engine, AT, holder).startswith("9 sources read")
     monkeypatch.setattr(desk_health, "radar", lambda now, phase, regular: 1 / 0)
     with pytest.raises(self_check.CheckFailed, match="could not read Radar"):
         self_check.check_health(engine, AT, {})

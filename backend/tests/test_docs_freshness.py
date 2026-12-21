@@ -12,7 +12,7 @@ reconciliation, and warns once that number passes a threshold. The fix is the
 pass itself -- `.claude/skills/docs-drift/SKILL.md` -- followed by writing the
 commit reconciled to into `docs/agent/last-reconciled.json`.
 
-It warns rather than fails: the daily "docs drift pass" cloud routine does the
+It warns rather than fails: the daily Codex docs drift automation does the
 pass and opens a pull request on its own, so an overdue pass must not block
 unrelated pull requests. A marker that names no real commit still fails,
 because that would switch the count off for the routine too.

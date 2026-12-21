@@ -285,7 +285,7 @@ async def write(now: float) -> dict:
     if before is None or before["count"] + before["refused"] > 0:
         return {"state": "done", "message": "This week's review already ran (or its count could not be read)."}
     cfg = copilot.settings()
-    if cfg.backend == "anthropic":
+    if cfg.backend in copilot.BACKENDS:
         exceeded, monthly_spent, monthly_cap = await asyncio.to_thread(copilot_spend.monthly_status)
         if exceeded:
             await asyncio.to_thread(copilot_spend.record_refused, kind=KIND, source="desk", backend=cfg.backend, code="monthly_budget")

@@ -419,3 +419,45 @@ def test_default_timeout_is_inside_the_live_deadline():
     from research.opening_lab.contract import RESPONSE_DEADLINE_SECONDS
     default = inspect.signature(M.ClaudeForecaster.__init__).parameters["timeout_s"].default
     assert default < RESPONSE_DEADLINE_SECONDS
+
+
+def test_selected_provider_uses_the_labs_key_source(tmp_path, monkeypatch):
+    from argparse import Namespace
+    from backend.app.ai import providers
+    from research.opening_lab.__main__ import _model
+
+    env = tmp_path / ".env"
+    monkeypatch.setattr(M, "DEFAULT_ENV_FILES", [env])
+    monkeypatch.setattr(providers, "PREFERENCE", tmp_path / "preference")
+    monkeypatch.delenv("COPILOT_BACKEND", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "unrelated")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    def selected():
+        args = Namespace(model="selected", fake=False, backend="api", thinking="off", effort=None,
+                         max_tokens=1024, retries=0, prompt="standard")
+        return _model(args)[0].model
+
+    env.write_text("ANTHROPIC_API_KEY=test-claude\n")
+    assert selected().startswith("claude-")
+    env.write_text("OPENAI_API_KEY=test-openai\nANTHROPIC_API_KEY=test-claude\n")
+    assert selected() == providers.SOL
+    providers.PREFERENCE.write_text("anthropic\n")
+    assert selected().startswith("claude-")
+
+
+def test_openai_packet_and_billing_are_pinned_to_the_selected_model(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("OPENAI_API_KEY=test-openai\nANTHROPIC_API_KEY=test-claude\n")
+    def send(self, request, **kwargs):
+        assert str(request.url) == "https://api.openai.com/v1/responses"
+        assert request.headers["authorization"] == "Bearer test-openai"
+        body = json.loads(request.content)
+        assert body["model"] == "gpt-6.2-sol" and not body["store"] and "tools" not in body
+        return httpx.Response(200, json={"model": body["model"], "status": "completed",
+                                         "usage": {"input_tokens": 1000, "output_tokens": 100},
+                                         "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(GOOD)}]}]})
+    monkeypatch.setattr(httpx.Client, "send", send)
+    model = M.ClaudeForecaster("gpt-6.2-sol", PROMPT, env_file=env, cache_dir=None)
+    record = model.forecast(PACKET)
+    assert record["status"] == "ok" and record["forecast"] == GOOD and record["cost_usd"] == .003
