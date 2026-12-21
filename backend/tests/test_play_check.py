@@ -320,6 +320,18 @@ def test_a_hold_over_christmas_counts_one_trading_day():
     assert found["trading_days"] == 1
 
 
+def test_a_contract_that_stops_at_the_early_close_expires_before_the_hold_ends():
+    eve, now = date(2026, 12, 24), datetime(2026, 12, 23, 15, 0, tzinfo=ET)
+    mine = oc(100, mid=1.20, delta=0.45, theta=-0.90, expiry=eve)
+    found = play_check.overnight(symbol="NBIS", traded=mine, chain=chain(mine, expiry=eve), later=None, spot=99.0, now=now,
+                                 time_stop=None, horizon=None, quote_for=fresh)
+    assert found["expires_first"] is True and found["rows"][0]["hold_cost_pct"] == 100.0
+    short = oc(105, mid=0.30, delta=0.15, theta=-0.40, expiry=eve)
+    spread = play_check.spread_overnight(symbol="NBIS", legs=(mine, short), chain=chain(mine, short, expiry=eve), spot=99.0, now=now,
+                                         time_stop=None, horizon=None, quote_for=fresh)
+    assert spread["expires_first"] is True
+
+
 def test_a_put_compares_short_shares_said_as_not_in_a_roth():
     put = oc(90, "put", mid=2.00, delta=-0.30, theta=-0.08)
     found = play_check.overnight(symbol="NBIS", traded=put, chain=chain(put, oc(95, mid=4.0, delta=0.55, theta=-0.1),

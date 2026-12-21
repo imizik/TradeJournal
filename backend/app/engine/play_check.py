@@ -415,7 +415,7 @@ def _leg(contract, sign: int, quote: dict, root: str, closes, spot: float, now: 
 
 
 def overnight(*, symbol: str, traded, chain, later, spot: float, now: datetime, time_stop: dict | None, horizon: str | None,
-              quote_for, closes=None) -> dict:
+              quote_for, closes=NYSE_EARLY_CLOSES) -> dict:
     """The holding-overnight block for one of his contracts (``basis``: dollars per contract). ``traded`` is his
     contract as listed in ``chain``; ``later`` the later expiry's chain or None; ``quote_for(contract, chain)`` judges
     a contract's quote as the ticket does (``desk_ticket.contract_quote``)."""
@@ -498,7 +498,7 @@ SPREAD_HABITS = "Your habit checks read single options; a spread is not checked 
 
 
 def spread_overnight(*, symbol: str, legs, chain, spot: float, now: datetime, time_stop: dict | None, horizon: str | None,
-                     quote_for, closes=None) -> dict:
+                     quote_for, closes=NYSE_EARLY_CLOSES) -> dict:
     """Holding overnight for one vertical (``basis``: dollars per spread), the same model as a single contract's: each
     leg at the volatility its own mid implies, price and volatility held. Its cost is signed by the row's ``credit``; a
     credit spread's time decay and unchanged-price cost come out negative (time works for it)."""
