@@ -144,11 +144,15 @@ def _legs(roll: OptionRollOrder, found: _Match, ids: dict[str, uuid.UUID]) -> li
                  email_subject="Derived from a two-leg roll email") for leg, side, key, price in legs]
 
 
+def _terms(leg: Fill) -> tuple:
+    return leg.side, Decimal(str(leg.contracts)), Decimal(str(leg.price)), leg.executed_at
+
+
 def recheck_rolls(session: Session, delete_fills: Callable[[list[uuid.UUID]], None]) -> dict[str, uuid.UUID]:
     """After a resync changed the fills: keep each resolved roll that its own two contracts still allow, at today's cost.
 
     It is not matched again, so an unrelated fill cannot undo it. One the book now contradicts (its old contract was
-    not held, or its new one was bought or sold otherwise) loses its legs. Returns the ids those had, for ``resolve_rolls``."""
+    not held or was sold later, or its new one was bought or sold otherwise) loses its legs. Returns the ids those had, for ``resolve_rolls``."""
     rolls = session.exec(select(OptionRollOrder).order_by(OptionRollOrder.executed_at)).all()
     later = {_derived_id(roll, leg) for roll in rolls for leg in ("close", "open")}
     dropped: dict[str, uuid.UUID] = {}
@@ -163,12 +167,12 @@ def recheck_rolls(session: Session, delete_fills: Callable[[list[uuid.UUID]], No
         old, new = map(_key, legs)
         quantity = Decimal(str(roll.contracts))
         held = _open_lots([f for f in fills if f.executed_at <= roll.executed_at])[old]
-        if sum(lot[0] for lot in held) < quantity or _new_leg_sold_at(new, quantity, fills, roll.executed_at) is None:
+        if not _still_held(old, quantity, held, fills, roll.executed_at) or _new_leg_sold_at(new, quantity, fills, roll.executed_at) is None:
             dropped |= {leg.raw_email_id: leg.id for leg in legs}
             delete_fills([leg.id for leg in legs])
             continue
         again = _legs(roll, _Match(old[0], old[1], old, new, _cost(held, quantity)), {leg.raw_email_id: leg.id for leg in legs})
-        if [Decimal(str(leg.price)) for leg in legs] != [leg.price for leg in again]:
+        if [_terms(leg) for leg in legs] != [_terms(leg) for leg in again]:
             delete_fills([leg.id for leg in legs])
             session.add_all(again)
             session.flush()

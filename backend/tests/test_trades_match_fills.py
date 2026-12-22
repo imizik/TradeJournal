@@ -13,7 +13,7 @@ from sqlmodel import Session, SQLModel, create_engine, select
 
 from app.database import get_session
 from app.engine import gmail_poller, level_alert_monitor
-from app.engine.email_parser import ET, ParsedFill
+from app.engine.email_parser import ET, ParsedFill, ParsedRoll
 from app.models import Account, Fill, JobRun, OptionRollOrder, RobinhoodReconciliation, Tag, Trade, TradeTag
 from app.routers import fills as fills_router
 from app.routers import sync
@@ -368,6 +368,51 @@ def test_a_resync_reprices_a_chain_of_rolls_and_keeps_its_trades(keyed, monkeypa
         fills = {f.raw_email_id: f for f in db.exec(select(Fill)).all()}
         assert {k: f.id for k, f in fills.items()} == before and {t.id for t in db.exec(select(Trade)).all()} == trades
         assert [float(fills[k].price) for k in ("roll:roll2:close", "roll:roll2:open", "roll:roll6:close", "roll:roll6:open")] == [120, 170, 80, 130]
+
+
+def roll_order(raw_id, day):
+    return OptionRollOrder(raw_email_id=raw_id, ticker="NBIS", contracts=Decimal(2), net_per_contract=Decimal(50), credit_mentioned=False,
+                           executed_at=datetime(2026, 10, day, 10))
+
+
+def test_a_resync_undoes_a_roll_when_a_missed_email_shows_the_old_contract_sold_later(keyed, monkeypatch):
+    emails = [option_email("a", "buy_to_open", 100, 100, datetime(2026, 10, 1, 10)),
+              option_email("b", "sell_to_close", 110, 200, datetime(2026, 10, 3, 10))]
+    with Session(keyed) as db:
+        db.add_all([*(option_fill(e) for e in emails), roll_order("roll", 2)])
+        db.commit()
+    rebuild(keyed)
+    missed = [option_email("c", "buy_to_open", 90, 300, datetime(2026, 9, 30, 10)),
+              option_email("d", "sell_to_close", 100, 180, datetime(2026, 10, 4, 10))]
+    monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **_kw: [*emails, *missed])
+    with Session(keyed) as db:
+        fills_router.resync_from_gmail(db, "test")
+        db.commit()
+        pnl = {float(t.strike): float(t.realized_pnl) for t in db.exec(select(Trade)).all()}
+    assert pnl == {90.0: 0.0, 100.0: 160.0, 110.0: -300.0}  # the 90 call was the one rolled
+
+
+def test_a_resync_that_adds_an_earlier_roll_reprices_the_later_one_and_undoes_a_leg_edit(keyed, monkeypatch):
+    emails = [option_email("a", "buy_to_open", 100, 100, datetime(2026, 10, 1, 10)),
+              option_email("b", "buy_to_open", 100, 300, datetime(2026, 10, 1, 11)),
+              option_email("d", "sell_to_close", 120, 400, datetime(2026, 10, 7, 10))]
+    with Session(keyed) as db:
+        db.add_all([*(option_fill(e) for e in emails), roll_order("later", 6)])
+        db.commit()
+    rebuild(keyed)
+    with Session(keyed) as db:
+        leg = db.exec(select(Fill).where(Fill.raw_email_id == "roll:later:open")).one()
+        assert float(leg.price) == 150
+        leg.contracts = Decimal(1)
+        db.commit()
+    missed = [ParsedRoll("NBIS", Decimal(2), Decimal(50), False, datetime(2026, 10, 2, 10, tzinfo=ET), "earlier"),
+              option_email("c", "sell_to_close", 110, 200, datetime(2026, 10, 3, 10))]
+    monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **_kw: [*emails, *missed])
+    with Session(keyed) as db:
+        fills_router.resync_from_gmail(db, "test")
+        db.commit()
+        legs = {f.raw_email_id: (float(f.contracts), float(f.price)) for f in db.exec(select(Fill)).all() if f.raw_email_id.startswith("roll:")}
+    assert legs == {"roll:earlier:close": (2, 100), "roll:earlier:open": (2, 150), "roll:later:close": (2, 300), "roll:later:open": (2, 350)}
 
 
 def test_a_corrected_fill_keeps_its_account_when_the_email_names_none_and_stays_paired_as_a_mismatch(keyed, monkeypatch):

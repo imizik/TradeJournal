@@ -551,7 +551,10 @@ def resync_from_gmail(session: Session, anomalies_label: str) -> dict[str, objec
     session.flush()
 
     recheck_corrected(session, list(rewrite))
-    resolve_rolls(session, recheck_rolls(session, lambda ids: _delete_fills(session, ids)))
+    roll_ids: dict[str, uuid.UUID] = {}
+    for _ in range(2):  # a roll matched in the first pass takes lots that a later one was priced on
+        roll_ids |= recheck_rolls(session, lambda ids: _delete_fills(session, ids))
+        resolve_rolls(session, roll_ids)
     rebuilt, anomalies = _rebuild_trades(session, anomalies_label=anomalies_label)
     log.warning("%s: %d added, %d corrected, %d with no email kept", anomalies_label, saved, len(rewrite), kept)
     return {"saved": saved, "corrected": len(rewrite), "kept": kept, "trades_rebuilt": rebuilt, "anomalies": anomalies}
