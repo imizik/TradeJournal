@@ -2495,6 +2495,11 @@ Within a read, the waits on a provider or the Radar file run beside the journal'
 backend reads the market calendar on its own thread (`copilot_desk.warm_at_start`), the one cache nearly every desk read
 needs that a fresh process lacks; startup and `/health` never wait for it.
 
+The positions section reads each position's captures, notes, alerts and lots once for the whole book (the `for_trades`
+and `positions_for` readers), and the list hands its database connection back while it waits for the position marks.
+Measured 2026-12-22 on a made-up 12-position book with instant quotes: `GET /copilot/desk/threads` 330 ms before, 180 ms
+after. Not yet measured on a trading day; its slow-read log line and `GET /copilot/desk/timings` show it.
+
 ### What an open desk asks
 
 Measured 2026-11-13 in market hours (UX sandbox with live market data, production build, one tab idle on the Chart tab,

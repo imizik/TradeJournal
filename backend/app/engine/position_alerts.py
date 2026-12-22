@@ -183,7 +183,7 @@ from app.engine.chart_journal import OPEN_SIDES, contract_label, open_lots
 from app.engine.chart_math import ET, session_windows
 from app.engine.occ import occ_symbol
 from app.engine.tradier import TradierError, get_quotes_once
-from app.models import Fill, PlanTimeStop, PositionAlert, PositionWatch, Trade, TradeFill
+from app.models import FILL_LIGHT, Fill, PlanTimeStop, PositionAlert, PositionWatch, Trade, TradeFill
 
 log = logging.getLogger(__name__)
 
@@ -1541,19 +1541,33 @@ def _picture(db: Session, alert: PositionAlert, now: float):
 
 def for_trade(db: Session, trade: Trade) -> dict:
     """The trade page's view: alerts sent for this position and, while it is open, what is being watched."""
-    floor_applies = not floorless_giveback({"account_id": trade.account_id, "trade": trade})
-    entries = db.exec(select(Fill).join(TradeFill, TradeFill.fill_id == Fill.id)
-                      .where(TradeFill.trade_id == trade.id, TradeFill.role == "entry")).all()
-    if not entries or trade.instrument_type != "option":
-        return {"enabled": enabled(), "giveback_dollar_floor_applies": floor_applies, "alerts": [], "watch": None}
-    key = anchor(entries)
-    alerts = db.exec(select(PositionAlert).where(PositionAlert.account_id == trade.account_id, PositionAlert.source_key == key)
-                     .order_by(PositionAlert.detected_at)).all()
-    feedback = alert_feedback.for_alerts(db, [a.id for a in alerts])
-    watch = db.exec(select(PositionWatch).where(PositionWatch.account_id == trade.account_id, PositionWatch.source_key == key)).first()
+    return for_trades(db, [trade])[trade.id]
+
+
+def for_trades(db: Session, trades: list[Trade]) -> dict:
+    """``for_trade`` for each trade, by id, in four queries for any number of trades."""
+    entries: dict = {}
+    options = [t.id for t in trades if t.instrument_type == "option"]
+    for trade_id, fill in db.exec(select(TradeFill.trade_id, Fill).join(Fill, Fill.id == TradeFill.fill_id).options(*FILL_LIGHT)
+                                  .where(TradeFill.trade_id.in_(options), TradeFill.role == "entry")).all() if options else []:
+        entries.setdefault(trade_id, []).append(fill)
+    keys = {trade.id: (trade.account_id, anchor(entries[trade.id])) for trade in trades if trade.id in entries}
+    alerts: dict = {}
+    watches: dict = {}
+    if keys:
+        sources = {key for _account, key in keys.values()}
+        for alert in db.exec(select(PositionAlert).where(PositionAlert.source_key.in_(sources)).order_by(PositionAlert.detected_at)).all():
+            alerts.setdefault((alert.account_id, alert.source_key), []).append(alert)
+        for watch in db.exec(select(PositionWatch).where(PositionWatch.source_key.in_(sources))).all():
+            watches[(watch.account_id, watch.source_key)] = watch
+    feedback = alert_feedback.for_alerts(db, [a.id for key in keys.values() for a in alerts.get(key, [])])
+    return {trade.id: _trade_view(trade, alerts.get(keys.get(trade.id), []), watches.get(keys.get(trade.id)), feedback) for trade in trades}
+
+
+def _trade_view(trade: Trade, alerts: list[PositionAlert], watch: PositionWatch | None, feedback: dict) -> dict:
     return {
         "enabled": enabled(),
-        "giveback_dollar_floor_applies": floor_applies,
+        "giveback_dollar_floor_applies": not floorless_giveback({"account_id": trade.account_id, "trade": trade}),
         "alerts": [{
             "id": str(a.id), "contract": a.contract,
             "feedback": feedback.get(a.id), "ask_context": ask_context(a),

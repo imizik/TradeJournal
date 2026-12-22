@@ -39,7 +39,8 @@ class DailyReviewIndexItem(BaseModel):
 
 @router.get("", response_model=list[DailyReviewIndexItem])
 def list_daily_reviews(request: Request, session: Session = Depends(get_session)):
-    trades = session.exec(select(Trade)).all()
+    # Only the columns the calendar reads: a trade row also carries its saved AI review.
+    trades = session.exec(select(Trade.id, Trade.opened_at, Trade.closed_at, Trade.status, Trade.realized_pnl)).all()
     trade_ids_by_day: dict[date, set[uuid.UUID]] = {}
     closed_pnl_by_day: dict[date, Decimal] = {}
     for trade in trades:
@@ -86,10 +87,10 @@ def list_daily_reviews(request: Request, session: Session = Depends(get_session)
 @router.get("/runner")
 def plan_runner_status():
     """The nightly review run (app.jobs.plan_reviews): its last status, or null before the first run."""
-    from app.ai import api_runner
+    from app.ai import providers  # not api_runner: it loads the Anthropic SDK, seconds on the first open after a restart
     from app.jobs.plan_reviews import read_status
 
-    return {"configured": api_runner.configured(), "status": read_status()}
+    return {"configured": providers.configured(providers.selected()), "status": read_status()}
 
 
 @router.get("/{review_day}", response_model=DailyReviewResponse | None)

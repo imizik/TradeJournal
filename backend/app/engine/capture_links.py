@@ -212,13 +212,26 @@ def unlink(db: Session, capture: TradeCapture) -> None:
 
 def for_trade(db: Session, trade_id: uuid.UUID) -> list[TradeCapture]:
     """Captures actively linked to this trade, through its fills' source identities."""
-    keys = {(row.raw_email_id, row.account_id) for row in db.exec(
-        select(Fill.raw_email_id, Fill.account_id).join(TradeFill, TradeFill.fill_id == Fill.id).where(TradeFill.trade_id == trade_id)).all()}
-    if not keys:
-        return []
-    links = db.exec(select(CaptureLink).where(CaptureLink.unlinked_at.is_(None), CaptureLink.source_key.in_({key for key, _ in keys}))).all()
-    ids = [row.capture_id for row in links if (row.source_key, row.account_id) in keys]
-    return list(db.exec(select(TradeCapture).where(TradeCapture.id.in_(ids))).all()) if ids else []
+    return for_trades(db, [trade_id])[trade_id]
+
+
+def for_trades(db: Session, trade_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[TradeCapture]]:
+    """``for_trade`` for each trade (an empty list when it has none), in three queries for any number of trades."""
+    out: dict[uuid.UUID, list[TradeCapture]] = {trade_id: [] for trade_id in trade_ids}
+    trades_of: dict[tuple, list[uuid.UUID]] = {}
+    for trade_id, key, account in db.exec(select(TradeFill.trade_id, Fill.raw_email_id, Fill.account_id)
+                                          .join(Fill, Fill.id == TradeFill.fill_id).where(TradeFill.trade_id.in_(trade_ids))).all() if trade_ids else []:
+        trades_of.setdefault((key, account), []).append(trade_id)
+    if not trades_of:
+        return out
+    links = db.exec(select(CaptureLink).where(CaptureLink.unlinked_at.is_(None), CaptureLink.source_key.in_({key for key, _ in trades_of}))).all()
+    trades_with: dict[uuid.UUID, list[uuid.UUID]] = {row.capture_id: trades_of[(row.source_key, row.account_id)]
+                                                     for row in links if (row.source_key, row.account_id) in trades_of}
+    if trades_with:
+        for capture in db.exec(select(TradeCapture).where(TradeCapture.id.in_(list(trades_with)))).all():
+            for trade_id in trades_with[capture.id]:
+                out[trade_id].append(capture)
+    return out
 
 
 # ---------------------------------------------------------------- tracking

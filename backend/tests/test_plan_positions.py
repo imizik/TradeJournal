@@ -182,3 +182,25 @@ def test_a_position_row_carries_when_it_was_bought_unless_only_its_date_is_known
         db.commit()
     [row] = lab.get("/copilot/plans/positions").json()["positions"]
     assert row["opened_at"] is None and isinstance(row["days_held"], int)
+
+
+def test_a_bigger_book_costs_two_more_reads_a_position(engine, marks):  # noqa: F811
+    """The plans, notes, alerts and lots are read once for the book. An unplanned position adds only its link page's
+    two reads (its first fill and the plans near its entry); before 2026-12-22 each position added about twenty."""
+    from sqlalchemy import event
+    reads = []
+    event.listen(engine, "before_cursor_execute", lambda *_args: reads.append(1))
+
+    def cost():
+        reads.clear()
+        with Session(engine) as db:
+            count = plan_positions.positions(db, quotes=lambda symbols: ({}, None, None))["count"]
+        return count, len(reads)
+
+    buy(engine, 11)
+    one, first = cost()
+    for n, symbol in enumerate(("CRWV", "APLD", "IREN", "MU"), start=12):
+        buy(engine, n, symbol)
+    five, second = cost()
+    assert (one, five) == (1, 5)
+    assert second - first <= 2 * 4
