@@ -271,7 +271,7 @@ def real_context(db: Session, last4: str | None, now: float) -> dict:
         else:
             out["account_value"] = row.total_value
             when = _clock(row.at) if row.day == datetime.fromtimestamp(now, ET).date().isoformat() \
-                else datetime.fromtimestamp(row.at, ET).strftime("%b %-d, %-I:%M %p ET")  # a weekend reads Friday's, dated
+                else datetime.fromtimestamp(row.at, ET).strftime("%b %-d, %-I:%M %p ET")  # a weekend or holiday reads the last session's, dated
             out["account_words"] = f"{row.label} ••{last4} at {_usd(row.total_value)} ({when})"
     webull = select(Account.id).where(Account.broker == "webull")
     count = db.exec(select(Trade.id).where(Trade.status == "open").where(col(Trade.account_id).not_in(webull))).all()

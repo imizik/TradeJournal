@@ -24,10 +24,11 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from app.engine import robinhood_read as rh
 from app.engine.chart_math import ET
+from app.engine.desk_events import last_session_day
 
 log = logging.getLogger(__name__)
 
@@ -141,12 +142,8 @@ def _opened_on(opened_at: str | None) -> str | None:
 
 
 def session_day(now: float) -> str:
-    """The New York date of the session a read's "today" belongs to: a weekend read is Friday's (holidays are not
-    rolled back)."""
-    day = datetime.fromtimestamp(now, ET).date()
-    while day.weekday() >= 5:
-        day -= timedelta(days=1)
-    return day.isoformat()
+    """The New York date of the session a read's "today" belongs to: a weekend or holiday read is the last session's."""
+    return last_session_day(datetime.fromtimestamp(now, ET).date()).isoformat()
 
 
 def _totals(account: dict, rows: list[dict], day: str) -> dict:

@@ -44,6 +44,14 @@ def market_closures() -> set[str]:
     return set(_macro().get("market_closed", []))
 
 
+def last_session_day(day: date) -> date:
+    """``day``, or the last weekday before it that was not an NYSE closure: a weekend or holiday read shows that session."""
+    shut = market_closures()
+    while day.weekday() >= 5 or day.isoformat() in shut:
+        day -= timedelta(days=1)
+    return day
+
+
 def trading_days_until(today: date, target: date, closed: Iterable[str]) -> int | None:
     """Trading days after ``today`` through ``target``: 0 on the day itself, None once past. Weekends and the macro
     calendar's NYSE closures are not trading days."""

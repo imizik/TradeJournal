@@ -656,7 +656,7 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
   per account (Roth IRA, MCP; Individual only while it holds something), its label and number masked to the last four,
   total value, today's change in dollars and percent, options value, cash, buying power and **open** (its positions'
   unrealized P&L). Today's change is not a figure Robinhood's portfolio read gives: it is each open position's move
-  since yesterday's close (an option opened in today's session, since its cost; a weekend read is Friday's session),
+  since yesterday's close (an option opened in today's session, since its cost; a weekend or holiday read is the last session),
   summed, so trades closed today are not in it (they are in Realized today). When Robinhood's order history shows an
   opening fill today on a position held from before, that account's change is left off (the new contracts or shares
   would count from yesterday's close); with the order history switched off it cannot be told. Whenever any position
@@ -3148,7 +3148,7 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
   broken rule says so in one line and never disables the order. Size is the most the entry can lose (a debit's cost, a
   credit spread's width less its credit), against the paper cash on paper and, for a real order, against the account's
   newest value on the desk's account line for the session (`desk_account_value`, the readings the desk already keeps;
-  on a weekend Friday's, dated; else can't check). Each copied checklist keeps that reading with the masked last four. Open positions are paper positions plus working paper buys, or the journal's open trades for a real order (a
+  on a weekend or holiday the last session's, dated; else can't check). Each copied checklist keeps that reading with the masked last four. Open positions are paper positions plus working paper buys, or the journal's open trades for a real order (a
   fill not yet emailed is not counted). Paper keeps the checklist in the open fill's data (`rules`), evaluated at the
   fill (a limit at its fill, with the answers and the rules as they stood when he placed it). A real order keeps it when
   he taps Copy all (`POST /copilot/rules/ticket`, a `ticket` record keyed to the saved plan), and it is matched to a
