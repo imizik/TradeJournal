@@ -3006,10 +3006,22 @@ test("Alt+R resets every chart's scales and End returns every chart to its lates
   await moveAway(page, "main", { from: 120, to: 180 });
   await moveAway(page, "Panel 2", { from: 150, to: 170 });
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  // Whichever chart moved last may have carried the other along; End keeps the zoom each one has settled on.
+  await page.waitForTimeout(400);
+  const zoom = async (id: string) => { const range = (await logicalRange(page, id))!; return range.to - range.from; };
+  const [mainZoom, panelZoom] = [await zoom("main"), await zoom("Panel 2")];
+  // Late frames, as on a busy machine: a chart paints its new range long after the key, and must still keep it to itself.
+  await page.evaluate(() => {
+    const paint = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback) => window.setTimeout(() => paint(callback), 150);
+  });
   await page.keyboard.press("End");
-  await expect.poll(() => roundedRange(page, "main")).toEqual({ from: 184, to: 244 });
-  await page.waitForTimeout(300);
-  expect(await roundedRange(page, "Panel 2")).toEqual({ from: 224, to: 244 });
+  await page.waitForTimeout(1_000);
+  for (const [id, width] of [["main", mainZoom], ["Panel 2", panelZoom]] as const) {
+    const range = (await logicalRange(page, id))!;
+    expect(range.to, `${id} ends at its latest candle`).toBeCloseTo(244, 0);
+    expect(range.to - range.from, `${id} keeps its zoom`).toBeCloseTo(width, 0);
+  }
 });
 
 test("? opens a cheat sheet listing exactly the bindings that exist; ? and Escape close it", async ({ page }) => {

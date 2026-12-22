@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { pageSeconds } from "./desk-fixtures";
 
 // What an open desk asks the server while it sits idle (docs/copilot-lab.md § What an open desk asks): in the session, live
 // prices every few seconds and the minute's re-reads as ONE request; nothing at all while the page is hidden; one catch-up
@@ -70,7 +71,7 @@ async function open(page: Page, tally: Tally) {
     return route.fulfill({ json: { reads } });
   });
   await page.route("**/copilot/desk/ticks?*", async route => {
-    const at = Math.floor(await page.evaluate(() => Date.now() / 1000));
+    const at = Math.floor(await pageSeconds(page));
     return route.fulfill({ json: { state: "ok", as_of: "", poll_seconds: 5, closes_at: epoch("2026-11-13T21:00:00Z"), rows: {
       [CALL]: { last: 1.0, change_pct: null, prev_close: null, at }, ORCL: { last: 247, change_pct: -1.0, prev_close: 249.5, at },
       NVDA: { last: 101, change_pct: 1.25, prev_close: 99.5, at }, MU: { last: 120, change_pct: 0.1, prev_close: 119.9, at } } } });

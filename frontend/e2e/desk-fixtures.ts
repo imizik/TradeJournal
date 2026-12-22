@@ -25,3 +25,15 @@ export async function openDeskThreads(page: Page) {
   if (await button.getAttribute("aria-pressed") !== "true") await button.click();
   await expect(page.getByRole("navigation", { name: "Thread list" })).toBeVisible();
 }
+
+/** The page's own (often faked) clock in epoch seconds, for a mocked route's reply. A reload can land mid-request and take
+ * the page's script context with it; the new page's clock answers then, so a poll in flight never fails the test. */
+export async function pageSeconds(page: Page): Promise<number> {
+  for (;;) {
+    try {
+      return await page.evaluate(() => Date.now() / 1000);
+    } catch (error) {
+      if (!/Execution context was destroyed/.test(String(error))) throw error;
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { pageSeconds } from "./desk-fixtures";
 import { lensDistance, lensLevels, lensPrice, lensWindow } from "../lib/lensWindow";
 
 const bars = Array.from({length: 6}, (_,i) => [100+i+(i%2?0.6:-0.6), 101+i, 99+i, 100+i, 5000+i*100]);
@@ -41,7 +42,7 @@ test("only recent trades position price inside the fixed forecast window",async(
   await page.route("**/api/backend/market-context/lens",route=>route.fulfill({json:morning}));
   await page.route("**/api/backend/copilot/desk/ticks?*",async route=>{
     requests++;
-    const now=await page.evaluate(()=>Date.now()/1000);
+    const now=await pageSeconds(page);
     const tick={at:now,last,trade_at:mode==="old"?now-60:mode==="missing"?undefined:now-1};
     return route.fulfill({json:{state:mode==="failed"?"unavailable":"ok",rows:mode==="omitted"?{}:{NVDA:tick},poll_seconds:5}});
   });
