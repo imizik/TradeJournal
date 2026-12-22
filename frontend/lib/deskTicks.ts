@@ -199,6 +199,26 @@ export function tickedBook(book: DeskBook | undefined, ticks: DeskTicks, now = D
   };
 }
 
+/** A held contract's (or share's) price now and its move today, for the phone's row line and the position card: the live tick of the
+ * contract, else Robinhood's mark at its read; today is Robinhood's move at the read (``book.day_change``) carried to
+ * the live price, or, with the feed not live, a share held since before today: its move since yesterday's close from its tick. Null when unknown:
+ * shown as a dash, never zero. */
+export function rowNow(book: DeskBook | null | undefined, ticks: DeskTicks): { price: number | null; today: number | null; stale: boolean } {
+  if (!book) return { price: null, today: null, stale: false };
+  const terms = book.tick;
+  const tick = terms ? tickFor(ticks, terms.quote) : null;
+  const scale = terms?.scale ?? (book.option || book.expiry ? 100 : 1); // an option's mark is a contract's
+  const price = tick ? tick.last : book.live && book.live !== "not_on_robinhood" && book.mark ? book.mark / scale : null;
+  let today: number | null = null;
+  if (book.day_change != null) {
+    const moved = tickedBook(book, ticks);
+    today = Math.round((book.day_change + (moved.usd != null && book.usd != null ? moved.usd - book.usd : 0)) * 100) / 100;
+  } else if (!book.live && terms && tick && scale === 1 && tick.prev_close && book.days_held != null && book.days_held > 0) {
+    today = Math.round(terms.sign * (tick.last - tick.prev_close) * terms.quantity * 100) / 100;
+  }
+  return { price, today, stale: !!tick?.stale };
+}
+
 /** The oldest stale tick's time among ``symbols`` (null when every one is live or has none): the "prices as of" line. */
 export function staleSince(ticks: DeskTicks, symbols: readonly (string | null | undefined)[], now = Date.now() / 1000): number | null {
   const times = symbols.flatMap(s => { const t = tickFor(ticks, s, now); return t?.stale ? [t.at] : []; });

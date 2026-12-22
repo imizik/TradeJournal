@@ -4,33 +4,35 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
-import { api, type Account, type Stats, type Trade } from "@/lib/api";
-import { closedInPeriod, recentCloses, weekStart } from "@/lib/dashboardSummary";
-import { money, newYorkToday } from "@/lib/format";
-import { RecentClosedTable } from "@/components/DashboardTables";
-import PerformanceOverview from "@/components/PerformanceOverview";
-import { SummaryFigure, dashboardLink, pnlTone } from "@/components/dashboard/DashboardCard";
+import PnlSummary from "@/components/PnlSummary";
+import { api, type Account, type Trade } from "@/lib/api";
+import { newYorkToday } from "@/lib/format";
+import { PNL_PERIODS, type PnlPeriod } from "@/lib/pnlPeriods";
 
 /*
- * The Dashboard's journal summary and performance overview, on the desk (docs/copilot-lab.md § Retired pages): closed
- * P&L for today, this week and all time, the performance chart and the five latest closes. Opened by More → Journal
- * summary (``/copilot-lab?desk=journal``) and ⌘K's "Journal summary"; hidden until then, so the first screen is
- * unchanged. The same reads the Dashboard makes (GET /trades, /accounts, /stats), the same components. Read-only.
+ * The desk's journal summary (docs/copilot-lab.md § Retired pages): closed P&L for today, this week, month, year and all
+ * time, its bars and the trades behind it (``PnlSummary``). Opened by the desk's closed P&L figures, More → Journal
+ * summary (``/copilot-lab?desk=journal``) and ⌘K's "Journal summary"; hidden until then. Read-only.
  */
 
 const JOURNAL_OPEN_EVENT = "desk-journal-open";
-/** Opens the desk's journal summary. */
-export const openJournal = () => window.dispatchEvent(new Event(JOURNAL_OPEN_EVENT));
+/** Opens the desk's journal summary, on a period when one is named (this week otherwise). */
+export const openJournal = (period: PnlPeriod = "week") => window.dispatchEvent(new CustomEvent(JOURNAL_OPEN_EVENT, { detail: period }));
 
-type Loaded = { trades: Trade[]; accounts: Account[]; stats: Stats };
+type Loaded = { trades: Trade[]; accounts: Account[] };
 
 export default function DeskJournal() {
   const [open, setOpen] = useState(false);
+  const [period, setPeriod] = useState<PnlPeriod>("week");
   const [data, setData] = useState<Loaded | null>(null);
   const [error, setError] = useState(false);
   const params = useSearchParams();
   useEffect(() => {
-    const show = () => setOpen(true);
+    const show = (event: Event) => {
+      const asked = (event as CustomEvent<PnlPeriod>).detail;
+      setPeriod(PNL_PERIODS.includes(asked) ? asked : "week");
+      setOpen(true);
+    };
     window.addEventListener(JOURNAL_OPEN_EVENT, show);
     return () => window.removeEventListener(JOURNAL_OPEN_EVENT, show);
   }, []);
@@ -47,8 +49,13 @@ export default function DeskJournal() {
     let live = true;
     setError(false);
     setData(null); // never a past reading shown as current
-    Promise.all([api.trades(), api.accounts(), api.stats()])
-      .then(([trades, accounts, stats]) => { if (live) setData({ trades, accounts, stats }); })
+    Promise.all([api.trades(), api.accounts()])
+      .then(([trades, accounts]) => {
+        if (!live) return;
+        // Webull is left out, as in every other figure on the desk.
+        const webull = new Set(accounts.filter(a => a.broker === "webull").map(a => a.id));
+        setData({ trades: trades.filter(t => !webull.has(t.account_id)), accounts });
+      })
       .catch(() => { if (live) setError(true); });
     return () => { live = false; };
   }, [open]);
@@ -80,9 +87,6 @@ export default function DeskJournal() {
   if (!open) return null;
 
   const today = newYorkToday();
-  const accountMap = data ? Object.fromEntries(data.accounts.map(a => [a.id, a])) : {};
-  const todayClosed = data ? closedInPeriod(data.trades, today, today) : null;
-  const weekClosed = data ? closedInPeriod(data.trades, weekStart(today), today) : null;
   return (
     <>
       <div className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm" onClick={() => setOpen(false)} />
@@ -91,7 +95,7 @@ export default function DeskJournal() {
         <header className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
           <div>
             <h2 className="text-base font-semibold text-foreground">Journal summary</h2>
-            <p className="mt-1 text-xs text-muted-foreground">Closed P&amp;L, performance and the latest closes · {today} ET</p>
+            <p className="mt-1 text-xs text-muted-foreground">Closed P&amp;L by day, week, month and year · {today} ET</p>
           </div>
           <button type="button" onClick={() => setOpen(false)} aria-label="Close journal summary"
             className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"><X className="h-4 w-4" /></button>
@@ -99,19 +103,9 @@ export default function DeskJournal() {
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
           {error && <p role="alert" className="text-sm text-amber-300">The journal could not load. Close this and open it again to retry.</p>}
           {!data && !error && <p role="status" className="text-sm text-muted-foreground">Reading the journal…</p>}
-          {data && todayClosed && weekClosed && <>
-            <div aria-label="Journal summary figures" className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-px overflow-hidden rounded-lg border bg-border">
-              <SummaryFigure label="Today's Closed P&L" value={money(todayClosed.pnl, { signed: true })} tone={pnlTone(todayClosed.pnl)} detail={`${todayClosed.count} closed trades · ET`} />
-              <SummaryFigure label="This Week's Closed P&L" value={money(weekClosed.pnl, { signed: true })} tone={pnlTone(weekClosed.pnl)} detail={`${weekClosed.count} closed · Mon–today ET`} />
-              <SummaryFigure label="All-Time Closed P&L" value={money(data.stats.total_pnl, { signed: true })} tone={pnlTone(data.stats.total_pnl)} detail={`${data.stats.closed_trades} closed trades`} />
-            </div>
-            <PerformanceOverview trades={data.trades} compact />
-            <section aria-label="Recent closed trades" className="min-w-0 rounded-lg border bg-card p-4">
-              <div className="mb-3 flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">Recent Closed Trades</h3>
-                <Link className={dashboardLink} href="/trades">All trades →</Link></div>
-              <RecentClosedTable trades={recentCloses(data.trades)} accountMap={accountMap} />
-            </section>
-            <p className="text-xs text-muted-foreground">Filters by account and type, and the full numbers: <Link className="underline" href="/trades">Trades</Link> · <Link className="underline" href="/analytics">Analytics</Link> · <Link className="underline" href={`/daily/${today}`}>Today&apos;s review</Link>.</p>
+          {data && <>
+            <PnlSummary key={period} trades={data.trades} accounts={data.accounts} today={today} start={period} />
+            <p className="text-xs text-muted-foreground">A trade counts whole on the day it closed. Open positions are not in it. More: <Link className="underline" href="/daily">Calendar</Link> · <Link className="underline" href="/analytics">Analytics</Link> · <Link className="underline" href={`/daily/${today}`}>Today&apos;s review</Link></p>
           </>}
         </div>
       </aside>

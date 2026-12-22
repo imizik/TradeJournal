@@ -1443,6 +1443,30 @@ def save_desk_tax(body: TaxRate, db: Session = Depends(get_session)):
     return tax_line.read(db, datetime.fromtimestamp(today._now(), ET).date())
 
 
+@router.get("/desk/pnl")
+def desk_pnl(db: Session = Depends(get_session)):
+    """Closed P&L by New York day and account, oldest first, for the desk's Today, Week, Month and Year: each trade whole
+    on the day it closed, as the review calendar and ``realized_today`` count it, Webull left out like the rest of the
+    desk. ``days``: ``[day, account's masked number, usd, trades closed, of them green]``. Read-only, owner-only, refused
+    while the lab is off."""
+    if not copilot.settings().enabled:
+        raise HTTPException(503, "Copilot Lab is off.")
+    from app.ai.copilot_book import _not_webull
+    from app.engine.robinhood_book import mask
+    from app.models import Account, Trade
+    sums: dict[tuple[str, str | None], list] = {}
+    for closed_at, usd, last4 in db.exec(select(Trade.closed_at, Trade.realized_pnl, Account.last4).join(Account, Account.id == Trade.account_id)
+                                         .where(_not_webull()).where(col(Trade.closed_at).is_not(None))
+                                         .where(col(Trade.realized_pnl).is_not(None))).all():
+        row = sums.setdefault((closed_at.date().isoformat(), mask(last4)), [0, 0, 0])
+        row[0] += usd
+        row[1] += 1
+        row[2] += usd > 0
+    return {"today": datetime.fromtimestamp(today._now(), ET).date().isoformat(),
+            "days": [[day, account, round(float(usd), 2), count, green]
+                     for (day, account), (usd, count, green) in sorted(sums.items(), key=lambda item: (item[0][0], item[0][1] or ""))]}
+
+
 @router.get("/desk/sparks")
 def desk_sparks(symbols: str = "", watch: str = ""):
     """Each named symbol's day so far for the desk's book rows: today's minute closes (the regular session once it has

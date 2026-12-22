@@ -138,6 +138,7 @@ export type Account = {
   name: string;
   type: string;
   last4: string;
+  broker?: string | null; // "webull"; null for Robinhood
 };
 
 export type Trade = {

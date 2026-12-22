@@ -40,7 +40,7 @@
 
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { money, signedPct, type DeskThread } from "@/lib/desk";
-import { tickFor, tickedBook, useDeskTicks } from "@/lib/deskTicks";
+import { rowNow, tickFor, tickedBook, useDeskTicks } from "@/lib/deskTicks";
 import { price as priceText, todayNewYork } from "@/lib/charts";
 import { daysLeft } from "@/lib/optionStanding";
 import { fetchSymbolJournal, type SymbolJournal } from "@/lib/symbolInfo";
@@ -188,6 +188,7 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
   const booked = book.plan_levels;
   const shown = current ?? (booked && (booked.stop != null || booked.target != null) ? { entry: levels.entry ?? null, stop: booked.stop, target: booked.target } : null);
   const pnl = tickedBook(book, ticks);
+  const today = rowNow(book, ticks).today;
   const mark = markNow(book, ticks);
   const live = tickFor(ticks, row.symbol);
   const stock = live ? { last: live.last, change: live.change_pct ?? change, live: !live.stale } : fallback ? { last: fallback.last, change, live: false } : null;
@@ -245,6 +246,12 @@ export function DeskPosition({ row, rows, fallback = null, change = null, plan, 
             {pnl.usd != null ? money(pnl.usd) : "—"}{pnl.pct != null && ` (${signedPct(pnl.pct, 1)})`}
           </span>
         </Fig>
+        {/* Its move today; left out when unknown, or when it is the whole P&L (bought today). */}
+        {today != null && today !== pnl.usd && (
+          <Fig label="Today" testId="position-today" className={cn(pnl.stale && "opacity-60")}>
+            <span className={today > 0 ? "text-emerald-300" : today < 0 ? "text-rose-300" : "text-muted-foreground"}>{money(today)}</span>
+          </Fig>
+        )}
         {details && mark && (shown || cut == null) && <Fig label="Now" testId="position-mark" className={cn(!mark.live && "opacity-60")}>{priceText(mark.share)}{book.option ? " a share" : ""}</Fig>}
         {details && stock && book.option && <StockNow symbol={symbol} last={stock.last} change={stock.change} live={stock.live} />}
         {heldFor && (hideCut || shown || cut == null) && <Fig label="Held" testId="position-held">{heldFor}</Fig>}
