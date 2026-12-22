@@ -65,9 +65,9 @@ export type Guards = {
   held: string | null;
   /** The size guard, when it is over the cap: open cost, the cap, open contracts and how many to sell to get under. */
   size: { cost: number; cap: number; open: number; sell: number; add?: boolean; when?: string } | null;
-  /** The hour guard on a short-dated option bought today: ``waiting`` until ``at`` (New York, "10:34"), then ``up``;
+  /** The hour guard on a short-dated option bought today: ``waiting`` until ``at`` (New York, "10:34"; null when bought an earlier day), then ``up``;
    * ``under`` once the hour is up and it trades at or under its cut line. Null when the guard does not cover it. */
-  hour: { state: "waiting" | "up" | "under"; at: string } | null;
+  hour: { state: "waiting" | "up" | "under"; at: string | null } | null;
 };
 
 /** Whole contracts to sell, oldest lots first, until what is left costs ``cap`` or less (``fill_interrupts.next_day_size``). */
@@ -121,7 +121,7 @@ export function guardsFor(book: DeskBook | undefined, instrument: string | null,
       const due = Math.max(first.minute, OPEN_MINUTE) + HOUR;
       hour = { state: now.minute < due ? "waiting" : pastCut ? "under" : "up", at: clock(due) };
     } else if (first.day < now.day && pastCut) {
-      hour = { state: "under", at: clock(OPEN_MINUTE) };  // held from an earlier session: past the hour, under the cut
+      hour = { state: "under", at: null };  // held from an earlier session: long past the hour, under the cut
     }
   }
   return { held, size, hour };

@@ -12,6 +12,7 @@ import { tickedAccount } from "@/components/copilot/DeskAccounts";
 import { positionRows, tone } from "@/components/copilot/Cockpit";
 import { openJournal } from "@/components/copilot/DeskJournal";
 import { getDeskPnl, liveOn, money, signedPct, type DeskLive, type DeskPnlRead, type DeskThread } from "@/lib/desk";
+import { everyDeskMinute } from "@/lib/deskMinute";
 import { useDeskTicks } from "@/lib/deskTicks";
 import { newYorkToday } from "@/lib/format";
 import { PNL_LABEL, pnlSum, type PnlPeriod } from "@/lib/pnlPeriods";
@@ -26,13 +27,22 @@ export function useDeskPnl(on: boolean, changed: string): DeskPnlRead | null {
   useEffect(() => {
     if (!on) return;
     let gone = false;
-    const read = () => getDeskPnl().then(next => { if (!gone && Array.isArray(next?.days)) setPnl(next); }, () => {
-      if (!gone) setPnl(last => last?.today === newYorkToday() ? last : null); // an earlier day's figures are not today's
+    let day: string | null = null; // the New York day of the figures shown; null while there are none
+    const read = () => getDeskPnl().then(next => {
+      if (gone || !Array.isArray(next?.days)) return;
+      day = next.today;
+      setPnl(next);
+    }, () => {
+      if (gone) return;
+      day = null; // a close may be missing from the last figures: none, rather than old ones
+      setPnl(null);
     });
     const back = () => { if (document.visibilityState === "visible") void read(); };
     void read();
+    // After a failed read, or once the day turns, the desk's minute beat reads again.
+    const stop = everyDeskMinute(() => { if (day !== newYorkToday()) void read(); });
     document.addEventListener("visibilitychange", back);
-    return () => { gone = true; document.removeEventListener("visibilitychange", back); };
+    return () => { gone = true; stop(); document.removeEventListener("visibilitychange", back); };
   }, [on, changed]);
   return pnl;
 }
@@ -72,7 +82,7 @@ export function DeskMoney({ pnl, live, rows, account }: { pnl: DeskPnlRead | nul
   return (
     <div data-testid="desk-money" className="hidden items-center gap-2 xl:flex">
       {total != null && (
-        <div data-testid="desk-money-total" className="whitespace-nowrap border-r pl-1 pr-3">
+        <div data-testid="desk-money-total" className={cn("whitespace-nowrap border-r pl-1 pr-3", figures.some(f => f.stale) && "opacity-50")}>
           <span className="block text-[15px] font-semibold leading-5 tabular-nums text-foreground">${total.toLocaleString("en-US", { maximumFractionDigits: 0 })}</span>
           {change != null && <span className={cn("block text-[11px] leading-4 tabular-nums", tone(change))}>{money(change)}{start != null && start > 0 && ` ${signedPct(100 * change / start, 1)}`} today</span>}
         </div>

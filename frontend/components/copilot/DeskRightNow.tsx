@@ -60,7 +60,7 @@ export function rightNowItem(row: DeskThread, day: string, ticks: ReturnType<typ
   if (past) {
     risk = cut = true;
     parts.push(`past cut ${premium(book.cut_line! / 100)}${now != null ? ` · now ${premium(now)}` : ""}`);
-    if (guard.hour?.state === "under") parts.push(`hour up at ${guard.hour.at}`);
+    if (guard.hour?.state === "under") parts.push(guard.hour.at ? `hour up at ${guard.hour.at}` : "held past the hour");
     ask = `Past cut line ${premium(book.cut_line! / 100)}${now != null ? ` at ${premium(now)}` : ""} on the desk`;
   } else if (book.state === "past_stop") {
     risk = cut = true;

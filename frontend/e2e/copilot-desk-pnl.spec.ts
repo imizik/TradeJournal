@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { pnlBars, pnlSum } from "@/lib/pnlPeriods";
 
 // Closed P&L by day, week, month and year on the desk (docs/copilot-lab.md § The desk): the figures, the account's
 // Webull-free drawer they open, and nothing at all when the read fails. Every number is invented.
@@ -49,4 +50,24 @@ test("a failed read shows no figures, never zeros", async ({ page }) => {
   await open(page, 1440, true);
   await expect(page.getByTestId("desk-book")).toBeVisible();
   await expect(page.getByTestId("pnl-periods")).toHaveCount(0);
+});
+
+test("a later read that fails takes the figures down, and the next good one brings them back", async ({ page }) => {
+  await open(page, 1440);
+  await expect(page.getByTestId("pnl-week")).toHaveText("Week+$120");
+  let fail = true;
+  await page.route("**/copilot/desk/pnl", route => fail ? route.fulfill({ status: 500, json: {} }) : route.fulfill({ json: { today: "2026-11-12", days: [["2026-11-12", "••1111", -800, 1, 0]] } }));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByTestId("pnl-periods")).toHaveCount(0);
+  fail = false;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByTestId("pnl-day")).toHaveText("Closed today−$800");
+});
+
+test("the week runs Monday to Sunday, and its bars add up to its figure", () => {
+  const closes = [["2026-12-13", 5], ["2026-12-15", 100], ["2026-12-20", -400]] as const;
+  const trades = closes.map(([day, usd]) => ({ ...TRADE(day, "a1", `${day}T20:30:00`, usd, 0) }));
+  const bars = pnlBars(trades.filter(t => t.closed_at >= "2026-12-14") as never, "week", "2026-12-20");
+  expect(bars.map(b => [b.key, b.usd])).toEqual([["2026-12-14", 0], ["2026-12-15", 100], ["2026-12-16", 0], ["2026-12-17", 0], ["2026-12-18", 0], ["2026-12-20", -400]]);
+  expect(pnlSum(closes.map(([day, usd]) => [day, null, usd, 1, usd > 0 ? 1 : 0]), "week", "2026-12-20").usd).toBe(-300);
 });

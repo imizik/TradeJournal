@@ -52,7 +52,7 @@ export function pnlBars(trades: ClosedTrade[], period: PnlPeriod, today: string)
   } else {
     const day = utc(pnlStart(period, today));
     const end = new Date(day);
-    if (period === "week") end.setUTCDate(end.getUTCDate() + 4);
+    if (period === "week") end.setUTCDate(end.getUTCDate() + 6);
     else end.setUTCMonth(end.getUTCMonth() + 1, 0);
     for (; day <= end; day.setUTCDate(day.getUTCDate() + 1)) {
       const key = day.toISOString().slice(0, 10);
