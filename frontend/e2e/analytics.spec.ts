@@ -157,3 +157,14 @@ test("invalid filter combinations have a recoverable error", async ({ page }) =>
   await page.getByRole("link", { name: "Reset", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Breakdown explorer" })).toBeVisible();
 });
+
+test("a date range is one tap and keeps the other filters", async ({ page }) => {
+  await page.goto("/analytics?instrument_type=option&end=2020-01-01");
+  const ranges = page.getByRole("navigation", { name: "Date range" });
+  await expect(ranges.locator('[aria-current="true"]')).toHaveCount(0);
+  await ranges.getByRole("link", { name: "This year" }).click();
+  await expect(page).toHaveURL(/\/analytics\?instrument_type=option&start=\d{4}-01-01$/);
+  await expect(ranges.locator('[aria-current="true"]')).toHaveText("This year");
+  await ranges.getByRole("link", { name: "All", exact: true }).click();
+  await expect(page).toHaveURL(/\/analytics\?instrument_type=option$/);
+});

@@ -116,7 +116,7 @@ test("owner foundation has compact hierarchy, reachable details and phone layout
   const trades = await (await page.request.get("/api/backend/trades")).json() as Trade[];
   const rnxt = trades.find((trade) => trade.ticker === "RNXT")!;
   await page.goto(`/daily/${rnxt.opened_at.slice(0, 10)}`);
-  const rnxtRow = page.getByRole("row").filter({ has: page.getByRole("link", { name: "RNXT", exact: true }) });
+  const rnxtRow = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: "RNXT", exact: true }) });
   await expect(rnxtRow.getByText("+$180.00", { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });

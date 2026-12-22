@@ -659,6 +659,8 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
   partial exits of open ones wait for the close (the tax line counts those per exit, so its year can differ). A tap opens
   Journal summary on that period, for the same account. The position card shows **Today** beside its P&L since entry: Robinhood's move today
   carried to the live price, left out when unknown or when the position was opened today.
+  An open position's trade page (`/trades/<id>`, `components/OpenTradeNow.tsx`) leads with the same row's figures: P&L now,
+  today's move, the price against the cut line, Open in Robinhood, and the Contract view's chart with the fills on it.
   Under the book's heading, **the account line** while the Robinhood feed is live ([the feed](robinhood-read-feed.md)): one tappable group
   per account (Roth IRA, MCP; Individual only while it holds something), its label and number masked to the last four,
   total value, today's change in dollars and percent, options value, cash, buying power and **open** (its positions'

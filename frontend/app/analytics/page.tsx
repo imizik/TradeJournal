@@ -1,9 +1,13 @@
 import Link from "next/link";
 import { api } from "@/lib/serverApi";
+import { periodStart, type Period } from "@/lib/dashboardSummary";
+import { newYorkToday } from "@/lib/format";
 import JournalFilters from "@/components/JournalFilters";
 import AnalyticsExplorer from "@/components/AnalyticsExplorer";
 
 type Params = { start?: string; end?: string; account_id?: string; instrument_type?: string };
+
+const RANGES: [Period, string][] = [["1W", "Week"], ["1M", "Month"], ["3M", "3 months"], ["YTD", "This year"], ["ALL", "All"]];
 
 export default async function AnalyticsPage({ searchParams }: { searchParams: Promise<Params> }) {
   const params = await searchParams;
@@ -21,6 +25,18 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
     params.instrument_type === "stock" ? "Stocks" : params.instrument_type === "option" ? "Options" : "All instruments",
     params.start || params.end ? [params.start && `From ${params.start}`, params.end && `Through ${params.end}`, "ET"].filter(Boolean).join(" ") : "All dates",
   ].join(" · ");
+
+  const today = newYorkToday();
+  const ranges = RANGES.map(([period, label]) => {
+    const start = periodStart(period, today);
+    const target = new URLSearchParams(query);
+    target.delete("start");
+    target.delete("end");
+    if (start) target.set("start", start);
+    return { label, href: `/analytics${target.size ? `?${target}` : ""}`, active: (params.start || null) === start && !params.end };
+  });
+
+  const activeRange = ranges.find(({ active }) => active)?.label; // early January, "Week" can also be all of this year
 
   return (
     <div className="min-w-0 space-y-4">
@@ -59,6 +75,14 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
           </div>
         </form>
       </JournalFilters>
+      <nav aria-label="Date range" className="flex flex-wrap gap-1">
+        {ranges.map(({ label, href }) => (
+          <Link key={label} href={href} prefetch={false} aria-current={label === activeRange ? "true" : undefined}
+            className="inline-flex min-h-11 items-center rounded-lg px-3 text-[13px] font-medium text-muted-foreground hover:bg-card hover:text-foreground aria-[current=true]:bg-secondary aria-[current=true]:text-foreground md:min-h-9">
+            {label}
+          </Link>
+        ))}
+      </nav>
       {result.status === "fulfilled" ? (
         <AnalyticsExplorer key={query.toString()} data={result.value} accounts={accountOptions} scope={query.toString()} />
       ) : (
