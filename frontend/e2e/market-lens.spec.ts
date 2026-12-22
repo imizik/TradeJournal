@@ -125,6 +125,8 @@ test("Market Lens distinguishes desk quotes from delayed checkpoints and drops f
   }}));
   await page.route("**/api/backend/market-context/lens",route=>{
     if(step===2)return route.abort();
+    if(step===4)return route.fulfill({json:{now:"2027-01-04T10:17:00-05:00",symbols:["NVDA","AMD"],period:"Q4 2026",
+      state:"unavailable",note:"Odds expired. The Q4 2026 model stopped after December 31, 2026 and needs a refit."}});
     if(step===3)return route.fulfill({json:{...morning,state:"review"}});
     return route.fulfill({json:step?morning:{...morning,state:"waiting",panels:{},bars:{}}});
   });
@@ -157,4 +159,11 @@ test("Market Lens distinguishes desk quotes from delayed checkpoints and drops f
   step=3;
   await page.clock.fastForward(16000);
   await expect(page.getByText(/Review · Forecast window closed/)).toBeVisible();
+  step=4;
+  await page.clock.fastForward(61000);
+  await expect(page.getByRole("status")).toContainText("Odds expired");
+  await expect(page.getByText("No forecast to show.",{exact:false})).toBeVisible();
+  await expect(page.getByText(/P\(move\)|Forecast · 10:00/)).toHaveCount(0);
+  await expect(page.getByText(/Fixed Q4 2026 model/)).toBeVisible();
+  await page.screenshot({path:info.outputPath("lens-expired.png"),fullPage:true});
 });

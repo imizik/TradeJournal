@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 type Forecast = { move: number; both: number; volume: number };
 type Candle = [number, number, number, number, number];
 type Snapshot = {
-  now: string; symbols: string[]; session?: string; delayed?: boolean; note?: string;
+  now: string; symbols: string[]; period?: string; session?: string; delayed?: boolean; note?: string;
   state: "loading" | "waiting" | "active" | "expired" | "review" | "unavailable";
   panels?: Record<number, Record<string, Forecast>>;
   reads?: Record<number, { requested: string; prices: Record<string, number> }>;
@@ -331,8 +331,8 @@ export default function MarketLens() {
         </div>
       </aside>
       {k>0 && data ? <Outlook symbol={symbol} k={k} data={data}/> :
-        <div className={cn(card,"p-6 text-sm text-muted-foreground")}>No forecast available yet. Choose a stock to follow its desk quote during regular hours.</div>}
+        <div className={cn(card,"p-6 text-sm text-muted-foreground")}>{data?.state==="unavailable"?"No forecast to show.":"No forecast available yet."} Choose a stock to follow its desk quote during regular hours.</div>}
     </div>
-    <p className="text-xs text-muted-foreground">Fixed Q4 2026 model · June 2026 roster · Estimates from completed five-minute stock bars. No orders or alerts.</p>
+    <p className="text-xs text-muted-foreground">{data?.period?`Fixed ${data.period} model · `:""}June 2026 roster · Estimates from completed five-minute stock bars. No orders or alerts.</p>
   </div>;
 }
