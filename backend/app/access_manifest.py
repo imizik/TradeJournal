@@ -182,6 +182,9 @@ DOMAIN_ROUTES = frozenset({
     'GET /copilot/tickets/{investigation_id}',
     'GET /copilot/roll',  # the desk's roll ticket: the held contract's terms from the book row in, two contracts' quotes (one paced options-feed pass) and arithmetic out; never Robinhood, never an order
     'GET /copilot/chain',  # the desk's Chain tab: one expiry's option chain (Tradier via the options feed) and journal marks
+    'GET /copilot/stock-choices',  # owner only, separate from First Pick
+    'POST /copilot/stock-choices',
+    'POST /copilot/stock-choices/{operation}/review',
     'GET /copilot/contract-decisions',  # owner's saved comparisons and observed quotes
     'POST /copilot/contract-decisions',  # save a comparison and request bounded quote checks, never an order
     'GET /copilot/scanner',  # today's setup-scanner candidates and the scanner's freshness: database reads only; no Robinhood, no write
