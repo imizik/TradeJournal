@@ -121,6 +121,26 @@ test("the chain shows the expiries, the money line and his marks; a new expiry r
   await expect.poll(() => chainReads.at(-1)).toBe("?symbol=NBIS&expiration=2026-11-20");
 });
 
+test("while another expiry is read its chip is chosen and the old expiry's contracts cannot be tapped", async ({ page }) => {
+  const { pane } = await lab(page);
+  const tab = pane.getByTestId("desk-chain");
+  await expect(tab.getByRole("table")).toBeVisible();
+  let answer = () => {};
+  const held = new Promise<void>(resolve => { answer = resolve; });
+  await page.route(/\/copilot\/chain\?.*expiration=2026-11-20/, async route => { await held; return route.fulfill({ json: chain("2026-11-20") }); });
+  const next = tab.getByRole("radio", { name: /Nov 20/ });
+  await next.click();
+  await expect(next).toHaveAttribute("aria-checked", "true");
+  await expect(tab.getByTestId("chain-reading")).toHaveText("Reading 11/20/26…");
+  const spot = (await tab.locator("tr[data-strike='105']").boundingBox())!;
+  await page.mouse.click(spot.x + 12, spot.y + spot.height / 2); // a tap on the Nov 13 strikes still on screen
+  await expect(tab.getByTestId("chain-actions")).toHaveCount(0);
+  answer();
+  await expect(tab.getByTestId("chain-reading")).toHaveCount(0);
+  await tab.getByRole("button", { name: "105 call" }).click();
+  await expect(tab.getByTestId("chain-actions")).toContainText("NBIS $105 Call 11/20/26");
+});
+
 test("tap a contract: Check it fills Check a call, and nothing is checked until he taps", async ({ page }) => {
   const { pane, methods } = await lab(page);
   const tab = pane.getByTestId("desk-chain");
