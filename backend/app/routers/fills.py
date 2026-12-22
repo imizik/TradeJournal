@@ -532,7 +532,7 @@ def _validated_fill_values(body: FillCreate, session: Session) -> dict[str, obje
 
 
 @router.get("", response_model=list[FillOut])
-async def get_fills(
+def get_fills(
     limit: int = Query(default=2000, ge=1, le=20000),
     offset: int = Query(default=0, ge=0),
     session: Session = Depends(get_session),
@@ -587,7 +587,7 @@ def _start_job_thread(job_id: uuid.UUID) -> None:
 
 
 @router.get("/enrich/status")
-async def enrich_status(session: Session = Depends(get_session)):
+def enrich_status(session: Session = Depends(get_session)):
     """Return the current enrichment job progress."""
     return job_status(latest_job(session, JOB_POLYGON_ENRICH))
 
@@ -672,7 +672,7 @@ def robinhood_reconciliation(days: int = Query(7, ge=1, le=30), session: Session
 
 
 @router.get("/{fill_id}", response_model=FillOut)
-async def get_fill(fill_id: uuid.UUID, session: Session = Depends(get_session)):
+def get_fill(fill_id: uuid.UUID, session: Session = Depends(get_session)):
     fill = session.get(Fill, fill_id, options=list(FILL_LIGHT))
     if not fill:
         raise HTTPException(status_code=404, detail="Fill not found")

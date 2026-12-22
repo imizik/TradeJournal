@@ -464,17 +464,23 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // address, as a fresh load's does.
   const addressed = useRef<string | null>(null);
   const toNow = useRef(false);
+  // A conversation asked for shows a moment later: ``opening`` until then. A link or Now followed meanwhile makes it
+  // ``overtaken``, so when it does land the address stays with what he picked last.
+  const opening = useRef<string | null>(null);
+  const overtaken = useRef<string | null>(null);
+  const overtake = useCallback(() => { overtaken.current = opening.current === addressed.current ? null : opening.current; opening.current = null; }, []);
   // A desk link followed in place: the address changes (a step Back undoes; the same address again replaces itself), the
   // copilot starts its conversation as a fresh load of it would. Anything else (a Radar hit, an investigation, another
   // page) is a navigation.
   const followLink = useCallback((next: PanelLink) => {
+    overtake();
     setView({ link: next, daily: false });
     setCommand({ kind: "link", link: next, n: ++sent.current });
     showCopilot();
     setArming(false);
     setAnswering(false);
     setDayList(false);
-  }, [showCopilot]);
+  }, [showCopilot, overtake]);
   // Now (the top bar's, the breadcrumb's, Back to the bare address): today's Main chat in place, its address replacing
   // the bare one as a fresh load's does.
   const onNowShown = useRef(onNow);
@@ -482,6 +488,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const goNow = useCallback((push: boolean) => {
     if (onNowShown.current) return; // already on today's Main chat
     if (push && window.location.search) window.history.pushState(null, "", "/copilot-lab");
+    overtake();
     toNow.current = true;
     setView({ link: null, daily: true });
     setCommand({ kind: "now", n: ++sent.current });
@@ -490,9 +497,9 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     setArming(false);
     setAnswering(false);
     setDayList(false);
-  }, []);
+  }, [overtake]);
   const actions = useMemo<HomeActions>(() => ({
-    open: id => { setCommand({ kind: "open", id, n: ++sent.current }); showCopilot(); if (narrow()) setThreadsShown(false); },
+    open: id => { opening.current = id; overtaken.current = null; setCommand({ kind: "open", id, n: ++sent.current }); showCopilot(); if (narrow()) setThreadsShown(false); },
     ask: text => { setCommand({ kind: "ask", text, n: ++sent.current }); showCopilot(); },
     // Back to Now from any thread or deep link, without carrying its conversation into the new view.
     home: () => goNow(true),
@@ -574,6 +581,8 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const threadMain = !!thread?.mainDay;
   useEffect(() => {
     if (threadId === addressed.current) return;
+    opening.current = null;
+    if (threadId && threadId === overtaken.current) { overtaken.current = null; addressed.current = threadId; return; }
     // Only the Main chat Now opened (or the thread the desk reopened) takes the bare address's place; a thread the owner
     // opens from Now adds a step, so Back returns to Now even before (or without) today's Main chat.
     const quiet = (toNow.current && threadMain) || (!addressed.current && ((daily && threadMain) || threadId === reopened.current));
@@ -871,11 +880,12 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     } })),
   ], [actions, dayPhase, dayKind, placeRun, fill, planTrade, closeDay, showFeed, showCopilot, openUse, foldedPieces, showNow, showBook, showCentre, pickMode, todayWords, go, reveal, lab, setLab]);
 
-  // J / K walk the conversations the thread list shows, subthreads included, in its order.
+  // J / K walk the conversations the thread list shows, subthreads included, in its order, from the one still opening
+  // when the keys come faster than it shows.
   const [walk, setWalk] = useState<string[]>([]);
   const step = useCallback((by: 1 | -1) => {
     if (!walk.length) return;
-    const at = walk.indexOf(thread?.id ?? "");
+    const at = walk.indexOf(opening.current ?? thread?.id ?? "");
     const next = at < 0 ? (by > 0 ? 0 : walk.length - 1) : (at + by + walk.length) % walk.length;
     actions.open(walk[next]);
   }, [walk, thread?.id, actions]);
@@ -1636,14 +1646,14 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
       {/* The chart ticker's research (the chart's More, ⌘K's "Research NVDA"): hidden, and no reads, until opened. */}
       {on && <DeskResearch />}
       {/* A phone's tab bar is the desk's own: Positions, the ticker's Chart, Chain, Orders and Ask, then the app's More
-          (Nav.tsx keeps its slot). Each counts as its view's piece (view.*). */}
+          (Nav.tsx keeps its slot). Each counts as its view's piece (view.*), and leaves Alerts, which covers the screen. */}
       {/* Under the copilot's open sheet (which covers the bar) the desk's tabs wait hidden; More stays. */}
       {on && !replay && tabSlot && createPortal(<>
         {([["book", "Positions", Briefcase, showBook], ["ticker", centreSymbol ?? "Market", ChartCandlestick, showChart],
           ["alerts", "Alerts", Bell, () => setBellOpen(true)]] as const).map(([id, label, Icon, run]) => {
-          const active = id === "alerts" ? bellOpen : phoneView === id;
+          const active = bellOpen ? id === "alerts" : phoneView === id;
           return (
-            <button key={id} type="button" onClick={() => run()} aria-pressed={active} data-testid={`desk-view-${id}`} data-use={`view.${id}`}
+            <button key={id} type="button" onClick={() => { setBellOpen(false); run(); }} aria-pressed={active} data-testid={`desk-view-${id}`} data-use={`view.${id}`}
               className={cn("relative flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 text-[11px] font-medium transition-colors",
                 active ? "text-foreground" : "text-muted-foreground hover:text-foreground", sheet && "hidden")}>
               <Icon className={cn("h-5 w-5 shrink-0", active && "text-primary")} aria-hidden />
@@ -1656,7 +1666,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
             </button>
           );
         })}
-        <button type="button" onClick={askCopilot} aria-pressed={sheet} data-testid="desk-view-ask" data-use="view.ask"
+        <button type="button" onClick={() => { setBellOpen(false); askCopilot(); }} aria-pressed={sheet} data-testid="desk-view-ask" data-use="view.ask"
           aria-label={`Ask the copilot${picked && picked !== talking ? ` about ${picked}` : ""}`}
           className={cn("flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground",
             sheet && "hidden")}>

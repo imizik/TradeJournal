@@ -20,6 +20,7 @@ export type RecordedDepth = {
 };
 
 const POLL_MS = 10_000;
+const OFF_POLL_MS = 60_000;  // the recorder is off or not answering
 const HISTORY_MINUTES = 240;
 const NONE: RecordedDepth = { state: "none", recording: false, walls: { bids: [], asks: [] }, profile: null, lastMs: 0, heatmap: null };
 
@@ -39,7 +40,7 @@ function validColumns(value: unknown): value is [number, number, number[], numbe
 
 /**
  * The depth recorder's data for `symbol` (owner, recorded tickers), polled every
- * 10 seconds while `active`: walls and the latest profile always; heatmap
+ * 10 seconds while `active` (once a minute while it is off): walls and the latest profile always; heatmap
  * columns only while `history` is on (the last four hours once, then the last
  * two minutes each poll). Nothing reaches the provider; a ticker the recorder
  * does not watch reports "unrecorded". Data is kept in memory for the page.
@@ -60,12 +61,13 @@ export function useRecordedDepth(symbol: string, { active, history, kind }: { ac
     const map = maps.current.get(mapKey) ?? new DepthHeatmap();
     maps.current.set(mapKey, map);
     const poll = async () => {
+      let next = POLL_MS;
       try {
         const minutes = !history ? 1 : newest ? Math.min(HISTORY_MINUTES, Math.max(2, Math.ceil((Date.now() - newest) / 60_000) + 1)) : HISTORY_MINUTES;
         const query = new URLSearchParams({ symbol, kind, minutes: String(minutes), bucket: "10" });
         const response = await fetch(`/api/level2-lab/depth?${query}`, { cache: "no-store" });
         if (cancelled) return;
-        if (!response.ok) { setDepth({ ...NONE, state: "unavailable", key: requestKey }); return; }
+        if (!response.ok) { next = OFF_POLL_MS; setDepth({ ...NONE, state: "unavailable", key: requestKey }); return; }
         const body: unknown = await response.json();
         if (cancelled || !isRecord(body)) return;
         if (body.recorded !== true) { setDepth({ ...NONE, state: "unrecorded", key: requestKey }); return; }
@@ -80,7 +82,7 @@ export function useRecordedDepth(symbol: string, { active, history, kind }: { ac
       } catch {
         if (!cancelled) setDepth((current) => current.key === requestKey && current.state === "ready" ? { ...current, recording: false } : { ...NONE, state: "unavailable", key: requestKey });
       } finally {
-        if (!cancelled) timer = setTimeout(poll, POLL_MS);
+        if (!cancelled) timer = setTimeout(poll, next);
       }
     };
     void poll();

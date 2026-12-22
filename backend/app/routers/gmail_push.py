@@ -58,13 +58,13 @@ def _verify_push_token(token: str | None, authorization: str | None) -> None:
 
 
 @router.get("/health")
-async def health(session: Session = Depends(get_session)):
+def health(session: Session = Depends(get_session)):
     """Whether new fills are arriving; drives the frontend status banner."""
     return gmail_health(session)
 
 
 @router.get("/watch/status")
-async def watch_status():
+def watch_status():
     return {"configured": bool(gmail_watch_state()), "state": gmail_watch_state()}
 
 

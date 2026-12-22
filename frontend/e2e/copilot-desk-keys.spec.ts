@@ -310,6 +310,19 @@ for (const width of [1280, 375]) {
   });
 }
 
+test("J pressed again before the first conversation has loaded moves on to the one after it", async ({ page }) => {
+  await lab(page);
+  let answer = () => {};
+  const held = new Promise<void>(resolve => { answer = resolve; });
+  await page.route(`**/copilot/investigations/${NBIS}`, async route => { await held; return route.fallback(); });
+  await expect(page.getByRole("navigation", { name: "Thread list" }).getByRole("button", { name: /^NBIS, / })).toBeVisible();
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await expect(conversation(page).getByText("CRWV answer: short under 99.00.")).toBeVisible();
+  answer();
+  await expect(conversation(page)).not.toContainText("NBIS answer");
+});
+
 test("the thread list is a drawer: [ and the top bar open it, Escape closes it, and the cockpit stays under it", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await lab(page, { showThreads: false });

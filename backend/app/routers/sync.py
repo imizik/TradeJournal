@@ -557,7 +557,7 @@ def queue_gmail_push_pipeline(
 
 
 @router.get("/summary")
-async def sync_summary(session: Session = Depends(get_session)):
+def sync_summary(session: Session = Depends(get_session)):
     active = _active_job(session)
     latest_failures = [
         latest
@@ -584,12 +584,12 @@ async def sync_summary(session: Session = Depends(get_session)):
 
 
 @router.get("/jobs")
-async def list_sync_jobs(session: Session = Depends(get_session)):
+def list_sync_jobs(session: Session = Depends(get_session)):
     return [_job_to_row(session, config) for config in JOB_CONFIG]
 
 
 @router.get("/runs")
-async def list_sync_runs(limit: int = 50, session: Session = Depends(get_session)):
+def list_sync_runs(limit: int = 50, session: Session = Depends(get_session)):
     runs = session.exec(select(JobRun).order_by(JobRun.created_at.desc()).limit(limit)).all()
     labels = {config["job_type"]: config["label"] for config in JOB_CONFIG}
     labels[JOB_FULL_PIPELINE] = "Full sync pipeline"

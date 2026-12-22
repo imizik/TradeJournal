@@ -42,6 +42,9 @@ export const remember = (id: string | null) => {
 };
 export const rememberedThread = () => { try { return window.localStorage.getItem(CURRENT_KEY); } catch { return null; } };
 const shortTime = (iso: string) => new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+/** What went wrong, in words: a dropped connection arrives as the browser's own "TypeError: Failed to fetch". */
+const why = (error: unknown, fallback: string) =>
+  error instanceof TypeError ? "TradeJournal could not be reached." : error instanceof Error ? error.message : fallback;
 // The picker may finish after its chart dock is closed. A remounted editor can join the same upload.
 const uploads = new Map<string, Promise<void>>();
 const MAX_CHARS = 4000, MAX_MESSAGES = 23, MAX_TOTAL = 38_000;
@@ -737,7 +740,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       if (text) fill(text);
     } catch (error) {
       if (request !== selection.current) return;
-      setSaveState({ state: "error", message: error instanceof Error ? error.message : "Could not open that investigation." });
+      setSaveState({ state: "error", message: why(error, "Could not open that investigation.") });
     }
   }
 
@@ -758,11 +761,11 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
         const request = ++selection.current;
         openDailyMain(controller.signal).then(saved => {
           if (!controller.signal.aborted && request === selection.current) open(saved);
-        }).catch(error => {
+        }).catch(() => {
           if (controller.signal.aborted) return;
           // Main chat would not open: the box still asks, as a new conversation, rather than waiting for it.
           setOpeningMain(false);
-          setSaveState({ state: "error", message: String(error) });
+          setSaveState({ state: "error", message: "Main chat could not be opened. Ask here and it starts a new one." });
         });
         return;
       }
@@ -786,7 +789,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
         }).catch(() => { if (!controller.signal.aborted && request === selection.current) setSaveState({ state: "error", message: "Could not open this conversation." }); });
       }
     }).catch(error => {
-      if (!controller.signal.aborted) setStatusError(error instanceof Error ? error.message : "Copilot Lab is unavailable.");
+      if (!controller.signal.aborted) setStatusError(why(error, "Copilot Lab is unavailable."));
     });
     return () => controller.abort();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- mount only; the page remounts the lab per deep link
@@ -840,7 +843,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       pendingRatings.current.clear();
       for (const [index, rating] of ratings) sendRating(saved.id, index, rating);
     } catch (error) {
-      setSaveState({ state: "error", message: error instanceof Error ? error.message : "Saving failed." });
+      setSaveState({ state: "error", message: why(error, "Saving failed.") });
     } finally {
       persisting.current = false;
     }
@@ -988,7 +991,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     openDailyMain().then(saved => { if (request === selection.current) open(saved); }).catch(error => {
       if (request !== selection.current) return;
       setOpeningMain(false);
-      setSaveState({ state: "error", message: String(error) });
+      setSaveState({ state: "error", message: why(error, "Main chat could not be opened.") });
     });
   }
 
@@ -1162,7 +1165,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       if (saved) { setAttached(saved.images); setDraft(saved.text); }
       setAttaching(failure ? { state: "error", message: failure } : null);
     };
-    void upload.then(() => finish(), error => finish(error instanceof Error ? error.message : "The screenshot could not be attached."));
+    void upload.then(() => finish(), error => finish(why(error, "The screenshot could not be attached.")));
   }
 
   /** Keep the selection with the editor that started the upload, even if the dock unmounts meanwhile. */
@@ -1210,7 +1213,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       await send(own ? `Context: ${line}.\n\n${own}` : `Context: ${line}. What do you see?`, symbol,
         [...attached, { id: stored.id, url: URL.createObjectURL(image) }]);
     } catch (error) {
-      if (activeSlot.current === slot) setAttaching({ state: "error", message: error instanceof Error ? error.message : "The chart could not be read." });
+      if (activeSlot.current === slot) setAttaching({ state: "error", message: why(error, "The chart could not be read.") });
     }
   }
 
@@ -1273,7 +1276,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       const gist = result.conclusion || result.findings?.summary || "";
       setDraft(`Context: background research "${result.title}" (saved ${shortTime(result.created_at)} ET)${gist ? `: ${gist}` : ""}`.slice(0, 600) + "\n\n");
     } catch (error) {
-      setSaveState({ state: "error", message: error instanceof Error ? error.message : "Could not open that result." });
+      setSaveState({ state: "error", message: why(error, "Could not open that result.") });
     }
   }
 
