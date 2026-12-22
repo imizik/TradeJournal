@@ -104,10 +104,10 @@ test("a trade opens to a readable detail page", async ({ page }) => {
   await expect(headers.nth(1)).toHaveText(/P&L/);
   await expect(table.getByRole("columnheader", { name: /Strike/ })).toBeHidden();
   await expect(table.getByRole("link", { name: "AAPL", exact: true }).first().locator("..")).toContainText(/AAPL 230C · [A-Z][a-z]{2} \d{1,2} '\d{2}/);
-  await expect(table.getByRole("cell", { name: "9.5 shares", exact: true })).toBeInViewport();
+  await expect(table.getByText("9.5 shares", { exact: true }).filter({ visible: true }).first()).toBeVisible();
   await expect(headers.nth(1)).toBeInViewport({ ratio: 1 });
   await page.screenshot({ path: test.info().outputPath("trades-phone.png") });
-  const lastQuantity = table.getByRole("cell", { name: "5 contracts", exact: true });
+  const lastQuantity = table.getByText("5 contracts", { exact: true }).filter({ visible: true }).first();
   await lastQuantity.scrollIntoViewIfNeeded();
   await expect(lastQuantity).toBeInViewport({ ratio: 1 });
   await page.locator('tbody a[href^="/trades/"]').first().click();

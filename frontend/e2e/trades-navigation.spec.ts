@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Account, Fill, Trade } from "../lib/api";
 import { accountLabel, filterTradesByAccount } from "../lib/tradeFilters";
-import { wallClockET } from "../lib/format";
+import { money, wallClockET } from "../lib/format";
 import { newYorkSeconds } from "../lib/chartJournal";
 import { recordedSize } from "../lib/dashboard";
 
@@ -59,8 +59,10 @@ for (const timezoneId of ["America/Los_Angeles", "UTC", "America/New_York"]) {
       await expect(page.getByLabel("Approx Time (ET)")).toHaveValue("10:00");
       await expect(chart).toHaveAttribute("href", new RegExp(`from=${from}&.*fill=${fill.id}`));
       await page.goto(`/daily/${day}`);
-      await expect(page.locator("#snapshot")).toContainText(stamp);
-      await expect(page.locator(`a[href^="/fills/${fill.id}"]`)).toContainText(stamp);
+      const dayFill = page.locator("#trades li").filter({ has: page.locator(`a[href^="/fills/${fill.id}"]`) }).first();
+      await dayFill.locator("summary").click();
+      await expect(dayFill.locator(`a[href^="/fills/${fill.id}"]`)).toContainText(stamp);
+      await expect(dayFill.locator(`a[href^="/fills/${fill.id}"]`)).toBeVisible();
     });
   });
 }
@@ -78,9 +80,9 @@ test("phone positions show the account and the quantity left in the journal", as
   const table = page.getByRole("table");
   const roth = table.getByRole("row").filter({ hasText: "Roth IRA" });
   await expect(roth.getByText("Roth IRA", { exact: true }).filter({ visible: true })).toBeVisible();
-  await expect(roth.getByText("6 left")).toBeInViewport({ ratio: 1 });
+  await expect(roth.getByText("6 left", { exact: true })).toBeInViewport({ ratio: 1 });
   await expect(roth).toContainText("+$400");
-  await expect(table.getByRole("row").filter({ hasText: "Individual" }).getByText("1 left")).toBeVisible();
+  await expect(table.getByRole("row").filter({ hasText: "Individual" }).getByText("1 left", { exact: true }).filter({ visible: true })).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("positions-phone.png") });
   await roth.getByRole("link").click();
   await expect(page.getByTestId("trade-account")).toHaveText("Roth IRA");
@@ -103,26 +105,49 @@ test("phone positions show the account and the quantity left in the journal", as
   await expect(page.getByTestId("trade-size")).toContainText("Remaining size unavailable");
 });
 
-test("the phone day snapshot fits the contract, account, realized and unrealized results", async ({ page, request }) => {
+test("the phone day list fits the contract, account, realized and unrealized results", async ({ page, request }) => {
   const trades: Trade[] = await (await request.get(`${API}/trades?ticker=AAPL`)).json();
   const trade = trades.find(t => t.contracts === 10)!;
   const day = `/daily/${trade.opened_at.slice(0, 10)}`;
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(day);
   await page.locator('a[href="#trades"]').click();
-  await page.locator('a[href="#snapshot"]').click();
-  const snapshot = page.getByRole("region", { name: "Trade Snapshot" });
-  await expect(snapshot.getByRole("link", { name: "AAPL" })).toBeInViewport({ ratio: 1 });
-  await expect(snapshot.getByText("+$400.00", { exact: true })).toBeInViewport({ ratio: 1 });
-  await expect(snapshot.getByText("Unrealized +$600.00")).toBeVisible();
-  await expect(snapshot.getByText("Roth IRA · open")).toBeVisible();
-  await snapshot.getByText("Position and fills").click();
-  await expect(snapshot.getByText("6 left · 10 opened · 4 trimmed").filter({ visible: true })).toBeVisible();
-  await expect(snapshot.getByText(/9:45:00 AM ET/).filter({ visible: true })).toBeVisible();
-  expect(await snapshot.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-  await page.screenshot({ path: test.info().outputPath("snapshot-phone.png") });
-  await snapshot.getByRole("link").click();
+  const list = page.getByRole("region", { name: "Trades" });
+  const row = list.locator("ul").first().locator("> li").filter({ hasText: "Roth IRA" });
+  await expect(row.getByRole("link", { name: "AAPL" })).toBeInViewport({ ratio: 1 });
+  await expect(row.getByText("+$600.00", { exact: true })).toBeVisible();
+  await expect(row.getByText("Unrealized now")).toBeVisible();
+  await expect(row.getByText("+$400.00", { exact: true })).toBeVisible();
+  await expect(row).toContainText("Roth IRA · open · 6 left · 10 opened · 4 trimmed");
+  // Each trade shows once, with its fills folded inside it.
+  await expect(row.getByText(/9:45:00 AM ET/)).toBeHidden();
+  await row.getByText(/^\S*\d+ fills$/).click();
+  await expect(row.getByText(/9:45:00 AM ET/)).toBeVisible();
+  expect(await list.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath("day-trades-phone.png") });
+  await row.getByRole("link", { name: "AAPL" }).click();
   await expect(page.getByRole("link", { name: "Back to Daily Review" })).toHaveAttribute("href", day);
+});
+
+test("the trades list opens on what is held, then each day's closes with that day's total", async ({ page, request }) => {
+  const trades: Trade[] = await (await request.get(`${API}/trades`)).json();
+  const closed = trades.filter(t => t.status !== "open" && t.closed_at);
+  const day = closed.map(t => t.closed_at!.slice(0, 10)).sort().at(-1)!;
+  const total = closed.filter(t => t.closed_at!.startsWith(day)).reduce((sum, t) => sum + t.realized_pnl!, 0);
+  await page.goto("/trades");
+  const heads = page.locator('th[scope="rowgroup"]');
+  await expect(heads.first()).toContainText("Open now");
+  await expect(heads.nth(1).getByRole("link")).toHaveAttribute("href", `/daily/${day}`);
+  await expect(heads.nth(1).locator("xpath=following-sibling::td")).toHaveText(money(total, { signed: true, cents: false }));
+  // A sort is a flat list, largest first; a third press brings the days back.
+  const sort = page.getByRole("button", { name: /^Realized P&L/ });
+  await sort.click();
+  await expect(heads).toHaveCount(0);
+  await expect(page.getByRole("columnheader", { name: /Realized/ })).toHaveAttribute("aria-sort", "descending");
+  await sort.click();
+  await expect(page.getByRole("columnheader", { name: /Realized/ })).toHaveAttribute("aria-sort", "ascending");
+  await sort.click();
+  await expect(heads.first()).toContainText("Open now");
 });
 
 test("same-type accounts stay isolated by ID while legacy type links include both", () => {
@@ -142,9 +167,9 @@ for (const width of [390, 1440]) {
     const pnlSort = pnlHeader.getByRole("button", { name: /P&L/ });
     await pnlSort.focus();
     await page.keyboard.press("Enter");
-    await expect(pnlHeader).toHaveAttribute("aria-sort", "ascending");
-    await page.keyboard.press("Enter");
     await expect(pnlHeader).toHaveAttribute("aria-sort", "descending");
+    await page.keyboard.press("Enter");
+    await expect(pnlHeader).toHaveAttribute("aria-sort", "ascending");
     await expect(page.getByLabel("Ticker", { exact: true })).toHaveValue("AAPL");
     await page.getByLabel("Ticker", { exact: true }).fill("RNXT");
     await expect(page).toHaveURL(/ticker=RNXT/);
