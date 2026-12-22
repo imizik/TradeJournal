@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
@@ -119,7 +119,7 @@ def test_a_sale_that_only_a_roll_explains_asks_for_the_rebuild_and_the_check_wri
 
 @pytest.mark.parametrize("path", ["route", "job"])
 def test_a_rebuild_during_a_resync_leaves_no_second_copy_of_a_trade(engine, monkeypatch, path):
-    """The resync commits its deletes, then reads Gmail for minutes; the kept manual fill is unmatched all that time."""
+    """Gmail takes minutes to read, and the monitor or a fill edit can rebuild meanwhile."""
     with Session(engine) as db:
         db.add(fill("manual:1", "buy", 10, 100, datetime(2026, 11, 12, 10, 0)))
         db.commit()
@@ -164,19 +164,95 @@ def test_a_roll_matched_during_a_resync_is_matched_again_on_the_whole_book(engin
 
 @pytest.mark.parametrize("path", ["route", "job"])
 def test_a_resync_reads_all_of_gmail_even_when_a_newer_manual_fill_stays(engine, monkeypatch, path):
-    """Every email fill is deleted first, so a search from the newest kept fill would lose the history before it."""
+    """A search from the newest fill would never look at the history before it."""
     with Session(engine) as db:
         db.add(fill("old-email", "buy", 10, 100, datetime(2026, 1, 12, 10, 0)))
         db.add(fill("manual:1", "buy", 1, 100, datetime(2026, 11, 12, 10, 0)))
         db.commit()
     asked = []
-    monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **kw: asked.append(kw["since_date"]) or [])
+    monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **kw: asked.append(kw.get("since_date")) or [])
     monkeypatch.setattr(fills_router, "restore_manual_fills_from_backup", lambda _s: 0)
     with Session(engine) as db:
         resync(db, path)
         assert asked == [None]
         fills_router._import_fills_from_gmail(db)  # an ordinary import still searches from the newest fill
     assert asked[1] == "2026/11/11"
+
+
+def email_fill(raw_id, side, contracts, price, at):
+    return ParsedFill("NBIS", side, Decimal(str(contracts)), Decimal(str(price)), at.replace(tzinfo=ET), "stock", raw_id, "0001", "roth_ira")
+
+
+def resync_book(engine):
+    """Two email trades, each entry enriched, the first with a review; plus fills no email made. Returns the ids."""
+    from app.models import FillMarketContext
+
+    with Session(engine) as db:
+        db.add_all([fill("right-buy", "buy", 10, 100, datetime(2026, 1, 12, 10)), fill("right-sell", "sell", 10, 110, datetime(2026, 1, 12, 11)),
+                    fill("wrong-buy", "buy", 5, 50, datetime(2026, 2, 12, 10)), fill("wrong-sell", "sell", 5, 60, datetime(2026, 2, 12, 11)),
+                    fill("no-email", "buy", 1, 10, datetime(2026, 3, 12, 10)), fill("webull:1", "buy", 1, 10, datetime(2026, 3, 12, 11))])
+        db.commit()
+        ids = {f.raw_email_id: f.id for f in db.exec(select(Fill)).all()}
+        for raw_id in ("right-buy", "wrong-buy"):
+            db.add(FillMarketContext(fill_id=ids[raw_id], data_source="alpaca_iex", fetched_at=datetime(2026, 1, 13)))
+        db.commit()
+    rebuild(engine)
+    with Session(engine) as db:
+        db.get(Trade, ids["right-buy"]).ai_review = '{"summary": "kept"}'
+        db.commit()
+    return ids
+
+
+RESYNC_EMAILS = [email_fill("right-buy", "buy", 10, 100, datetime(2026, 1, 12, 10)), email_fill("right-sell", "sell", 10, 110, datetime(2026, 1, 12, 11)),
+                 email_fill("wrong-buy", "buy", 5, 55, datetime(2026, 2, 12, 10)), email_fill("wrong-sell", "sell", 5, 60, datetime(2026, 2, 12, 11)),
+                 email_fill("missed", "buy", 2, 20, datetime(2026, 3, 20, 10))]
+
+
+def check_resynced(engine, ids, result):
+    from app.models import FillMarketContext
+
+    with Session(engine) as db:
+        assert (result["saved"], result["corrected"], result["kept"]) == (1, 1, 1)
+        fills = {f.raw_email_id: f for f in db.exec(select(Fill)).all()}
+        assert {k: f.id for k, f in fills.items() if k != "missed"} == ids and float(fills["wrong-buy"].price) == 55
+        # A corrected fill is enriched again; a right one keeps its context, its trade and the trade's review.
+        assert set(db.exec(select(FillMarketContext.fill_id)).all()) == {ids["right-buy"]}
+        trades = {t.id: t for t in db.exec(select(Trade)).all()}
+        assert float(trades[ids["right-buy"]].realized_pnl) == 100 and trades[ids["right-buy"]].ai_review == '{"summary": "kept"}'
+        assert float(trades[ids["wrong-buy"]].realized_pnl) == 25
+
+
+@pytest.fixture
+def keyed(engine):
+    """SQLite with its foreign keys enforced, as Postgres does."""
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+    return engine
+
+
+def test_a_resync_corrects_wrong_fills_adds_missed_ones_and_leaves_the_rest(keyed, monkeypatch):
+    ids = resync_book(keyed)
+    monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **_kw: list(RESYNC_EMAILS))
+    with Session(keyed) as db:
+        result = fills_router.resync_from_gmail(db, "test")
+        db.commit()
+    check_resynced(keyed, ids, result)
+
+
+@pytest.mark.parametrize("path", ["route", "job"])
+def test_a_resync_gmail_cannot_finish_changes_nothing(keyed, monkeypatch, path):
+    ids = resync_book(keyed)
+
+    def broken(**kw):
+        assert kw["strict"] is True  # one unreadable message stops it, never a skipped fill
+        raise gmail_poller.GmailPollingError("gmail is down")
+
+    monkeypatch.setattr(gmail_poller, "poll_new_fills", broken)
+    with Session(keyed) as db, pytest.raises(HTTPException):
+        resync(db, path)
+    with Session(keyed) as db:
+        assert {f.raw_email_id: f.id for f in db.exec(select(Fill)).all()} == ids
+        assert len(db.exec(select(Trade)).all()) == 3
 
 
 def test_an_edited_manual_fill_is_what_the_backup_restores(engine, tmp_path, monkeypatch):

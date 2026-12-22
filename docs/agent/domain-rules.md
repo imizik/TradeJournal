@@ -91,7 +91,7 @@ patterns that can create N+1 calls.
   remaining short-option premium. Previously realized partial closes retain
   their result in both cases.
 - Manual fills default to `backend/data/manual_fills.json` and are restored on
-  startup and after a destructive resync. `TJ_MANUAL_FILLS_BACKUP` explicitly
+  startup and during a resync. `TJ_MANUAL_FILLS_BACKUP` explicitly
   overrides that path for isolated tests; backup and restore use the same
   configured path. Pytest and each Playwright browser configuration provide a
   disposable location so startup restore and `POST /fills` cannot consume or
@@ -116,10 +116,8 @@ patterns that can create N+1 calls.
 
 When two fills share an `executed_at` **and** are both opens (or both closes),
 FIFO order is decided by `str(fill.id)`, a random UUID. It is stable for a
-given set of fill rows, so ordinary rebuilds reproduce the same PnL. It is not
-stable across a destructive resync, which re-imports fills with new ids — so
-realized PnL attribution for same-second fills can change after
-`POST /fills/resync-all`. Multiple prints of one order at the same second are
+given set of fill rows, so rebuilds reproduce the same PnL, and a resync keeps
+the ids of the fills it corrects. Multiple prints of one order at the same second are
 common. Changing the tie-break is a PnL-semantics decision, not a cleanup.
 Quantify the current database first with
 `backend/scripts/analyze_tiebreak_impact.py`; the script is read-only and does
@@ -192,9 +190,14 @@ is verifiable rather than hopeful.
   report cumulative filled counts, so a 3-of-13 email followed by the final
   13-of-13 email would import 16 contracts. Only `"Option order executed"` is
   in `OPTION_SUBJECTS`. See `backend/scripts/find_phantoms.py`.
-- An ordinary import searches from a day before the newest fill. A resync
-  searches from January 1, 2024, because it has just deleted the email fills and the
-  manual ones it keeps can be newer.
+- An ordinary import searches from a day before the newest fill.
+- A resync (`fills.resync_from_gmail`, both the route and the job) reads every
+  email since January 1, 2024 before it changes anything, and stops if one
+  cannot be read. Then, in one transaction, it rewrites the fills that differ
+  from their email under the same id, adds missing ones, derives rolls again
+  and rebuilds. A fill with no readable email stays and is counted. Edits made
+  to an imported fill are undone. A corrected fill's market context is removed
+  first, because Postgres enforces that link, and enrichment writes it again.
 - An option email with no year in its expiration is read as the next such date,
   so a contract more than a year out needs its expiration corrected by hand.
 - The poller still lists partial-subject message ids. After the first fetch,
@@ -402,8 +405,8 @@ on ([operator note](../robinhood-order-fills.md)).
   Path fingerprints include contract identity and fill enrichment. A separate
   market-input fingerprint invalidates paths when context changes; failed runs
   may retain values only from the same calculation version and input hashes.
-- Only destructive resync paths, which re-import fills with new ids, may call
-  `_clear_derived_trade_data` + `_persist_rebuild` directly.
+- Nothing calls `_clear_derived_trade_data` + `_persist_rebuild` outside
+  `_rebuild_trades`: a resync goes through it too.
 
 ## Sync pipeline
 

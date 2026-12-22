@@ -66,12 +66,12 @@ test("Data health's Data sync opens the Sync Center; Resync All still asks first
   await expect(center.getByText("Import/manual fills check")).toBeVisible();
   await expect(page.getByTestId("desk-health-list")).toHaveCount(0); // the list steps aside for the drawer
 
-  // Resync All deletes fills: its confirmation is the Dashboard's own, and declining it posts nothing.
+  // Resync All overwrites fills: its confirmation is the Dashboard's own, and declining it posts nothing.
   await center.getByRole("button", { name: "Advanced" }).click();
   const asked: string[] = [];
   page.on("dialog", dialog => { asked.push(dialog.message()); void dialog.dismiss(); });
   await center.getByRole("button", { name: "Run Resync All" }).click();
-  await expect.poll(() => asked).toEqual([expect.stringContaining("Resync All will delete imported fills")]);
+  await expect.poll(() => asked).toEqual([expect.stringContaining("Resync All will overwrite imported fills")]);
   expect(posted.filter(path => path.startsWith("/sync"))).toEqual([]);
 
   await center.getByRole("button", { name: "Close Sync Center" }).click();

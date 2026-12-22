@@ -1000,7 +1000,7 @@ return {
   startGmailAuth: () => get<{ auth_url: string }>("/auth/gmail/start"),
   enrichMissing: (range: "day" | "week" | "month" | "all") => post<{ started: boolean; total_missing: number }>(`/fills/enrich?range=${range}`),
   enrichStatus: () => get<JobStatus>("/fills/enrich/status"),
-  resyncAll: (confirm?: string) => post<{ status: string; saved: number; skipped: number; trades_rebuilt: number; anomalies: string[] }>("/fills/resync-all", confirm ? { confirm } : undefined),
+  resyncAll: (confirm?: string) => post<{ status: string; saved: number; corrected: number; kept: number; trades_rebuilt: number; anomalies: string[] }>("/fills/resync-all", confirm ? { confirm } : undefined),
   rebuild: () => post<{ status: string; trades_rebuilt: number; anomalies: string[] }>("/rebuild"),
   reviewTrade: (id: string) => post<Trade>(`/trades/${id}/review`),
   dailyReviews: () => get<DailyReviewIndexItem[]>("/daily-review"),

@@ -583,6 +583,7 @@ def _fetch_and_parse(
 def poll_new_fills(
     known_ids: set[str] | None = None,
     since_date: str | None = None,
+    strict: bool = False,
 ) -> list[ParsedFill]:
     """
     Fetch new Robinhood fill emails from Gmail.
@@ -590,6 +591,8 @@ def poll_new_fills(
     known_ids: full set of raw_email_ids already in the DB. Persisted ids for
         fetched messages that are intentionally skipped are merged in here.
     since_date: Gmail date string like "2025/06/01" to bound the search window.
+    strict: a message that cannot be read fails the whole poll instead of being
+        skipped. A resync needs every email before it changes a fill.
 
     Returns a list of ParsedFill objects, oldest first.
     """
@@ -633,7 +636,7 @@ def poll_new_fills(
     if not all_ids:
         return []
 
-    parsed = _fetch_and_parse(service, all_ids, known_ids, skipped_ids)
+    parsed = _fetch_and_parse(service, all_ids, known_ids, skipped_ids, strict=strict)
     log.info("poll_new_fills complete")
 
     # Return oldest-first so the reconstructor processes fills in chronological order.

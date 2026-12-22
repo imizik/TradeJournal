@@ -2605,7 +2605,7 @@ already in the app (Gmail's Reconnect; the Robinhood sign-in steps in docs/robin
 reads again a few seconds after the desk opens or comes back into view, once the desk's own first reads have landed.
 Under the sources a **Data sync** line opens the Dashboard's Data Sync Center (`DeskSyncCenter` in
 `DashboardActions.tsx`, the same drawer and the same actions): run the pipeline or one job, job history, Connect Gmail,
-and Rebuild All / Resync All behind their own confirmations (Resync All deletes imported fills and still asks for the
+and Rebuild All / Resync All behind their own confirmations (Resync All overwrites imported fills and still asks for the
 database's name where the backend requires it). The drawer mounts only while open.
 
 **Retired pages (2026-11-17, drawers added 2026-11-18).** While the desk is home, the bare `/scanner` opens the desk
