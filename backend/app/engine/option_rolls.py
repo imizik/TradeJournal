@@ -146,7 +146,8 @@ def _legs(roll: OptionRollOrder, found: _Match, ids: dict[str, uuid.UUID]) -> li
 
 
 def _terms(leg: Fill) -> tuple:
-    return (leg.ticker, leg.instrument_type, leg.side, Decimal(str(leg.contracts)), Decimal(str(leg.price)), leg.executed_at, *_key(leg))
+    return (leg.ticker, leg.instrument_type, leg.side, Decimal(str(leg.contracts)), Decimal(str(leg.price)), leg.executed_at,
+            *(_key(leg) if leg.strike is not None else ()))  # a leg can have been edited into a stock fill
 
 
 def resync_rolls(session: Session, delete_fills: Callable[[list[uuid.UUID]], None]) -> None:
@@ -179,7 +180,10 @@ def resync_rolls(session: Session, delete_fills: Callable[[list[uuid.UUID]], Non
 
 
 def resolve_rolls(session: Session) -> int:
-    """Add the derived fills for each roll that now has exactly one match, oldest first. Never edits a fill."""
+    """Add the derived fills for each roll that now has exactly one match, oldest first. Never edits a fill.
+
+    One that turns up after a later roll on its ticker was resolved waits for a resync: that later roll was matched and
+    priced without it."""
     rolls = session.exec(select(OptionRollOrder).order_by(OptionRollOrder.executed_at)).all()
     known = set(session.exec(select(Fill.raw_email_id).where(Fill.raw_email_id.like("roll:%"))).all())
     added = 0
@@ -187,7 +191,8 @@ def resolve_rolls(session: Session) -> int:
     for index, roll in enumerate(rolls):
         if _is_resolved(roll, known):
             continue
-        if roll.credit_mentioned or roll.ticker in blocked:
+        if roll.credit_mentioned or roll.ticker in blocked or any(
+                later.ticker == roll.ticker and _is_resolved(later, known) for later in rolls[index + 1:]):
             blocked.add(roll.ticker)
             continue
         fills = _ticker_fills(session, roll.ticker)

@@ -473,6 +473,42 @@ def test_a_resync_pairs_rolls_as_a_fresh_import_would_and_a_second_one_changes_n
     assert load(emails) == after
 
 
+def test_a_missed_roll_the_resync_cannot_place_does_not_change_the_later_ones(keyed, monkeypatch):
+    """Two contracts could be the missed roll's. Its later match must not lean on legs that were priced without it."""
+    emails = [_buy(1, 100, 100, 1), _buy(2, 100, 200, 3), _buy(3, 90, 50, 2), _roll(4, 1), _sell(5, 110, 200, 1), _roll(6, 3), _sell(7, 120, 400, 3),
+              _roll(8, 2), _sell(9, 130, 500, 2)]
+
+    def load(emails):
+        monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **_kw: emails)
+        with Session(keyed) as db:
+            fills_router.resync_from_gmail(db, "test")
+            db.commit()
+            return {f.raw_email_id: (f.id, f.strike, f.price) for f in db.exec(select(Fill)).all()}
+
+    before = load([e for e in emails if e.raw_email_id != "roll4"])
+    assert sum(raw_id.startswith("roll:") for raw_id in before) == 4
+    after = load(emails)
+    assert load(emails) == after
+    assert not any(raw_id.startswith("roll:roll4") for raw_id in after)
+    assert {k: v[0] for k, v in after.items() if k.startswith("roll:")} == {k: v[0] for k, v in before.items() if k.startswith("roll:")}
+
+
+def test_a_resync_undoes_an_edit_that_made_a_roll_leg_a_stock_fill(keyed, monkeypatch):
+    emails = [_buy(1, 100, 100), _roll(2), _sell(3, 110, 200)]
+    monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **_kw: emails)
+    with Session(keyed) as db:
+        fills_router.resync_from_gmail(db, "test")
+        db.commit()
+        leg = db.exec(select(Fill).where(Fill.raw_email_id == "roll:roll2:open")).one()
+        leg_id = leg.id
+        leg.instrument_type, leg.option_type, leg.strike, leg.expiration, leg.side = "stock", None, None, None, "buy"
+        db.commit()
+        fills_router.resync_from_gmail(db, "test")
+        db.commit()
+        leg = db.get(Fill, leg_id)
+        assert (leg.instrument_type, leg.side, float(leg.strike)) == ("option", "buy_to_open", 110)
+
+
 def test_a_corrected_fill_keeps_its_account_when_the_email_names_none_and_stays_paired_as_a_mismatch(keyed, monkeypatch):
     with Session(keyed) as db:
         bought = fill("buy", "buy", 1, 193, datetime(2026, 1, 12, 10))

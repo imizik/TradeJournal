@@ -229,7 +229,9 @@ is verifiable rather than hopeful.
   price. Otherwise, or if the email says "credit" next to its usual "average
   price" wording, the order and every later
   one on that ticker stay unresolved and the copilot's position read says so. A
-  resolved roll is not revisited and its fills are never rewritten by a rebuild, so
+  resolved roll is not revisited and its fills are never rewritten by a rebuild (a
+  resync does match again, and a roll that turns up after a later one on its ticker
+  was resolved waits for it), so
   a two-leg order that was not a roll can still pair wrongly while its other
   contract is unsold, and one unrelated orphan sale of the same
   quantity is indistinguishable from the new leg: the email cannot tell them apart.
