@@ -709,6 +709,16 @@ export async function getDeskSession(signal?: AbortSignal): Promise<DeskSession>
   return body as DeskSession;
 }
 
+// --------------------------------------------------------------------------- the book's tax line
+
+/** ``GET /copilot/desk/tax`` (``app/engine/tax_line.py``): a year's realized P&L by account and what to set aside from
+ * the taxed ones at ``rate`` percent. Until filing day last year is first, then this one. */
+export type DeskTaxYear = { year: number; realized: number; taxable: number; set_aside: number;
+  accounts: { label: string; usd: number; taxed: boolean }[] };
+export type DeskTax = { rate: number; years: DeskTaxYear[] };
+export const getDeskTax = () => watchCall<DeskTax>("/copilot/desk/tax");
+export const saveTaxRate = (rate: number) => watchCall<DeskTax>("/copilot/desk/tax", { method: "PUT", body: JSON.stringify({ rate }) });
+
 // --------------------------------------------------------------------------- the alert scorecard
 
 /** What one alert's contracts did after it (``GET /copilot/desk/scorecard``); dollars, against selling at the alert. */

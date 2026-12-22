@@ -1417,6 +1417,30 @@ def _realized_today(db: Session, day) -> dict:
     return {"state": "ok", "usd": round(sum(float(v) for v in found), 2)}
 
 
+class TaxRate(BaseModel):
+    rate: float = PydField(ge=0, le=100, allow_inf_nan=False)
+
+
+@router.get("/desk/tax")
+def desk_tax(db: Session = Depends(get_session)):
+    """The book's tax line (``app/engine/tax_line.py``): the year's realized P&L by account and what to set aside from
+    the taxed ones at his rate. Read-only, owner-only, refused while the lab is off."""
+    if not copilot.settings().enabled:
+        raise HTTPException(503, "Copilot Lab is off.")
+    from app.engine import tax_line
+    return tax_line.read(db, datetime.fromtimestamp(today._now(), ET).date())
+
+
+@router.put("/desk/tax")
+def save_desk_tax(body: TaxRate, db: Session = Depends(get_session)):
+    """Save his set-aside rate (percent); answers with the line at that rate."""
+    if not copilot.settings().enabled:
+        raise HTTPException(503, "Copilot Lab is off.")
+    from app.engine import tax_line
+    tax_line.save_rate(db, body.rate)
+    return tax_line.read(db, datetime.fromtimestamp(today._now(), ET).date())
+
+
 @router.get("/desk/sparks")
 def desk_sparks(symbols: str = "", watch: str = ""):
     """Each named symbol's day so far for the desk's book rows: today's minute closes (the regular session once it has
