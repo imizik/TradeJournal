@@ -10,7 +10,8 @@ import Link from "next/link";
 import { ArrowLeft, ArrowDown, ChartCandlestick, Wallet } from "lucide-react";
 import { chartLink, newYorkSeconds } from "@/lib/chartJournal";
 import { formatHoldDuration, isEntryFill, recordedSize } from "@/lib/dashboard";
-import { wallClockET } from "@/lib/format";
+import { fmtDate, newYorkToday, wallClockET } from "@/lib/format";
+import { OpenTradeChart, OpenTradeFigures, useOpenTrade } from "@/components/OpenTradeNow";
 import { accountLabel } from "@/lib/tradeFilters";
 import { fetchTradePlans, type Capture } from "@/lib/captures";
 import PlanSummary from "@/components/charts/PlanSummary";
@@ -38,20 +39,11 @@ function fmtPct(val: number | null | undefined) {
   return `${val >= 0 ? "+" : ""}${(val * 100).toFixed(1)}%`;
 }
 
-function Row({ label, value, valueClass, words }: { label: string; value: string; valueClass?: string; words?: boolean }) {
-  return (
-    <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 border-b py-2 text-[13px] last:border-0">
-      <span className="text-muted-foreground">{label}</span>
-      <span className={`ml-auto min-w-0 break-words text-right font-medium ${words ? "" : "tabular-nums"} ${valueClass ?? "text-foreground"}`}>{value}</span>
-    </div>
-  );
-}
-
 function tradeTitle(trade: Trade) {
   if (trade.instrument_type === "stock") {
-    return `${trade.ticker} | stock`;
+    return `${trade.ticker} stock`;
   }
-  return `${trade.ticker} $${trade.strike} ${trade.option_type} | ${trade.expiration}`;
+  return `${trade.ticker} $${trade.strike} ${trade.option_type} · ${trade.expiration ? fmtDate(trade.expiration, Number(newYorkToday().slice(0, 4))) : ""}`;
 }
 
 /** Trade times in New York time, labelled, whatever the viewing device's zone. */
@@ -76,6 +68,7 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
   const [plans, setPlans] = useState<Capture[] | null>(null);
   // Owner-only, and only while Copilot Lab is on.
   const copilotOn = useCopilotOn();
+  const open = useOpenTrade(id, copilotOn && trade?.status === "open");
 
   useEffect(() => {
     api.accounts().then(setAccounts).catch(() => setAccounts(false));
@@ -138,9 +131,7 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
   </DashboardCard>;
 
   return (
-    <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-    {/* Left column — main content */}
-    <div className="flex-1 min-w-0 space-y-4">
+    <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-1">
           <a href={back.href} className="-mt-1 inline-flex min-h-9 w-full items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
@@ -171,14 +162,19 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
       {/* An alert asks you to review your exit plan, so the plan follows it rather than the summary. */}
       {alert && planSection}
 
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_360px] xl:items-start">
+      <div className="min-w-0 space-y-4">
       <DashboardCard title="Trade Summary" action={<a className="inline-flex min-h-11 items-center gap-1 text-xs font-medium text-primary hover:underline md:min-h-8" href="#fills">Fill timeline <ArrowDown size={14} aria-hidden /></a>}>
-        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1.16fr)] gap-x-3 gap-y-2 border-b pb-4">
-          <div className="min-w-0">
+        <div className={`grid min-w-0 gap-x-3 border-b pb-4 ${open ? "gap-y-4 sm:grid-cols-2" : "grid-cols-[minmax(0,1fr)_minmax(0,1.16fr)] gap-y-2"}`}>
+          {trade.status !== "open" ? <div className="min-w-0">
             <p className="journal-caption">Realized P&amp;L</p>
             <p className={`mt-1 break-words text-xl font-medium tabular-nums sm:text-3xl ${pnlColor(trade.realized_pnl)}`}>{fmt$(trade.realized_pnl)}</p>
-            <p className="mt-1 text-xs text-muted-foreground"><span className="sr-only">P&amp;L % </span><span className={`font-medium tabular-nums ${pnlColor(trade.pnl_pct)}`}>{fmtPct(trade.pnl_pct)}</span></p>
-          </div>
-          {trade.status === "open" ? <div className="min-w-0 break-words border-l pl-3 sm:pl-6" data-testid="trade-size">
+            <p className="mt-1 text-xs text-muted-foreground"><span className="sr-only">P&amp;L % </span><span className={`font-medium tabular-nums ${pnlColor(trade.pnl_pct)}`}>{fmtPct(trade.pnl_pct)}</span>{trade.hold_duration_mins != null && <> · held {formatHoldDuration(trade.hold_duration_mins)}</>}</p>
+          </div> : open ? <OpenTradeFigures row={open.row} /> : <div className="min-w-0">
+            <p className="journal-caption">P&amp;L now</p>
+            <p className="mt-1 text-sm text-muted-foreground">No live price</p>
+          </div>}
+          {trade.status === "open" ? <div className={`min-w-0 break-words ${open ? "sm:border-l sm:pl-6" : "border-l pl-3 sm:pl-6"}`} data-testid="trade-size">
             <p className="journal-caption">Position size</p>
             <p className="mt-1 text-lg font-semibold leading-tight tracking-tight sm:text-2xl">{size ? `${size.left} ${stock ? "share" : "contract"}${size.left === 1 ? "" : "s"} left` : "Remaining size unavailable"}</p>
             {size && size.opened > 0 && <div aria-hidden className="mt-2 h-1.5 max-w-xs overflow-hidden rounded-full bg-foreground/15">
@@ -189,9 +185,9 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
             <p className="journal-caption">{stock ? "Peak shares" : "Peak contracts"}</p>
             <p className="mt-1 break-words text-xl font-medium tabular-nums sm:text-3xl">{trade.contracts}</p>
           </div>}
-          {trade.status === "open" && <p className="col-span-full text-xs text-muted-foreground">Journal fills may lag the broker.</p>}
+          {trade.status === "open" && !open && <p className="col-span-full text-xs text-muted-foreground">Journal fills may lag the broker.</p>}
         </div>
-        <dl className="grid grid-cols-3 gap-x-3 border-b py-4">
+        <dl className="grid grid-cols-3 gap-x-3 gap-y-4 pt-4">
           {[
             ["Avg Entry", `$${trade.avg_entry_premium}`],
             ["Avg Exit", trade.avg_exit_premium != null ? `$${trade.avg_exit_premium}` : "—"],
@@ -199,21 +195,10 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
           ].map(([label, value]) =>
             <div key={label} className="min-w-0"><dt className="journal-caption">{label}</dt><dd className="mt-1 break-words text-sm font-medium tabular-nums sm:text-base">{value}</dd></div>)}
         </dl>
-        <div className="mt-2 grid grid-cols-1 gap-x-8 xl:grid-cols-2">
-          <div>
-            <Row
-              label="Hold Duration"
-              value={trade.hold_duration_mins != null ? formatHoldDuration(trade.hold_duration_mins) : "-"}
-            />
-            <Row label="Entry Bucket" value={trade.entry_time_bucket ?? "-"} words />
-          </div>
-          <div>
-            <Row label="Opened" value={etTime(trade.opened_at)} />
-            <Row label="Closed" value={trade.closed_at ? etTime(trade.closed_at) : "-"} />
-            {!stock && <Row label="Expired Worthless" value={trade.expired_worthless ? "Yes" : "No"} words />}
-          </div>
-        </div>
+        <p className="mt-4 text-xs tabular-nums text-muted-foreground">Opened {etTime(trade.opened_at)}{trade.closed_at && <><br />{trade.expired_worthless ? "Expired worthless" : "Closed"} {etTime(trade.closed_at)}</>}</p>
       </DashboardCard>
+
+      {open && <OpenTradeChart row={open.row} rows={open.rows} />}
 
       {trade.status !== "open" && <TradeReplay tradeId={id} />}
 
@@ -221,8 +206,38 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
 
       {!alert && <TradePhoneAlerts key={id} tradeId={id} symbol={trade.ticker} status={trade.status} />}
 
-      <TradeAdvice tradeId={id} />
+      <DashboardCard title="AI Review" action={(trade.ai_review || reviewLoading) && (
+            <button
+              onClick={handleReviewClick}
+              disabled={reviewLoading}
+              className="text-xs font-medium text-muted-foreground hover:text-foreground disabled:opacity-70"
+            >
+              {reviewLoading ? "Generating..." : "Regenerate"}
+            </button>
+          )}>
+        {reviewError && <p className="mb-2 text-sm text-red-400">{reviewError}</p>}
+        {trade.ai_review ? (
+          <AiReview raw={trade.ai_review} />
+        ) : reviewLoading ? (
+          <p className="text-sm text-muted-foreground">Generating review (usually under a minute)...</p>
+        ) : (
+          <button
+            onClick={handleReviewClick}
+            disabled={reviewLoading}
+            className="rounded-md border px-3 py-2 text-sm font-medium text-foreground hover:bg-secondary disabled:text-muted-foreground"
+          >
+            Generate Review
+          </button>
+        )}
+      </DashboardCard>
 
+      {fills && Object.keys(alpacaContexts).length > 0 && (
+        <AlpacaContextSection fills={fills} contexts={alpacaContexts} />
+      )}
+
+      {pathMetrics && <TradePathSection metrics={pathMetrics} />}
+      </div>
+      <div className="min-w-0 space-y-4">
       <DashboardCard id="fills" title="Fill Timeline" action={<p className="text-xs text-muted-foreground">
             Edit a fill to correct the position history. Saving rebuilds trades and returns you to the ticker view.
           </p>}>
@@ -280,42 +295,11 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
         </div>
       </DashboardCard>
 
-      {fills && Object.keys(alpacaContexts).length > 0 && (
-        <AlpacaContextSection fills={fills} contexts={alpacaContexts} />
-      )}
+      <TradeAdvice tradeId={id} />
 
-      {pathMetrics && <TradePathSection metrics={pathMetrics} />}
-
-      <DashboardCard title="AI Review" action={(trade.ai_review || reviewLoading) && (
-            <button
-              onClick={handleReviewClick}
-              disabled={reviewLoading}
-              className="text-xs font-medium text-muted-foreground hover:text-foreground disabled:opacity-70"
-            >
-              {reviewLoading ? "Generating..." : "Regenerate"}
-            </button>
-          )}>
-        {reviewError && <p className="mb-2 text-sm text-red-400">{reviewError}</p>}
-        {trade.ai_review ? (
-          <AiReview raw={trade.ai_review} />
-        ) : reviewLoading ? (
-          <p className="text-sm text-muted-foreground">Generating review (usually under a minute)...</p>
-        ) : (
-          <button
-            onClick={handleReviewClick}
-            disabled={reviewLoading}
-            className="rounded-md border px-3 py-2 text-sm font-medium text-foreground hover:bg-secondary disabled:text-muted-foreground"
-          >
-            Generate Review
-          </button>
-        )}
-      </DashboardCard>
-    </div>
-
-    {/* Right column — sticky audit panel (below the trade on small screens) */}
-    <div className="lg:sticky lg:top-6 lg:self-start">
       <AuditPanel tradeId={id} />
-    </div>
+      </div>
+      </div>
     </div>
   );
 }

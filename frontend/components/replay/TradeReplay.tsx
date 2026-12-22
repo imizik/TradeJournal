@@ -44,9 +44,7 @@ export default function TradeReplay({ tradeId }: { tradeId: string }) {
     fetchTradeReplay(tradeId, control.signal).then(body => {
       setReplay(body);
       const bars = body.bars ?? [];
-      // Start on the first fill's bar, with the setup before it on screen; play forward from there.
-      const first = replayEvents(body).find(e => e.kind === "fill");
-      setIndex(first ? first.index : Math.max(0, bars.length - 1));
+      setIndex(Math.max(0, bars.length - 1)); // the whole trade at a glance; Play starts it over
     }).catch(error => { if (!control.signal.aborted) { console.warn("Replay", error); setFailed(true); } });
     return () => control.abort();
   }, [tradeId]);
@@ -90,7 +88,11 @@ export default function TradeReplay({ tradeId }: { tradeId: string }) {
         <button type="button" className={button} aria-label="Back to the first bar" onClick={() => go(0)} disabled={index === 0}><SkipBack size={15} /></button>
         <button type="button" className={button} aria-label="Previous event" onClick={() => previous && go(previous.index)} disabled={!previous}><StepBack size={15} /></button>
         <button type="button" className={`${button} flex-1 gap-1.5 px-3 text-sm font-medium sm:flex-none`} aria-label={playing ? "Pause" : "Play"}
-          onClick={() => { if (index >= last) setIndex(0); setPlaying(p => !p); }}>{playing ? <Pause size={15} /> : <Play size={15} />}{playing ? "Pause" : "Play"}</button>
+          onClick={() => {
+            // From the end, over from the first fill's bar, with the setup before it on screen.
+            if (index >= last) setIndex(events.find(e => e.kind === "fill")?.index ?? 0);
+            setPlaying(p => !p);
+          }}>{playing ? <Pause size={15} /> : <Play size={15} />}{playing ? "Pause" : "Play"}</button>
         <button type="button" className={button} aria-label="Next event" onClick={() => next && go(next.index)} disabled={!next}><StepForward size={15} /></button>
         <button type="button" className={button} aria-label="To the last bar" onClick={() => go(last)} disabled={index === last}><SkipForward size={15} /></button>
         <button type="button" className={`${button} px-2 text-xs`} aria-label="Playback speed" onClick={() => setSpeed(s => (s + 1) % SPEEDS.length)}>{SPEEDS[speed].label}</button>
