@@ -708,6 +708,7 @@ def _run_resync_all(session: Session, job_id: uuid.UUID) -> tuple[int, str]:
     session.exec(delete(Fill).where(not_(Fill.raw_email_id.like("manual:%")), not_(Fill.raw_email_id.like("robinhood:%"))))
     session.commit()
     result = _import_fills_from_gmail(session, start_enrichment=False, whole_history=True)
+    _clear_derived_trade_data(session)  # a rebuild may have run on the kept fills while Gmail was read
     rebuilt, anomalies = _persist_rebuild(session, anomalies_label="/sync/resync-all")
     session.commit()
     message = f"Resynced {_count(result['saved'], 'fill')}, rebuilt {_count(rebuilt, 'trade')}."

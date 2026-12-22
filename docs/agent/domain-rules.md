@@ -109,7 +109,7 @@ patterns that can create N+1 calls.
   (`LevelAlertMonitor.settle_expired`, `sync.queue_expiry_rebuild`), so a
   Friday expiry is written off before the 16:45 week review. The same check
   (`fills.has_unmatched_fills`) and the scheduled sync also rebuild when a saved
-  fill is in no trade, which happens when an import commits and the rebuild
+  fill is in no trade or a saved roll can now be matched, which happens when an import commits and the rebuild
   after it never runs. A close with nothing to close does not count.
 
 ### Known: same-timestamp ordering is arbitrary
@@ -193,7 +193,7 @@ is verifiable rather than hopeful.
   13-of-13 email would import 16 contracts. Only `"Option order executed"` is
   in `OPTION_SUBJECTS`. See `backend/scripts/find_phantoms.py`.
 - An ordinary import searches from a day before the newest fill. A resync
-  searches all history, because it has just deleted the email fills and the
+  searches from January 1, 2024, because it has just deleted the email fills and the
   manual ones it keeps can be newer.
 - An option email with no year in its expiration is read as the next such date,
   so a contract more than a year out needs its expiration corrected by hand.

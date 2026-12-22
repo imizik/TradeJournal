@@ -12,7 +12,8 @@ from sqlmodel import Session, SQLModel, create_engine, select
 
 from app.database import get_session
 from app.engine import gmail_poller, level_alert_monitor
-from app.models import Account, Fill, JobRun, Trade
+from app.engine.email_parser import ET, ParsedFill
+from app.models import Account, Fill, JobRun, OptionRollOrder, Trade
 from app.routers import fills as fills_router
 from app.routers import sync
 
@@ -39,6 +40,16 @@ def rebuild(engine):
     with Session(engine) as db:
         fills_router._rebuild_trades(db, "test")
         db.commit()
+
+
+def resync(db, path):
+    if path == "route":
+        fills_router.resync_all(None, db)
+        return
+    job = JobRun(job_type="resync_all", status="running", params_json=json.dumps({"confirmed_database": "local"}))
+    db.add(job)
+    db.commit()
+    sync._run_resync_all(db, job.id)
 
 
 @pytest.fixture
@@ -82,12 +93,46 @@ def test_a_sale_of_something_never_bought_does_not_ask_for_a_rebuild_forever(eng
         assert sync.queue_expiry_rebuild(db) is None
 
 
-def test_the_pipeline_rebuilds_fills_an_earlier_import_left_unmatched(held, monkeypatch):
-    with Session(held) as db:
+def test_a_sale_that_only_a_roll_explains_asks_for_the_rebuild_and_the_check_writes_nothing(engine):
+    """The new leg of a two-leg roll was never bought by email: only the rebuild's own roll step can match its sale."""
+    option = {"account_id": ACCOUNT, "ticker": "NBIS", "instrument_type": "option", "option_type": "call", "contracts": Decimal(2)}
+    with Session(engine) as db:
+        db.add(Fill(**option, side="buy_to_open", price=Decimal(100), executed_at=datetime(2026, 10, 28, 10), raw_email_id="old",
+                    strike=Decimal(100), expiration=date(2099, 11, 20)))
+        db.add(OptionRollOrder(raw_email_id="roll", ticker="NBIS", contracts=Decimal(2), net_per_contract=Decimal(50),
+                               credit_mentioned=False, executed_at=datetime(2026, 10, 29, 11)))
+        db.commit()
+    rebuild(engine)
+    with Session(engine) as db:
+        assert sync._rebuild_due(db) is False  # nothing to match the roll with yet
+        db.add(Fill(**option, side="sell_to_close", price=Decimal(200), executed_at=datetime(2026, 10, 29, 12), raw_email_id="new",
+                    strike=Decimal(110), expiration=date(2099, 11, 27)))
+        db.commit()
         assert sync._rebuild_due(db) is True
-    rebuild(held)
-    with Session(held) as db:
+    with Session(engine) as db:
+        assert {f.raw_email_id for f in db.exec(select(Fill)).all()} == {"old", "new"}
+    rebuild(engine)
+    with Session(engine) as db:
         assert sync._rebuild_due(db) is False
+        assert sum(t.realized_pnl for t in db.exec(select(Trade)).all()) == Decimal(100)
+
+
+@pytest.mark.parametrize("path", ["route", "job"])
+def test_a_rebuild_during_a_resync_leaves_no_second_copy_of_a_trade(engine, monkeypatch, path):
+    """The resync commits its deletes, then reads Gmail for minutes; the kept manual fill is unmatched all that time."""
+    with Session(engine) as db:
+        db.add(fill("manual:1", "buy", 10, 100, datetime(2026, 11, 12, 10, 0)))
+        db.commit()
+
+    def poll(**_kw):
+        rebuild(engine)
+        return [ParsedFill("NBIS", "buy", Decimal(5), Decimal(90), datetime(2026, 1, 5, 10, tzinfo=ET), "stock", "email", "0001", "roth_ira")]
+
+    monkeypatch.setattr(gmail_poller, "poll_new_fills", poll)
+    monkeypatch.setattr(fills_router, "restore_manual_fills_from_backup", lambda _s: 0)
+    with Session(engine) as db:
+        resync(db, path)
+        assert [(t.status, float(t.contracts)) for t in db.exec(select(Trade)).all()] == [("open", 15.0)]
 
 
 @pytest.mark.parametrize("path", ["route", "job"])
@@ -101,13 +146,7 @@ def test_a_resync_reads_all_of_gmail_even_when_a_newer_manual_fill_stays(engine,
     monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **kw: asked.append(kw["since_date"]) or [])
     monkeypatch.setattr(fills_router, "restore_manual_fills_from_backup", lambda _s: 0)
     with Session(engine) as db:
-        if path == "route":
-            fills_router.resync_all(None, db)
-        else:
-            job = JobRun(job_type="resync_all", status="running", params_json=json.dumps({"confirmed_database": "local"}))
-            db.add(job)
-            db.commit()
-            sync._run_resync_all(db, job.id)
+        resync(db, path)
         assert asked == [None]
         fills_router._import_fills_from_gmail(db)  # an ordinary import still searches from the newest fill
     assert asked[1] == "2026/11/11"

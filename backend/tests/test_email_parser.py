@@ -177,6 +177,12 @@ def test_a_stock_email_keeps_a_share_class_ticker(order) -> None:
     assert parse_option_email("Your order has been executed", body, "uid-brk").ticker == "BRK.B"
 
 
+def test_a_dollar_order_that_fills_one_share_counts_it() -> None:
+    body = ("Your order to buy $80.00 of RCAT through your Roth IRA (...8267) account was executed at an average price of "
+            "$80.00 on March 25, 2026 at 9:47 AM ET. You paid $80.00 for 1 share.")
+    assert parse_option_email("Your order has been executed", body, "uid-one").contracts == Decimal("1")
+
+
 def test_a_dollar_order_that_names_no_share_count_is_refused_not_saved_as_zero_shares() -> None:
     body = ("Your order to buy $80.00 of RCAT through your Roth IRA (...8267) account was executed at an average price of "
             "$8.17 on March 25, 2026 at 9:47 AM ET.")

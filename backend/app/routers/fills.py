@@ -22,7 +22,7 @@ from app.engine.jobs import (
     running_job,
 )
 from app.engine.email_parser import ParsedRoll
-from app.engine.option_rolls import resolve_rolls
+from app.engine.option_rolls import resolve_rolls, unresolved_rolls
 from app.engine.reconstructor import FillInput, reconstruct
 from app.engine.robinhood_fills import email_already_written, written_email_ids
 from app.engine.job_runtime import submit_job
@@ -303,7 +303,14 @@ def _fill_inputs(session: Session) -> list[FillInput]:
 
 def has_unmatched_fills(session: Session) -> bool:
     """A saved fill that a rebuild would put in a trade is in none yet: the import committed and the rebuild after it
-    never ran. A sale of something never bought is in no trade either way, so it does not count."""
+    never ran. A two-leg roll the rebuild could now turn into fills counts too; it is tried on a session of its own and
+    rolled back. A sale of something never bought is in no trade either way, so it does not count."""
+    if unresolved_rolls(session):
+        with Session(session.get_bind()) as trial:
+            resolvable = resolve_rolls(trial)
+            trial.rollback()
+        if resolvable:
+            return True
     waiting = set(session.exec(select(Fill.id).where(~exists().where(TradeFill.fill_id == Fill.id))).all())
     return bool(waiting) and any(link.fill_id in waiting for link in reconstruct(_fill_inputs(session)).trade_fills)
 
@@ -658,6 +665,7 @@ def resync_all(
     session.commit()
 
     import_result = _import_fills_from_gmail(session, whole_history=True)
+    _clear_derived_trade_data(session)  # a rebuild may have run on the kept fills while Gmail was read
     trades_rebuilt, anomalies = _persist_rebuild(session, anomalies_label="/fills/resync-all")
     session.commit()
 

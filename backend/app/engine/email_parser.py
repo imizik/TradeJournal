@@ -45,7 +45,7 @@ _STK_DOLLAR_RE = re.compile(
     re.IGNORECASE,
 )
 _STK_PAID_SHARES_RE = re.compile(
-    r"for ([\d,]+\.?\d*) shares",
+    r"for ([\d,]+\.?\d*) shares?",
     re.IGNORECASE,
 )
 _STK_PRICE_RE = re.compile(
