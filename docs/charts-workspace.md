@@ -460,7 +460,7 @@ cd backend
   (`ctrlKey` wheel) with deltaY times 1, 3 (default) or 6 while deltaX, the
   cursor anchor and the modifiers are kept; the library still caps one event's
   zoom, so a mouse wheel's large steps change little. Below 1024px the page scrolls as before: the
-  toolbar is two rows of 44px controls (the symbol, its price, copilot,
+  toolbar is two rows of 44px controls from 360px wide (the symbol, its price, copilot,
   watchlist and Plan a trade; then the intervals, which scroll sideways with
   the chosen one in view, drawing, indicators and full screen), the drawing
   tools are a third row while open, extended hours, layers, layouts, the
@@ -528,7 +528,7 @@ cd backend
   Layers (see [Range bands](#range-bands-c27)).
 - Extended-session shading, one flat band per run of premarket or after-hours
   candles (`frontend/lib/sessionShade.ts`), and regular/extended hours
-  selection: the toolbar's **Extended hours** toggle is lit while those candles
+  selection: the toolbar's **Extended hours** toggle (More menu on a phone) is lit while those candles
   show. Daily and
   weekly charts always use the provider's daily bars, never extended-hours
   aggregates. Prices are split-adjusted (see Price basis below); dividends are not adjusted.
@@ -655,7 +655,7 @@ cd backend
   hotkeys are off while the menu is open (Esc closes it; arrow keys move
   between its rows). A label typed in the menu is saved when the menu closes,
   unless Esc closed it.
-- **Layers panel (C1.4).** The **Layers** button at the end of the toolbar
+- **Layers panel (C1.4).** The **Layers** button at the end of the toolbar (More menu on a phone)
   opens `frontend/components/charts/LayersPanel.tsx`: the dock's Layers tab on
   a screen at least 1024px wide (C7.3), and a bottom sheet with 44px targets
   below that, closed by its backdrop, its close button or Esc. Groups: **My levels** and **Drawings** (the
@@ -715,7 +715,7 @@ cd backend
   reads a provider.
 - Fill arrows describe buy/sell execution and instrument type. Option premiums
   never become an underlying stock price. Recent fills link to their records.
-- **Layouts** (toolbar button) saves the current arrangement under a name, such
+- **Layouts** (toolbar button; More menu on a phone) saves the current arrangement under a name, such
   as "0DTE SPY" (1m | 5m | 15m ...) or "Names" (the traded name beside SPY and QQQ),
   and switches to it in one click or tap. A layout is the chart mode (five
   charts or one), the five intervals, the symbols panels hold, the phone's
@@ -2396,7 +2396,7 @@ cluster and small-chart checks and the pictures.
 
 ## Holding context (read-only)
 
-Owners can use labeled **Peers** and **Holding context** toolbar shortcuts to
+Owners can use labeled **Peers** and **Holding context** toolbar shortcuts (More menu on a phone) to
 reveal the existing dock/phone sheet, Overview and target section. Holding
 context is offered only for a symbol with recorded open option positions and
 never chooses a contract. Navigation preserves mounted contract/comparison

@@ -454,6 +454,7 @@ test("mobile layout stays within the viewport and chart controls work", async ({
   await expect(page.getByRole("group", { name: "Main chart interval" }).getByRole("button", { name: "1D", exact: true })).toBeInViewport({ ratio: 1 });
   for (const width of [390, 360]) {
     await page.setViewportSize({ width, height: 844 });
+    expect((await toolbar.boundingBox())!.height, `toolbar at ${width}`).toBeLessThan(110);
     for (const [button, panel] of [["Indicators", "Chart indicators"], ["More chart controls", "More chart controls"]]) {
       await toolbar.getByRole("button", { name: button, exact: true }).click();
       const box = (await page.getByRole("group", { name: panel, exact: true }).boundingBox())!;
@@ -462,6 +463,17 @@ test("mobile layout stays within the viewport and chart controls work", async ({
       await page.keyboard.press("Escape");
     }
   }
+  // Sideways and full screen, the menu scrolls inside the screen.
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.getByRole("button", { name: "Enter full-screen charts" }).click();
+  await moreMenu(page);
+  const sideways = (await page.getByRole("group", { name: "More chart controls", exact: true }).boundingBox())!;
+  expect(sideways.y + sideways.height).toBeLessThanOrEqual(390);
+  await page.getByRole("link", { name: /TradingView Lightweight Charts/ }).scrollIntoViewIfNeeded();
+  await expect(page.getByRole("link", { name: /TradingView Lightweight Charts/ })).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Exit full-screen charts" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
   await moreMenu(page);
   await page.getByRole("button", { name: "Extended hours", exact: true }).click();
   await expect(page.getByRole("button", { name: "Extended hours", exact: true })).toHaveAttribute("aria-pressed", "false");

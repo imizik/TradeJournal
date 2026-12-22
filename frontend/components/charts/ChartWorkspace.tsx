@@ -2099,7 +2099,7 @@ export default function ChartWorkspace({ initialSymbol }: { initialSymbol?: stri
             and the chart's own controls. The rest wait in the More menu, so the chart starts near the top. */}
         {narrow ? <div className="ml-auto flex shrink-0 items-center gap-1">{askCopilot}{dockTabs}{planATrade}</div> : sep}
         {narrow && <div aria-hidden className="basis-full" />}
-        <div ref={narrow ? intervalStrip : undefined} role="group" aria-label="Main chart interval" className={`flex items-center ${narrow ? "min-w-0 grow basis-32 overflow-x-auto" : ""}`}>
+        <div ref={narrow ? intervalStrip : undefined} role="group" aria-label="Main chart interval" className={`flex items-center ${narrow ? "min-w-0 grow basis-24 overflow-x-auto" : ""}`}>
           {INTERVALS.map((interval) => <button key={interval} onClick={() => setIntervalAt(0, interval)} aria-pressed={settings.intervals[0] === interval} className={`${plain(settings.intervals[0] === interval)} ${control} text-[11px]`}>{interval}</button>)}
         </div>
         {!narrow && sessionButton}
@@ -2129,10 +2129,10 @@ export default function ChartWorkspace({ initialSymbol }: { initialSymbol?: stri
               </div>
             </div>
           </div>}><SlidersHorizontal size={13} aria-hidden /><span className={named}>Indicators</span>{!narrow && <ChevronDown size={12} aria-hidden />}</ToolbarMenu>
-        {settings.studiesHidden && <button onClick={toggleStudies} title="Indicators are hidden on every chart" className={`${plain(false)} ${control} gap-1 text-[10px] !text-amber-300`}><EyeOff size={11} />Indicators hidden · Show</button>}
+        {settings.studiesHidden && <button onClick={toggleStudies} title="Indicators are hidden on every chart" className={`${narrow ? "order-last" : ""} ${plain(false)} ${control} gap-1 text-[10px] !text-amber-300`}><EyeOff size={11} />Indicators hidden · Show</button>}
         {!narrow && layoutsButton()}
         {!narrow && <button className={`${plain(macroArrangement(settings))} ${control} text-[11px]`} aria-label="Macro layout" onClick={() => choosePreset(LAYOUT_PRESETS.find((p) => p.id === "macro")!)}>Macro</button>}
-        {techReturn && (!narrow || techReturn.active) && <button className={`${plain(false)} ${control} text-[11px]`} aria-label="Back to Tech" onClick={backToTech}>Tech</button>}
+        {techReturn && (!narrow || techReturn.active) && <button className={`${narrow ? "order-last" : ""} ${plain(false)} ${control} text-[11px]`} aria-label="Back to Tech" onClick={backToTech}>Tech</button>}
         {!narrow && focusButton()}
         {!narrow && <button aria-label={railOut ? "Hide drawing tools" : "Show drawing tools"} aria-expanded={railOut} title={railOut ? "Hide the drawing tools for a wider chart (remembered on this device)" : "Drawing tools, undo and redo"}
             onClick={toggleRail} className={`${plain(railOut, opened)} ${control}`}><Pencil size={13} aria-hidden /></button>}
@@ -2140,7 +2140,7 @@ export default function ChartWorkspace({ initialSymbol }: { initialSymbol?: stri
         {!narrow && contextButtons()}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
           {narrow
-            ? <ToolbarMenu label="More chart controls" align="right" title="More chart controls" className={`${plain(false)} ${control}`}
+            ? <ToolbarMenu label="More chart controls" align="right" panelClassName="max-h-[calc(100dvh-8rem)] overflow-y-auto overscroll-contain" title="More chart controls" className={`${plain(false)} ${control}`}
               content={(close) => <div className="flex w-72 flex-wrap items-center gap-1">{sessionButton}{layersButton(close)}{layoutsButton(close)}{contextButtons(close)}{focusButton(close)}{secondary}{ladderButton(close)}{level2Button(close)}{pauseButton}{refreshButton}{keysButton}
                 <div className="mt-1 w-full space-y-2 border-t border-border pt-2 text-[10px] text-muted-foreground">{about}{attribution}</div></div>}><MoreHorizontal size={14} aria-hidden /><span className="sr-only">More chart controls</span></ToolbarMenu>
             : <>{planButton}{sep}{pauseButton}{refreshButton}{keysButton}</>}
