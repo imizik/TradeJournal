@@ -118,7 +118,7 @@ def positions(db: Session, quotes=None) -> dict:
             "contract": contract_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike, trade.expiration),
             "instrument": trade.instrument_type, "direction": row["direction"], "quantity": row["quantity"],
             "option": row.get("option"), "mark": row["mark"], "avg_entry": row["avg_entry"], "days_held": row["days_held"],
-            "opened_at": row["opened_at"],
+            "opened_at": row["opened_at"] if capture_links.reliable(trade.opened_at) else None,  # the held clock and the hour guard
             "unrealized_usd": row["unrealized_usd"], "unrealized_pct": row["unrealized_pct"],
             "giveback": giveback, "giveback_since_peak": since_peak, "latest_alert": latest,
             "plan": None, "link_path": None, "plan_path": None,

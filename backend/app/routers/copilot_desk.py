@@ -1446,8 +1446,8 @@ def save_desk_tax(body: TaxRate, db: Session = Depends(get_session)):
 @router.get("/desk/pnl")
 def desk_pnl(db: Session = Depends(get_session)):
     """Closed P&L by New York day and account, oldest first, for the desk's Today, Week, Month and Year: each trade whole
-    on the day it closed, as the review calendar and ``realized_today`` count it, Webull left out like the rest of the
-    desk. ``days``: ``[day, account's masked number, usd, trades closed, of them green]``. Read-only, owner-only, refused
+    on the day it closed, as ``realized_today`` counts it, Webull left out like the rest of the desk (the review calendar
+    has it). ``days``: ``[day, account's masked number, usd, trades closed, of them green]``. Read-only, owner-only, refused
     while the lab is off."""
     if not copilot.settings().enabled:
         raise HTTPException(503, "Copilot Lab is off.")

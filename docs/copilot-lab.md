@@ -654,10 +654,10 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
   option's result counts when its new leg closes, as the journal books it.
   **Closed P&L** by period (`components/copilot/DeskPnl.tsx`, `GET /copilot/desk/pnl`): Closed today, Week (from Monday),
   Month and Year, under the account value on a phone and in the top bar from 1280 px, where the account value and today's
-  change stand beside it on every seat. Each trade counts whole on the New York day it closed, as the calendar and
-  `realized_today` count it; Webull is left out and the book's account filter applies. Open positions are not in it, and
+  change stand beside it on every seat. Each trade counts whole on the New York day it closed, as
+  `realized_today` counts it; Webull is left out (the review calendar keeps it) and the book's account filter applies. Open positions are not in it, and
   partial exits of open ones wait for the close (the tax line counts those per exit, so its year can differ). A tap opens
-  Journal summary on that period. The position card shows **Today** beside its P&L since entry: Robinhood's move today
+  Journal summary on that period, for the same account. The position card shows **Today** beside its P&L since entry: Robinhood's move today
   carried to the live price, left out when unknown or when the position was opened today.
   Under the book's heading, **the account line** while the Robinhood feed is live ([the feed](robinhood-read-feed.md)): one tappable group
   per account (Roth IRA, MCP; Individual only while it holds something), its label and number masked to the last four,

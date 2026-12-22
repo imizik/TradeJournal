@@ -13,19 +13,26 @@ import { positionRows, tone } from "@/components/copilot/Cockpit";
 import { openJournal } from "@/components/copilot/DeskJournal";
 import { getDeskPnl, liveOn, money, signedPct, type DeskLive, type DeskPnlRead, type DeskThread } from "@/lib/desk";
 import { useDeskTicks } from "@/lib/deskTicks";
+import { newYorkToday } from "@/lib/format";
 import { PNL_LABEL, pnlSum, type PnlPeriod } from "@/lib/pnlPeriods";
 import { cn } from "@/lib/utils";
 
 const SHOWN: PnlPeriod[] = ["day", "week", "month", "year"];
 
-/** ``changed``: today's realized P&L and fill count, so a close (or a new day) reads it again. */
+/** ``changed``: today's realized P&L and fill count, so a close (or a new day) reads it again; so does coming back to the tab,
+ * for a close the journal dated earlier. */
 export function useDeskPnl(on: boolean, changed: string): DeskPnlRead | null {
   const [pnl, setPnl] = useState<DeskPnlRead | null>(null);
   useEffect(() => {
     if (!on) return;
     let gone = false;
-    getDeskPnl().then(read => { if (!gone && Array.isArray(read?.days)) setPnl(read); }, () => { /* keeps its last read */ });
-    return () => { gone = true; };
+    const read = () => getDeskPnl().then(next => { if (!gone && Array.isArray(next?.days)) setPnl(next); }, () => {
+      if (!gone) setPnl(last => last?.today === newYorkToday() ? last : null); // an earlier day's figures are not today's
+    });
+    const back = () => { if (document.visibilityState === "visible") void read(); };
+    void read();
+    document.addEventListener("visibilitychange", back);
+    return () => { gone = true; document.removeEventListener("visibilitychange", back); };
   }, [on, changed]);
   return pnl;
 }
@@ -42,7 +49,7 @@ export function PnlPeriods({ pnl, account = null, bar = false }: {
         const sum = pnlSum(pnl.days, period, pnl.today, account);
         const label = period === "day" ? "Closed today" : PNL_LABEL[period];
         return (
-          <button key={period} type="button" data-testid={`pnl-${period}`} onClick={() => openJournal(period)}
+          <button key={period} type="button" data-testid={`pnl-${period}`} onClick={() => openJournal(period, account)}
             title={`Closed trades ${period === "day" ? "today" : `this ${period}`}: ${sum.closed}, ${sum.green} green. Open the summary.`}
             className={cn("min-w-0 rounded-md text-left hover:bg-secondary", bar ? "px-2 py-1" : "min-h-11 px-1.5 py-1")}>
             <span className="block whitespace-nowrap text-[11px] leading-4 text-muted-foreground">{label}</span>

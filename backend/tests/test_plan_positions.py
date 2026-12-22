@@ -168,3 +168,17 @@ def test_assistant_sessions_cannot_reach_the_card(boundary, monkeypatch):  # noq
     assert boundary.owner.get("/copilot/plans/positions").status_code == 200
     assert signin(boundary).status_code == 200
     assert boundary.public.get("/copilot/plans/positions").status_code == 403
+
+
+def test_a_position_row_carries_when_it_was_bought_unless_only_its_date_is_known(engine, lab, marks, quotes):  # noqa: F811
+    """The desk's held clock and hour guard count from ``opened_at``: null, never midnight, without a time of day."""
+    trade = buy(engine, 500)
+    [row] = lab.get("/copilot/plans/positions").json()["positions"]
+    assert row["opened_at"] == "2026-10-21T10:05:00-04:00"
+    with Session(engine) as db:
+        stored = db.get(Trade, UUID(trade))
+        stored.opened_at = datetime(2026, 10, 21)
+        db.add(stored)
+        db.commit()
+    [row] = lab.get("/copilot/plans/positions").json()["positions"]
+    assert row["opened_at"] is None and isinstance(row["days_held"], int)

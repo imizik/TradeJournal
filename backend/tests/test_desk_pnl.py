@@ -31,6 +31,13 @@ def test_each_trade_counts_whole_on_the_day_it_closed(desk, fills):  # noqa: F81
     assert len({account for _day, account, *_ in days}) == 2 and all(account.startswith("••") for _day, account, *_ in days)
 
 
+def test_owner_only(boundary):  # noqa: F811
+    boundary.patch.setenv("COPILOT_ENABLED", "true")
+    assert boundary.owner.get("/copilot/desk/pnl").status_code == 200
+    assert signin(boundary).status_code == 200
+    assert boundary.public.get("/copilot/desk/pnl").status_code == 403
+
+
 def test_refused_while_the_lab_is_off(desk, monkeypatch):  # noqa: F811
     monkeypatch.setattr(copilot_desk.copilot, "settings", lambda: SimpleNamespace(enabled=False))
     assert desk.get("/copilot/desk/pnl").status_code == 503
