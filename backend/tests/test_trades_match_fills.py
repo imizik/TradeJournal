@@ -267,8 +267,8 @@ def test_a_resync_that_fails_while_writing_changes_nothing(keyed, monkeypatch):
         assert len(db.exec(select(Trade)).all()) == 3
 
 
-def option_email(raw_id, side, strike, price, at):
-    return ParsedFill("NBIS", side, Decimal(2), Decimal(price), at.replace(tzinfo=ET), "option", raw_id, "0001", "roth_ira", "call",
+def option_email(raw_id, side, strike, price, at, contracts=2):
+    return ParsedFill("NBIS", side, Decimal(contracts), Decimal(price), at.replace(tzinfo=ET), "option", raw_id, "0001", "roth_ira", "call",
                       Decimal(strike), date(2099, 11, 20))
 
 
@@ -413,6 +413,64 @@ def test_a_resync_that_adds_an_earlier_roll_reprices_the_later_one_and_undoes_a_
         db.commit()
         legs = {f.raw_email_id: (float(f.contracts), float(f.price)) for f in db.exec(select(Fill)).all() if f.raw_email_id.startswith("roll:")}
     assert legs == {"roll:earlier:close": (2, 100), "roll:earlier:open": (2, 150), "roll:later:close": (2, 300), "roll:later:open": (2, 350)}
+
+
+def _buy(day, strike, price, contracts=2):
+    return option_email(f"buy{day}", "buy_to_open", strike, price, datetime(2026, 10, day, 10), contracts)
+
+
+def _sell(day, strike, price, contracts=2):
+    return option_email(f"sell{day}", "sell_to_close", strike, price, datetime(2026, 10, day, 10), contracts)
+
+
+def _roll(day, contracts=2):
+    return ParsedRoll("NBIS", Decimal(contracts), Decimal(50), False, datetime(2026, 10, day, 10, tzinfo=ET), f"roll{day}")
+
+
+# Each book resolves its rolls differently while the emails of the days in the second value are missing.
+ROLL_BOOKS = {
+    "a later roll took the contract an earlier one needs": (
+        [_buy(1, 100, 100), _roll(2), _sell(3, 110, 200), _buy(4, 90, 300), _roll(6), _sell(7, 120, 400)], {2, 3, 4}),
+    "each roll changes the cost of the next": (
+        [_buy(1, 100, 100), _roll(2), _sell(3, 120, 80), _buy(4, 100, 100, 1), _buy(5, 110, 100, 3), _roll(6, 3), _sell(7, 130, 80, 3),
+         _buy(8, 110, 300, 3), _roll(9, 3), _sell(10, 140, 80, 3)], {2, 5}),
+    "a missed roll comes before the new contract is sold": (
+        [_buy(1, 100, 162), _roll(2, 1), _sell(3, 120, 189, 1), _roll(4, 1), _sell(5, 110, 67, 1)], {3, 4}),
+    "one missed buy changes both rolls": (
+        [_buy(1, 105, 50), _buy(2, 104, 50), _buy(3, 105, 50), _buy(4, 104, 50), _roll(5, 4), _sell(6, 101, 80, 4), _roll(10, 1),
+         _sell(11, 103, 80, 1), _sell(12, 104, 120, 3)], {3}),
+}
+
+
+@pytest.mark.parametrize("book", ROLL_BOOKS)
+def test_a_resync_pairs_rolls_as_a_fresh_import_would_and_a_second_one_changes_nothing(keyed, monkeypatch, book):
+    emails, missing = ROLL_BOOKS[book]
+
+    def contents(db):
+        return {f.raw_email_id: (f.id, f.side, float(f.strike), float(f.contracts), float(f.price)) for f in db.exec(select(Fill)).all()}
+
+    def load(emails):
+        monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **_kw: emails)
+        with Session(keyed) as db:
+            fills_router.resync_from_gmail(db, "test")
+            db.commit()
+            return contents(db)
+
+    def without_ids(book):
+        return {raw_id: values[1:] for raw_id, values in book.items()}
+
+    fresh = without_ids(load(emails))
+    assert sum(raw_id.startswith("roll:") for raw_id in fresh) == 2 * sum(isinstance(e, ParsedRoll) for e in emails)
+    with Session(keyed) as db:
+        fills_router._clear_derived_trade_data(db)
+        for row in [*db.exec(select(Fill)).all(), *db.exec(select(OptionRollOrder)).all()]:
+            db.delete(row)
+        db.commit()
+    before = load([e for e in emails if e.executed_at.day not in missing])
+    after = load(emails)
+    assert without_ids(after) == fresh != without_ids(before)
+    assert all(after[raw_id][0] == values[0] for raw_id, values in before.items())
+    assert load(emails) == after
 
 
 def test_a_corrected_fill_keeps_its_account_when_the_email_names_none_and_stays_paired_as_a_mismatch(keyed, monkeypatch):

@@ -194,11 +194,12 @@ is verifiable rather than hopeful.
 - A resync (`fills.resync_from_gmail`, both the route and the job) reads every
   email since January 1, 2024 before it changes anything, and stops if one
   cannot be fetched. Then, in one transaction, it rewrites the fills that differ
-  from their email under the same id, adds missing ones, rechecks rolls
-  and rebuilds. A fill with no readable email stays and is counted. A resolved
-  roll keeps its legs, rewritten from today's fills (edits to a leg are undone),
-  unless its own two contracts now contradict it: the old one was not held or was
-  sold later, or the new one was bought or its sales no longer add up. Edits made
+  from their email under the same id, adds missing ones, matches rolls
+  again and rebuilds. A fill with no readable email stays and is counted. Rolls
+  are matched oldest first, as a fresh import would (`option_rolls.resync_rolls`),
+  and legs keep their ids, so a rolled trade keeps its review and tags. A roll the
+  whole book makes ambiguous keeps the contracts it had while they still pass
+  the rules above; otherwise its legs go. Edits to a leg are undone. Edits made
   to an imported fill are undone. A corrected fill's market context is removed
   first, because Postgres enforces that link, and enrichment writes it again.
 - An option email with no year in its expiration is read as the next such date,

@@ -22,7 +22,7 @@ from app.engine.jobs import (
     running_job,
 )
 from app.engine.email_parser import ParsedFill, ParsedRoll
-from app.engine.option_rolls import recheck_rolls, resolve_rolls, unresolved_rolls
+from app.engine.option_rolls import resolve_rolls, resync_rolls, unresolved_rolls
 from app.engine.reconstructor import FillInput, reconstruct
 from app.engine.robinhood_fills import email_already_written, recheck_corrected, written_email_ids
 from app.engine.job_runtime import submit_job
@@ -519,7 +519,7 @@ def resync_from_gmail(session: Session, anomalies_label: str) -> dict[str, objec
     leaves the journal as it was. A fill that already matches its email is untouched: it keeps its id, and with it its
     market context and its trade's id, reviews and tags. One that differs is written afresh under the same id. One
     with no readable email (deleted from Gmail, or never imported from it) stays as it is and is counted in ``kept``.
-    A resolved roll stays unless its own two contracts now contradict it.
+    Rolls are matched again on the corrected book, and their legs keep their ids too.
     """
     from app.engine.gmail_poller import GmailPollingError, poll_new_fills
 
@@ -551,10 +551,7 @@ def resync_from_gmail(session: Session, anomalies_label: str) -> dict[str, objec
     session.flush()
 
     recheck_corrected(session, list(rewrite))
-    roll_ids: dict[str, uuid.UUID] = {}
-    for _ in range(2):  # a roll matched in the first pass takes lots that a later one was priced on
-        roll_ids |= recheck_rolls(session, lambda ids: _delete_fills(session, ids))
-        resolve_rolls(session, roll_ids)
+    resync_rolls(session, lambda ids: _delete_fills(session, ids))
     rebuilt, anomalies = _rebuild_trades(session, anomalies_label=anomalies_label)
     log.warning("%s: %d added, %d corrected, %d with no email kept", anomalies_label, saved, len(rewrite), kept)
     return {"saved": saved, "corrected": len(rewrite), "kept": kept, "trades_rebuilt": rebuilt, "anomalies": anomalies}

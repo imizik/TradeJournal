@@ -87,8 +87,9 @@ def _new_leg_sold_at(key: tuple, quantity: Decimal, fills: list[Fill], at):
     return None
 
 
-def _match(roll: OptionRollOrder, fills: list[Fill], next_roll_at) -> _Match | None:
-    """``next_roll_at``: the ticker's next two-leg order. One before the new leg is fully sold could be a chain, so no match."""
+def _match(roll: OptionRollOrder, fills: list[Fill], next_roll_at, known: tuple | None = None) -> _Match | None:
+    """``next_roll_at``: the ticker's next two-leg order. One before the new leg is fully sold could be a chain, so no match.
+    ``known``: the old and new contract of an earlier match, which other possible ones do not make ambiguous."""
     quantity = Decimal(str(roll.contracts))
     at = roll.executed_at
     lots = _open_lots([f for f in fills if f.executed_at <= at])
@@ -101,7 +102,7 @@ def _match(roll: OptionRollOrder, fills: list[Fill], next_roll_at) -> _Match | N
     # One first sold after the next order belongs to that order, so resolving together matches resolving one at a time.
     new = [k for k, f in first_fill.items() if f.executed_at >= at and f.side == "sell_to_close"
            and (next_roll_at is None or f.executed_at < next_roll_at)]
-    pairs = [(o, n) for o in old for n in new if o != n and o[:2] == n[:2]]
+    pairs = [(o, n) for o in old for n in new if o != n and o[:2] == n[:2] and known in (None, (o, n))]
     if len(pairs) != 1:
         return None
     from_key, to_key = pairs[0]
@@ -145,45 +146,40 @@ def _legs(roll: OptionRollOrder, found: _Match, ids: dict[str, uuid.UUID]) -> li
 
 
 def _terms(leg: Fill) -> tuple:
-    return leg.side, Decimal(str(leg.contracts)), Decimal(str(leg.price)), leg.executed_at
+    return (leg.ticker, leg.instrument_type, leg.side, Decimal(str(leg.contracts)), Decimal(str(leg.price)), leg.executed_at, *_key(leg))
 
 
-def recheck_rolls(session: Session, delete_fills: Callable[[list[uuid.UUID]], None]) -> dict[str, uuid.UUID]:
-    """After a resync changed the fills: keep each resolved roll that its own two contracts still allow, at today's cost.
+def resync_rolls(session: Session, delete_fills: Callable[[list[uuid.UUID]], None]) -> None:
+    """After a resync changed the fills: match every roll again, oldest first, as a fresh import would.
 
-    It is not matched again, so an unrelated fill cannot undo it. One the book now contradicts (its old contract was
-    not held or was sold later, or its new one was bought or sold otherwise) loses its legs. Returns the ids those had, for ``resolve_rolls``."""
+    Each sees the book without the legs of later rolls, which follow from it. When the whole book no longer gives
+    exactly one match, a roll keeps the contracts it had if they are still a possible one, so an unrelated later fill
+    does not undo it. Legs keep their ids: a trade's id is its first entry fill's, and carries its review and tags."""
     rolls = session.exec(select(OptionRollOrder).order_by(OptionRollOrder.executed_at)).all()
-    later = {_derived_id(roll, leg) for roll in rolls for leg in ("close", "open")}
-    dropped: dict[str, uuid.UUID] = {}
-    for roll in rolls:
+    pending = {_derived_id(roll, leg) for roll in rolls for leg in ("close", "open")}
+    blocked: set[str] = set()
+    for index, roll in enumerate(rolls):
         names = [_derived_id(roll, leg) for leg in ("close", "open")]
-        every = _ticker_fills(session, roll.ticker)
-        legs = [next((f for f in every if f.raw_email_id == name), None) for name in names]
-        fills = [f for f in every if f.raw_email_id not in later]  # this roll's legs, and any later one's, follow from it
-        later -= set(names)
-        if None in legs:
-            continue
-        old, new = map(_key, legs)
-        quantity = Decimal(str(roll.contracts))
-        held = _open_lots([f for f in fills if f.executed_at <= roll.executed_at])[old]
-        if not _still_held(old, quantity, held, fills, roll.executed_at) or _new_leg_sold_at(new, quantity, fills, roll.executed_at) is None:
-            dropped |= {leg.raw_email_id: leg.id for leg in legs}
-            delete_fills([leg.id for leg in legs])
-            continue
-        again = _legs(roll, _Match(old[0], old[1], old, new, _cost(held, quantity)), {leg.raw_email_id: leg.id for leg in legs})
-        if [_terms(leg) for leg in legs] != [_terms(leg) for leg in again]:
-            delete_fills([leg.id for leg in legs])
-            session.add_all(again)
+        had = {f.raw_email_id: f for f in session.exec(select(Fill).options(*FILL_LIGHT).where(Fill.raw_email_id.in_(names))).all()}
+        fills = [f for f in _ticker_fills(session, roll.ticker) if f.raw_email_id not in pending]
+        pending -= set(names)
+        next_roll_at = next((r.executed_at for r in rolls[index + 1:] if r.ticker == roll.ticker), None)
+        found = None
+        if not roll.credit_mentioned and roll.ticker not in blocked:
+            found = _match(roll, fills, next_roll_at)
+        if found is None and len(had) == 2 and all(f.strike is not None for f in had.values()):
+            found = _match(roll, fills, next_roll_at, known=tuple(_key(had[name]) for name in names))
+        if found is None:
+            blocked.add(roll.ticker)
+        legs = _legs(roll, found, {name: leg.id for name, leg in had.items()}) if found else []
+        if [_terms(leg) for leg in legs] != [_terms(had[name]) for name in names if name in had]:
+            delete_fills([leg.id for leg in had.values()])
+            session.add_all(legs)
             session.flush()
-    return dropped
 
 
-def resolve_rolls(session: Session, ids: dict[str, uuid.UUID] | None = None) -> int:
-    """Add the derived fills for each roll that now has exactly one match, oldest first. Never edits a fill.
-
-    ``ids``: the ids to reuse, by ``raw_email_id``, when a resync derives a roll again. A trade's id is its first
-    entry fill's, so a new one would cost the rolled-into trade its review and tags."""
+def resolve_rolls(session: Session) -> int:
+    """Add the derived fills for each roll that now has exactly one match, oldest first. Never edits a fill."""
     rolls = session.exec(select(OptionRollOrder).order_by(OptionRollOrder.executed_at)).all()
     known = set(session.exec(select(Fill.raw_email_id).where(Fill.raw_email_id.like("roll:%"))).all())
     added = 0
@@ -200,7 +196,7 @@ def resolve_rolls(session: Session, ids: dict[str, uuid.UUID] | None = None) -> 
         if found is None:
             blocked.add(roll.ticker)
             continue
-        session.add_all(_legs(roll, found, ids or {}))
+        session.add_all(_legs(roll, found, {}))
         session.flush()
         known.add(_derived_id(roll, "open"))
         added += 1
