@@ -534,7 +534,7 @@ def test_the_book_tag_follows_robinhoods_pnl_a_give_back_under_water_is_not_givi
     trade = planned_nbis(engine)
     alert(engine, NBIS, "NBIS", "entry", 95.9, state="fired", fired=T0 + timedelta(minutes=10))
     # The give-back alert fired with no new high since; the journal's P&L is a gain (+$180): Giving back.
-    monkeypatch.setattr(plan_positions, "_watch", lambda db, trade: ("fired", None, True))
+    monkeypatch.setattr(plan_positions, "_watch", lambda found: ("fired", None, True))
     [row] = [r for r in read(desk)["threads"] if r["key"] == f"trade:{trade}"]
     assert row["book"]["state"] == "giving_back"
     # Robinhood shows it under its entry (0.40 a share against 3.10): the tag says how it stands against its plan instead.
