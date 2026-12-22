@@ -107,7 +107,10 @@ patterns that can create N+1 calls.
   rebuild itself: every five minutes it queues one `trade_rebuild` job when an
   open option is past its expiration and no sync job is active
   (`LevelAlertMonitor.settle_expired`, `sync.queue_expiry_rebuild`), so a
-  Friday expiry is written off before the 16:45 week review.
+  Friday expiry is written off before the 16:45 week review. The same check
+  (`fills.has_unmatched_fills`) and the scheduled sync also rebuild when a saved
+  fill is in no trade, which happens when an import commits and the rebuild
+  after it never runs. A close with nothing to close does not count.
 
 ### Known: same-timestamp ordering is arbitrary
 
@@ -172,6 +175,11 @@ is verifiable rather than hopeful.
 - [Analytics definitions](../analytics.md) describe the concentration,
   breakdown, sample, and coverage semantics.
 
+- A day's realized P&L is the trades that closed that day, whole, by New York
+  date: on the dashboard, the review calendar, the day page and the daily
+  review's own numbers. A trim on a position still open is in no day's figure;
+  the day page says so when it is part of Marked P&L.
+
 ## Accounts
 
 - Roth IRA `8267` and Individual `1113` are the live accounts.
@@ -184,6 +192,11 @@ is verifiable rather than hopeful.
   report cumulative filled counts, so a 3-of-13 email followed by the final
   13-of-13 email would import 16 contracts. Only `"Option order executed"` is
   in `OPTION_SUBJECTS`. See `backend/scripts/find_phantoms.py`.
+- An ordinary import searches from a day before the newest fill. A resync
+  searches all history, because it has just deleted the email fills and the
+  manual ones it keeps can be newer.
+- An option email with no year in its expiration is read as the next such date,
+  so a contract more than a year out needs its expiration corrected by hand.
 - The poller still lists partial-subject message ids. After the first fetch,
   their ids are recorded in `backend/data/gmail_skipped_message_ids.json` so
   later syncs skip them without putting sentinel rows in `fill`.

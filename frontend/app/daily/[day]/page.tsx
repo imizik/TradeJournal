@@ -9,6 +9,7 @@ import JoDay from "@/components/JoDay";
 import PracticeRoutine from "@/components/PracticeRoutine";
 import { api } from "@/lib/serverApi";
 import type { Account, Fill, FillMarketContext, PositionQuote, Trade } from "@/lib/api";
+import { realizedOn } from "@/lib/dashboardSummary";
 import { contractDetails, newYorkToday, wallClockET } from "@/lib/format";
 import { accountLabel } from "@/lib/tradeFilters";
 import { buildOpenPositionMeta, formatHoldDuration, computeUnrealizedPnl, isEntryFill, type OpenPositionMeta } from "@/lib/dashboard";
@@ -211,15 +212,17 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
     }),
   );
 
-  const realizedPnl = selectedTrades.reduce((sum, trade) => sum + (trade.realized_pnl ?? 0), 0);
+  const realizedPnl = selectedTrades.reduce((sum, trade) => sum + (realizedOn(trade, selectedDay) ?? 0), 0);
+  // Trims on positions still open: in Marked P&L, but no day's realized P&L until the position closes.
+  const openTrimPnl = selectedTrades.reduce((sum, trade) => sum + (trade.status === "open" ? trade.realized_pnl ?? 0 : 0), 0);
   const totalUnrealizedPnl = selectedTrades.reduce<number | null>((sum, trade) => {
     const pnl = unrealizedPnlByTradeId[trade.id];
     if (pnl == null) return sum;
     return (sum ?? 0) + pnl;
   }, null);
-  const totalMarkedPnl = realizedPnl + (totalUnrealizedPnl ?? 0);
-  const winners = selectedTrades.filter((trade) => (trade.realized_pnl ?? 0) > 0).length;
-  const losers = selectedTrades.filter((trade) => (trade.realized_pnl ?? 0) < 0).length;
+  const totalMarkedPnl = realizedPnl + openTrimPnl + (totalUnrealizedPnl ?? 0);
+  const winners = selectedTrades.filter((trade) => (realizedOn(trade, selectedDay) ?? 0) > 0).length;
+  const losers = selectedTrades.filter((trade) => (realizedOn(trade, selectedDay) ?? 0) < 0).length;
   const premiumRisked = selectedTrades.reduce((sum, trade) => sum + trade.total_premium_paid, 0);
   const fillCount = rows.reduce((sum, row) => sum + row.fills.length, 0);
   const dayLabel = selectedDay ? formatDate(selectedDay) : "No trade day";
@@ -254,7 +257,7 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
     return {
       ticker,
       count: tickerTrades.length,
-      realizedPnl: tickerTrades.reduce((sum, trade) => sum + (trade.realized_pnl ?? 0), 0),
+      realizedPnl: tickerTrades.reduce((sum, trade) => sum + (realizedOn(trade, selectedDay) ?? 0), 0),
       unrealizedPnl: tickerTrades.reduce<number | null>((sum, trade) => {
         const pnl = unrealizedPnlByTradeId[trade.id];
         if (pnl == null) return sum;
@@ -329,6 +332,9 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
           <DayFigure label="Marked P&L" value={fmtSignedMoney(totalMarkedPnl)} valueClass={pnlColor(totalMarkedPnl)} />
           <DayFigure label="Premium Risked" value={fmtMoney(premiumRisked, 0)} />
         </dl>
+        {openTrimPnl !== 0 && <p className="-mt-1 px-4 pb-3 text-xs text-muted-foreground">
+          Marked P&amp;L includes {fmtSignedMoney(openTrimPnl)} from trims on positions still open. It counts as realized the day each one closes.
+        </p>}
         <dl className="mx-4 grid grid-cols-[1.5fr_1fr_1fr] gap-3 border-t py-3 [&_dd]:text-base">
           <DayFigure label="Winners / Losers" value={`${winners} / ${losers}`} />
           <DayFigure label="Trades" value={String(selectedTrades.length)} />

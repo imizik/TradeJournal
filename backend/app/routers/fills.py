@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import not_
+from sqlalchemy import exists, not_
 from sqlmodel import Session, delete, select
 
 from app.database import get_session
@@ -172,10 +172,13 @@ def _import_fills_from_gmail(
     *,
     start_enrichment: bool = True,
     message_ids: list[str] | None = None,
+    whole_history: bool = False,
 ) -> dict[str, int]:
     """Search Gmail for new execution emails, or import only `message_ids`.
 
-    Both paths share the parser and the raw_email_id dedupe below.
+    The search starts a day before the newest fill. A resync has just deleted
+    the email fills, so it passes `whole_history`: a newer manual fill that
+    stayed must not hide the emails before it. Both paths share the parser and the raw_email_id dedupe below.
     """
     from app.engine.gmail_poller import GmailPollingError, poll_fills_by_ids, poll_new_fills
 
@@ -196,7 +199,7 @@ def _import_fills_from_gmail(
         else:
             latest_fill = session.exec(select(Fill).options(*FILL_LIGHT).order_by(Fill.executed_at.desc())).first()
             since_date: str | None = None
-            if latest_fill and latest_fill.executed_at:
+            if latest_fill and latest_fill.executed_at and not whole_history:
                 d = latest_fill.executed_at.date() - timedelta(days=1)
                 since_date = d.strftime("%Y/%m/%d")
             log.info("Polling Gmail since_date=%s", since_date)
@@ -279,13 +282,8 @@ def _import_fills_from_gmail(
     }
 
 
-def _persist_rebuild(session: Session, anomalies_label: str) -> tuple[int, list[str]]:
-    resolve_rolls(session)
-    fills = session.exec(select(Fill).options(*FILL_LIGHT).order_by(Fill.executed_at)).all()
-    if not fills:
-        return 0, []
-
-    fill_inputs = [
+def _fill_inputs(session: Session) -> list[FillInput]:
+    return [
         FillInput(
             id=fill.id,
             account_id=fill.account_id,
@@ -299,8 +297,22 @@ def _persist_rebuild(session: Session, anomalies_label: str) -> tuple[int, list[
             strike=fill.strike,
             expiration=fill.expiration,
         )
-        for fill in fills
+        for fill in session.exec(select(Fill).options(*FILL_LIGHT).order_by(Fill.executed_at)).all()
     ]
+
+
+def has_unmatched_fills(session: Session) -> bool:
+    """A saved fill that a rebuild would put in a trade is in none yet: the import committed and the rebuild after it
+    never ran. A sale of something never bought is in no trade either way, so it does not count."""
+    waiting = set(session.exec(select(Fill.id).where(~exists().where(TradeFill.fill_id == Fill.id))).all())
+    return bool(waiting) and any(link.fill_id in waiting for link in reconstruct(_fill_inputs(session)).trade_fills)
+
+
+def _persist_rebuild(session: Session, anomalies_label: str) -> tuple[int, list[str]]:
+    resolve_rolls(session)
+    fill_inputs = _fill_inputs(session)
+    if not fill_inputs:
+        return 0, []
     result = reconstruct(fill_inputs)
 
     for trade in result.trades:
@@ -645,7 +657,7 @@ def resync_all(
     restore_manual_fills_from_backup(session)
     session.commit()
 
-    import_result = _import_fills_from_gmail(session)
+    import_result = _import_fills_from_gmail(session, whole_history=True)
     trades_rebuilt, anomalies = _persist_rebuild(session, anomalies_label="/fills/resync-all")
     session.commit()
 
@@ -696,6 +708,8 @@ async def update_fill(fill_id: uuid.UUID, body: FillCreate, session: Session = D
 
     session.commit()
     session.refresh(fill)
+    if fill.raw_email_id.startswith("manual:"):
+        backup_manual_fills(session)
 
     try:
         from app.engine.enricher import enrich_fills

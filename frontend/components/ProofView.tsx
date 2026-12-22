@@ -146,7 +146,7 @@ export function LeakHeadline({ leak }: { leak: LeakBody }) {
         style={{ height: `${Math.max(4, Math.round(-x.total / worst * 100))}%` }} />)}
     </div>
     <div className="mt-1 flex justify-between text-[11px] text-muted-foreground"><span>{weekDay(leak.weeks[0].week)}</span><span>this week</span></div>
-    <p className="mt-2 text-xs text-muted-foreground">Realized dollars of closed long options that expired worthless, or were up 10% and $50 then closed red,
+    <p className="mt-2 text-xs text-muted-foreground">Realized dollars of closed long options that lost money and expired worthless, or were up 10% and $50 then closed red,
       each trade once, by the week it closed. The current week is partial.{w.no_path > 0 && ` ${w.no_path} red trade${w.no_path === 1 ? "" : "s"} this week had no price path, so could not be checked for a give-back.`}</p>
   </section>;
 }

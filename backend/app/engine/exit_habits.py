@@ -48,7 +48,8 @@ verdict reads it and it does not show that an alert caused a change.
 
 **Weekly leak** (``weekly_leak``, the /proof page's headline): per New York week (Monday to Sunday, by close
 date), the realized dollars of closed long-option trades that expired worthless or gave back their gain
-(``green_to_red``), each trade counted once (an expired trade that had been up counts as expired). The two leaks
+(``green_to_red``), each trade counted once (an expired trade that had been up counts as expired; one that made
+money overall before its last contracts expired is not a leak). The two leaks
 of the October 21 audit. A trade without path metrics cannot be called a give-back and is counted apart, never as
 a zero.
 
@@ -298,7 +299,7 @@ def weekly_leak(trades: list[dict], today: date, weeks: int = LEAK_WEEKS) -> dic
             continue
         flags = t.get("flags") or habit_flags(t)
         pnl = t["realized_pnl"] or 0.0
-        if flags["expired_worthless"]:
+        if flags["expired_worthless"] and pnl < 0:  # one sold for a gain whose last contracts expired is no leak
             key = "expired"
         elif flags["green_to_red"]:
             key = "giveback"

@@ -11,6 +11,7 @@ All other subjects are silently ignored.
 """
 
 import re
+from calendar import isleap
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -18,8 +19,10 @@ from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
 
+_TICKER = r"([A-Z]+(?:\.[A-Z]+)?)"  # a share class keeps its suffix: BRK.B
+
 _OPT_FILL_RE = re.compile(
-    r"to (buy|sell) (\d+) contracts? of ([A-Z]+) \$([\d,]+\.?\d*) (Call|Put) (\d{1,2}/\d{1,2})",
+    rf"to (buy|sell) ([\d,]+) contracts? of {_TICKER} \$([\d,]+\.?\d*) (Call|Put) (\d{{1,2}}/\d{{1,2}}(?:/(?:\d{{4}}|\d{{2}}))?)",
     re.IGNORECASE,
 )
 _OPT_PRICE_RE = re.compile(r"average price of \$([\d,]+\.?\d*) per contract", re.IGNORECASE)
@@ -34,11 +37,11 @@ _OPT_PRICE_RE = re.compile(r"average price of \$([\d,]+\.?\d*) per contract", re
 _PER_SHARE_PRICE_FROM = date(2026, 9, 18)
 
 _STK_FILL_RE = re.compile(
-    r"to (buy|sell) ([\d,]+\.?\d*) shares? of ([A-Z]+)",
+    rf"to (buy|sell) ([\d,]+\.?\d*) shares? of {_TICKER}",
     re.IGNORECASE,
 )
 _STK_DOLLAR_RE = re.compile(
-    r"to (buy|sell) \$([\d,]+\.?\d*) of ([A-Z]+)",
+    rf"to (buy|sell) \$([\d,]+\.?\d*) of {_TICKER}",
     re.IGNORECASE,
 )
 _STK_PAID_SHARES_RE = re.compile(
@@ -56,7 +59,7 @@ _DATETIME_RE = re.compile(
 )
 
 _ROLL_RE = re.compile(
-    r"order for (\d+) ([A-Z]+) 2-Option Strateg(?:y|ies) executed at an average price of \$([\d,]+\.?\d*) "
+    rf"order for (\d+) {_TICKER} 2-Option Strateg(?:y|ies) executed at an average price of \$([\d,]+\.?\d*) "
     r"for a total of \$([\d,]+\.?\d*)",
     re.IGNORECASE,
 )
@@ -202,7 +205,9 @@ def _parse_stock(body: str, imap_uid: str) -> ParsedFill:
         action = dollar_match.group(1).lower()  # type: ignore[union-attr]
         ticker = dollar_match.group(3).upper()  # type: ignore[union-attr]
         paid_match = _STK_PAID_SHARES_RE.search(body)
-        shares = _to_decimal(paid_match.group(1)) if paid_match else Decimal("0")
+        if not paid_match:
+            raise EmailParseError(f"Could not parse share count from email uid={imap_uid!r}")
+        shares = _to_decimal(paid_match.group(1))
     price = _to_decimal(price_match.group(1))
 
     executed_at = _parse_dt(dt_match)
@@ -243,9 +248,14 @@ def _parse_account(body: str) -> tuple[str, str]:
 
 
 def _infer_expiration(exp_str: str, execution_date: date) -> date:
-    month, day = (int(x) for x in exp_str.split("/"))
+    """The email's own year when it gives one, else the next such date on or after the order."""
+    month, day, *given = (int(x) for x in exp_str.split("/"))
+    if given:
+        return date(given[0] + 2000 if given[0] < 100 else given[0], month, day)
     year = execution_date.year
-    candidate = date(year, month, day)
-    if candidate < execution_date:
-        candidate = date(year + 1, month, day)
-    return candidate
+    if (month, day) < (execution_date.month, execution_date.day):
+        year += 1
+    if (month, day) == (2, 29):
+        while not isleap(year):
+            year += 1
+    return date(year, month, day)
