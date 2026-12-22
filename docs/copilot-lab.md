@@ -5915,8 +5915,9 @@ found the plain rule beat model cut-or-hold calls). Tests:
 long option whose give-back watch has armed, `breakeven_floor` (his cost,
 `position_alerts.breakeven_floors`) and `above_floor`; and for a long option
 under its cost, `add_check`: the answer and headline of `add_check.add_view`
-(the Check service's "should I add?"), with `leak_spot` when it is
-short-dated, down 20% or more and held over an hour. The add record is read
+(the Check service's "should I add?", which keeps 3 calendar days over a
+holiday weekend while the desk also counts the next session), with
+`leak_spot` when it is short-dated, down 20% or more and held over an hour. The add record is read
 from the journal itself (`copilot_fact_sheet.add_history`, the same rows the
 Check service publishes from its read-only view, Webull left out) and kept 30
 minutes. While `DAY_CALL_ENABLED` is on and today has a call, a top-level

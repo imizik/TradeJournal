@@ -20,7 +20,8 @@ the numbers that decide a short-dated trade, each with where it came from:
   line (``fill_interrupts.cut_line``: 30% under the first entry) and how far the mark sits from it; a long option whose
   give-back watch has armed, its breakeven floor (``position_alerts.breakeven_floors``); and a long option under its cost,
   his record of adding below cost in that kind of spot (``add_check.add_view``, the same answer as the Check service's
-  "should I add?", read from the journal itself);
+  "should I add?" except over a holiday weekend, where only the desk counts the next session as short-dated; read from
+  the journal itself);
 - **day call**: today's latest risk-on or risk-off call (``day_call``) with its paper record, while that switch is on.
   It is on paper and unproven, so it is context, never a reason to hold past a cut line.
 
