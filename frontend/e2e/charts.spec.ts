@@ -423,9 +423,12 @@ test("slow provider responses never overlap polling requests", async ({ page }) 
   await expect.poll(() => requests).toBe(3);
 });
 
-/** A phone keeps one/five charts in the More menu. */
-async function singleChart(page: Page) {
+/** A phone keeps two toolbar rows; layers, layouts, extended hours and one/five charts are in the More menu. */
+async function moreMenu(page: Page) {
   await page.getByRole("button", { name: "More chart controls" }).click();
+}
+async function singleChart(page: Page) {
+  await moreMenu(page);
   await page.getByRole("button", { name: "Show single chart" }).click();
 }
 /** A phone keeps the drawing tools behind the Draw button. */
@@ -443,6 +446,25 @@ test("mobile layout stays within the viewport and chart controls work", async ({
   await expect(page.getByRole("region", { name: /MRVL .* chart/ })).toHaveCount(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.screenshot({ path: test.info().outputPath("charts-mobile.png"), fullPage: true });
+  // Two rows of controls, so the chart starts near the top, with the chosen interval in view and the menus on screen.
+  const toolbar = page.locator('header[aria-label="Chart toolbar"]');
+  expect((await toolbar.boundingBox())!.height).toBeLessThan(110);
+  await page.getByRole("group", { name: "Main chart interval" }).getByRole("button", { name: "1D", exact: true }).click();
+  await page.reload();
+  await expect(page.getByRole("group", { name: "Main chart interval" }).getByRole("button", { name: "1D", exact: true })).toBeInViewport({ ratio: 1 });
+  for (const width of [390, 360]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const [button, panel] of [["Indicators", "Chart indicators"], ["More chart controls", "More chart controls"]]) {
+      await toolbar.getByRole("button", { name: button, exact: true }).click();
+      const box = (await page.getByRole("group", { name: panel, exact: true }).boundingBox())!;
+      expect(box.x, `${panel} at ${width}`).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, `${panel} at ${width}`).toBeLessThanOrEqual(width);
+      await page.keyboard.press("Escape");
+    }
+  }
+  await moreMenu(page);
+  await page.getByRole("button", { name: "Extended hours", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Extended hours", exact: true })).toHaveAttribute("aria-pressed", "false");
 });
 
 test("a laptop keeps the toolbar to one row, and the drawing rail can be put away for a wider chart, remembered on the device", async ({ page }) => {
@@ -2486,6 +2508,7 @@ test.describe("phone layouts", () => {
     await expect(page.getByTestId("canvas-main")).toBeVisible();
     await singleChart(page);
     await expect(page.getByRole("region", { name: /MRVL .* chart/ })).toHaveCount(1);
+    await moreMenu(page);
     await layoutsButton(page).tap();
     let dialog = layoutsDialog(page);
     await expect(dialog).toBeVisible();
@@ -2510,6 +2533,7 @@ test.describe("phone layouts", () => {
     await page.getByRole("button", { name: "More chart controls" }).tap();
     await page.getByRole("button", { name: "Show five charts" }).tap();
     await expect(page.getByRole("region", { name: /MRVL .* chart/ })).toHaveCount(5);
+    await moreMenu(page);
     await layoutsButton(page).tap();
     await dialog.getByRole("button", { name: "Use layout Focus" }).tap();
     await expect(dialog).toHaveCount(0);
@@ -2518,6 +2542,7 @@ test.describe("phone layouts", () => {
 
     // Full screen: the button is in the sticky header and the sheet sits above the charts.
     await page.getByRole("button", { name: "Enter full-screen charts" }).tap();
+    await moreMenu(page);
     await layoutsButton(page).tap();
     dialog = layoutsDialog(page);
     await expect(dialog).toBeInViewport();
@@ -4045,6 +4070,7 @@ for (const width of [1440, 390]) test(`Undo during a delayed deletion acknowledg
   await addLevel(page, "Breakout", "256.00");
   await addLevel(page, "Far", "280.00");
   await expect(syncStatus(page)).toContainText("Saved");
+  if (width === 390) await moreMenu(page);
   await page.getByRole("button", { name: "Layers", exact: true }).click();
   const panel = width === 390 ? page.getByRole("dialog", { name: "Layers" }) : layersPanel(page);
   const levels = panel.getByRole("group", { name: "My levels" });
@@ -4061,7 +4087,7 @@ for (const width of [1440, 390]) test(`Undo during a delayed deletion acknowledg
   }
   await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveAttribute("title", /^Undo deleting 2 levels/);
   await page.getByRole("button", { name: "Undo", exact: true }).click();
-  if (width === 390) await page.getByRole("button", { name: "Layers", exact: true }).click();
+  if (width === 390) { await moreMenu(page); await page.getByRole("button", { name: "Layers", exact: true }).click(); }
   await expect(levels).toContainText("Breakout");
   await expect(levels).toContainText("Far");
   await page.screenshot({ path: test.info().outputPath(`layers-undo-pending-${width === 390 ? "phone" : "desktop"}.png`), animations: "disabled" });
@@ -4078,7 +4104,7 @@ for (const width of [1440, 390]) test(`Undo during a delayed deletion acknowledg
   if (width === 1440) expect((server.data!.indicators as Record<string, boolean>).ema9).toBe(false);
   await page.reload();
   await expect(page.getByTestId("canvas-main").locator("canvas").first()).toBeVisible();
-  if (width === 390) await page.getByRole("button", { name: "Layers", exact: true }).click();
+  if (width === 390) { await moreMenu(page); await page.getByRole("button", { name: "Layers", exact: true }).click(); }
   await expect(levels).toContainText("Breakout");
   await expect(levels).toContainText("Far");
   await page.screenshot({ path: test.info().outputPath(`layers-undo-reopened-${width === 390 ? "phone" : "desktop"}.png`), animations: "disabled" });
@@ -4229,6 +4255,7 @@ test.describe("phone layers panel", () => {
     await page.goto("/charts");
     await expect(drawn(page, "main")).toHaveAttribute("data-bars", "240");
     await addLevel(page, "Support", "256.00");
+    await moreMenu(page);
     await page.getByRole("button", { name: "Layers", exact: true }).tap();
     const sheet = page.getByRole("dialog", { name: "Layers" });
     await expect(sheet).toBeVisible();
@@ -4249,6 +4276,7 @@ test.describe("phone layers panel", () => {
     await expect(sheet).toHaveCount(0);
     await expect(drawn(page, "main")).toHaveAttribute("data-selected", savedLevels(server)[0].id);
     // The backdrop closes it too.
+    await moreMenu(page);
     await page.getByRole("button", { name: "Layers", exact: true }).tap();
     await expect(sheet).toBeVisible();
     await page.touchscreen.tap(195, 30);
@@ -7531,6 +7559,7 @@ test("Macro opens five instruments, masks index studies, and Tech restores after
   await page.screenshot({ path: test.info().outputPath("macro-phone.png"), animations: "disabled" });
   await page.getByRole("button", { name: "Back to Tech", exact: true }).click();
   await expect(page.getByRole("region", { name: "NVDA 5m chart" })).toBeVisible();
+  await moreMenu(page);
   const layouts = await openLayouts(page);
   await layouts.getByRole("button", { name: "Use Macro preset", exact: true }).click();
   await expect(page.getByRole("region", { name: "SPY 4h chart" })).toBeVisible();

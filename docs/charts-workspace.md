@@ -460,9 +460,11 @@ cd backend
   (`ctrlKey` wheel) with deltaY times 1, 3 (default) or 6 while deltaX, the
   cursor anchor and the modifiers are kept; the library still caps one event's
   zoom, so a mouse wheel's large steps change little. Below 1024px the page scrolls as before: the
-  toolbar wraps into rows of 44px controls (the intervals scroll sideways in
-  theirs), the drawing tools are a toolbar row, the link, pause, refresh and
-  shortcut controls, the smaller charts' S/M/L height, the data note and the
+  toolbar is two rows of 44px controls (the symbol, its price, copilot,
+  watchlist and Plan a trade; then the intervals, which scroll sideways with
+  the chosen one in view, drawing, indicators and full screen), the drawing
+  tools are a third row while open, extended hours, layers, layouts, the
+  context shortcuts, the link, pause, refresh and shortcut controls, the smaller charts' S/M/L height, the data note and the
   attribution move into a **More chart controls** menu, and the dock is a
   bottom sheet over the charts (charting a symbol from it closes it; the
   arrows keep it open).

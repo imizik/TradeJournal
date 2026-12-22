@@ -155,7 +155,7 @@ function LiveQuote({ live, quote, candle, market }: { live: LiveFeed; quote?: Ch
     <span className="text-xs text-muted-foreground">{live.symbol === "US10Y" ? quote?.change_bps == null ? "—" : `${quote.change_bps >= 0 ? "+" : ""}${quote.change_bps.toFixed(1)} bp` : quote?.change == null ? "—" : `${quote.change >= 0 ? "+" : ""}${quote.change.toFixed(2)} pts`}</span>
     <span className="text-[10px] text-muted-foreground">Observed {quote?.trade_time ? instrumentTime(quote.trade_time) : "time unavailable"}</span>
   </div>;
-  return <div className="flex min-w-0 items-baseline gap-2" aria-label="Selected symbol quote" title={[sessionName && `${sessionName} price, change from ${extended === "post" ? "the regular close" : "the previous close"}`, closeText].filter(Boolean).join(". ") || undefined}><span className="sr-only">{live.symbol}</span><span className="font-mono text-base font-medium tracking-tight text-foreground">{price(shown.price)}</span>
+  return <div className="flex min-w-0 items-baseline gap-2 max-sm:flex-wrap max-sm:gap-x-1 max-sm:gap-y-0 max-sm:leading-tight" aria-label="Selected symbol quote" title={[sessionName && `${sessionName} price, change from ${extended === "post" ? "the regular close" : "the previous close"}`, closeText].filter(Boolean).join(". ") || undefined}><span className="sr-only">{live.symbol}</span><span className="font-mono text-base font-medium tracking-tight text-foreground">{price(shown.price)}</span>
     <span className={`font-mono text-xs ${change != null && change < 0 ? "text-rose-400" : "text-emerald-400"}`}>{change == null ? "—" : signed(change)}</span>
     {sessionName && <span className="whitespace-nowrap text-[10px] text-muted-foreground"><span className="sm:hidden">{extended === "post" ? "AH" : "Pre"}</span><span className="hidden sm:inline">{sessionName}</span></span>}
     {close != null && <span className="hidden whitespace-nowrap font-mono text-[10px] text-muted-foreground lg:inline">· {extended === "post" ? "Close" : "Prev close"} <span className="text-foreground/80">{price(close)}</span>{closeChange != null && <span className={closeChange < 0 ? " text-rose-400" : " text-emerald-400"}> {signed(closeChange)}</span>}</span>}
@@ -1784,16 +1784,26 @@ export default function ChartWorkspace({ initialSymbol }: { initialSymbol?: stri
   const label = narrow ? "" : "hidden min-[1800px]:inline";
   // A button's name that shows from 1800px and below it stays the button's name, so the toolbar keeps to one row on a laptop.
   const named = narrow ? "sr-only" : "sr-only min-[1800px]:not-sr-only";
-  // The dock's tabs: a press opens that panel, a second press closes the dock. A phone's top row has room for two;
-  // its strike ladder opens from the More menu.
+  // The dock's tabs: a press opens that panel, a second press closes the dock. A phone's top row has room for the
+  // watchlist; the others open from its More menu.
   const dockTabs = ([["watchlist", "Watchlist", List, "Watchlist, levels and your latest fills"], ["layers", "Layers", LayersIcon, "Layers: show, hide, lock and delete what the charts draw"],
     ["options", "Strike ladder", Rows3, "Strike ladder: open interest, volume and gamma by strike"], ["level2", "Level 2", ListOrdered, "Level 2: a manual depth session and heatmap"]] as const)
-    .filter(([tab]) => (!narrow || (tab !== "options" && tab !== "level2")) && (tab !== "level2" || owner)).map(([tab, name, Icon, hint]) =>
+    .filter(([tab]) => (!narrow || tab === "watchlist") && (tab !== "level2" || owner)).map(([tab, name, Icon, hint]) =>
     <button key={tab} aria-label={name} aria-expanded={dockShown && dock.tab === tab} title={hint} onClick={() => toggleDock(tab)} className={`${plain(dockShown && dock.tab === tab, opened)} ${control}`}><Icon size={14} /></button>);
   const level2Button = (close: () => void) => owner && !isMacroSymbol(symbol) && <button aria-label="Level 2" title="Level 2: a manual depth session and heatmap" onClick={() => { close(); showDock("level2"); }}
     className={`${plain(false)} ${control} text-[11px]`}><ListOrdered size={13} /><span>Level 2</span></button>;
   const ladderButton = (close: () => void) => !isMacroSymbol(symbol) && <button aria-label="Strike ladder" title="Strike ladder: open interest, volume and gamma by strike" onClick={() => { close(); showDock("options"); }}
     className={`${plain(false)} ${control} text-[11px]`}><Rows3 size={13} /><span>Strike ladder</span></button>;
+
+  // A toggle that looks like one: lit while premarket and after-hours candles show.
+  const sessionButton = <button aria-pressed={settings.session === "extended"} title={settings.session === "extended" ? "Showing premarket and after-hours candles. Click for the regular session only." : "Showing the regular session only. Click to add premarket and after-hours candles."} onClick={() => setSettings((s) => ({ ...s, session: s.session === "extended" ? "regular" : "extended" }))} className={`${plain(settings.session === "extended")} ${control} gap-1 whitespace-nowrap text-[11px]`}>{settings.session === "extended" ? <Check size={12} aria-hidden /> : <Square size={11} aria-hidden />}{narrow ? "Extended hours" : <><span aria-hidden className="min-[1800px]:hidden">ETH</span><span className={named}>Extended hours</span></>}</button>;
+  const layoutsButton = (close?: () => void) => <button className={`${plain(layoutMenu, opened)} ${control} text-[11px]`} onClick={() => { close?.(); if (palette === null) setLayoutMenu(true); }} aria-haspopup="dialog" aria-expanded={layoutMenu} title="Saved layouts"><LayoutGrid size={13} /><span className={narrow ? "" : named}>Layouts</span>{inUse && <span className={narrow ? "sr-only" : "max-w-24 truncate text-foreground"}>{inUse.name}</span>}</button>;
+  const contextButtons = (close?: () => void) => owner && !isMacroSymbol(settings.symbol) && <div role="group" aria-label="Chart context shortcuts" className="flex flex-wrap items-center gap-1">
+          <button type="button" onClick={() => { close?.(); setContextFocus({ symbol: settings.symbol, target: "peers", n: Date.now() }); showDock("watchlist"); }} className={`${plain(false)} ${control} whitespace-nowrap text-[11px]`}>Peers</button>
+          {feedFor(settings.symbol)?.positions?.some((position) => position.instrument === "option") && <button type="button" onClick={() => { close?.(); setContextFocus({ symbol: settings.symbol, target: "holding", n: Date.now() }); showDock("watchlist"); }} className={`${plain(false)} ${control} whitespace-nowrap text-[11px]`}>Holding context</button>}
+        </div>;
+  const layersButton = (close: () => void) => <button aria-label="Layers" title="Layers: show, hide, lock and delete what the charts draw" onClick={() => { close(); showDock("layers"); }}
+    className={`${plain(false)} ${control} text-[11px]`}><LayersIcon size={13} /><span>Layers</span></button>;
 
   // Linked ranges sit in the toolbar on a desktop; on a phone they and the smaller charts' height are in its More menu, with pause, refresh and the shortcuts.
   const secondary = <>
@@ -1807,9 +1817,9 @@ export default function ChartWorkspace({ initialSymbol }: { initialSymbol?: stri
   </>;
   // One chart or five: in the toolbar on a desktop, in the More menu on a phone.
   const focusButton = (close?: () => void) => <button className={`${plain(false)} ${control} text-[11px]`} onClick={() => { close?.(); setMaximized(null); setSettings((s) => ({ ...s, layout: s.layout === "multi" ? "single" : "multi" })); }} aria-label={settings.layout === "multi" ? "Show single chart" : "Show five charts"} title={settings.layout === "multi" ? "One chart" : "Five charts"}>
-          {settings.layout === "multi" ? <Square size={13} /> : <Columns3 size={13} />}{!narrow && <span className={label}>{settings.layout === "multi" ? "Focus" : "Five charts"}</span>}</button>;
+          {settings.layout === "multi" ? <Square size={13} /> : <Columns3 size={13} />}<span className={label}>{settings.layout === "multi" ? narrow ? "One chart" : "Focus" : "Five charts"}</span></button>;
   const pauseButton = <button className={`${plain(paused)} ${control} text-[11px]`} onClick={() => setPaused((v) => !v)} aria-label={paused ? "Resume chart updates" : "Pause chart updates"} title={paused ? "Resume updates" : "Pause updates"}>{paused ? <Play size={13} /> : <Pause size={13} />}<span className={label}>{paused ? "Resume" : "Pause"}</span></button>;
-  const refreshButton = <button className={`${plain(false)} ${control}`} disabled={loading} aria-label="Refresh charts" title="Refresh now" onClick={() => { if (!inFlight.current) refreshNow.current(); }}><RefreshCw size={13} className={loading ? "animate-spin" : ""} /></button>;
+  const refreshButton = <button className={`${plain(false)} ${control}`} disabled={loading} aria-label="Refresh charts" title="Refresh now" onClick={() => { if (!inFlight.current) refreshNow.current(); }}><RefreshCw size={13} className={loading ? "animate-spin" : ""} />{narrow && <span className="text-[11px]">Refresh</span>}</button>;
   const keysButton = <button className={`${plain(help, opened)} ${control} hidden sm:inline-flex`} onClick={() => { if (palette === null && !layoutMenu) setHelp(true); }} aria-label="Keyboard shortcuts" aria-haspopup="dialog" aria-expanded={help} title="Keyboard shortcuts (?)"><Keyboard size={13} /></button>;
 
   // What the data is, and the chart library's attribution: in the status strip on a desktop, in the More menu on a phone.
@@ -2031,8 +2041,16 @@ export default function ChartWorkspace({ initialSymbol }: { initialSymbol?: stri
       return { image, line: `Charts · ${symbol} ${interval}${last == null ? "" : `, last ${price(last)}`}${when}` };
     };
   });
+  // The chosen interval is in view on a phone, where the strip shows about four of them.
+  const intervalStrip = useRef<HTMLDivElement>(null);
+  const mainIntervalNow = settings.intervals[0];
+  useEffect(() => {
+    const strip = intervalStrip.current, chosen = strip?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (strip && chosen) strip.scrollLeft = chosen.offsetLeft - strip.offsetLeft - (strip.clientWidth - chosen.offsetWidth) / 2;
+  }, [mainIntervalNow, narrow]);
+
   const planATrade = !isMacroSymbol(symbol) && <PlanATrade symbol={symbol} origin="chart" line={`${symbol} from the ${settings.intervals[0]} chart${planAt == null ? "" : ` at ${price(planAt)}`}`}
-    className={`${PLAN_BUTTON} ${narrow ? "h-11 px-2.5" : "h-7 px-2.5"}`} />;
+    className={`${PLAN_BUTTON} ${narrow ? "h-11 w-11 justify-center" : "h-7 px-2.5"}`}>{narrow ? <><Crosshair size={16} aria-hidden /><span className="sr-only">Plan a trade</span></> : undefined}</PlanATrade>;
   const askCopilot = copilotOn && <button type="button" aria-label="Ask Copilot" title="Ask Copilot about this chart; nothing is sent until you press Send"
     aria-expanded={dockShown && dock.tab === "copilot"} onClick={() => toggleDock("copilot")}
     className={`${plain(dockShown && dock.tab === "copilot", opened)} ${narrow ? "h-11 w-11" : "h-7 gap-1.5 px-2"}`}>
@@ -2072,20 +2090,23 @@ export default function ChartWorkspace({ initialSymbol }: { initialSymbol?: stri
         <h1 className="sr-only">Charts</h1>
         <form onSubmit={submitSymbol} className={`relative flex shrink-0 items-center rounded-md border border-border bg-background ${narrow ? "h-11" : "h-8"}`}>
           <button type="button" aria-label="Open symbol search" title="Search symbols (⌘K / Ctrl+K)" onClick={() => setPalette(0)} className={`${plain(false)} ${tap}`}><Search size={14} /></button><input aria-label="Chart symbol" value={symbolInput} placeholder={settings.symbol} onChange={(e) => setSymbolInput(e.target.value.toUpperCase())} maxLength={15} className="w-20 bg-transparent px-1 text-sm font-semibold uppercase text-foreground outline-none placeholder:text-foreground min-[1024px]:max-[1439px]:w-14" />
-          <button type="submit" aria-label="Load symbol" className={`${plain(false)} ${tap}`}><ArrowUpRight size={14} /></button>
+          {/* On a phone it shows once there is something to load. */}<button type="submit" aria-label="Load symbol" className={`${plain(false)} ${tap} ${narrow && !symbolInput ? "hidden" : ""}`}><ArrowUpRight size={14} /></button>
         </form>
-        {askCopilot}
-        <LiveQuote live={live} quote={selected} candle={latestCandle} market={market} />
-        {planATrade}
-        {/* A phone keeps the dock's buttons beside the quote; the intervals get a row of their own that scrolls sideways. */}
-        {narrow ? <div className="ml-auto flex shrink-0 items-center">{dockTabs}</div> : sep}
-        <div role="group" aria-label="Main chart interval" className={`flex items-center ${narrow ? "min-w-0 basis-full overflow-x-auto" : ""}`}>
+        {!narrow && askCopilot}
+        <div className={narrow ? "min-w-0 flex-1 basis-16 pl-1" : "contents"}><LiveQuote live={live} quote={selected} candle={latestCandle} market={market} /></div>
+        {!narrow && planATrade}
+        {/* A phone has two rows: the symbol, its price and what opens beside it; then the intervals, which scroll sideways,
+            and the chart's own controls. The rest wait in the More menu, so the chart starts near the top. */}
+        {narrow ? <div className="ml-auto flex shrink-0 items-center gap-1">{askCopilot}{dockTabs}{planATrade}</div> : sep}
+        {narrow && <div aria-hidden className="basis-full" />}
+        <div ref={narrow ? intervalStrip : undefined} role="group" aria-label="Main chart interval" className={`flex items-center ${narrow ? "min-w-0 grow basis-32 overflow-x-auto" : ""}`}>
           {INTERVALS.map((interval) => <button key={interval} onClick={() => setIntervalAt(0, interval)} aria-pressed={settings.intervals[0] === interval} className={`${plain(settings.intervals[0] === interval)} ${control} text-[11px]`}>{interval}</button>)}
         </div>
-        {/* A toggle that looks like one: lit while premarket and after-hours candles show. */}
-        <button aria-pressed={settings.session === "extended"} title={settings.session === "extended" ? "Showing premarket and after-hours candles. Click for the regular session only." : "Showing the regular session only. Click to add premarket and after-hours candles."} onClick={() => setSettings((s) => ({ ...s, session: s.session === "extended" ? "regular" : "extended" }))} className={`${plain(settings.session === "extended")} ${control} gap-1 whitespace-nowrap text-[11px]`}>{settings.session === "extended" ? <Check size={12} aria-hidden /> : <Square size={11} aria-hidden />}<span aria-hidden className="min-[1800px]:hidden">ETH</span><span className={narrow ? "sr-only" : named}>Extended hours</span></button>
+        {!narrow && sessionButton}
         {!narrow && sep}
-        <ToolbarMenu label="Chart indicators" title="Studies and fill arrows on every chart" className={`${plain(false)} ${control} text-[11px]`}
+        {narrow && <button aria-label={drawOpen || tool ? "Hide drawing tools" : "Show drawing tools"} aria-expanded={drawOpen || !!tool} title="Drawing tools, undo and redo"
+          onClick={() => { if (tool) chooseTool(tool); setDrawOpen((open) => !(open || !!tool)); }} className={`${plain(drawOpen || !!tool, opened)} ${control}`}><Pencil size={14} aria-hidden /></button>}
+        <ToolbarMenu label="Chart indicators" align={narrow ? "right" : "left"} title="Studies and fill arrows on every chart" className={`${plain(false)} ${control} text-[11px]`}
           content={() => <div className="flex w-56 flex-col">
             {INDICATORS.filter(([key]) => !isMacroSymbol(symbol) || !["vwap", "volume", "fills"].includes(key)).map(([key, name]) => <div key={key} className="flex flex-wrap items-center">
               <button aria-pressed={indicators[key]} onClick={() => toggleIndicator(key)}
@@ -2109,24 +2130,18 @@ export default function ChartWorkspace({ initialSymbol }: { initialSymbol?: stri
             </div>
           </div>}><SlidersHorizontal size={13} aria-hidden /><span className={named}>Indicators</span>{!narrow && <ChevronDown size={12} aria-hidden />}</ToolbarMenu>
         {settings.studiesHidden && <button onClick={toggleStudies} title="Indicators are hidden on every chart" className={`${plain(false)} ${control} gap-1 text-[10px] !text-amber-300`}><EyeOff size={11} />Indicators hidden · Show</button>}
-        <button className={`${plain(layoutMenu, opened)} ${control} text-[11px]`} onClick={() => { if (palette === null) setLayoutMenu(true); }} aria-haspopup="dialog" aria-expanded={layoutMenu} title="Saved layouts"><LayoutGrid size={13} /><span className={named}>Layouts</span>{inUse && <span className={narrow ? "sr-only" : "max-w-24 truncate text-foreground"}>{inUse.name}</span>}</button>
+        {!narrow && layoutsButton()}
         {!narrow && <button className={`${plain(macroArrangement(settings))} ${control} text-[11px]`} aria-label="Macro layout" onClick={() => choosePreset(LAYOUT_PRESETS.find((p) => p.id === "macro")!)}>Macro</button>}
         {techReturn && (!narrow || techReturn.active) && <button className={`${plain(false)} ${control} text-[11px]`} aria-label="Back to Tech" onClick={backToTech}>Tech</button>}
         {!narrow && focusButton()}
-        {narrow ? <button aria-label={drawOpen || tool ? "Hide drawing tools" : "Show drawing tools"} aria-expanded={drawOpen || !!tool} title="Drawing tools, undo and redo"
-          onClick={() => { if (tool) chooseTool(tool); setDrawOpen((open) => !(open || !!tool)); }} className={`${plain(drawOpen || !!tool, opened)} ${control}`}><Pencil size={14} aria-hidden /></button>
-          : <button aria-label={railOut ? "Hide drawing tools" : "Show drawing tools"} aria-expanded={railOut} title={railOut ? "Hide the drawing tools for a wider chart (remembered on this device)" : "Drawing tools, undo and redo"}
+        {!narrow && <button aria-label={railOut ? "Hide drawing tools" : "Show drawing tools"} aria-expanded={railOut} title={railOut ? "Hide the drawing tools for a wider chart (remembered on this device)" : "Drawing tools, undo and redo"}
             onClick={toggleRail} className={`${plain(railOut, opened)} ${control}`}><Pencil size={13} aria-hidden /></button>}
         {!narrow && secondary}
-        {owner && !isMacroSymbol(settings.symbol) && <div role="group" aria-label="Chart context shortcuts" className="flex flex-wrap items-center gap-1">
-          <button type="button" onClick={() => { setContextFocus({ symbol: settings.symbol, target: "peers", n: Date.now() }); showDock("watchlist"); }} className={`${plain(false)} ${control} whitespace-nowrap text-[11px]`}>Peers</button>
-          {feedFor(settings.symbol)?.positions?.some((position) => position.instrument === "option") && <button type="button" onClick={() => { setContextFocus({ symbol: settings.symbol, target: "holding", n: Date.now() }); showDock("watchlist"); }} className={`${plain(false)} ${control} whitespace-nowrap text-[11px]`}>Holding context</button>}
-        </div>}
+        {!narrow && contextButtons()}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
           {narrow
-            // A phone keeps one row of controls: the rest wait in a menu.
             ? <ToolbarMenu label="More chart controls" align="right" title="More chart controls" className={`${plain(false)} ${control}`}
-              content={(close) => <div className="flex w-72 flex-wrap items-center gap-1">{focusButton(close)}{secondary}{ladderButton(close)}{level2Button(close)}{pauseButton}{refreshButton}{keysButton}
+              content={(close) => <div className="flex w-72 flex-wrap items-center gap-1">{sessionButton}{layersButton(close)}{layoutsButton(close)}{contextButtons(close)}{focusButton(close)}{secondary}{ladderButton(close)}{level2Button(close)}{pauseButton}{refreshButton}{keysButton}
                 <div className="mt-1 w-full space-y-2 border-t border-border pt-2 text-[10px] text-muted-foreground">{about}{attribution}</div></div>}><MoreHorizontal size={14} aria-hidden /><span className="sr-only">More chart controls</span></ToolbarMenu>
             : <>{planButton}{sep}{pauseButton}{refreshButton}{keysButton}</>}
           {immersive
