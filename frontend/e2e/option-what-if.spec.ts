@@ -71,6 +71,9 @@ test("the sign of P&L for a long call and a long put", () => {
 test("today at today's price reproduces the mark; a mark the IV misses uses the mark's own IV", () => {
   const years = yearsLeft("2026-12-18", DAY, NOON);
   expect(years).toBeCloseTo((35 * 1440 + 240) / (365 * 1440), 9); // 35 days and four hours to the 16:00 close
+  // Expiring on a half day: one hour left at noon, not four. Another day's expiry keeps 16:00.
+  expect(yearsLeft("2026-12-24", "2026-12-24", NOON, 780)).toBeCloseTo(60 / (365 * 1440), 9);
+  expect(yearsLeft("2026-12-28", "2026-12-24", NOON, 780)).toBeCloseTo((4 * 1440 + 240) / (365 * 1440), 9);
   const fair = bsValue("call", 247, 250, years, 0.44);
   const m = model(call, 247, fair * 200 * 1.02); // a mark 2% above: close enough
   expect(m.ivSource).toBe("greeks");

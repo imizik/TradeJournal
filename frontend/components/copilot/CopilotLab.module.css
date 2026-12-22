@@ -45,6 +45,7 @@
    in the page (a phone puts their row on top), so here they are ordered after the bar. */
 .head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px 14px;
   min-height: 52px;
@@ -58,7 +59,7 @@
 
 .bar {
   order: 1;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-wrap: wrap;
@@ -801,6 +802,19 @@
   }
 }
 
+/* Keep candles in view below a wide ping. The side can narrow the centre independently of the viewport. */
+@container (min-width: 900px) {
+  .desk[data-seat="chart"] .pingDecision {
+    grid-template-columns: minmax(0, 1fr) minmax(340px, 36%);
+    padding-right: 52px;
+  }
+
+  .desk[data-seat="chart"] .pingActions {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+}
+
 @media (min-width: 1180px) {
   .desk[data-seat="chart"] .cockpit,
   .desk[data-seat="chart"][data-card="open"] .cockpit {
@@ -810,6 +824,12 @@
 
   .desk[data-seat="chart"][data-side="folded"] .cockpit {
     grid-template-columns: minmax(0, 1fr) 36px;
+  }
+
+  /* A ping hides the side until Ask or Feed. Chart has no book column. */
+  .desk[data-seat="chart"][data-card="open"][data-sheet="closed"][data-feed="hidden"] .cockpit {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "seatstrip" "centre";
   }
 
   .desk[data-seat="chart"] .side {

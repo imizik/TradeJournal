@@ -54,14 +54,32 @@ export default function PersonalReplay({ embedded = false }: { embedded?: boolea
     finally { if (version === readVersion.current) setAttemptLoading(false); }
   }, []);
 
+  const showCatalog = useCallback(() => {
+    readVersion.current += 1;
+    setAttempt(null); setAttemptLoading(false); setBusy(false); setError(""); setDecision(null); setRationale("");
+  }, []);
+
+  // Back right after Start: Next has not taken up the pushed address yet, so its search params never change and the
+  // effect below never runs. Show what the address now names from here.
+  useEffect(() => {
+    if (embedded) return;
+    const onBack = () => {
+      const id = new URLSearchParams(window.location.search).get("attempt");
+      if (id !== initialAttemptId) return; // the effect below follows the change
+      if (id) void loadAttempt(id); else showCatalog();
+    };
+    window.addEventListener("popstate", onBack);
+    return () => window.removeEventListener("popstate", onBack);
+  }, [embedded, initialAttemptId, loadAttempt, showCatalog]);
+
   useEffect(() => {
     let active = true;
     void listReplayScenarios().then(data => { if (active) setScenarios(data.scenarios); })
       .catch(err => { if (active) setError(err instanceof Error ? err.message : "Replay scenarios could not be loaded."); });
     if (initialAttemptId) void Promise.resolve().then(() => { if (active) return loadAttempt(initialAttemptId); });
-    else void Promise.resolve().then(() => { if (active) { setAttempt(null); setAttemptLoading(false); setBusy(false); setError(""); setDecision(null); setRationale(""); } });
+    else void Promise.resolve().then(() => { if (active) showCatalog(); });
     return () => { active = false; readVersion.current += 1; };
-  }, [initialAttemptId, loadAttempt]);
+  }, [initialAttemptId, loadAttempt, showCatalog]);
 
   const revealTransition = attempt ? `${attempt.phase}:${attempt.revealed.length}` : "";
   useEffect(() => {

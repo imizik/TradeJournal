@@ -19,6 +19,7 @@ Display only: nothing is written, and Robinhood is never read here.
 from __future__ import annotations
 
 import logging
+import math
 import re
 import threading
 from datetime import UTC, datetime
@@ -87,8 +88,14 @@ def _row(quote: dict, at: float) -> dict | None:
     if price is None or price <= 0:
         return None  # never a zero for "no price"
     change = quote.get("change_percentage")
+    # A recent read can carry an older last trade. Option marks can instead
+    # be midpoints, so the last trade's time cannot date those prices.
+    stamp = quote.get("trade_time")
+    has_trade = (not option and quote.get("instrument_type") in ("stock", "etf")
+                 and type(stamp) in (int, float) and math.isfinite(stamp) and stamp > 0)
     return {"last": round(float(price), 4), "change_pct": None if option or change is None else round(float(change), 2),
-            "prev_close": None if option else quote.get("previous_close"), "at": int(at)}
+            "prev_close": None if option else quote.get("previous_close"), "at": int(at),
+            **({"trade_at": stamp} if has_trade else {})}
 
 
 def _read(batch: list[str], now: float) -> None:

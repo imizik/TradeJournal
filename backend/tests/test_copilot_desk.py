@@ -123,6 +123,8 @@ def test_every_position_row_carries_its_book_line(desk, engine, quotes):  # noqa
     assert row["meter"] is None and book["track"] == {"last": 37.8, "entry": 80.0, "tone": "muted"}
     assert (book["usd"], book["pct"], book["expiry"], book["state"], book["planned"]) == (180.0, 29.0, "2026-10-23", "on_plan", True)
     assert round(abs(book["stop_pct"]), 1) == 1.8 and isinstance(book["days_held"], int)
+    # The first buy with New York's offset: the held clock and the hour guard (``frontend/lib/guards.ts``) start from it.
+    assert book["opened_at"] == "2026-10-21T10:05:00-04:00"
     # What the live prices need to move the P&L in place: the contract's OCC symbol and the positions' own formula's terms.
     assert book["tick"] == {"quote": "NBIS261023C00100000", "scale": 100, "cost": 310.0, "quantity": 2.0, "sign": 1}
     quotes["rows"][0]["last"] = 93.2  # 0.97% from 92.30: Act now names it near the invalidation
@@ -632,14 +634,14 @@ def test_the_book_tag_says_what_is_true_now(position, flagged, state):
     assert copilot_desk._book(position, None, flagged)["state"] == state
 
 
-def test_giving_back_needs_no_new_high_since_the_give_back_fired(monkeypatch):
+def test_giving_back_needs_no_new_high_since_the_give_back_fired():
     from app.engine import plan_positions
     watch = {"fired": True, "armed": True, "peak_at": 1_000}
     alerts = [{"kind": "giveback", "detected_at": 2_000, "delivery": "sent"}]
-    monkeypatch.setattr(plan_positions.position_alerts, "for_trade", lambda db, trade: {"watch": watch, "alerts": alerts})
-    assert plan_positions._watch(None, None)[2] is True
+    found = {"watch": watch, "alerts": alerts}
+    assert plan_positions._watch(found)[2] is True
     watch["peak_at"] = 3_000  # a new high after the alert
-    assert plan_positions._watch(None, None)[2] is False
+    assert plan_positions._watch(found)[2] is False
 
 
 def test_the_desk_guard_terms_know_holidays_and_the_cap(monkeypatch):
@@ -651,4 +653,10 @@ def test_the_desk_guard_terms_know_holidays_and_the_cap(monkeypatch):
                         else {"status": "open", "open": 570, "close": 960})
     monkeypatch.setenv("SIZE_GUARD_CAP", "1500")
     terms = desk_router._guard_terms(datetime(2026, 12, 7, 15, 0, tzinfo=UTC))
-    assert terms == {"next_session": "2026-12-09", "size_cap": 1500.0}
+    assert terms == {"next_session": "2026-12-09", "session_close": 960, "size_cap": 1500.0}
+    monkeypatch.setattr(chart_calendar, "stored", lambda day: {"status": "closed", "close": None} if day == date(2026, 12, 25) or day.weekday() >= 5
+                        else {"status": "open", "open": 570, "close": 780 if day == date(2026, 12, 24) else 960})
+    terms = desk_router._guard_terms(datetime(2026, 12, 24, 15, 0, tzinfo=UTC))  # Christmas Eve: a 13:00 close, then Monday
+    assert (terms["session_close"], terms["next_session"]) == (780, "2026-12-28")
+    monkeypatch.setattr(chart_calendar, "stored", lambda day: None)  # no calendar yet: the published early close and closure
+    assert desk_router._guard_terms(datetime(2026, 12, 24, 15, 0, tzinfo=UTC)) == terms

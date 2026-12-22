@@ -1,9 +1,11 @@
 "use client";
 
 import { useAppAccess } from "@/components/AccessProvider";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { api, MonthlyFinding, MonthlyReview } from "@/lib/api";
 import { timeET } from "@/lib/format";
+
+const noSubscribe = () => () => {};
 
 const VERDICT = {
   keep: { label: "Keep", tone: "bg-secondary text-foreground" },
@@ -21,6 +23,8 @@ export default function MonthlyAiPanel({ month, monthLabel, closedTrades, initia
   month: string; monthLabel: string; closedTrades: number; initialReview?: MonthlyReview | null; initialGeneratedAt?: string | null;
 }) {
   const { owner } = useAppAccess();
+  // The server can show a saved review before the Run button has a click handler.
+  const hydrated = useSyncExternalStore(noSubscribe, () => true, () => false);
   const [review, setReview] = useState<MonthlyReview | null>(initialReview);
   const [generatedAt, setGeneratedAt] = useState<string | null>(initialGeneratedAt);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
@@ -44,13 +48,13 @@ export default function MonthlyAiPanel({ month, monthLabel, closedTrades, initia
     <section className="rounded-lg border bg-card" aria-label="Monthly review">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2.5">
         <h2 className="text-[13.5px] font-semibold tracking-tight">Monthly Review</h2>
-        <button type="button" onClick={run} disabled={!owner || status === "loading"}
+        <button type="button" onClick={run} disabled={!hydrated || !owner || status === "loading"}
           className={`inline-flex min-h-11 items-center rounded-md px-3 text-sm font-medium transition-colors disabled:opacity-50 sm:min-h-9 ${review ? "border hover:bg-secondary" : "bg-primary text-primary-foreground hover:bg-primary/90"}`}>
           {status === "loading" ? "Generating..." : review ? "Regenerate Monthly Review" : "Run Monthly Review"}
         </button>
       </div>
       <div className="space-y-3 p-4 text-sm text-muted-foreground">
-        <p>Claude review across the {closedTrades} trade{closedTrades === 1 ? "" : "s"} that closed in {monthLabel}.</p>
+        <p>AI review across the {closedTrades} trade{closedTrades === 1 ? "" : "s"} that closed in {monthLabel}.</p>
         {error ? <p className="text-red-400">{error}</p>
           : status === "loading" ? <p>Reviewing the month&apos;s statistics and daily reviews. This can take a minute or two…</p>
           : review ? <Result review={review} generatedAt={generatedAt} />

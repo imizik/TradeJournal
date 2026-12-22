@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from app.engine import scanner_mail, scanner_settings, ntfy
+from app.engine import scanner_mail, scanner_settings, phone
 from app.models import ScannerCandidate
 from market_watch_common import parse_time, seal, digest
 from stock_watch_common import (
@@ -151,11 +151,13 @@ class StockWatcher:
         clock=lambda: datetime.now(UTC),
         guard=lambda n: False,
         mail=scanner_mail.send,
-        push=ntfy.publish,
+        push=None,
     ):
         from app.engine.market_watch_wakes import MarketWatchRunner
 
         self.store, self.directory, self.outbox = store, Path(directory), Path(outbox)
+        # The app's own notifications (phone.send), not ntfy alone: Web Push carries the pings since Dec 11, 2026.
+        push = push or phone.ntfy_style("stock_watch")
         self.clock, self.guard, self.mail, self.push = clock, guard, mail, push
         self.runner = MarketWatchRunner(
             store, directory, clock=clock, setup_window=guard

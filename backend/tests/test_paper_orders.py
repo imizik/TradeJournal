@@ -239,18 +239,18 @@ def test_a_paper_ping_goes_once_on_its_own_budget_and_a_hidden_ticker_stays_sile
     runner = paper_runner.PaperRunner(None, send=lambda title, body, path: sent.append((title, body, path)))
     monkeypatch.setenv("ALERT_POLICY_ENABLED", "true")
     monkeypatch.delenv("PING_BUDGET_PAPER", raising=False)
-    for i in range(8):
+    for i in range(14):
         runner.ping(db, {"source": f"fill:{i}", "symbol": "NBIS", "title": "PAPER · NBIS limit filled", "body": "Paper, not real money."}, NOW + i)
     runner.ping(db, {"source": "fill:0", "symbol": "NBIS", "title": "PAPER · NBIS limit filled", "body": "again"}, NOW + 20)
-    assert len(sent) == 6 + 1  # six a day; a retry of the first is the same decision, sent again only if its send failed
+    assert len(sent) == 12 + 1  # twelve a day; a retry of the first is the same decision, sent again only if its send failed
     rows = db.exec(select(PhonePing).where(PhonePing.sender == "paper")).all()
-    assert len(rows) == 8 and sum(r.decision == "over_cap" for r in rows) == 2
+    assert len(rows) == 14 and sum(r.decision == "over_cap" for r in rows) == 2
     assert all(r.kind == "paper" for r in rows)
-    assert notification_policy.budget("paper") == 6 and notification_policy.rank("paper") > notification_policy.rank("research")
+    assert notification_policy.budget("paper") == 12 and notification_policy.rank("paper") > notification_policy.rank("research")
     monkeypatch.setattr("app.engine.day_journal.quiet", lambda session: {"HIDE"})
     runner.ping(db, {"source": "touch:x", "symbol": "HIDE", "title": "PAPER · HIDE touched your stop", "body": "x"}, NOW + 30)
     assert db.exec(select(PhonePing).where(PhonePing.source_id == "touch:x")).one().decision == "not_followed"
-    assert len(sent) == 7
+    assert len(sent) == 13
 
 
 def test_paper_entries_and_exits_are_chart_marks_at_the_stocks_price(db, market):  # noqa: F811

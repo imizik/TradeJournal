@@ -2,6 +2,7 @@
 in first out, against the usual day's premium bought; Webull and stocks left out; the rendered line; unavailable on a
 failing read; the route's gates. In-memory journal, no network."""
 from datetime import date, datetime, timedelta
+from functools import partial
 import itertools
 from uuid import UUID
 
@@ -9,7 +10,7 @@ import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
-from app.engine import exposure
+from app.engine import exposure, reconstructor
 from app.engine.chart_math import ET
 from app.models import Account, Fill
 from app.routers.fills import _rebuild_trades
@@ -48,7 +49,9 @@ def add(engine, *fills, rebuild=True):
             db.commit()
 
 
-def test_open_long_options_cost_first_in_first_out_without_webull_stocks_or_closed_positions(journal):
+def test_open_long_options_cost_first_in_first_out_without_webull_stocks_or_closed_positions(journal, monkeypatch):
+    # Rebuild as of the same morning as exposure.now, even when the test runs after the fixture's expiry.
+    monkeypatch.setattr(reconstructor, "expiry_cutoff", partial(reconstructor.expiry_cutoff, now=AT))
     mon = datetime(2026, 11, 2, 10, 0)
     add(journal,
         # 2 @ $300, add 2 @ $200, sell 3: one contract of the add is still open, $200

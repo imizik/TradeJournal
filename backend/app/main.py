@@ -602,6 +602,11 @@ async def lifespan(_app: FastAPI):
         return
     from app.engine.job_runtime import resume_embedded_jobs
     resume_embedded_jobs()
+    from app.engine import contract_decisions
+    try:
+        contract_decisions.resume()
+    except Exception:
+        logging.getLogger(__name__).exception("Could not restore pending Contract Lab observations")
     _maybe_autostart_webull_listener()
     _maybe_autostart_gmail_watch()
     _maybe_autostart_gmail_listener()
@@ -804,6 +809,11 @@ from app.routers import copilot_checks as copilot_checks_router  # owner-only Ch
 app.include_router(copilot_checks_router.router, prefix="/copilot", tags=["copilot lab"])
 from app.routers import copilot_ticket as copilot_ticket_router  # owner-only desk Ticket; read-only, copies and never sends
 app.include_router(copilot_ticket_router.router, prefix="/copilot", tags=["copilot lab"])
+from app.routers import stock_choices as stock_choices_router  # noqa: E402
+app.include_router(stock_choices_router.router, prefix="/copilot", tags=["copilot lab"])
+
+from app.routers import contract_decisions as contract_decisions_router  # noqa: E402
+app.include_router(contract_decisions_router.router, prefix="/copilot", tags=["copilot lab"])
 from app.routers import copilot_paper as copilot_paper_router  # owner-only: his own paper book; never an order, never Robinhood
 app.include_router(copilot_paper_router.router, prefix="/copilot", tags=["copilot lab"])
 from app.routers import copilot_desk_use as copilot_desk_use_router  # owner-only: how he uses the desk; this database only
@@ -824,3 +834,6 @@ app.add_middleware(AccessMiddleware, routes=app.router.routes)
 
 from app.routers import company_research as company_research_router
 app.include_router(company_research_router.router, prefix="/company-research", tags=["company research"])
+
+from app.routers import level_replay as level_replay_router  # noqa: E402
+app.include_router(level_replay_router.router, prefix="/market-context", tags=["level replay"])

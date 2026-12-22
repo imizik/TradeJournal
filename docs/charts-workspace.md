@@ -388,9 +388,9 @@ cd backend
 - **Workspace shell (C7.3).** On a screen at least 1024px wide `/charts` fills
   the browser window like TradingView: no page padding and no page scrolling.
   The journal navigation is an icon rail (`frontend/components/Nav.tsx`; the
-  three primary pages as named links with an immediate hover/keyboard-focus label, a More button that opens
+  primary pages as named links with an immediate hover/keyboard-focus label, a More button that opens
   the menu drawer with the other pages, sync state and the Sync drawer at the bottom) that **Expand navigation** widens to the full sidebar, remembered on
-  the device; other pages keep the sidebar and their padding
+  the device. Journal pages remember their own sidebar width and keep their padding
   (`frontend/components/AppMain.tsx`), and an actionable Gmail banner still
   sits above the charts. One toolbar row holds the symbol field, the quote,
   the main chart's intervals, the session, **Indicators** (a menu of the
@@ -460,9 +460,11 @@ cd backend
   (`ctrlKey` wheel) with deltaY times 1, 3 (default) or 6 while deltaX, the
   cursor anchor and the modifiers are kept; the library still caps one event's
   zoom, so a mouse wheel's large steps change little. Below 1024px the page scrolls as before: the
-  toolbar wraps into rows of 44px controls (the intervals scroll sideways in
-  theirs), the drawing tools are a toolbar row, the link, pause, refresh and
-  shortcut controls, the smaller charts' S/M/L height, the data note and the
+  toolbar is two rows of 44px controls from 360px wide (the symbol, its price, copilot,
+  watchlist and Plan a trade; then the intervals, which scroll sideways with
+  the chosen one in view, drawing, indicators and full screen), the drawing
+  tools are a third row while open, extended hours, layers, layouts, the
+  context shortcuts, the link, pause, refresh and shortcut controls, the smaller charts' S/M/L height, the data note and the
   attribution move into a **More chart controls** menu, and the dock is a
   bottom sheet over the charts (charting a symbol from it closes it; the
   arrows keep it open).
@@ -526,7 +528,7 @@ cd backend
   Layers (see [Range bands](#range-bands-c27)).
 - Extended-session shading, one flat band per run of premarket or after-hours
   candles (`frontend/lib/sessionShade.ts`), and regular/extended hours
-  selection: the toolbar's **Extended hours** toggle is lit while those candles
+  selection: the toolbar's **Extended hours** toggle (More menu on a phone) is lit while those candles
   show. Daily and
   weekly charts always use the provider's daily bars, never extended-hours
   aggregates. Prices are split-adjusted (see Price basis below); dividends are not adjusted.
@@ -653,7 +655,7 @@ cd backend
   hotkeys are off while the menu is open (Esc closes it; arrow keys move
   between its rows). A label typed in the menu is saved when the menu closes,
   unless Esc closed it.
-- **Layers panel (C1.4).** The **Layers** button at the end of the toolbar
+- **Layers panel (C1.4).** The **Layers** button at the end of the toolbar (More menu on a phone)
   opens `frontend/components/charts/LayersPanel.tsx`: the dock's Layers tab on
   a screen at least 1024px wide (C7.3), and a bottom sheet with 44px targets
   below that, closed by its backdrop, its close button or Esc. Groups: **My levels** and **Drawings** (the
@@ -713,7 +715,7 @@ cd backend
   reads a provider.
 - Fill arrows describe buy/sell execution and instrument type. Option premiums
   never become an underlying stock price. Recent fills link to their records.
-- **Layouts** (toolbar button) saves the current arrangement under a name, such
+- **Layouts** (toolbar button; More menu on a phone) saves the current arrangement under a name, such
   as "0DTE SPY" (1m | 5m | 15m ...) or "Names" (the traded name beside SPY and QQQ),
   and switches to it in one click or tap. A layout is the chart mode (five
   charts or one), the five intervals, the symbols panels hold, the phone's
@@ -777,6 +779,13 @@ cd backend
   indicators, fill markers, and recovery after missed stream events. Live prices
   move the selected intraday candles between refreshes; volume and studies may
   lag by up to one refresh. Daily and weekly candles stay on REST history.
+- The optional `sample_volume=true` diagnostic on the private stream supports
+  one reader with up to three symbols. Its ticks include `provisional_size`
+  for the previous minute. A null value carries a `provisional_size_issue`
+  code for missing prints, invalid trades, size or sequence problems, partial
+  coverage or a reset. A cancelled, corrected or invalid trade clears only its
+  symbol until a fresh full minute. Subscription changes and malformed messages
+  invalidate the whole sample. These diagnostics never supply chart or alert volume.
 - Streamed trades and the one-second clock stay out of the workspace's React
   state. `frontend/lib/chartStore.ts` holds per-symbol minute buckets across
   symbol switches and batches notifications to one browser frame. Watchlist
@@ -960,6 +969,24 @@ Tradier token and upstream WebSocket. There is one upstream market connection
 per API process; the supported deployment runs one API process. The stream is
 demand-driven; each tab may request up to five chart symbols and 30 watchlist
 symbols over that connection.
+
+For manual volume diagnostics only, add `sample_volume=true` to the existing SSE request
+with up to three symbols. One diagnostic client per process can request this at a time.
+Only that response carries `provisional_size` on ticks. It is an absolute snapshot of
+the prior clock minute at send time, never a delta. It can change with late prints.
+While the reader is attached, the shared WebSocket requests Tradier’s
+[`advancedDetails`](https://docs.tradier.com/brokerage-api/streaming/websocket-market-data-streaming)
+for timesales, with the same symbols, filter and valid-trade requirement.
+The provider may still omit `seq`. For a rejected minute with a retained bucket,
+`provisional_sequence_counts` gives its minute and the counts of integer,
+missing or null, and other sequence fields on otherwise valid prints.
+These counts include prints after the first rejection and contain no sequence
+values or partial volume. The socket returns to basic detail when the reader leaves.
+Discard partial minutes, busy or fallback states, resets, missing values and resyncs.
+The sample excludes uncertain sequences and resets on invalidated data or subscription
+changes. A healthy connection cannot establish complete or eligible volume. Compare
+the final snapshot against the matching REST candle before interpreting any differences.
+No chart, alert or forecast uses these samples. Closing the request releases the sampler.
 
 `backend/app/engine/chart_feed.py` loads today's candles (15-second TTL), a
 ten-day daily tail (60-second TTL) joined to the whole daily series that
@@ -2369,7 +2396,7 @@ cluster and small-chart checks and the pictures.
 
 ## Holding context (read-only)
 
-Owners can use labeled **Peers** and **Holding context** toolbar shortcuts to
+Owners can use labeled **Peers** and **Holding context** toolbar shortcuts (More menu on a phone) to
 reveal the existing dock/phone sheet, Overview and target section. Holding
 context is offered only for a symbol with recorded open option positions and
 never chooses a contract. Navigation preserves mounted contract/comparison

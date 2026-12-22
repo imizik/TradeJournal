@@ -619,7 +619,7 @@ class PositionAlert(SQLModel, table=True):
     peak_gain_pct: Optional[float] = None
     quoted_at: Optional[datetime] = None  # UTC, Tradier's bid time
     detected_at: datetime = Field(default_factory=datetime.utcnow)
-    cross_source: Optional[str] = None  # quote | last_trade | minute_bar
+    cross_source: Optional[str] = None  # quote | last_trade | minute_bar | ask
     crossed_at: Optional[datetime] = None  # UTC, evidence time
     cross_price: Optional[float] = None  # dollars per contract, separate from the quote at detection
     # Frozen optional Radar context at detection; legacy alerts remain null.
@@ -2199,7 +2199,7 @@ class PaperEvent(SQLModel, table=True):
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     run_id: uuid.UUID = Field(foreign_key="paper_run.id", index=True)
     position_id: uuid.UUID = Field(index=True)
-    kind: str  # open | close | expire; the orders' and switches' own: order | cancel | lapse | auto | touch | trigger
+    kind: str  # open | close | expire; the orders' and switches' own: order | cancel | lapse | auto | touch | trigger | levels | cut
     order_key: str = Field(unique=True)
     effective_at: datetime  # UTC: the quote (or the expiry's close) the fill priced from
     recorded_at: datetime = Field(default_factory=utc_now_naive)  # UTC
@@ -2535,8 +2535,8 @@ class RobinhoodReconciliation(SQLModel, table=True):
     (``engine/robinhood_fills.py``). ``key`` is ``order:<order id>`` or ``fill:<fill id>``. ``outcome``: pending (seen,
     its email not yet due), matched, order_only, email_only or mismatch; ``action``: none, wrote_fill (a fill no email
     will ever bring, written from the order) or would_write_fill (shadow mode's record of the same). Both versions are
-    kept on a mismatch; nothing here changes a fill. ``fill_id`` has no foreign key on purpose: a destructive resync
-    re-imports fills with new ids, and the next pass pairs again."""
+    kept on a mismatch; nothing here changes a fill. ``fill_id`` has no foreign key; a resync that corrects
+    the fill compares the pair again (``recheck_corrected``)."""
 
     __tablename__ = "robinhood_reconciliation"
 

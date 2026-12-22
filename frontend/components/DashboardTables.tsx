@@ -4,7 +4,8 @@ import { useState } from "react";
 import { cn } from "@/lib/utils";
 import type { Account, PositionQuote, Trade } from "@/lib/api";
 import { computeUnrealizedPnl, formatHoldDuration, getCurrentMark, type OpenPositionRow } from "@/lib/dashboard";
-import { money, quantity } from "@/lib/format";
+import { contractDetails, money, quantity } from "@/lib/format";
+import { accountLabel } from "@/lib/tradeFilters";
 
 export type { OpenPositionMeta, OpenPositionRow } from "@/lib/dashboard";
 
@@ -82,7 +83,7 @@ function StatusBadge({ status }: { status: Trade["status"] }) {
 }
 
 function AccountBadge({ accountMap, accountId }: { accountMap: Record<string, Account>; accountId: string }) {
-  return <span className={cn(CHIP, "text-muted-foreground")}>{accountMap[accountId]?.name ?? "-"}</span>;
+  return <span className={cn(CHIP, "text-muted-foreground max-lg:h-auto max-lg:whitespace-normal max-lg:break-words")}>{accountLabel(accountMap[accountId], Object.values(accountMap))}</span>;
 }
 
 function SortIcon({ active, dir }: { active: boolean; dir: SortDir }) {
@@ -114,11 +115,11 @@ function Th<K extends string>({
         "whitespace-nowrap text-left font-medium",
         // Phones keep the few columns worth reading at a glance; the ticker
         // still opens the trade for everything else.
-        wide && "hidden sm:table-cell"
+        wide && "hidden lg:table-cell"
       )}
       aria-sort={currentSort === sortKey ? (dir === "asc" ? "ascending" : "descending") : undefined}
     >
-      <button type="button" onClick={() => onSort(sortKey)} className="min-h-11 w-full px-2 text-left hover:text-foreground sm:min-h-8 sm:px-4">
+      <button type="button" onClick={() => onSort(sortKey)} className="min-h-11 w-full px-2 text-left hover:text-foreground lg:min-h-8 lg:px-4">
         {children}<SortIcon active={currentSort === sortKey} dir={dir} />
       </button>
     </th>
@@ -126,7 +127,7 @@ function Th<K extends string>({
 }
 
 function Td({ children, wide, num }: { children: React.ReactNode; wide?: boolean; num?: boolean }) {
-  return <td className={cn("px-2 py-3 sm:px-4", wide && "hidden sm:table-cell", num && "tabular-nums")}>{children}</td>;
+  return <td className={cn("px-2 py-3 lg:px-4", wide && "hidden lg:table-cell", num && "tabular-nums")}>{children}</td>;
 }
 
 function getOpenSortVal(
@@ -246,10 +247,10 @@ export function OpenPositionsTable({
   }
 
   return (
-    <div className="overflow-x-auto rounded-lg border bg-card">
-      <table className={cn("w-full text-sm tabular-nums", !compact && "sm:min-w-[1280px]")}>
-        <thead className="border-b text-xs font-medium text-muted-foreground">
-          <tr>
+    <div className={cn("overflow-x-auto rounded-lg border bg-card", compact && "lg:[&_td]:px-1.5 lg:[&_th_button]:px-1.5 lg:[&_tr>:first-child]:pl-3 lg:[&_tr>:last-child]:pr-3")}>
+      <table className={cn("w-full text-sm tabular-nums max-lg:table-fixed", !compact && "lg:min-w-[1280px]")}>
+        <thead className="border-b bg-secondary/60 text-xs font-medium text-muted-foreground">
+          <tr className="max-lg:flex max-lg:justify-around max-lg:[&_button]:px-1 max-lg:[&_th]:whitespace-normal">
             <Th {...thProps("ticker")}>Ticker</Th>
             {showAccount && <Th {...thProps("account", true)}>Account</Th>}
             {!compact && <Th {...thProps("instrument_type", true)}>Instrument</Th>}
@@ -275,10 +276,10 @@ export function OpenPositionsTable({
             const expiresToday = trade.instrument_type === "option" && !!today && trade.expiration?.slice(0, 10) === today;
 
             return (
-              <tr key={trade.id} className="hover:bg-muted/50">
-                <Td>
+              <tr key={trade.id} className="hover:bg-muted/50 max-lg:grid max-lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] max-lg:break-words max-lg:gap-y-1 max-lg:p-3">
+                <td className="lg:px-4 lg:py-3">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <a href={`/trades/${trade.id}`} className="font-semibold hover:underline relative after:absolute after:-inset-y-3.5 after:-inset-x-1 after:content-[''] sm:after:hidden">
+                    <a href={`/trades/${trade.id}`} className="text-base font-semibold hover:underline relative after:absolute after:-inset-y-3.5 after:-inset-x-1 after:content-[''] lg:after:hidden">
                       {trade.ticker}
                     </a>
                     {expiresToday && (
@@ -287,12 +288,13 @@ export function OpenPositionsTable({
                       </span>
                     )}
                   </div>
-                </Td>
-                {showAccount && (
-                  <Td wide>
-                    <AccountBadge accountMap={accountMap} accountId={trade.account_id} />
-                  </Td>
-                )}
+                  {trade.instrument_type === "option" && <p className="text-xs text-muted-foreground lg:hidden">
+                    {contractDetails(trade)}
+                  </p>}
+                </td>
+                <td className={cn("col-start-1 row-start-2 text-xs lg:px-4 lg:py-3", !showAccount && "lg:hidden")}>
+                  <AccountBadge accountMap={accountMap} accountId={trade.account_id} />
+                </td>
                 {!compact && <Td wide>
                   <span className="capitalize">{trade.instrument_type}</span>
                 </Td>}
@@ -303,29 +305,32 @@ export function OpenPositionsTable({
                 <Td wide num>
                   {trade.expiration ? fmtDateShort(trade.expiration) : <span className="text-muted-foreground/40">-</span>}
                 </Td>
-                <Td>
-                  <div className="flex flex-col">
-                    <span className="font-medium tabular-nums">{fmtQty(meta.qtyLeft)}</span>
-                    <span className="whitespace-nowrap text-xs text-muted-foreground">
-                      {`opened ${fmtQty(meta.openedQty)}${meta.exitedQty > 0 ? ` | trimmed ${fmtQty(meta.exitedQty)}` : ""}`}
+                <td className="col-span-2 row-start-3 lg:px-4 lg:py-3">
+                  {meta.avgCostLeft != null ? <>
+                    <span className="font-medium">{fmtQty(meta.qtyLeft)}<span className="lg:hidden"> left</span></span>
+                    <span className="text-xs text-muted-foreground lg:block lg:whitespace-nowrap">
+                      <span className="lg:hidden"> · </span>{fmtQty(meta.openedQty)} opened{meta.exitedQty > 0 && ` · ${fmtQty(meta.exitedQty)} trimmed`}
                     </span>
-                  </div>
-                </Td>
+                  </> : "Remaining unavailable"}
+                </td>
                 {!compact && <Td wide num>{fmtMoney(meta.avgCostLeft)}</Td>}
                 {!compact && <Td wide num>{fmtMoney(meta.capitalLeft)}</Td>}
-                <Td num>{currentMark != null ? fmtMoney(currentMark) : <span className="text-muted-foreground/40">—</span>}</Td>
+                <td className="col-start-2 row-start-2 max-lg:text-right max-lg:text-xs max-lg:text-muted-foreground lg:px-4 lg:py-3">
+                  <span className="lg:hidden">Mark </span>{fmtMoney(currentMark)}
+                </td>
                 {!compact && <Td wide num>
                   {trade.instrument_type === "option" && quote?.underlying_price != null
                     ? <span className="text-muted-foreground">{fmtMoney(quote.underlying_price)}</span>
                     : <span className="text-muted-foreground/40">—</span>}
                 </Td>}
-                <Td num>
+                <td className="col-start-2 row-start-1 max-lg:text-right lg:px-4 lg:py-3">
+                  <div className="text-xs text-muted-foreground lg:hidden">Unrealized P&amp;L</div>
                   {unrealizedPnl != null ? (
-                    <span className={pnlColor(unrealizedPnl)}>{fmt$(unrealizedPnl)}</span>
+                    <span className={cn("text-base font-medium tabular-nums", pnlColor(unrealizedPnl))}>{fmt$(unrealizedPnl)}</span>
                   ) : (
                     <span className="text-muted-foreground/40">—</span>
                   )}
-                </Td>
+                </td>
                 {!compact && <Td wide num>
                   <span className={pnlColor(meta.realizedSoFar)}>{fmt$(meta.realizedSoFar)}</span>
                 </Td>}
@@ -403,9 +408,13 @@ export function RecentClosedTable({
           {sorted.map((trade) => (
             <tr key={trade.id} className="hover:bg-muted/50">
               <Td>
-                <a href={`/trades/${trade.id}`} className="font-semibold hover:underline relative after:absolute after:-inset-y-3.5 after:-inset-x-1 after:content-[''] sm:after:hidden">
+                <a href={`/trades/${trade.id}`} className="font-semibold hover:underline relative after:absolute after:-inset-y-3.5 after:-inset-x-1 after:content-[''] lg:after:hidden">
                   {trade.ticker}
                 </a>
+                <div className="text-xs text-muted-foreground lg:hidden">
+                  {trade.instrument_type === "option" && <p>{contractDetails(trade)}</p>}
+                  {accountLabel(accountMap[trade.account_id], Object.values(accountMap))}
+                </div>
               </Td>
               {showAccount && (
                 <Td wide>

@@ -1,4 +1,4 @@
-"""Would Claude have said cut? A blinded replay of the owner's leak moments through the Message Batches API.
+"""Would the model have said cut? A blinded replay of the owner's leak moments through the selected batch API.
 
 The November 24, 2026 edge audit found the money leaking where a short-dated long option sat deep red past the hour and
 was held anyway. ``leak_bill.bill_trade`` already finds that minute for every long option trade (entries all
@@ -7,11 +7,11 @@ with at most ``SHORT_DATED_DAYS`` calendar days to expiry, where the open contra
 against their cost. Its ``saved["deep_red"]`` is what selling there would have kept against what those contracts later
 fetched (negative when holding paid). Each such minute is a moment.
 
-Each moment becomes one blinded question for Claude: no ticker, no date, nothing after that minute. It gets the option
+Each moment becomes one blinded question for the model: no ticker, no date, nothing after that minute. It gets the option
 side, days to expiry, minutes held, the position's cost, mark and drawdown, its best and worst point so far, how many
 buys built it, the underlying's move since the first buy (Alpaca minute bars, when the cache or feed has them), the time
 of day, and his own record before that minute: his closed short-dated long option trades and how his earlier moments
-like this one ended. The trade's own model tag is not used, because it was written after the close. Claude answers
+like this one ended. The trade's own model tag is not used, because it was written after the close. The model answers
 ``cut``, ``hold`` or ``add`` with a confidence and one reason.
 
 Scoring compares each call with what happened: a ``cut`` is worth that moment's ``saved``; ``hold`` and ``add`` are worth
@@ -23,8 +23,7 @@ honest set. Aggregates only: no ticker, trade or fill is printed.
 Spending: ``--dry-run`` (the default) builds every prompt and prints the count, an estimate and two samples, with no
 API call. ``--submit`` creates one batch (50% off; ``copilot.cost_usd`` halved) and refuses when the estimate is over
 ``--max-usd`` or over what is left of ``AI_MONTHLY_BUDGET_USD``. ``--collect BATCH_ID`` reads the results, records the
-batch's cost as one ``copilot_turn`` row so the monthly cap counts it, and prints the score. The key is
-``ANTHROPIC_API_KEY`` only. ``--retry BATCH_ID`` submits only the moments that collected batch left unanswered (an
+batch's cost as one ``copilot_turn`` row so the monthly cap counts it, and prints the score. The manifest pins collection to the submitting provider. ``--retry BATCH_ID`` submits only the moments that collected batch left unanswered (an
 answer cut off or errored); collecting the retry scores them together with the earlier batch's answers. The submit
 manifest and the results are written under ``--out-dir`` (``backend/reports/leak_replay/`` by default, ignored by git;
 it maps answers back to trades; on the server, a folder outside the release, which each deploy replaces). Read-only
@@ -40,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -49,7 +49,7 @@ from typing import Callable
 from sqlalchemy import or_
 from sqlmodel import Session, select
 
-from app.ai import copilot
+from app.ai import copilot, openai_api, providers
 from app.engine import leak_bill
 from app.engine.analytics import wall_time
 from app.engine.fill_interrupts import _order
@@ -237,26 +237,64 @@ class Refused(Exception):
     pass
 
 
+def _openai_submit(client, reqs):
+    rows = []
+    for req in reqs:
+        p = req["params"]
+        body = openai_api.structured(p["model"], p["system"], p["messages"][0]["content"], SCHEMA, MAX_TOKENS, "low")
+        rows.append(json.dumps({"custom_id": req["custom_id"], "method": "POST", "url": "/v1/responses", "body": body}))
+    response = client.post("/v1/files", data={"purpose": "batch", "expires_after[anchor]": "created_at",
+                                               "expires_after[seconds]": "172800"},
+                           files={"file": ("requests.jsonl", "\n".join(rows) + "\n", "application/jsonl")})
+    openai_api.check(response)
+    response = client.post("/v1/batches", json={"input_file_id": response.json()["id"], "endpoint": "/v1/responses",
+                                               "completion_window": "24h"})
+    openai_api.check(response)
+    return response.json()["id"]
+
+
+def _openai_results(client, batch_id):
+    response = client.get(f"/v1/batches/{batch_id}")
+    openai_api.check(response)
+    batch = response.json()
+    if batch["status"] not in {"completed", "expired", "failed", "cancelled"}:
+        return batch["status"], []
+    results = []
+    if file_id := batch.get("output_file_id"):
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", file_id):
+            raise Refused("Invalid batch output id.")
+        response = client.get(f"/v1/files/{file_id}/content")
+        openai_api.check(response)
+        for line in response.text.splitlines():
+            row = json.loads(line)
+            res = row.get("response") or {}
+            if res.get("status_code") == 200:
+                final = openai_api.parse(res["body"])
+                results.append((row["custom_id"], _decode(final.text if final.stop_reason == "end_turn" else ""), final.usage))
+    return "ended", results
+
+
 def submit(client, found: list[dict], max_usd: float, *, budget_left: float | None = None, out_dir: Path = OUT_DIR,
-           retry_of: str | None = None) -> dict:
+           retry_of: str | None = None, provider: str = "anthropic") -> dict:
     """Create the batch, or refuse (``Refused``) when the estimate is over ``max_usd`` or the month's remaining budget.
     ``retry_of``: an earlier batch whose unanswered moments these are; collecting this one scores them together."""
-    reqs = requests(found)
-    usd = estimate_usd(reqs)
+    model = providers.model_for(provider, MODEL)
+    reqs = requests(found, model)
+    usd = estimate_usd(reqs, model)
     if not reqs:
         raise Refused("No leak moments found; nothing to submit.")
     if usd > max_usd:
         raise Refused(f"Estimated ${usd:.2f} is over --max-usd ${max_usd:.2f}.")
     if budget_left is not None and usd > budget_left:
         raise Refused(f"Estimated ${usd:.2f} is over what is left of this month's AI budget (${budget_left:.2f}).")
-    batch = client.messages.batches.create(requests=reqs)
-    manifest = {"batch_id": batch.id, "model": MODEL, "estimate_usd": usd, "submitted_at": datetime.now().isoformat(),
+    batch_id = _openai_submit(client, reqs) if provider == "openai" else client.messages.batches.create(requests=reqs).id
+    manifest = {"batch_id": batch_id, "provider": provider, "model": model, "estimate_usd": usd, "submitted_at": datetime.now().isoformat(),
                 "retry_of": retry_of,
                 "moments": {f"m{i}": {k: m[k] for k in ("trade_id", "saved", "realized_pnl")}
                             | {"at": m["at"].isoformat(), "days_to_expiry": m["facts"]["days_to_expiry"]}
                             for i, m in enumerate(found)}}
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / f"{batch.id}.manifest.json").write_text(json.dumps(manifest, indent=2))
+    (out_dir / f"{batch_id}.manifest.json").write_text(json.dumps(manifest, indent=2))
     return manifest
 
 
@@ -281,11 +319,15 @@ def _answer(result) -> tuple[dict | None, dict]:
     message = result.result.message
     usage.update({k: int(getattr(message.usage, k, 0) or 0) for k in usage})
     text = next((b.text for b in message.content if getattr(b, "type", None) == "text"), "")
+    return _decode(text), usage
+
+
+def _decode(text):
     try:
         data = json.loads(text)
     except ValueError:
-        return None, usage
-    return (data if isinstance(data, dict) and data.get("call") in ("cut", "hold", "add") else None), usage
+        return None
+    return data if isinstance(data, dict) and data.get("call") in ("cut", "hold", "add") else None
 
 
 def _group(rows: list[dict]) -> dict:
@@ -316,19 +358,22 @@ def score(rows: list[dict]) -> dict:
 
 
 def collect(client, batch_id: str, *, out_dir: Path = OUT_DIR, record: Callable | None = None) -> dict:
-    batch = client.messages.batches.retrieve(batch_id)
-    if batch.processing_status != "ended":
-        return {"batch_id": batch_id, "status": batch.processing_status}
     manifest = json.loads((out_dir / f"{batch_id}.manifest.json").read_text())
+    if manifest.get("provider") == "openai":
+        status, results = _openai_results(client, batch_id)
+    else:
+        status = client.messages.batches.retrieve(batch_id).processing_status
+        results = ((r.custom_id, *_answer(r)) for r in client.messages.batches.results(batch_id)) if status == "ended" else ()
+    if status != "ended":
+        return {"batch_id": batch_id, "status": status}
     total = {k: 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")}
     rows = []
     seen = set()
-    for result in client.messages.batches.results(batch_id):
-        moment = manifest["moments"].get(result.custom_id)
+    for custom_id, data, usage in results:
+        moment = manifest["moments"].get(custom_id)
         if moment is None:
             continue
-        seen.add(result.custom_id)
-        data, usage = _answer(result)
+        seen.add(custom_id)
         for k in total:
             total[k] += usage[k]
         rows.append({**moment, "call": data["call"] if data else None,
@@ -350,12 +395,15 @@ def collect(client, batch_id: str, *, out_dir: Path = OUT_DIR, record: Callable 
 
 # --------------------------------------------------------------------------- command line
 
-def _client():
+def _client(provider):
+    if provider == "openai":
+        import httpx
+        return httpx.Client(base_url="https://api.openai.com", headers=openai_api.headers(), timeout=120, trust_env=False)
     import anthropic
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         raise SystemExit("ANTHROPIC_API_KEY is not set.")
-    return anthropic.Anthropic(api_key=key)
+    return anthropic.Anthropic(api_key=key, base_url="https://api.anthropic.com")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -369,27 +417,39 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", type=Path, default=OUT_DIR, help="where manifests and results are kept")
     args = parser.parse_args(argv)
     from app.ai import copilot_spend
+    from app.environment import load_env_files
+    load_env_files()
     if args.collect:
-        print(json.dumps(collect(_client(), args.collect, out_dir=args.out_dir, record=copilot_spend.record), indent=2))
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.collect):
+            parser.error("Invalid batch id.")
+        manifest = json.loads((args.out_dir / f"{args.collect}.manifest.json").read_text())
+        with _client(manifest.get("provider", "anthropic")) as client:
+            print(json.dumps(collect(client, args.collect, out_dir=args.out_dir, record=copilot_spend.record), indent=2))
         return 0
     from app.database import engine
     with Session(engine) as db:
         found = find_moments(db)
+    provider = providers.selected()
     if args.retry:
+        previous = json.loads((args.out_dir / f"{args.retry}.manifest.json").read_text())
+        if previous.get("provider", "anthropic") != provider:
+            parser.error("Choose the original provider before retrying a batch.")
         found = unanswered(found, args.retry, args.out_dir)
     if args.submit or args.retry:
         exceeded, spent, cap = copilot_spend.monthly_status()
         try:
-            manifest = submit(_client(), found, args.max_usd, budget_left=0.0 if exceeded else cap - spent,
-                              out_dir=args.out_dir, retry_of=args.retry)
+            with _client(provider) as client:
+                manifest = submit(client, found, args.max_usd, budget_left=0.0 if exceeded else cap - spent,
+                                  out_dir=args.out_dir, retry_of=args.retry, provider=provider)
         except Refused as exc:
             print(str(exc), file=sys.stderr)
             return 2
         print(json.dumps({k: manifest[k] for k in ("batch_id", "estimate_usd")} | {"moments": len(found)}, indent=2))
         return 0
-    reqs = requests(found)
-    print(json.dumps({"moments": len(found), "holdout_moments": sum(m["at"].date() >= HOLDOUT for m in found),
-                      "estimate_usd": estimate_usd(reqs), "always_cut_dollars_kept": round(sum(m["saved"] for m in found), 2),
+    model = providers.model_for(provider, MODEL)
+    reqs = requests(found, model)
+    print(json.dumps({"model": model, "moments": len(found), "holdout_moments": sum(m["at"].date() >= HOLDOUT for m in found),
+                      "estimate_usd": estimate_usd(reqs, model), "always_cut_dollars_kept": round(sum(m["saved"] for m in found), 2),
                       "samples": [r["params"]["messages"][0]["content"] for r in reqs[:2]]}, indent=2))
     return 0
 

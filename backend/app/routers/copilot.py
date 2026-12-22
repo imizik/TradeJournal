@@ -21,7 +21,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
-from app.ai import copilot, copilot_images, copilot_spend
+from app.ai import copilot, copilot_images, copilot_spend, providers
 from app.database import engine, get_session
 from app.engine import captures, spoken_tickers, transcribe
 from app.engine import copilot_investigations as investigations
@@ -43,10 +43,36 @@ class ChatBody(BaseModel):
     model: str | None = Field(None, pattern=r"^[a-z0-9][a-z0-9.\-]{0,60}$")  # one of GET /status's ``models``
     # Screenshots from POST /images, sent with the last message and deleted when the turn ends.
     image_ids: list[str] = Field(default_factory=list, max_length=copilot_images.MAX_PER_TURN)
-    backend: Literal["anthropic"] | None = None  # one of GET /status's ``backends``
+    backend: Literal["anthropic", "openai"] | None = None  # one of GET /status's ``backends``
     carry_id: str | None = Field(None, pattern=copilot.CARRY_ID)  # the previous turn's ``done`` event: its evidence, kept here
     source: Literal["desk", "charts", "radar", "panel"] | None = None  # where the question was asked; recorded with the turn
     investigation_id: str | None = Field(None, pattern=r"^[0-9a-f-]{36}$")  # the saved conversation, when the page has one
+
+
+class ProviderChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider: Literal["openai", "anthropic"]
+
+
+@router.get("/provider")
+def provider_status():
+    """Owner settings also serve reviews and workers when the interactive lab is off."""
+    try:
+        selected = providers.selected()
+    except (OSError, ValueError):
+        selected = None  # allow recovery by explicitly choosing again
+    return {"provider": selected, "configured": {name: providers.configured(name) for name in providers.KEYS}}
+
+
+@router.put("/provider")
+def set_provider(choice: ProviderChoice):
+    try:
+        providers.save(choice.provider)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except OSError:
+        raise HTTPException(503, "Could not save the AI provider on the private backend.") from None
+    return provider_status()
 
 
 @router.get("/status")
@@ -55,6 +81,7 @@ def status():
     if not cfg.enabled:
         return {"enabled": False, "reason": "Copilot Lab is off. Set COPILOT_ENABLED=true on the private backend to try it."}
     out = cfg.public()
+    out["ai_provider"] = provider_status()
     speech = transcribe.status()
     try:
         out["spend_today_usd"] = copilot_spend.spent_today()
@@ -163,7 +190,7 @@ async def chat(body: ChatBody):
         cfg = copilot.with_model(copilot.with_backend(cfg, body.backend), body.model)
     except copilot.CopilotError as exc:
         raise HTTPException(422, exc.message)
-    if cfg.backend == "anthropic":
+    if cfg.backend in copilot.BACKENDS:
         exceeded, monthly_spent, monthly_cap = copilot_spend.monthly_status()
         if exceeded:
             copilot_spend.record_refused(kind="ask", source=body.source or "desk", backend=cfg.backend,

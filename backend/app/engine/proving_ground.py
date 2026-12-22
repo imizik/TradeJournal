@@ -30,7 +30,8 @@ Sources (``SOURCES``):
   ``pick_contract``'s contract: a move with a reason. ``radar_flag_far`` takes
   every flag on ``radar_setup.pick_far_contract``'s contract (three to six weeks out, about 0.60 delta, spread at most
   5% of the mid), where the round trip costs less; its note keeps the headline status, so the two halves can be told
-  apart later. The flags themselves stay silent on the phone; neither source sends a ping.
+  apart later. The flags themselves stay silent on the phone; neither source sends a ping. ``radar_flag_far`` takes no
+  new trades since December 14, 2026 (``RETIRED``): nearly every flag found no contract inside its limits.
 
 A source **graduates** before its pings may go out unlabeled; until then ``label`` prefixes them ``PAPER``. Only
 Radar setup pings exist today; Jo's brief and the 9:45 rule send no trade pings, so for them graduation shows on the
@@ -78,7 +79,6 @@ from typing import Callable
 
 from app.engine import scanner_rules, tradier
 from app.engine.chart_math import ET
-from app.engine.shadow_book import entry_fill
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +86,13 @@ SOURCES = {"radar_setup": "Radar setups", "jo_morning": "Jo's morning picks", "o
            "radar_flag_news": "Radar flags with a headline", "radar_flag_far": "Radar flags, 3-6 week contract"}
 FLAG_KINDS = ("relative_to_spy", "relative_to_sector")
 FLAG_SOURCES = ("radar_flag_news", "radar_flag_far")
+# Stopped Dec 14, 2026: 86 of 89 far rows since Nov 25 were unresolved ("no liquid contract": FAR_LIMITS almost never
+# pass on his names) while taking the minute's picks first. Its past rows still read on the board.
+RETIRED = frozenset({"radar_flag_far"})
+
+
+def LIVE_FLAG_SOURCES(ground) -> tuple:  # noqa: N802 -- the flag intake's (source, chooser) pairs still taking trades
+    return tuple((s, c) for s, c in (("radar_flag_far", ground.pick_far), ("radar_flag_news", ground.pick)) if s not in RETIRED)
 FLAG_WINDOW_SECONDS = 180  # a flag older than this is never picked or entered: the idea is the move as it was flagged
 TAG = "headline check: "  # a flag trade's note starts with its flag's first headline check and keeps it
 TAKE_PROFIT = 0.20
@@ -427,7 +434,7 @@ class ProvingGround:
         for symbol, flag in first.items():
             ref, late = f"{day}:{symbol}", now - flag["first_seen"] > FLAG_WINDOW_SECONDS
             news = flag["news"] or "not checked"
-            for source, chooser in (("radar_flag_far", self.pick_far), ("radar_flag_news", self.pick)):
+            for source, chooser in LIVE_FLAG_SOURCES(self):
                 if self.store.has(source, ref):
                     if flag["news"]:  # a trade taken before its flag's first headline check learns the answer
                         self.store.retag(source, ref, f"{TAG}not checked", f"{TAG}{news}")
@@ -525,6 +532,7 @@ class ProvingGround:
                 wanted.append(row)
         if not wanted:
             return
+        from app.engine.shadow_book import entry_fill  # shadow_book reaches this module through radar_alerts
         quotes = self.quotes(sorted({r["contract"]["symbol"] for r in wanted}))
         for row in wanted:
             quote = quotes.get(row["contract"]["symbol"])

@@ -1,0 +1,835 @@
+.root :global(*) {
+  box-sizing: border-box;
+  border-color: hsl(var(--border));
+}
+.root {
+  background: #0c0e12;
+  color: #eff2f8;
+  margin: 0;
+  font:
+    14px/1.45 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+  color-scheme: dark;
+}
+.root {
+  max-width: 1160px;
+  margin: auto;
+  padding: 23px 24px 38px;
+}
+.root {
+  --line: #2c333e;
+  --weak: #abb6c7;
+  --blue: #abc7ff;
+  --panel: #14181f;
+  --pos: #61d4b5;
+  --neg: #fb949e;
+}
+.root :global(button),
+.root :global(input) {
+  font: inherit;
+  color: inherit;
+  min-width: 0;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  padding: 7px 12px;
+  background: #1b212b;
+  min-height: 38px;
+}
+.root :global(button),
+.root :global(summary) {
+  cursor: pointer;
+}
+.root :global(button:disabled) {
+  opacity: 0.43;
+  cursor: default;
+}
+.root :global(button:hover:not(:disabled)) {
+  filter: brightness(1.25);
+}
+.root :global(button:focus-visible),
+.root :global(input:focus-visible),
+.root :global(summary:focus-visible) {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.root :global(button[aria-pressed="true"]) {
+  border-color: #6c8ec9;
+  color: var(--blue);
+  background: #20314d;
+}
+.root :global(header),
+.root :global(.wordmark),
+.root :global(.actions),
+.root :global(.head),
+.root :global(.top),
+.root :global(.line),
+.root :global(.chartHint),
+.root :global(.stats),
+.root :global(.range),
+.root :global(footer),
+.root :global(.scoreHead),
+.root :global(.journal) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+}
+.root :global(.wordmark) {
+  font-size: 16px;
+  letter-spacing: -0.025em;
+  font-weight: 610;
+}
+.root :global(.wordmark svg) {
+  color: var(--blue);
+}
+.root :global(.crumb) {
+  color: #626c7b;
+}
+.root :global(.sub) {
+  color: #b7c2d1;
+  font-weight: 460;
+}
+.root :global(.actions) {
+  gap: 6px;
+}
+.root :global(.actions button),
+.root :global(.journal button) {
+  font-size: 13px;
+  min-height: 34px;
+  background: none;
+}
+.root :global(.actions button:first-child) {
+  background: #1a2434;
+  color: var(--blue);
+  border-color: #344a6e;
+}
+.root :global(.num) {
+  margin-left: 5px;
+  font-size: 12px;
+}
+.root :global(.progress) {
+  height: 3px;
+  background: #252b34;
+  margin: 16px 0 22px;
+  border-radius: 3px;
+}
+.root :global(.progress div) {
+  background: var(--blue);
+  height: 100%;
+}
+.root :global(h1),
+.root :global(h2) {
+  margin: 0;
+  letter-spacing: -0.035em;
+  font-weight: 610;
+}
+.root :global(h1) {
+  font-size: clamp(22px, 3vw, 31px);
+  line-height: 1.28;
+  margin-top: 4px;
+}
+.root :global(h2) {
+  font-size: 18px;
+}
+.root :global(.eyebrow) {
+  color: var(--blue);
+  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 630;
+  letter-spacing: 0.1em;
+}
+.root :global(.head),
+.root :global(.scoreHead) {
+  margin-bottom: 18px;
+}
+.root :global(.badge) {
+  padding: 5px 11px;
+  color: #c2ccd9;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  border-radius: 20px;
+}
+.root :global(.workspace) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 328px;
+  gap: 15px;
+  align-items: stretch;
+}
+.root :global(.panel),
+.root :global(.sheet),
+.root :global(.value) {
+  min-width: 0;
+  padding: 19px;
+  border-radius: 15px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.root :global(.market),
+.root :global(.sheet) {
+  display: flex;
+  flex-direction: column;
+}
+.root :global(.market) {
+  justify-content: space-between;
+}
+.root :global(.top strong) {
+  font-size: 24px;
+  font-weight: 590;
+  letter-spacing: -0.025em;
+}
+.root :global(.tabs) {
+  background: #0e1117;
+  border: 1px solid var(--line);
+  padding: 3px;
+  border-radius: 9px;
+  display: flex;
+  gap: 2px;
+}
+.root :global(.tabs button) {
+  padding: 4px 12px;
+  min-height: 30px;
+  border: 0;
+  background: none;
+  color: var(--weak);
+  font-size: 13px;
+  border-radius: 6px;
+}
+.root :global(.tabs button[aria-pressed="true"]) {
+  color: #f1f5fd;
+  background: #2b3544;
+}
+.root :global(.stats),
+.root :global(.range),
+.root :global(.chartHint) {
+  flex-wrap: wrap;
+  color: var(--weak);
+  font-size: 13px;
+}
+.root :global(.stats) {
+  margin: 12px 0 14px;
+  justify-content: flex-start;
+  gap: 5px 17px;
+}
+.root :global(.range) {
+  background: #10141a;
+  border-radius: 8px;
+  padding: 10px 13px;
+  margin-top: 12px;
+}
+.root :global(.stats b),
+.root :global(.range b) {
+  margin-left: 3px;
+}
+.root :global(b),
+.root :global(strong) {
+  font-weight: 560;
+}
+.root :global(.range b),
+.root :global(.stats b) {
+  color: #e6ebf3;
+}
+.root :global(.small),
+.root :global(.caption),
+.root :global(.fine),
+.root :global(.rules),
+.root :global(footer) {
+  font-size: 13px;
+  color: var(--weak);
+}
+.root :global(.pos),
+.root :global(.stats .pos) {
+  color: var(--pos);
+}
+.root :global(.neg),
+.root :global(.stats .neg) {
+  color: var(--neg);
+}
+.root :global(.chart) {
+  width: 100%;
+  min-width: 0;
+}
+.root :global(.ohlc) {
+  color: #98a6b9;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  padding-top: 12px;
+  display: flex;
+  gap: 4px 13px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.root :global(.ohlc em),
+.root :global(.ohlc b) {
+  font-style: normal;
+  color: #dbe4f1;
+}
+.root :global(.chart svg) {
+  display: block;
+  width: 100%;
+  fill: #a3afc2;
+  font:
+    11px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  user-select: none;
+}
+.root :global(.place) {
+  cursor: crosshair;
+  touch-action: manipulation;
+}
+.root :global(.chartHint) {
+  font-size: 12px;
+  margin-top: 8px;
+}
+.root :global(.blue) {
+  color: var(--blue);
+}
+.root :global(.gold) {
+  color: #f7c37a;
+}
+.root :global(label),
+.root :global(.label) {
+  display: block;
+  font-size: 13px;
+  margin: 13px 0 6px;
+  color: #d8e1f0;
+  font-weight: 550;
+}
+.root :global(.field) {
+  position: relative;
+}
+.root :global(.field span),
+.root :global(.field .clear) {
+  position: absolute;
+  color: #a6b4c6;
+  left: 13px;
+  top: 10px;
+  font-size: 16px;
+}
+.root :global(.field input),
+.root :global(.note) {
+  width: 100%;
+  background: #0e1218;
+}
+.root :global(.field input) {
+  min-height: 44px;
+  padding: 6px 37px 6px 28px;
+  font-size: 17px;
+}
+.root :global(.field .clear) {
+  right: 1px;
+  left: auto;
+  top: 2px;
+  background: transparent;
+  border: none;
+  font-size: 19px;
+}
+.root :global(input::placeholder) {
+  color: #8795a9;
+  font-size: 14px;
+  opacity: 1;
+}
+.root :global(.presets),
+.root :global(.two),
+.root :global(.twoCards),
+.root :global(.trio) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.root :global(.presets),
+.root :global(.skip) {
+  margin-top: 7px;
+}
+.root :global(.presets button),
+.root :global(.compare button) {
+  text-align: left;
+  padding: 6px 10px;
+}
+.root :global(.presets span),
+.root :global(.compare span) {
+  display: block;
+  font-size: 12px;
+  color: var(--weak);
+}
+.root :global(.presets b),
+.root :global(.compare b) {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.root :global(.two button) {
+  font-weight: 530;
+  font-size: 14px;
+  padding: 8px 4px;
+}
+.root :global(.two.skip button) {
+  background: #13171d;
+  font-size: 13px;
+  color: #c4cedd;
+}
+.root :global(.skip button[aria-pressed="true"]) {
+  background: #26344a;
+  color: var(--blue);
+}
+.root :global(.bull) {
+  color: var(--pos);
+}
+.root :global(.bear) {
+  color: var(--neg);
+}
+.root :global(.bull[aria-pressed="true"]) {
+  background: #143a33;
+  border-color: #46bfa0;
+  color: var(--pos);
+}
+.root :global(.bear[aria-pressed="true"]) {
+  background: #47232e;
+  border-color: #e37184;
+  color: var(--neg);
+}
+.root :global(.preview) {
+  min-height: 53px;
+  padding: 10px 0 7px;
+  color: #bdc9db;
+  font-size: 13px;
+}
+.root :global(.preview b) {
+  color: #f7c37a;
+}
+.root :global(.note) {
+  font-size: 14px;
+  margin: auto 0 10px;
+}
+.root :global(.note::placeholder) {
+  font-size: 13px;
+}
+.root :global(.primary) {
+  background: var(--blue);
+  color: #111a2c;
+  font-weight: 620;
+  min-height: 44px;
+  letter-spacing: -0.01em;
+}
+.root :global(.primary span) {
+  margin-left: 8px;
+}
+.root :global(.fine) {
+  text-align: center;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.root :global(.caption) {
+  margin: 14px 0;
+}
+.root :global(.rules) {
+  margin: 14px 0;
+  padding: 13px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.root :global(summary) {
+  color: #d6deea;
+  width: fit-content;
+}
+.root :global(summary::marker) {
+  color: var(--blue);
+}
+.root :global(.rules p) {
+  margin-top: 12px;
+  max-width: 800px;
+}
+.root :global(footer) {
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.root :global(.leg) {
+  margin: 15px 0;
+}
+.root :global(.line) {
+  font-size: 14px;
+  margin: 9px 0;
+  gap: 8px;
+}
+.root :global(.line span) {
+  color: #c0cbdc;
+}
+.root :global(.line .blue) {
+  color: var(--blue);
+}
+.root :global(.line b) {
+  text-align: right;
+}
+.root :global(.big strong) {
+  font-size: 26px;
+  letter-spacing: -0.025em;
+}
+.root :global(.compare button) {
+  padding: 10px;
+}
+.root :global(.compare b) {
+  font-size: 19px;
+}
+.root :global(.quote) {
+  border-left: 2px solid #596d84;
+  overflow-wrap: anywhere;
+  padding: 5px 9px;
+  margin-bottom: 10px;
+  color: #ccd9ea;
+}
+.root :global(.sheet p.small) {
+  margin: auto 0 13px;
+}
+.root :global(.trio) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.root :global(.value span),
+.root :global(.counts),
+.root :global(.value small) {
+  color: var(--weak);
+}
+.root :global(.value strong) {
+  display: block;
+  font-size: 27px;
+  letter-spacing: -0.04em;
+}
+.root :global(.twoCards) {
+  gap: 14px;
+  margin: 14px 0;
+}
+.root :global(.twoCards .small) {
+  margin-top: 16px;
+}
+.root :global(.journal) {
+  margin: 17px 0 12px;
+}
+.root :global(.row) {
+  display: grid;
+  grid-template-columns: 60px 80px 1fr 1.6fr 1fr 14px;
+  gap: 8px;
+  text-align: left;
+  width: 100%;
+  align-items: center;
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 12px 6px;
+}
+.root :global(.row:hover) {
+  background: #1b2027;
+}
+.root :global(.row span:last-child),
+.root :global(.row span:first-child) {
+  color: var(--weak);
+}
+.root :global([role="alert"]) {
+  background: #422b1e;
+  color: #ffdbad;
+  padding: 12px;
+  border-radius: 9px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 900px) {
+  .root {
+    padding: 14px;
+  }
+  .root :global(.workspace) {
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 10px;
+  }
+  .root :global(.panel),
+  .root :global(.sheet) {
+    padding: 13px;
+  }
+  .root :global(.stats),
+  .root :global(.range) {
+    font-size: 12px;
+  }
+}
+@media (max-width: 770px) {
+  .root :global(.workspace),
+  .root :global(.twoCards) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .root :global(.market) {
+    padding: 12px;
+  }
+  .root :global(.wordmark) {
+    font-size: 15px;
+  }
+  .root :global(.wordmark .sub),
+  .root :global(.wordmark .crumb) {
+    display: none;
+  }
+  .root :global(.actions) {
+    gap: 4px;
+  }
+  .root :global(.actions button) {
+    font-size: 12px;
+    padding: 4px 8px;
+  }
+  .root :global(.progress) {
+    margin: 12px 0 16px;
+  }
+  .root :global(.head) {
+    margin-bottom: 11px;
+  }
+  .root :global(.stats) {
+    margin: 8px 0;
+    gap: 4px 12px;
+  }
+  .root :global(.tabs button) {
+    font-size: 12px;
+    padding: 4px 9px;
+  }
+  .root :global(.range) {
+    margin-top: 8px;
+  }
+  .root :global(.presets) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .root :global(.presets button) {
+    padding: 6px;
+  }
+  .root :global(.presets b) {
+    font-size: 13px;
+  }
+  .root :global(.presets span) {
+    font-size: 11px;
+  }
+  .root :global(.preview) {
+    min-height: 0;
+  }
+  .root :global(.note) {
+    font-size: 16px;
+  }
+  .root :global(.value) {
+    padding: 11px;
+  }
+  .root :global(.value strong) {
+    font-size: 23px;
+  }
+  .root :global(.row) {
+    grid-template-columns: 42px 63px 1fr 70px 10px;
+    gap: 4px;
+    font-size: 13px;
+  }
+  .root :global(.rowdate) {
+    display: none;
+  }
+  .root :global(.trio) {
+    gap: 7px;
+  }
+  .root :global(.ohlc) {
+    font-size: 11px;
+    gap: 4px 9px;
+  }
+}
+@media (max-width: 500px) {
+  .root {
+    padding: 11px;
+  }
+  .root :global(.wordmark) {
+    gap: 5px;
+    font-size: 14px;
+  }
+  .root :global(.wordmark svg) {
+    width: 19px;
+  }
+  .root :global(.num) {
+    margin-left: 2px;
+  }
+  .root :global(.badge) {
+    display: none;
+  }
+  .root :global(.panel),
+  .root :global(.sheet) {
+    padding: 11px;
+  }
+  .root :global(.ohlc) {
+    font-size: 10px;
+    gap: 4px 6px;
+    padding-top: 8px;
+  }
+  .root :global(.chart svg) {
+    font-size: 10px;
+  }
+  .root :global(.chartHint),
+  .root :global(.range) {
+    font-size: 11px;
+  }
+  .root :global(.range) {
+    padding: 7px;
+    gap: 3px;
+  }
+  .root :global(.top strong) {
+    font-size: 20px;
+  }
+  .root :global(.small),
+  .root :global(.caption),
+  .root :global(footer),
+  .root :global(.rules) {
+    font-size: 12px;
+  }
+  .root :global(.label),
+  .root :global(label) {
+    margin: 9px 0 5px;
+  }
+  .root :global(.sheet .eyebrow) {
+    font-size: 10px;
+  }
+  .root :global(.presets b) {
+    font-size: 12px;
+  }
+  .root :global(.presets span) {
+    font-size: 10px;
+  }
+  .root :global(.scoreHead) {
+    flex-wrap: wrap;
+  }
+  .root :global(.trio) {
+    grid-template-columns: 1fr;
+  }
+  .root :global(.value) {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+  }
+  .root :global(.value strong) {
+    text-align: right;
+  }
+  .root :global(.value small) {
+    grid-column: 1/-1;
+  }
+  .root :global(.line) {
+    font-size: 13px;
+  }
+  .root :global(.row) {
+    grid-template-columns: 33px 47px minmax(0, 1fr) 60px 9px;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .root :global(.twoCards h2) {
+    font-size: 17px;
+  }
+  .root :global(.score .primary) {
+    min-height: 37px;
+  }
+  .root :global(.chartHint) {
+    gap: 4px;
+  }
+  .root :global(.two button) {
+    min-height: 40px;
+  }
+}
+@media (max-width: 369px) {
+  .root :global(.actions button) {
+    padding: 3px 5px;
+    font-size: 11px;
+  }
+  .root :global(.wordmark svg) {
+    display: none;
+  }
+  .root :global(.tabs button) {
+    padding: 4px 6px;
+  }
+  .root :global(.presets) {
+    grid-template-columns: 1fr 1fr;
+  }
+  .root :global(.fine) {
+    font-size: 11px;
+  }
+  .root :global(.ohlc) {
+    font-size: 10px;
+  }
+  .root :global(.stats) {
+    gap: 4px 10px;
+  }
+}
+.root :global(.toolbar) {
+  flex-wrap: wrap;
+  margin-bottom: 0;
+}
+.root :global(.toolbar h1) {
+  font-size: 23px;
+}
+.root :global(.toolbar .actions) {
+  margin-left: auto;
+}
+.root :global(.panel),
+.root :global(.sheet) {
+  box-shadow: none;
+}
+@media (max-width: 770px) {
+  .root {
+    padding: 8px 0;
+  }
+  .root :global(.toolbar h1) {
+    font-size: 18px;
+  }
+  .root :global(.toolbar .actions) {
+    margin-left: 0;
+  }
+  .root :global(.toolbar button) {
+    min-height: 40px;
+  }
+  .root :global(.tabs button) {
+    min-height: 36px;
+  }
+}
+
+/* The step clock stays with the candles, within reach on a narrow screen. */
+.root.step :global(.toolbar) { margin-bottom: 14px; }
+.root.step :global(.workspace) { align-items: start; }
+.root.step :global(.market) { gap: 7px; }
+.root.step :global(.market .stats),
+.root.step :global(.market .range) { margin: 0; }
+.root.step :global(.market .range) { padding: 7px; }
+.root.step :global(.stepWait) {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  align-items: center;
+  color: var(--blue);
+}
+.root.step :global(.stepWait button) {
+  min-height: 40px;
+  background: #1a2434;
+  border-color: #344a6e;
+}
+.root.step :global(.stepWait span) { grid-column: span 2; text-align: right; }
+.root.step :global(.sheet) { gap: 11px; }
+.root.step :global(.sheet p.small) { margin: 0; }
+.root.step :global(.sheet .tabs button) { flex: 1; }
+.root.step :global(.stepPresets) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.root.step :global(.stepPresets button) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 6px 9px;
+  font-size: 13px;
+}
+.root.step :global(.stepPresets span) { color: var(--weak); font-size: 11px; }
+.root.step :global(.stepPrice) { display: grid; gap: 5px; }
+.root.step :global(.stepPrice input) { width: 100%; font-size: 16px; }
+.root.step :global(.caption) { margin-top: 15px; }
+.root.step :global(.row) { grid-template-columns: 1fr 2fr 1fr 1fr; }
+.root.step :global(.row b:last-child) { text-align: right; }
+@media (max-width: 770px) {
+  .root.step :global(.stepPresets) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .root.step :global(.stepPresets button) { padding: 5px; }
+  .root.step :global(.row) { grid-template-columns: 1fr 1.2fr 1fr 1fr; }
+}

@@ -196,23 +196,24 @@ def _fail_job(job_id: uuid.UUID, exc: Exception) -> None:
 # price with no implied volatility) are left out so they are not retried forever.
 
 def _polygon_fill_ids(session: Session, range_value: str, force: bool) -> list[uuid.UUID]:
-    from app.engine.enricher import gap_repair_floor
+    from app.engine.enricher import gap_repair_floor, price_floor
 
     query = select(Fill.id)
     if not force:
-        query = query.where(
-            or_(
-                Fill.underlying_price_at_fill == None,  # noqa: E711
-                and_(
-                    Fill.executed_at >= gap_repair_floor(),
-                    or_(Fill.ema_9h_at_fill == None, Fill.rsi_14_at_fill == None),  # noqa: E711
-                ),
-            )
-        )
+        # Every retry, the price included, stops at the history floor: Polygon answers 403 for older bars, so a 2020
+        # fill with no price was asked again twice a day forever (Dec 14, 2026). ``force`` still asks.
+        query = query.where(or_(
+            and_(Fill.underlying_price_at_fill == None, Fill.executed_at >= price_floor()),  # noqa: E711
+            and_(Fill.executed_at >= gap_repair_floor(),
+                 or_(Fill.ema_9h_at_fill == None, Fill.rsi_14_at_fill == None)),  # noqa: E711
+        ))
     cutoff = _cutoff(range_value)
     if cutoff is not None:
         query = query.where(Fill.executed_at >= cutoff)
     return list(session.exec(query).all())
+
+
+FINAL_AFTER = timedelta(days=2)  # a fill's minute and daily bars are final well within this
 
 
 def _alpaca_fill_ids(session: Session, range_value: str, force: bool) -> list[uuid.UUID]:
@@ -230,7 +231,18 @@ def _alpaca_fill_ids(session: Session, range_value: str, force: bool) -> list[uu
                 .where(FillMarketContext.entry_vwap != None)  # noqa: E711
             ).all()
         )
-        query = query.where(Fill.id.notin_(complete_context_fill_ids))
+        # A current-version row computed once the fill's bars were final (FINAL_AFTER past it) and still incomplete is
+        # what the feed has: asking again returns the same gaps. 124 fills on 67 old days were re-fetched twice a day
+        # until Dec 14, 2026. A CONTEXT_VERSION bump or ``force`` asks again.
+        settled_gap_fill_ids = {
+            fill_id for fill_id, fetched_at, executed_at in session.exec(
+                select(FillMarketContext.fill_id, FillMarketContext.fetched_at, Fill.executed_at)
+                .join(Fill, Fill.id == FillMarketContext.fill_id)
+                .where(FillMarketContext.calculation_version == CONTEXT_VERSION)
+            ).all()
+            if fetched_at is not None and executed_at is not None and fetched_at >= executed_at + FINAL_AFTER
+        }
+        query = query.where(Fill.id.notin_(complete_context_fill_ids | settled_gap_fill_ids))
     cutoff = _cutoff(range_value)
     if cutoff is not None:
         query = query.where(Fill.executed_at >= cutoff)

@@ -445,7 +445,7 @@ async def run(raw: str, *, source: str, images: list[dict] | None = None, now: d
         raise CheckRefused("Copilot Lab is off on this server, so there is no check here.")
     if not raw and not images:
         raise CheckRefused("Paste the call's text first.")
-    if cfg.backend == "anthropic":
+    if cfg.backend in copilot.BACKENDS:
         exceeded, monthly_spent, monthly_cap = await asyncio.to_thread(copilot_spend.monthly_status)
         if exceeded:
             await asyncio.to_thread(copilot_spend.record_refused, kind="check_call", source=source, backend=cfg.backend,

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { pageSeconds } from "./desk-fixtures";
 
 // The desk's account line (docs/robinhood-read-feed.md § On the desk): per Robinhood account in the top bar, its total,
 // today's change, options value, cash, buying power and open P&L; the live prices move it; tapping an account narrows the
@@ -63,7 +64,7 @@ async function open(page: Page, body: unknown) {
   });
   await page.route("**/copilot/investigations?*", route => route.fulfill({ json: { investigations: [] } }));
   await page.route("**/copilot/desk/ticks?*", async route => {
-    const at = Math.floor(await page.evaluate(() => Date.now() / 1000));
+    const at = Math.floor(await pageSeconds(page));
     return route.fulfill({ json: { state: "ok", as_of: "", poll_seconds: 5, closes_at: AS_OF + 6 * 3600, rows: { [CALL]: { last: mark.value, change_pct: null, prev_close: null, at } } } });
   });
   await page.goto("/copilot-lab");

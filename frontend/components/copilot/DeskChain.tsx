@@ -31,14 +31,16 @@ import { cn } from "@/lib/utils";
 export type ChainSide = "call" | "put";
 type Cell = {
   symbol: string; bid: number | null; ask: number | null; mark: number | null; last: number | null; spread: number | null;
+  ask_size?: number | null; bid_size?: number | null;
   spread_pct: number | null; wide: boolean; spread_note: string | null; volume: number | null; open_interest: number | null;
   delta: number | null; iv: number | null; quoted_at: number | null; state: "ok" | "stale" | "missing"; multiplier: number;
-  held: number | null; planned: boolean;
+  held: number | null; planned: boolean; reported_multiplier?: number | null;
 };
 type Row = { strike: number; atm: boolean; levels: string[]; call: Cell | null; put: Cell | null };
 /** ``earnings``: the expiry lives through the next report (on or after its date); absent from an older backend. */
 type Expiry = { date: string; days: number; kind: "0dte" | "weekly" | "monthly"; held: boolean; earnings?: boolean };
 export type ChainReply = {
+  root?: string | null; spot_type?: string | null; trade_at?: number | null; close_at?: number | null;
   symbol: string; state: "ok" | "none" | "unavailable"; session: "open" | "closed"; poll_seconds: number | null; expiries: Expiry[];
   expiration: string | null; spot: number | null; spot_at: number | null; spot_issue: string | null; atm_strike: number | null;
   fetched_at: number | null; age_s: number | null; stale: boolean; message: string | null; rows: Row[];
@@ -196,13 +198,16 @@ export function spreadPlanFor(plans: TicketPlan[] | null, symbol: string, bullis
 /** The roll ticket's pick (``DeskRoll``): the contract held, and where the contract to roll to goes. */
 export type ChainRoll = { side: ChainSide; strike: number; expiry: string; onPick(pick: ChainPick): void };
 
-export default function DeskChain({ symbol, plans, onCheck, onPlan, onTicket, unusual = [], focus = null, roll = null }: {
+export default function DeskChain({ symbol, plans, onCheck, onPlan, onTicket, unusual = [], focus = null, roll = null, paperFirst = false }: {
   symbol: string | null; plans: TicketPlan[] | null;
   onCheck(text: string): void; onPlan(pick: ChainPick, line: string): void; onTicket(investigationId: string, pick: ChainPick): void;
   unusual?: UnusualRow[]; focus?: { pick: ChainPick; n: number } | null;
   /** Roll mode, inside the roll ticket: opens on the held contract's expiry and side, and a tapped contract offers
    *  "Roll to this" instead of the usual actions. */
   roll?: ChainRoll | null;
+  /** Paper first (the chart's Paper button, or Paper mode): a tapped contract opens its paper confirm at once, above the
+   *  real actions, so a paper trade is Paper, a contract, Fill. */
+  paperFirst?: boolean;
 }) {
   // The expiry he picked belongs to its ticker: a new ticker starts at its nearest, with no extra read of the old date.
   // A Feed pick seeds the first read, so the tab never reads the nearest expiry first.
@@ -249,6 +254,9 @@ export default function DeskChain({ symbol, plans, onCheck, onPlan, onTicket, un
       </div>
     );
   }
+  // Another expiry was tapped and its strikes are still on their way: the ones on screen are the old expiry's, so none
+  // can be picked until they are replaced (a tap would take the wrong contract). A failed read hands the old ones back.
+  const reading = expiry && expiry !== shown.expiration && !error && shown.expiries.some(e => e.date === expiry) ? expiry : null;
   const price = live?.last ?? shown.spot;
   const readAge = shown.fetched_at ? nowS - shown.fetched_at : null;
   // Stale: the server says so, or no good read has landed for a while in the session (a failing refresh).
@@ -278,7 +286,8 @@ export default function DeskChain({ symbol, plans, onCheck, onPlan, onTicket, un
         {price != null && <span data-testid="chain-price" className={cn("text-sm tabular-nums", live?.stale && "text-muted-foreground")}>{price.toFixed(2)}</span>}
         <QuoteAge reply={shown} stale={stale} failedAt={failedAt} error={error} />
       </div>
-      <ExpiryPicker expiries={shown.expiries} chosen={shown.expiration} report={shown.earnings ?? null} onPick={e => { setExpiry(e); setPicked(null); setSpreadFrom(null); }} />
+      {paperFirst && !roll && <p data-testid="chain-paper-hint" className="text-xs text-violet-200">Paper: tap a contract to buy it on paper. Not real money.</p>}
+      <ExpiryPicker expiries={shown.expiries} chosen={reading ?? shown.expiration} report={shown.earnings ?? null} onPick={e => { setExpiry(e); setPicked(null); setSpreadFrom(null); }} />
       {!both && shown.rows.length > 0 && (
         <span role="radiogroup" aria-label="Calls or puts" className="inline-flex overflow-hidden rounded-md border">
           {(["call", "put"] as const).map(s => (
@@ -289,9 +298,11 @@ export default function DeskChain({ symbol, plans, onCheck, onPlan, onTicket, un
           ))}
         </span>
       )}
-      {shown.state === "ok" && <WallsRead walls={wallsHere} failed={walls.failed} />}
+      {reading && <p role="status" data-testid="chain-reading" className="text-xs text-muted-foreground">Reading {shortDate(reading)}…</p>}
+      {shown.state === "ok" && !reading && <WallsRead walls={wallsHere} failed={walls.failed} />}
       {shown.state !== "ok" ? <p className="text-sm text-muted-foreground">{shown.message}</p> : (
-        <div className={cn("overflow-x-auto rounded-lg border", stale && "opacity-60")} data-stale={stale ? "true" : undefined}>
+        <div className={cn("overflow-x-auto rounded-lg border", stale && "opacity-60", reading && "pointer-events-none opacity-40")} data-stale={stale ? "true" : undefined}
+          aria-busy={!!reading} inert={!!reading}>
           <table className="w-full border-collapse text-xs tabular-nums" aria-label={`${symbol} ${shown.expiration} option chain`}>
             <thead className="text-[11px] text-muted-foreground">
               {both && (
@@ -328,7 +339,7 @@ export default function DeskChain({ symbol, plans, onCheck, onPlan, onTicket, un
                         : long && selected.side === long.side && selected.strike !== long.strike
                         ? <SpreadActions long={long} short={selected} longCell={cellAt(long.side, long.strike)} shortCell={row[selected.side]} plans={plans}
                             spot={price ?? null} onPlan={onPlan} onTicket={onTicket} onBack={() => { setPicked(long); setSpreadFrom(null); }} onClose={() => { setPicked(null); setSpreadFrom(null); }} />
-                        : <Actions pick={selected} cell={row[selected.side]} plans={plans} onCheck={onCheck} onPlan={onPlan} onTicket={onTicket}
+                        : <Actions pick={selected} cell={row[selected.side]} plans={plans} onCheck={onCheck} onPlan={onPlan} onTicket={onTicket} paperFirst={paperFirst}
                             building={!!long} onSpread={() => setSpreadFrom(selected)} onBack={() => setSpreadFrom(null)} onClose={() => { setPicked(null); setSpreadFrom(null); }} />}
                     </td></tr>
                   )}
@@ -490,8 +501,8 @@ function ExpiryPicker({ expiries, chosen, report = null, onPick }: { expiries: E
   </>);
 }
 
-function Actions({ pick, cell, plans, onCheck, onPlan, onTicket, onClose, building = false, onSpread, onBack }: {
-  pick: ChainPick; cell: Cell | null; plans: TicketPlan[] | null;
+function Actions({ pick, cell, plans, onCheck, onPlan, onTicket, onClose, building = false, onSpread, onBack, paperFirst = false }: {
+  pick: ChainPick; cell: Cell | null; plans: TicketPlan[] | null; paperFirst?: boolean;
   onCheck(text: string): void; onPlan(pick: ChainPick, line: string): void; onTicket(investigationId: string, pick: ChainPick): void; onClose(): void;
   /** Make it a spread was tapped on this contract: it is the long leg, waiting for the leg sold. */
   building?: boolean; onSpread(): void; onBack(): void;
@@ -501,8 +512,11 @@ function Actions({ pick, cell, plans, onCheck, onPlan, onTicket, onClose, buildi
   const priced = cell && cell.state === "ok" && cell.mark != null;
   const line = `${label}${priced ? ` (mark ${cell!.mark!.toFixed(2)}, from the chain)` : ""}. My entry trigger, invalidation and time stop:`;
   const button = "inline-flex min-h-11 items-center rounded-md border px-3 text-xs font-medium hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-8";
+  // Paper first: the confirm opens at once, so bring it into view (it sits under the tapped row, often below the fold).
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (paperFirst) box.current?.scrollIntoView({ block: "nearest" }); }, [paperFirst, label]);
   return (
-    <div data-testid="chain-actions" className="space-y-2 px-3 py-2.5 font-sans">
+    <div ref={box} data-testid="chain-actions" className="space-y-2 px-3 py-2.5 font-sans">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="font-mono text-sm font-semibold">{label}</span>
         {cell && (
@@ -522,15 +536,18 @@ function Actions({ pick, cell, plans, onCheck, onPlan, onTicket, onClose, buildi
         </div>
       ) : (
         <>
+          {paperFirst && <PaperGroup><PaperButton key={`first:${label}`} order={{ instrument: "option", symbol: pick.symbol, option_type: pick.side, expiry: pick.expiry, strike: pick.strike }} label="Paper" strong autoOpen /></PaperGroup>}
           <div role="group" aria-label="Real: copy to Robinhood" data-testid="chain-real-actions" className="flex flex-wrap items-center gap-2">
             <ModeMark mode="real" />
             <button type="button" className={button} onClick={() => onCheck(callText(pick))}>Check it</button>
+            <a className={button} href={`/contract-lab?${new URLSearchParams({symbol: pick.symbol, expiry: pick.expiry, side: pick.side, strike: String(pick.strike)})}`}>Contract Lab</a>
+            <a className={button} href={`/contract-lab?${new URLSearchParams({symbol: pick.symbol, expiry: pick.expiry, side: pick.side, strike: String(pick.strike), mode:"first"})}`}>Track first pick</a>
             <button type="button" className={button} onClick={() => onPlan(pick, line)}>Plan it</button>
             <button type="button" className={button} onClick={() => plan ? onTicket(plan.investigation_id, pick) : onPlan(pick, line)}>Put on ticket</button>
             <button type="button" className={button} onClick={onSpread}>Make it a spread</button>
             <button type="button" onClick={onClose} className="inline-flex min-h-11 items-center rounded-md px-3 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground sm:min-h-8">Close</button>
           </div>
-          <PaperGroup><PaperButton key={label} order={{ instrument: "option", symbol: pick.symbol, option_type: pick.side, expiry: pick.expiry, strike: pick.strike }} label="Paper" /></PaperGroup>
+          {!paperFirst && <PaperGroup><PaperButton key={label} order={{ instrument: "option", symbol: pick.symbol, option_type: pick.side, expiry: pick.expiry, strike: pick.strike }} label="Paper" /></PaperGroup>}
         </>
       )}
       <p className="text-[11px] text-muted-foreground">

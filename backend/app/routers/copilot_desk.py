@@ -157,10 +157,10 @@ def _position_investigations(db: Session, book: dict) -> dict[str, str]:
     from app.engine import capture_links, plan_nudges
     from app.models import PlanTimeStop
     out = {}
-    for row in book["positions"]:
-        if row["plan"] is None:
-            continue
-        linked = capture_links.for_trade(db, uuid.UUID(row["trade_id"]))
+    planned = [row for row in book["positions"] if row["plan"] is not None]
+    captures = capture_links.for_trades(db, [uuid.UUID(row["trade_id"]) for row in planned])
+    for row in planned:
+        linked = captures[uuid.UUID(row["trade_id"])]
         if not linked:
             continue
         capture = min(linked, key=lambda c: c.received_at)
@@ -313,9 +313,11 @@ DEFAULT_HORIZON = "swing"
 
 
 def _after_close(now: float) -> bool:
-    """After 16:00 New York on a weekday; holidays and early closes are not known here, as in the decision bar."""
+    """After the regular close on a weekday: 16:00 New York, 13:00 on a published early close. Full holidays are not known
+    here. The page's own test (``frontend/lib/desk.ts`` ``afterClose``) turns at the same minute."""
+    from app.engine.factory_data import NYSE_EARLY_CLOSES
     local = datetime.fromtimestamp(now, ET)
-    return local.weekday() < 5 and local.hour >= 16
+    return local.weekday() < 5 and local.hour * 60 + local.minute >= NYSE_EARLY_CLOSES.get(local.date(), 16 * 60)
 
 
 def _horizons(rows: list[dict], horizons: dict[str, str]) -> None:
@@ -449,9 +451,12 @@ def _book_state(kinds: set[str], planned: bool, gave_back: bool, usd: float | No
 
 def _guard_terms(now: datetime | None = None) -> dict:
     """What the desk's guards (``frontend/lib/guards.ts``) take from the server: the next trading day after today in
-    New York from the market calendar's known sessions (so a holiday counts; weekdays when the calendar has none) and the
-    size guard's cap (``SIZE_GUARD_CAP``), so the desk's "sell N" line agrees with the phone's."""
+    New York from the market calendar's known sessions (so a holiday counts; weekdays when the calendar has none), today's
+    regular close as a minute of the New York day (780 on an early close, the published one when the calendar has no
+    answer; None when closed or unknown: 16:00 stands) and
+    the size guard's cap (``SIZE_GUARD_CAP``), so the desk's "sell N" line agrees with the phone's."""
     from app.engine.chart_calendar import chart_calendar
+    from app.engine.factory_data import NYSE_EARLY_CLOSES
     from app.engine.fill_interrupts import size_cap
     from app.engine.position_alerts import trading_days_after
 
@@ -460,8 +465,9 @@ def _guard_terms(now: datetime | None = None) -> dict:
         def hours(day: date) -> dict | None:
             return chart_calendar.stored(day)
     day = (now or datetime.now(UTC)).astimezone(ET).date()
-    after = trading_days_after(Stored(), day, 1)
-    return {"next_session": after[0].isoformat() if after else None, "size_cap": size_cap()}
+    after, today = trading_days_after(Stored(), day, 1), Stored.hours(day)
+    return {"next_session": after[0].isoformat() if after else None,
+            "session_close": today.get("close") if today else NYSE_EARLY_CLOSES.get(day), "size_cap": size_cap()}
 
 
 def _book(row: dict, plan: dict | None, flagged: dict | None) -> dict:
@@ -712,6 +718,7 @@ def threads(db: Session, now: float) -> dict:
     # The board first: its read covers every armed plan, so the positions' invalidations need no second read.
     board = today._section(db, "desk board", lambda: _board(db, quotes))
     if marks is not None:
+        db.rollback()  # hands the database connection back while the quotes are awaited: nothing is written here
         marks.get()
     found = today._section(db, "desk positions", lambda: _positions(db, quotes, now, day))
     investigations = today._section(db, "desk investigations", lambda: _investigations(db))
@@ -973,7 +980,7 @@ def _live_book(db: Session, found: dict, rows: list[dict], snapshot: dict, accou
                    path=f"/copilot-lab?{urlencode({'symbol': live['symbol']})}")
         row["book"] = {"usd": live["usd"], "pct": live["pct"], "expiry": live["expiry"], "days_held": None, "track": None,
                        "state": "no_plan", "planned": False, "stop_pct": None, **facts(live), "live": "new",
-                       "option": _live_terms(live, as_of)}
+                       "option": _live_terms(live, as_of), **(_guard_terms() if live["instrument"] == "option" else {})}
         new.append(row)
     return new
 
@@ -1411,6 +1418,54 @@ def _realized_today(db: Session, day) -> dict:
                     .where(Trade.closed_at >= start, Trade.closed_at < start + timedelta(days=1))
                     .where(col(Trade.realized_pnl).is_not(None))).all()
     return {"state": "ok", "usd": round(sum(float(v) for v in found), 2)}
+
+
+class TaxRate(BaseModel):
+    rate: float = PydField(ge=0, le=100, allow_inf_nan=False)
+
+
+@router.get("/desk/tax")
+def desk_tax(db: Session = Depends(get_session)):
+    """The book's tax line (``app/engine/tax_line.py``): the year's realized P&L by account and what to set aside from
+    the taxed ones at his rate. Read-only, owner-only, refused while the lab is off."""
+    if not copilot.settings().enabled:
+        raise HTTPException(503, "Copilot Lab is off.")
+    from app.engine import tax_line
+    return tax_line.read(db, datetime.fromtimestamp(today._now(), ET).date())
+
+
+@router.put("/desk/tax")
+def save_desk_tax(body: TaxRate, db: Session = Depends(get_session)):
+    """Save his set-aside rate (percent); answers with the line at that rate."""
+    if not copilot.settings().enabled:
+        raise HTTPException(503, "Copilot Lab is off.")
+    from app.engine import tax_line
+    tax_line.save_rate(db, body.rate)
+    return tax_line.read(db, datetime.fromtimestamp(today._now(), ET).date())
+
+
+@router.get("/desk/pnl")
+def desk_pnl(db: Session = Depends(get_session)):
+    """Closed P&L by New York day and account, oldest first, for the desk's Today, Week, Month and Year: each trade whole
+    on the day it closed, as ``realized_today`` counts it, Webull left out like the rest of the desk (the review calendar
+    has it). ``days``: ``[day, account's masked number, usd, trades closed, of them green]``. Read-only, owner-only, refused
+    while the lab is off."""
+    if not copilot.settings().enabled:
+        raise HTTPException(503, "Copilot Lab is off.")
+    from app.ai.copilot_book import _not_webull
+    from app.engine.robinhood_book import mask
+    from app.models import Account, Trade
+    sums: dict[tuple[str, str | None], list] = {}
+    for closed_at, usd, last4 in db.exec(select(Trade.closed_at, Trade.realized_pnl, Account.last4).join(Account, Account.id == Trade.account_id)
+                                         .where(_not_webull()).where(col(Trade.closed_at).is_not(None))
+                                         .where(col(Trade.realized_pnl).is_not(None))).all():
+        row = sums.setdefault((closed_at.date().isoformat(), mask(last4)), [0, 0, 0])
+        row[0] += usd
+        row[1] += 1
+        row[2] += usd > 0
+    return {"today": datetime.fromtimestamp(today._now(), ET).date().isoformat(),
+            "days": [[day, account, round(float(usd), 2), count, green]
+                     for (day, account), (usd, count, green) in sorted(sums.items(), key=lambda item: (item[0][0], item[0][1] or ""))]}
 
 
 @router.get("/desk/sparks")

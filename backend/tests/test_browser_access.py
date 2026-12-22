@@ -81,6 +81,48 @@ def test_route_inventory_is_exhaustive():
         assert allowed <= DOMAIN_ROUTES
 
 
+def test_contract_decisions_are_owner_only(boundary, monkeypatch):
+    from app.engine import contract_decisions as tracker
+    from tests.test_contract_decisions import URL, idea
+
+    saves = []
+    monkeypatch.setattr(tracker, "allowed", lambda: True)
+    monkeypatch.setattr(tracker, "history", lambda: saves)
+    monkeypatch.setattr(tracker, "save", lambda decision: saves.append(decision.symbol) or {"saved": True})
+    monkeypatch.setattr(tracker, "resume", lambda: None)
+    data = idea()
+    assert boundary.public.get(URL).status_code == 401
+    assert boundary.public.post(URL, json=data).status_code == 401
+    assert signin(boundary).status_code == 200
+    assert boundary.public.get(URL).status_code == 403
+    assert boundary.public.post(URL, json=data).status_code == 403
+    assert boundary.owner.post(URL, json=data, headers={"x-tj-csrf": "invalid"}).status_code == 403
+    assert boundary.owner.get(URL).json() == {"decisions": []}
+    assert boundary.owner.post(URL, json=data).status_code == 200
+    assert boundary.owner.get(URL).json() == {"decisions": ["NBIS"]}
+
+
+def test_stock_choices_stay_private(boundary, monkeypatch):
+    from app.engine import contract_decisions, stock_choices
+    from tests.test_stock_choices import URL, idea
+
+    monkeypatch.setattr(contract_decisions, "allowed", lambda: True)
+    monkeypatch.setattr(stock_choices, "history", lambda: [])
+    monkeypatch.setattr(stock_choices, "lock", lambda p: {"choice": p.choice})
+    monkeypatch.setattr(stock_choices, "review", lambda op: {"operation": str(op)})
+    data = idea()
+    review = f"{URL}/{data['operation']}/review"
+    assert boundary.public.get(URL).status_code == 401
+    assert signin(boundary).status_code == 200
+    assert boundary.public.get(URL).status_code == 403
+    for path in (URL, review):
+        assert boundary.public.post(path, json=data).status_code == 403
+        assert boundary.owner.post(path, json=data, headers={"x-tj-csrf": "invalid"}).status_code == 403
+    assert boundary.owner.get(URL).json() == []
+    assert boundary.owner.post(URL, json=data).json() == {"choice": data["choice"]}
+    assert boundary.owner.post(review).json() == {"operation": data["operation"]}
+
+
 def test_fake_headers_and_anonymous_requests_never_query_fills(boundary):
     queried = []
     event.listen(boundary.engine, "before_cursor_execute", lambda _, __, statement, *rest: queried.append(statement.lower()))
@@ -508,3 +550,27 @@ def test_stream_revalidation_does_not_spend_request_budget(boundary):
     with Session(boundary.engine) as db:
         assert db.get(AccessLoginLimit, access.digest("requests:dot")).attempts == 240
     assert boundary.public.get("/access/me").status_code == 429
+
+
+def test_blind_level_replay_requires_owner_including_the_results_view(boundary, monkeypatch):
+    from app.engine import level_replay
+
+    url = "/market-context/level-replay"
+    payload = {"id": 1, "kind": "pass", "side": None}
+    writes = []
+    monkeypatch.setattr(level_replay, "view", lambda: {"current": {"id": 1}})
+    monkeypatch.setattr(level_replay, "results", lambda: {"rows": []})
+    monkeypatch.setattr(level_replay, "save", lambda choice: writes.append(choice.id) or {"ok": True})
+    for path in (url, url + "/results"):
+        assert boundary.public.get(path).status_code == 401
+    assert boundary.public.post(url, json=payload).status_code == 401
+    assert signin(boundary).status_code == 200
+    for path in (url, url + "/results"):
+        assert boundary.public.get(path).status_code == 403
+    assert boundary.public.post(url, json=payload).status_code == 403
+    assert boundary.owner.post(url, json=payload, headers={"x-tj-csrf": "wrong"}).status_code == 403
+    assert not writes
+    assert boundary.owner.get(url).json() == {"current": {"id": 1}}
+    assert boundary.owner.get(url + "/results").json() == {"rows": []}
+    assert boundary.owner.post(url, json=payload).status_code == 200
+    assert writes == [1]

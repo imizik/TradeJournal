@@ -41,6 +41,7 @@ def three(*heavy, underlying="NBIS"):
 @pytest.fixture(autouse=True)
 def fresh(tmp_path, monkeypatch):
     monkeypatch.setattr(du, "PATH", tmp_path / "desk_unusual.json")
+    monkeypatch.setattr(du, "LOG_DIR", tmp_path / "desk_unusual_log")
     du.reset()
     yield
     du.reset()
@@ -365,3 +366,23 @@ def test_nothing_here_sends_pings_or_reads_robinhood():
                  "requests.post", "method: \"POST\"", "method: 'POST'", "ntfy", "telegram", "notification_policy")
     for text in sources:
         assert not [word for word in forbidden if word.lower() in text.lower()]
+
+
+def test_each_flag_is_logged_once_a_day_with_its_time_and_survives_a_restart(tmp_path, monkeypatch):
+    entry = {"symbol": "NVDA", "day": "2026-12-10", "read_at": 1000,
+             "contracts": [{"contract": "NVDA261218C00150000", "side": "call", "volume": 900, "open_interest": 100}],
+             "tickers": [{"side": "put", "today": 5000, "usual": 2000, "multiple": 2.5, "sessions": 20}]}
+    path = du.LOG_DIR / "2026-12-10.jsonl"
+    assert du.record_flags(entry) == 2
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [(r["kind"], r["key"], r["at"], r["symbol"]) for r in rows] == [
+        ("contract", "NVDA261218C00150000", 1000, "NVDA"), ("ticker", "NVDA:put", 1000, "NVDA")]
+    assert rows[0]["volume"] == 900 and rows[1]["multiple"] == 2.5
+    assert du.record_flags({**entry, "read_at": 1300}) == 0  # the same flag five minutes later is not news
+    du.reset()  # a restart reads the day's file before writing
+    more = {**entry, "read_at": 1600, "contracts": entry["contracts"] + [{"contract": "NVDA261218P00140000", "volume": 700}]}
+    assert du.record_flags(more) == 1 and len(path.read_text().splitlines()) == 3
+    assert du.record_flags({**entry, "day": "2026-12-11"}) == 2  # a new day starts over, in its own file
+    assert du.record_flags({**entry, "day": "2026-12-12", "read_at": None}) == 0  # a reading with no time is not a sighting
+    monkeypatch.setenv("UNUSUAL_LOG_ENABLED", "false")
+    assert du.record_flags({**entry, "day": "2026-12-14"}) == 0 and not (du.LOG_DIR / "2026-12-14.jsonl").exists()

@@ -28,7 +28,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.engine import scanner_rules as rules
-from app.engine import ntfy, phone, scanner_mail, tradier
+from app.engine import phone, scanner_mail, tradier
 from app.engine import shadow_exchange
 from app.engine import scanner_settings
 from app.engine.chart_feed import ChartFeedError
@@ -119,11 +119,11 @@ def push_path(candidate: ScannerCandidate) -> str:
 
 def _push(candidate: ScannerCandidate) -> str:
     """Best effort, sent once: a failed push never holds back the email record."""
-    if not ntfy.configured():
+    if not phone.configured():
         return "off"
     try:
-        ntfy.publish(*setup_push(candidate), path=push_path(candidate))
-    except ntfy.NtfyError as exc:
+        phone.ntfy_style("setup_scanner")(*setup_push(candidate), path=push_path(candidate))
+    except Exception as exc:  # noqa: BLE001 -- best effort: never lets a push error re-send the email
         log.warning("Setup push for %s not sent: %s", candidate.id, exc)
         return "failed"
     return "sent"

@@ -60,6 +60,10 @@ STALE_S = 900  # in the session, a name read longer ago than this is stale (thre
 GAP_S = 30  # seconds between names in a pass
 PATH = Path(__file__).resolve().parents[2] / "data" / "desk_unusual.json"
 ALIASES = {"SPXW": "SPX"}
+# Every flag the first time it is seen in a session, one JSON line a flag in a file a day, so that "did unusual activity
+# come before a move?" can be tested later on flags as they were shown, with their times. Nothing reads it back but the
+# de-duplication below; no ping, no page. ``UNUSUAL_LOG_ENABLED=false`` stops the writing.
+LOG_DIR = PATH.parent / "desk_unusual_log"
 
 RULE = (f"Unusual: a contract that has traded at least {VOL_OI:g}× its open interest today, and at least {MIN_VOLUME:,} "
         f"contracts; or a ticker whose call or put volume so far today, on its nearest two expiries after today, is at least "
@@ -72,6 +76,7 @@ _lock = threading.Lock()
 _entries: dict[str, dict] | None = None  # by symbol: its latest reading
 _running = False
 _history_cache: dict[tuple[str, date], dict | None] = {}
+_logged: tuple[str, set[str]] | None = None  # the day, and the flags already written for it
 
 
 # --------------------------------------------------------------------------- which names
@@ -256,6 +261,40 @@ def refresh(symbols: list[str], *, read: Callable[[str], dict] = _live_read, ope
             _load()[symbol] = entry
             snapshot = dict(_entries or {})
         _save(snapshot)
+        record_flags(entry)
+
+
+def record_flags(entry: dict) -> int:
+    """Append ``entry``'s flags not yet written for its day to that day's log; how many were written. Never raises."""
+    global _logged
+    if os.environ.get("UNUSUAL_LOG_ENABLED", "true").strip().lower() == "false" or not entry.get("read_at"):
+        return 0
+    day, path = entry["day"], LOG_DIR / f"{entry['day']}.jsonl"
+    rows = [{"kind": "contract", "key": c["contract"], **c} for c in entry.get("contracts") or []]
+    rows += [{"kind": "ticker", "key": f"{entry['symbol']}:{t['side']}", **t} for t in entry.get("tickers") or []]
+    try:
+        with _lock:
+            if _logged is None or _logged[0] != day:
+                seen = set()
+                if path.exists():  # a restart in the session must not write the morning's flags a second time
+                    for line in path.read_text().splitlines():
+                        try:
+                            seen.add(json.loads(line)["key"])
+                        except (ValueError, KeyError, TypeError):
+                            continue
+                _logged = (day, seen)
+            new = [r for r in rows if r["key"] not in _logged[1]]
+            if not new:
+                return 0
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+            with path.open("a") as file:
+                for r in new:
+                    file.write(json.dumps({"at": entry["read_at"], "day": day, "symbol": entry["symbol"], **r}, separators=(",", ":")) + "\n")
+            _logged[1].update(r["key"] for r in new)
+        return len(new)
+    except OSError:
+        log.warning("Unusual options flags could not be logged", exc_info=True)
+        return 0
 
 
 def _session(now: float) -> tuple[str, date]:
@@ -312,9 +351,9 @@ def _save(entries: dict[str, dict]) -> None:
 
 def reset() -> None:
     """Forget every reading in memory (tests)."""
-    global _entries, _running
+    global _entries, _running, _logged
     with _lock:
-        _entries, _running = None, False
+        _entries, _running, _logged = None, False, None
         _history_cache.clear()
 
 

@@ -648,6 +648,7 @@ for (const phone of [false, true]) test(`context shortcuts preserve holding sele
   await page.goto("/charts?symbol=MRVL");
   const shortcuts = page.getByRole("group", { name: "Chart context shortcuts" });
   const jump = shortcuts.getByRole("button", { name: "Holding context", exact: true });
+  if (phone) await page.getByRole("button", { name: "More chart controls" }).click();
   await expect(jump).toBeInViewport();
   if (!phone) await page.getByRole("button", { name: "Watchlist", exact: true }).click();
   await jump.click();
@@ -669,6 +670,7 @@ for (const phone of [false, true]) test(`context shortcuts preserve holding sele
     await holding.getByRole("button", { name: "Compare stock, group & market" }).click();
     await expect(page.getByRole("group", { name: "Peers", exact: true })).toBeInViewport();
     await page.getByRole("button", { name: "Close watchlist" }).click();
+    await page.getByRole("button", { name: "More chart controls" }).click();
   }
   await expect(shortcuts).toBeInViewport();
   await page.screenshot({ path: test.info().outputPath(`context-shortcuts-toolbar-${phone ? "phone" : "desktop"}.png`) });

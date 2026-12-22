@@ -2,6 +2,12 @@
 
 from datetime import UTC, date, datetime
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -13,6 +19,23 @@ from app.engine.chart_math import ET
 from app.models import MorningBriefingPacket, MorningBriefingRecord, RadarSetup
 
 DAY = date(2026, 11, 24)
+
+
+@pytest.fixture(autouse=True)
+def _far_source_live(monkeypatch):
+    """The flag mechanics below were written with both flag sources live; the far one is retired in production
+    (``RETIRED``, Dec 14, 2026) and ``test_the_retired_far_source_takes_no_new_trades`` covers that."""
+    monkeypatch.setattr(pg, "RETIRED", frozenset())
+
+
+def test_the_retired_far_source_takes_no_new_trades(tmp_path, monkeypatch):
+    monkeypatch.setattr(pg, "RETIRED", frozenset({"radar_flag_far"}))
+    w = World(tmp_path)
+    far = []
+    w.ground.flags = lambda day: [_flag("AMD", "10:30", "found")]
+    w.ground.pick_far = lambda symbol, direction, today: far.append(symbol) or contract(f"{symbol}261218C00090000")
+    rows = w.at("10:31")
+    assert far == [] and ("radar_flag_far", "AMD") not in rows and rows[("radar_flag_news", "AMD")]["state"] == "pending"
 HOURS = {"status": "open", "open": 570, "close": 960}
 
 
@@ -413,3 +436,12 @@ def test_the_far_contract_is_weeks_out_and_nearer_the_money():
     assert radar_setup.pick_contract("AMD", "up", DAY, options=options)["symbol"] == "NEAR"
     far = radar_setup.pick_far_contract("AMD", "up", DAY, options=options)
     assert far["symbol"] == "FAR60" and far["spread_pct"] < 5
+
+
+@pytest.mark.parametrize("module", ["app.engine.shadow_book", "app.engine.radar_scorecard", "app.routers.radar"])
+def test_radar_modules_import_on_their_own(module):
+    """Jobs outside the API process (research, reviews) import these first: a cycle through proving_ground lost them
+    every Radar read (``copilot tool get_radar_today failed: ImportError``, December 2026)."""
+    out = subprocess.run([sys.executable, "-c", f"import {module}"], cwd=Path(__file__).resolve().parents[1],
+                         env={**os.environ, "DATABASE_URL": "sqlite://"}, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-800:]

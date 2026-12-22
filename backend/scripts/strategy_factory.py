@@ -11,8 +11,8 @@ exam on the locked holdout) and appends the result to `research/ledger.jsonl`.
 a brief (`app/engine/factory_brief.py`), they are judged, and the week's
 report goes to `research/reports/`; `notify` sends its summary to the phone.
 The idea model answers the brief `--dry-run` wrote, and `--answer` judges that
-answer. `--use-api`, which `scripts/factory_week.sh` passes every week, asks Claude
-through the Anthropic API on API credits instead; a Claude Code session can answer
+answer. The weekly wrapper uses signed-in Codex (`--codex`). `--use-api` asks the selected model
+through its API on API credits instead; a Claude Code session can answer
 by hand (`/factory-week`).
 See docs/strategy-factory.md.
 
@@ -20,7 +20,7 @@ The live ledger is on branch factory/ledger, in the factory checkout
 (`scripts/factory_week.sh` runs there weekly); `run` and `week` refuse to write
 the default ledger from any other branch. Bars are Alpaca SIP minute bars from
 the local cache: `prepare` fills it and needs the Alpaca key, `week` calls
-Claude through the API only with `--use-api`, which needs the Anthropic key, `notify` needs
+the selected API only with `--use-api`, which needs its key, `notify` needs
 FACTORY_NTFY_URL, and `run` and `ledger` never touch the network.
 
 Usage:
@@ -46,6 +46,7 @@ import pickle
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -323,59 +324,45 @@ def command_run(args: argparse.Namespace, store: BarStore, progress: Callable[[s
 Proposer = Callable[[str, str], tuple[dict[str, Any], str]]
 
 
+def codex_proposer(system: str, text: str) -> tuple[dict[str, Any], str]:
+    """Use the Mac's signed-in Codex plan without passing journal credentials or loading .env."""
+    home = Path.home()
+    node = home / ".local/node/bin"
+    env = {"HOME": str(home), "PATH": f"{node}:/usr/bin:/bin:/usr/sbin:/sbin"}
+    with tempfile.TemporaryDirectory() as folder:
+        schema, answer = Path(folder) / "schema.json", Path(folder) / "ideas.json"
+        schema.write_text(json.dumps(IDEAS_SCHEMA))
+        cmd = [str(node / "codex"), "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral",
+               "--skip-git-repo-check", "--sandbox", "read-only", "--model", "gpt-6.2-sol",
+               "-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
+               "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0", "-c", "mcp_servers={}",
+               "-c", "features.skip_host_skill_discovery=true", "--output-schema", str(schema),
+               "--output-last-message", str(answer)]
+        for feature in ("shell_tool", "plugins", "hooks", "multi_agent", "memories", "view_image",
+                        "apps", "browser_use", "computer_use", "image_generation", "code_mode_host",
+                        "workspace_dependencies", "sleep_tool", "goals", "tool_suggest", "multi_agent_v2"):
+            cmd.extend(["--disable", feature])
+        try:
+            subprocess.run([*cmd, "-"], input=system + "\n\n" + text, text=True, cwd=folder, env=env,
+                           timeout=900, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            result = json.loads(answer.read_text())
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise SystemExit("Codex proposal failed. Check the Mac CLI and ChatGPT sign-in.") from exc
+        if answer_problem(result):
+            raise SystemExit("Codex returned an invalid strategy proposal.")
+        return result, "Codex (gpt-6.2-sol)"
+
+
 def claude_proposer(system: str, text: str) -> tuple[dict[str, Any], str]:
-    """Ask the idea model for this week's candidates through the Anthropic API,
-    on API credits (`week --use-api`); returns its answer and a usage note."""
-    import anthropic
-    from app.ai import copilot, copilot_spend
+    """Ask the weekly idea model through the same provider and monthly budget as journal reviews."""
+    from app.ai import api_runner
 
-    exceeded, monthly_spent, monthly_cap = copilot_spend.monthly_status()
-    if exceeded:
-        copilot_spend.record_refused(kind="strategy_factory", source="strategy_factory", backend="api_background",
-                                     code="monthly_budget")
-        raise SystemExit(copilot_spend.monthly_budget_message(monthly_spent, monthly_cap))
-
-    model = os.environ.get("FACTORY_MODEL", IDEA_MODEL)
-    client = anthropic.Anthropic(base_url="https://api.anthropic.com")
     try:
-        # Streaming, because adaptive thinking on a long brief can outlast a plain request.
-        with client.beta.messages.stream(
-            model=model,
-            max_tokens=64000,
-            system=system,
-            messages=[{"role": "user", "content": text}],
-            thinking={"type": "adaptive"},
-            output_config={"effort": "high", "format": {"type": "json_schema", "schema": IDEAS_SCHEMA}},
-            # A policy decline is re-run on Anthropic's recommended fallback model.
-            betas=["server-side-fallback-2026-07-01"],
-            extra_body={"fallbacks": "default"},
-        ) as stream:
-            message = stream.get_final_message()
-    except anthropic.AuthenticationError as exc:
-        raise SystemExit(f"The Anthropic key was refused: {exc}") from exc
-    except anthropic.RateLimitError as exc:
-        raise SystemExit(f"The Anthropic API is rate-limiting this key; try again later: {exc}") from exc
-    except anthropic.APIStatusError as exc:
-        raise SystemExit(f"The Anthropic API returned {exc.status_code}: {exc}") from exc
-    except anthropic.APIConnectionError as exc:
-        raise SystemExit(f"Could not reach the Anthropic API: {exc}") from exc
-    usage = message.usage
-    usage_dict = {key: int(getattr(usage, key, 0) or 0)
-                  for key in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")}
-    used_model = message.model or model
-    copilot_spend.record(
-        {"backend": "api_background", "model": used_model, "rounds": 1, "usage": usage_dict,
-         "cost_usd": copilot.cost_usd(used_model, usage_dict)},
-        kind="strategy_factory", source="strategy_factory",
-        error=(None if message.stop_reason not in ("refusal", "max_tokens") else message.stop_reason),
-    )
-    if message.stop_reason == "refusal":
-        category = getattr(message.stop_details, "category", None) if message.stop_details else None
-        raise SystemExit(f"The idea model declined this week's brief (category {category}); nothing was run.")
-    if message.stop_reason == "max_tokens":
-        raise SystemExit("The idea model ran out of room before answering; nothing was run.")
-    answer = json.loads(next(block.text for block in message.content if block.type == "text"))
-    return answer, f"{used_model}, {usage.input_tokens:,} tokens in and {usage.output_tokens:,} out"
+        answer = api_runner.ask(system, text, IDEAS_SCHEMA, model=os.environ.get("FACTORY_MODEL", IDEA_MODEL),
+                                max_tokens=64000, effort="high", kind="strategy_factory", source="strategy_factory")
+    except (api_runner.ApiUnavailable, api_runner.ApiCallFailed) as exc:
+        raise SystemExit(str(exc)) from exc
+    return answer.data, f"{answer.model}, {answer.input_tokens:,} tokens in and {answer.output_tokens:,} out"
 
 
 def answer_file(path: Path, author: str) -> Proposer:
@@ -660,7 +647,8 @@ def main(
                                                   "a Claude Code session; no API call")
     week.add_argument("--answer-by", default="Claude in a Claude Code session",
                       help="who wrote --answer, for the report")
-    week.add_argument("--use-api", action="store_true", help="ask Claude through the Anthropic API instead, "
+    week.add_argument("--codex", action="store_true", help="ask the signed-in local Codex CLI")
+    week.add_argument("--use-api", action="store_true", help="ask the selected API instead, "
                                                              "on API credits")
     week.add_argument("--budget", type=_at_least_one, help="candidates this run may add, in place of what is left "
                                                             "of this week's three (a run you ask for)")
@@ -673,9 +661,9 @@ def main(
     args = parser.parse_args(argv)
     if args.command == "week":
         ways = [flag for flag, given in (("--dry-run", args.dry_run), ("--answer", args.answer is not None),
-                                         ("--use-api", args.use_api)) if given]
+                                         ("--use-api", args.use_api), ("--codex", args.codex)) if given]
         if len(ways) != 1:
-            parser.error("week needs exactly one of --dry-run, --answer FILE or --use-api "
+            parser.error("week needs exactly one of --dry-run, --answer FILE, --codex or --use-api "
                          f"(given: {' '.join(ways) or 'none'})")
         if args.schema_out is not None and args.brief_out is None:
             parser.error("--schema-out goes with --dry-run --brief-out")
@@ -701,7 +689,8 @@ def main(
         return command_notify(args, sender or publish)
     store = BarStore((source_factory or AlpacaCache)(), args.out, progress)
     if args.command == "week":
-        chosen = proposer or (claude_proposer if args.use_api else answer_file(args.answer, args.answer_by))
+        chosen = proposer or (codex_proposer if args.codex else claude_proposer if args.use_api
+                              else answer_file(args.answer, args.answer_by))
         return command_week(args, store, progress, chosen)
     return command_run(args, store, progress)
 

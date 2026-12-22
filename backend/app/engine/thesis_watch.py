@@ -4,7 +4,7 @@ on, tell him once and offer the re-check.
 Off unless ``THESIS_WATCH_ENABLED=true``. Runs as its own task in the API process (``app/main.py``), ticking every
 minute and passing every ``PASS_MINUTES`` inside the regular session plus once at ``MORNING_HOUR`` New York on a
 trading day. The watched set is the symbols with an active thesis memory, the open copilot investigations' symbols
-and the open positions (Webull left out, as the book does), held symbols first, at most ``MAX_SYMBOLS``.
+(touched in the last ``STALE_DAYS``) and the open positions (Webull left out, as the book does), held symbols first, at most ``MAX_SYMBOLS``.
 
 A pass makes one batched news read and one batched quote read for that set, and reads earnings from the events cache
 only; nothing here is a market read the app does not already do. Three triggers:
@@ -58,6 +58,8 @@ TICK_SECONDS = 60
 PASS_MINUTES = 15
 MORNING_HOUR = 8
 MAX_SYMBOLS = 25
+# Dec 14, 2026: a Nov 11 investigation was still pinging "since your investigation's evidence" a month later.
+STALE_DAYS = 14
 MOVE_PCT_DEFAULT = 4.0
 DAILY_CAP_DEFAULT = 4
 EARNINGS_WITHIN_DAYS = 2
@@ -194,9 +196,10 @@ def _evidence_as_of(record: CopilotInvestigation) -> datetime | None:
     return latest
 
 
-def watched_set(db: Session, limit: int = MAX_SYMBOLS) -> list[Watched]:
+def watched_set(db: Session, limit: int = MAX_SYMBOLS, *, now: datetime | None = None) -> list[Watched]:
     """Held symbols first (alphabetical), then open investigations newest first, then thesis memories; cut at
-    ``limit``. A symbol held and investigated is one entry carrying both."""
+    ``limit``. A symbol held and investigated is one entry carrying both. An investigation untouched for
+    ``STALE_DAYS`` (by ``updated_at``) is left out: a held symbol is still watched, measured from the prior close."""
     from sqlmodel import select as _select
     from app.ai.copilot_book import _not_webull
     from app.engine import jo_briefing
@@ -212,12 +215,18 @@ def watched_set(db: Session, limit: int = MAX_SYMBOLS) -> list[Watched]:
         row = entry(ticker.upper())
         row.held = True
         row.reasons.append("held")
+    fresh_after = (now or datetime.now(UTC)).astimezone(UTC).replace(tzinfo=None) - timedelta(days=STALE_DAYS)
     open_records = db.exec(select(CopilotInvestigation).where(CopilotInvestigation.status == "open",
-                                                             col(CopilotInvestigation.symbol).is_not(None))
+                                                             col(CopilotInvestigation.symbol).is_not(None),
+                                                             CopilotInvestigation.updated_at >= fresh_after)
                            .order_by(col(CopilotInvestigation.updated_at).desc())).all()
     # The owner's own latest open investigation is the one the ping re-checks; a research job's output (a
     # reassessment's result) stands in only when he has none, and is never reassessed itself.
     for record in sorted(open_records, key=lambda r: r.source != "copilot"):
+        if record.source != "copilot" and record.symbol.upper() not in by_symbol:
+            # A research job's output never adds a symbol by itself: each fired trigger queues a reassessment, whose
+            # new record would otherwise keep re-arming the watch on a name he neither holds nor asked about.
+            continue
         row = entry(record.symbol.upper())
         if row.investigation is None:
             as_of = _evidence_as_of(record)
@@ -339,7 +348,7 @@ class ThesisWatch:
     def run_pass(self, now: datetime, since: datetime) -> dict:
         today = now.astimezone(ET).date()
         with Session(self.engine) as db:
-            rows = watched_set(db)
+            rows = watched_set(db, now=now)
         symbols = [r.symbol for r in rows]
         result = {"day": today.isoformat(), "watched": symbols, "fired": [], "skipped": [], "issues": []}
         if not rows:

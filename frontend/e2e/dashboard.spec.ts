@@ -4,7 +4,7 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { RadarFeed } from "../lib/radar";
 import type { Trade } from "../lib/api";
-import { closedInPeriod, recentCloses, weekStart } from "../lib/dashboardSummary";
+import { closedInPeriod, periodStart, realizedOn, recentCloses, weekStart } from "../lib/dashboardSummary";
 
 const API = `http://127.0.0.1:${Number(process.env.E2E_BACKEND_PORT || 8099)}`;
 const backend = path.resolve(__dirname, "../../backend");
@@ -26,6 +26,24 @@ test("summary uses ET calendar dates, Monday weeks, complete P&L and close order
   expect(closedInPeriod([trade("bad", "2026-10-11", NaN)], "2026-10-11", "2026-10-11").pnl).toBeNull();
   expect(recentCloses([...rows, trade("no-date", null, null)]).map((t) => t.id)).toEqual(["future", "close", "expiry", "mon", "sun"]);
   expect(rows[0].id).toBe("sun"); // Never reorder the shared source array.
+});
+
+test("performance periods are New York dates that never spill past a short month", () => {
+  expect(periodStart("ALL", "2026-12-22")).toBeNull();
+  expect(periodStart("1D", "2026-12-22")).toBe("2026-12-22");
+  expect(periodStart("1W", "2026-01-03")).toBe("2025-12-28"); // seven dates with today
+  expect(periodStart("1M", "2026-12-22")).toBe("2026-11-23");
+  expect(periodStart("1M", "2026-03-31")).toBe("2026-03-01"); // all of March, not from March 3
+  expect(periodStart("3M", "2026-01-15")).toBe("2025-10-16");
+  expect(periodStart("YTD", "2026-12-22")).toBe("2026-01-01");
+  expect(periodStart("1Y", "2028-02-29")).toBe("2027-03-01");
+});
+
+test("a trade's P&L lands on the day it closed and on no other", () => {
+  const swing = { opened_at: "2026-10-05T10:00:00", closed_at: "2026-10-07T11:00:00", realized_pnl: 500, status: "closed" } as Trade;
+  expect(realizedOn(swing, "2026-10-05")).toBeNull();
+  expect(realizedOn(swing, "2026-10-07")).toBe(500);
+  expect(realizedOn({ ...swing, status: "open", closed_at: null, realized_pnl: 75 }, "2026-10-05")).toBeNull();
 });
 
 test("owner foundation has compact hierarchy, reachable details and phone layout", async ({ page }) => {
@@ -67,6 +85,10 @@ test("owner foundation has compact hierarchy, reachable details and phone layout
   await page.screenshot({ path: test.info().outputPath("dashboard-foundation-desktop.png"), animations: "disabled" });
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  const phoneBook = page.getByRole("region", { name: "Your journal" });
+  await expect(phoneBook.getByText("+$830.00", { exact: true }).filter({ visible: true })).toBeInViewport();
+  const firstPosition = page.getByRole("region", { name: "Active Options" }).getByRole("link", { name: "AAPL" }).first();
+  expect((await firstPosition.boundingBox())!.y).toBeLessThan((await page.getByTestId("radar-preview").boundingBox())!.y);
   await page.screenshot({ path: test.info().outputPath("dashboard-foundation-phone.png"), animations: "disabled" });
   await details.locator(":scope > summary").click();
   await expect(summary).toBeVisible();
@@ -94,7 +116,7 @@ test("owner foundation has compact hierarchy, reachable details and phone layout
   const trades = await (await page.request.get("/api/backend/trades")).json() as Trade[];
   const rnxt = trades.find((trade) => trade.ticker === "RNXT")!;
   await page.goto(`/daily/${rnxt.opened_at.slice(0, 10)}`);
-  const rnxtRow = page.getByRole("row").filter({ has: page.getByRole("link", { name: "RNXT", exact: true }) });
+  const rnxtRow = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: "RNXT", exact: true }) });
   await expect(rnxtRow.getByText("+$180.00", { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -178,6 +200,8 @@ test("dashboard Radar preview reads a bounded dated feed without changing visits
   await preview.getByRole("button", { name: "Refresh Radar" }).click();
   await expect(preview).toContainText("Radar is off. Recording is not enabled.");
   await expect(preview.locator("li")).toHaveCount(0);
+  await expect(page.getByText("Roth IRA · Options", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
   await expect(page.getByLabel("Dashboard filters", { exact: true }).getByRole("link", { name: "Options", exact: true })).toHaveAttribute("aria-current", "true");
   expect(writes).toEqual([]);
 });

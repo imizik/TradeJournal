@@ -9,6 +9,7 @@ import type { PlanPosition } from "@/components/dashboard/PlansCard";
 import type { AlertFeedback } from "@/lib/alertFeedback";
 import { api, apiUrl } from "@/lib/api";
 import { deskGet } from "@/lib/deskMinute";
+import type { PnlDay } from "@/lib/pnlPeriods";
 import { UUID_RE, readDeepLink, type ExitLesson, type InvestigationSummary, type PlanBoardLevel, type PlanBoardRow, type PlansBoard } from "@/lib/copilot";
 import type { OptionTerms } from "@/lib/optionStanding";
 import type { RadarRating } from "@/lib/radar";
@@ -36,7 +37,9 @@ export type DeskHooks = { command: DeskCommand | null; onThread(thread: DeskThre
   /** Something at the top of the thread still asks for an answer: a conversation opens there, not on its latest turn. */
   holdTop?: boolean;
   /** The latest question and its finished answer, so the Context pane can follow the ticker they are about. */
-  onAnswer?(text: string | null): void };
+  onAnswer?(text: string | null): void;
+  /** The conversation being loaded, before it shows; null when it was not opened after all (a turn is running, a failed read). */
+  onOpening?(id: string | null): void };
 
 /** The thread list's groups, in order: what needs a decision first, what is only being watched last. */
 export type DeskGroup = "pinned" | "act" | "near" | "draft" | "new" | "watch";
@@ -74,7 +77,7 @@ export type DeskThread = {
   changedAt: number | null;
   /** A row with a position or a plan: how often the desk checks in on its symbol (``HORIZONS``); null for any other row. */
   horizon: DeskHorizon | null;
-  /** After 16:00 New York on a weekday, a row its horizon asks about today: its close-of-day question (the decision
+  /** After the close on a weekday (``afterClose``), a row its horizon asks about today: its close-of-day question (the decision
    * bar's; ``plan_ask`` is a position with no plan, asked once) and the first words of today's answer once one is saved. */
   close: { kind: "position" | "plan" | "plan_ask" | "exit"; question: string; reviewed: string | null } | null;
   /** The open trade whose fill waits to be linked to a plan (a position the link ping offers plans for, or the plan the
@@ -117,8 +120,10 @@ export type DeskBook = {
   tick?: { quote: string; scale: number; cost: number; quantity: number; sign: 1 | -1 } | null;
   /** A long option bought at more than one price: its open lots [contracts, dollars a contract], oldest first. */
   lots?: [number, number][] | null;
-  /** For an option: the next trading day (market calendar, holidays known) and the size guard's cap, from the server. */
+  /** For an option: the next trading day (market calendar, holidays known), today's regular close as a minute of the New
+   * York day (780 on an early close; null when closed or unknown) and the size guard's cap, from the server. */
   next_session?: string | null;
+  session_close?: number | null;
   size_cap?: number;
   /** A held option's terms for its standing (``_option_terms`` / ``_live_terms`` in copilot_desk.py; ``optionStanding`` in
    * optionStanding.ts): contract, side, size, cost a contract and the Greeks with their source and time. Null for a stock. */
@@ -388,11 +393,15 @@ export function deskDecision(row: DeskActRow) {
 export const decisionChoice = (text: string): DeskDecision["choice"] | null =>
   text.startsWith("Holding.") ? "holding" : text.startsWith("Exiting.") ? "exiting" : null;
 
-/** After the regular close (16:00 New York) on a weekday, by ``at`` (an ISO time); holidays and early closes are not known here. */
+/** The NYSE's published 13:00 closes from here on: the server's ``factory_data.NYSE_EARLY_CLOSES``, which a backend test holds this to. */
+const EARLY_CLOSES = ["2026-12-24", "2027-11-26"];
+
+/** After the regular close on a weekday, by ``at`` (an ISO time): 16:00 New York, 13:00 on an early close. Full holidays are not known here. */
 export function afterClose(at: string) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "2-digit", hourCycle: "h23" })
     .formatToParts(new Date(at)).map(p => [p.type, p.value]));
-  return !["Sat", "Sun"].includes(parts.weekday) && Number(parts.hour) >= 16;
+  const close = EARLY_CLOSES.includes(new Date(at).toLocaleDateString("en-CA", { timeZone: "America/New_York" })) ? 13 : 16;
+  return !["Sat", "Sun"].includes(parts.weekday) && Number(parts.hour) >= close;
 }
 
 /** A close-of-day question skipped for the day, remembered in this browser only (``day`` is New York's, YYYY-MM-DD). */
@@ -707,6 +716,19 @@ export async function getDeskSession(signal?: AbortSignal): Promise<DeskSession>
   return body as DeskSession;
 }
 
+// --------------------------------------------------------------------------- the book's tax line
+
+/** ``GET /copilot/desk/tax`` (``app/engine/tax_line.py``): a year's realized P&L by account and what to set aside from
+ * the taxed ones at ``rate`` percent. Until filing day last year is first, then this one. */
+export type DeskTaxYear = { year: number; realized: number; taxable: number; set_aside: number;
+  accounts: { label: string; usd: number; taxed: boolean }[] };
+export type DeskTax = { rate: number; years: DeskTaxYear[] };
+export const getDeskTax = () => watchCall<DeskTax>("/copilot/desk/tax");
+/** Closed P&L by New York day and account (``GET /copilot/desk/pnl``), summed by period in ``lib/pnlPeriods.ts``. */
+export type DeskPnlRead = { today: string; days: PnlDay[] };
+export const getDeskPnl = () => watchCall<DeskPnlRead>("/copilot/desk/pnl");
+export const saveTaxRate = (rate: number) => watchCall<DeskTax>("/copilot/desk/tax", { method: "PUT", body: JSON.stringify({ rate }) });
+
 // --------------------------------------------------------------------------- the alert scorecard
 
 /** What one alert's contracts did after it (``GET /copilot/desk/scorecard``); dollars, against selling at the alert. */
@@ -977,7 +999,7 @@ const nyClock = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString
  *    session read's; a rating on the phone or the desk counts as the decision);
  * 2. a confirmed plan's level reached: a position past its invalidation, or an armed plan whose entry or invalidation
  *    was hit today (``plans``); or a card waiting for Confirm or Dismiss;
- * 3. before the close, an option that expires today, with or without a plan (after 16:00 it has expired);
+ * 3. before the close, an option that expires today, with or without a plan (after it, it has expired);
  * 4. before the close, the fills waiting to link to a plan (one item).
  * Within a rank the thread list's order holds. An item about a ticker the owner opened today (``opened``: symbol to
  * epoch seconds of the latest open) clears itself: an alert or a level hit before that open, anything else for the day.

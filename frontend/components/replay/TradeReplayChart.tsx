@@ -15,6 +15,8 @@ const clockFmt = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York"
 const dayFmt = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric" });
 const TONE: Record<ReplayEvent["tone"], string> = { buy: "#2bc9a4", sell: "#ee617a", ping: "#f4c66b", muted: "#6b7280", rule: "#a78bfa" };
 
+const AROUND = 30; // bars either side of the trade in the first view
+
 type Parts = { chart: IChartApi; candles: ISeriesApi<"Candlestick">; vwap: ISeriesApi<"Line">; option: ISeriesApi<"Line"> | null;
   markers: ISeriesMarkersPluginApi<Time>; lines: IPriceLine[] };
 
@@ -90,15 +92,15 @@ export default function TradeReplayChart({ replay, events, index }: { replay: Tr
     }
     const shown = events.filter(e => e.index <= index).map(e => marker(e, bars[e.index].time));
     p.markers.setMarkers(shown.sort((a, b) => (a.time as number) - (b.time as number)));
-    // First view: the whole trade on a wide screen, about 150 bars around the playhead on a phone. After that the
-    // view is his to pan and zoom; it only moves when the playhead runs off either edge.
+    // First view: the trade itself, first fill to last with 30 bars either side. After that the view is his
+    // to pan and zoom; it only moves when the playhead runs off either edge.
     const scale = p.chart.timeScale();
     const range = scale.getVisibleLogicalRange();
     if (fitted.current !== replay || !range) {
       fitted.current = replay;
-      const width = (host.current?.clientWidth ?? 0) < 640 ? Math.min(150, bars.length) : bars.length;
-      const from = width >= bars.length ? 0 : Math.max(0, Math.min(bars.length - width, index - width * 0.6));
-      scale.setVisibleLogicalRange({ from: from - 1, to: from + width + 1 });
+      const at = events.filter(e => e.kind === "fill").map(e => e.index);
+      const first = at.length ? Math.min(...at) : 0, end = at.length ? Math.max(...at) : bars.length - 1;
+      scale.setVisibleLogicalRange({ from: Math.max(-1, first - AROUND), to: Math.min(bars.length, end + AROUND) });
     } else if (index > range.to - 1 || index < range.from + 1) {
       const width = range.to - range.from;
       scale.setVisibleLogicalRange({ from: index - width * 0.7, to: index + width * 0.3 });

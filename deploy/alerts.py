@@ -30,7 +30,7 @@ ENV_FILE = Path("/etc/tradejournal/alerts.env")
 STATE_FILE = Path("/var/lib/tradejournal/alerts/state.json")
 
 # How long a problem must last before it is worth waking a phone. A deploy
-# restarts the API for about a minute; the five-minute Gmail timer retries.
+# restarts the API for about a minute; a failed Gmail check retries after five.
 API_GRACE = 5 * 60
 GMAIL_GRACE = 10 * 60
 TIMER_GRACE = 15 * 60
@@ -81,7 +81,7 @@ TIMERS = {
     "tradejournal-backup.timer": "Nightly backup",
     "tradejournal-offsite-backup.timer": "Offsite backup",
     "tradejournal-sync-pipeline.timer": "Scheduled Sync Everything",
-    "tradejournal-gmail-sync.timer": "Five-minute Gmail check",
+    "tradejournal-gmail-sync.timer": "Scheduled Gmail check",
     "tradejournal-options-snapshot.timer": "After-close options snapshot",
     "tradejournal-rvol-history.timer": "Morning relative volume history",
     "tradejournal-market-context.timer": "Earnings and VIX for Jo",

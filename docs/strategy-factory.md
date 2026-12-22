@@ -4,7 +4,7 @@ A pipeline that judges trading ideas automatically and records every one it
 judges. Searching many variations always turns up a few that look good by
 luck, so the factory's main job is to throw those out before anyone trades
 them. Step 1 is the rules engine, the gates and the ledger; step 2 is
-[the weekly loop](#the-weekly-loop), where Claude proposes the next ideas
+[the weekly loop](#the-weekly-loop), where the idea model proposes the next ideas
 from the ledger every Sunday; step 3, paper trading whatever passes, is not
 built yet ([what comes next](#what-comes-next)).
 
@@ -96,7 +96,7 @@ describe the stricter accounting needed before adding an interactive writer.
 
 ## The weekly loop
 
-Every Sunday at 10:00 (New York time on this Mac) launchd runs
+Every Sunday at 10:00 (Mac local time) launchd runs
 `scripts/factory_week.sh` in the factory checkout, `/Users/user/TradeJournal-factory`:
 
 1. Merge `origin/main` into `factory/ledger`, so new families and fixes
@@ -118,17 +118,20 @@ Every Sunday at 10:00 (New York time on this Mac) launchd runs
    and pushed first (marked incomplete), since those candidates count toward
    the bar; a checkout with uncommitted or untracked files does not start.
 
-The idea model is the Anthropic API on API credits (`week --use-api`): Opus at
-high effort, with no tools, reading the brief and answering in `IDEAS_SCHEMA`:
-each idea's title, hypothesis, what it builds on and changes, and whether it came
-from the evidence; its lessons; and building blocks it wants. An error, no answer,
-a refusal or a spent monthly AI budget (`AI_MONTHLY_BUDGET_USD`) stops the week
-before anything is judged. The key is
-`ANTHROPIC_API_KEY` in `backend/.env`.
+The default weekly run asks the signed-in Codex CLI at
+`~/.local/node/bin/codex` (`week --codex`) in an empty temporary directory
+with a read-only sandbox, shell and web search disabled. It uses ChatGPT plan
+limits. The CLI receives the brief and `IDEAS_SCHEMA`. Missing authentication,
+a timeout or a malformed answer stops the run before judging. There is no
+automatic API fallback.
+
+Explicit `--use-api` uses the [selected API](copilot-lab.md#choosing-the-ai-provider)
+and its budget and credentials in the factory checkout. The VPS menu cannot
+change a separate Mac checkout.
 
 ```bash
 cd /Users/user/TradeJournal-factory
-bash scripts/factory_week.sh                                  # run the week now, on API credits
+bash scripts/factory_week.sh                                  # run the week now with Codex
 backend/.venv/bin/python backend/scripts/strategy_factory.py week --dry-run   # print the brief only
 launchctl bootout gui/$(id -u)/com.tradejournal.strategy-factory             # pause the schedule
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tradejournal.strategy-factory.plist  # resume
@@ -136,7 +139,7 @@ tail -f ~/Library/Logs/tradejournal-strategy-factory.log
 ```
 
 The Mac has to be awake for launchd to start the run; one missed while it
-slept runs at the next wake. The run needs `ANTHROPIC_API_KEY`, the Alpaca
+slept runs at the next wake. The run needs the Alpaca
 keys and `FACTORY_NTFY_URL` (with `FACTORY_NTFY_TOKEN` when the topic has one)
 in the main checkout's `backend/.env`, which the factory checkout links to,
 as it links `backend/.venv` and `backend/data/alpaca_cache`.

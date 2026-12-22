@@ -47,6 +47,8 @@ from app.engine import expression_recorder
 from app.engine import fill_interrupts as rules
 from app.engine.analytics import wall_time
 from app.engine.chart_math import ET
+from app.engine.desk_events import market_closures, trading_days_until
+from app.engine.factory_data import NYSE_EARLY_CLOSES
 from app.engine.options_positioning import YEAR_SECONDS, expires_at, primary_root
 
 log = logging.getLogger(__name__)
@@ -207,7 +209,7 @@ def _last_close(db: Session, account_id, moment: datetime) -> tuple[datetime, fl
 
 def _held(position: list[dict], expiry: date | None) -> dict | None:
     """One open long position's parts: contracts, average cost, premium paid in, its first buy, and whether the cut
-    line covers it (``fill_interrupts.cut_line`` on that first buy: 3 days or less to expiry when it was bought)."""
+    line covers it (``fill_interrupts.cut_line`` on that first buy: ``short_dated`` when it was bought)."""
     lots = rules.open_lots(position) if position else None
     if not (lots and lots["open"] > rules.EPS and lots["direction"] == "long" and lots["avg_cost"] is not None):
         return None
@@ -230,7 +232,7 @@ def guards(db: Session, held: list[list[dict]], *, expiry: date | None, moment: 
     for position in held:
         if position and (parts := _held(position, expiry)) is not None:
             by_account.setdefault(position[0]["account_id"], parts)
-    short = expiry is not None and 0 <= (expiry - moment.date()).days <= rules.BUILT_DAYS
+    short = expiry is not None and rules.short_dated(moment.date(), expiry)
     usual = built.get("median")
     n = built["n"]
     tail = f"your {n:,} past short-dated position{'' if n == 1 else 's'} built this way"
@@ -328,8 +330,9 @@ def breakeven(legs: list[dict], cost: float, spot: float, at: datetime) -> float
 
 def hold_until(now: datetime, time_stop: dict | None, horizon: str | None) -> tuple[datetime, str, bool]:
     """When the hold ends (aware New York), what set it, and whether it runs past today's close: the plan's pending
-    time stop, else a swing or long horizon's days to that day's close, else the next weekday's close (a day horizon
+    time stop, else a swing or long horizon's days to that day's close, else the next trading day's close (a day horizon
     a time stop due today, or no plan for time: the overnight figures then answer "if I held it to the next close")."""
+    from app.engine.position_alerts import trading_days_after
     today = now.date()
     stop = None
     if time_stop and time_stop.get("state") == "pending" and time_stop.get("due_at"):
@@ -339,10 +342,9 @@ def hold_until(now: datetime, time_stop: dict | None, horizon: str | None) -> tu
     # A time stop due today ends the hold today, whatever the horizon: the folded figures answer the next close.
     if stop is None and horizon in HOLD_DAYS:
         return datetime.combine(today + timedelta(days=HOLD_DAYS[horizon]), CLOSE, ET), f"{horizon} horizon", True
-    day = today + timedelta(days=1)
-    while day.weekday() >= 5:
-        day += timedelta(days=1)
-    return datetime.combine(day, CLOSE, ET), "next close", False
+    day = trading_days_after(None, today, 1)[0]
+    close = clock_time(NYSE_EARLY_CLOSES[day] // 60) if day in NYSE_EARLY_CLOSES else CLOSE
+    return datetime.combine(day, close, ET), "next close", False
 
 
 # --- Holding overnight: the alternatives -----------------------------------------------------------------------------
@@ -413,7 +415,7 @@ def _leg(contract, sign: int, quote: dict, root: str, closes, spot: float, now: 
 
 
 def overnight(*, symbol: str, traded, chain, later, spot: float, now: datetime, time_stop: dict | None, horizon: str | None,
-              quote_for, closes=None) -> dict:
+              quote_for, closes=NYSE_EARLY_CLOSES) -> dict:
     """The holding-overnight block for one of his contracts (``basis``: dollars per contract). ``traded`` is his
     contract as listed in ``chain``; ``later`` the later expiry's chain or None; ``quote_for(contract, chain)`` judges
     a contract's quote as the ticket does (``desk_ticket.contract_quote``)."""
@@ -443,7 +445,7 @@ def overnight(*, symbol: str, traded, chain, later, spot: float, now: datetime, 
             legs.append(_leg(contract, part["sign"], quote_for(contract, its_chain), root, closes, spot, now))
         rows.append(_row(name, symbol, legs, base_delta, spot, now, end, expected_pct))
     return {"state": "ok", "show": past_close, "until": int(end.timestamp()), "until_source": source,
-            "expires_first": expires_first, "trading_days": rules.trading_days(now.date(), min(end, expiry).date()),
+            "expires_first": expires_first, "trading_days": trading_days_until(now.date(), min(end, expiry).date(), market_closures()),
             "hold_days": round((min(end, expiry) - now).total_seconds() / 86400, 2),
             "greeks_as_of": traded.greeks_updated_at, "expected_move_pct": expected_pct, "basis": "per contract", "rows": rows}
 
@@ -496,7 +498,7 @@ SPREAD_HABITS = "Your habit checks read single options; a spread is not checked 
 
 
 def spread_overnight(*, symbol: str, legs, chain, spot: float, now: datetime, time_stop: dict | None, horizon: str | None,
-                     quote_for, closes=None) -> dict:
+                     quote_for, closes=NYSE_EARLY_CLOSES) -> dict:
     """Holding overnight for one vertical (``basis``: dollars per spread), the same model as a single contract's: each
     leg at the volatility its own mid implies, price and volatility held. Its cost is signed by the row's ``credit``; a
     credit spread's time decay and unchanged-price cost come out negative (time works for it)."""
@@ -532,7 +534,7 @@ def spread_overnight(*, symbol: str, legs, chain, spot: float, now: datetime, ti
                "breakeven_move_pct": round(move, 2) if move is not None else None,
                "vs_expected": round(abs(move) / expected_pct, 1) if move is not None and expected_pct else None}
     return {"state": "ok", "show": past_close, "until": int(end.timestamp()), "until_source": source,
-            "expires_first": end >= expiry, "trading_days": rules.trading_days(now.date(), hold_end.date()),
+            "expires_first": end >= expiry, "trading_days": trading_days_until(now.date(), hold_end.date(), market_closures()),
             "hold_days": round((hold_end - now).total_seconds() / 86400, 2), "greeks_as_of": long_c.greeks_updated_at,
             "expected_move_pct": expected_pct, "basis": "per spread", "rows": [row]}
 

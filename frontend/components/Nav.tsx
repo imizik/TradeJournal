@@ -8,13 +8,22 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useCopilotOn } from "@/components/copilot/useCopilotOn";
 import PlanATrade from "@/components/copilot/PlanATrade";
 import { openJournal } from "@/components/copilot/DeskJournal";
-import { Bot, Crosshair, LayoutDashboard, MessagesSquare, FileText, BarChart2, ChartCandlestick, Activity, ClipboardList, FlaskConical, GitBranch, Radio, Radar, Rocket, Scale, SlidersHorizontal, Target, Telescope, ChevronRight, ClipboardCheck, Lightbulb, Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
+import { BookOpen, Layers, Bot, Crosshair, LayoutDashboard, MessagesSquare, FileText, BarChart2, ChartCandlestick, Activity, ClipboardList, Radar, Rocket, Scale, SlidersHorizontal, Target, Telescope, ChevronRight, ClipboardCheck, Lightbulb, Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import StatusPanel, { useAnyJobRunning } from "@/components/StatusPanel";
 import { useGmailHealth } from "@/lib/useGmailHealth";
 import type { GmailHealth } from "@/lib/api";
 import { fullScreenRoute } from "@/components/AppMain";
 import PhoneNotifications, { useNotificationWorker } from "@/components/PhoneNotifications";
+
+/** Keep the product mark separate from the status dot and from actionable alerts. */
+function JournalMark() {
+  return <svg aria-hidden viewBox="0 0 28 28" className="h-7 w-7 shrink-0 text-primary">
+    <rect width="28" height="28" rx="8" fill="currentColor" />
+    <path d="M8 10v12m6-17v13m6-10v13" className="stroke-primary-foreground" strokeWidth="1.6" strokeLinecap="round" />
+    <path d="M8 14v4m6-9v5m6-2v5" className="stroke-primary-foreground" strokeWidth="4" strokeLinecap="round" />
+  </svg>;
+}
 
 /** On a clicked link while its page loads: the click answers at once, and a fast page
  * is not held back by a loading screen (React delays revealing those by ~300ms). */
@@ -24,8 +33,8 @@ function Pending({ corner = false }: { corner?: boolean }) {
     className={cn("h-1.5 w-1.5 shrink-0 rounded-full bg-primary transition-opacity", pending ? "animate-pulse opacity-100" : "opacity-0", corner ? "absolute right-1 top-1" : "ml-auto")} />;
 }
 
-/** Whether the charts page and the desk show the full sidebar instead of the icon rail (or the desk's Menu button), on
- * this device only (C7.3). */
+/** The journal and the full-screen workspaces remember independent choices on this device. */
+const JOURNAL_NAV_KEY = "tradejournal.journal.nav.v1";
 const CHARTS_NAV_KEY = "tradejournal.charts.nav.v1";
 
 // On the desk the rail folds into one Menu button in the desk bar, so the desk gets the full width: the bar reads whether
@@ -77,6 +86,9 @@ const GROUPS: { name: string; items: NavItem[] }[] = [
     { href: "/analytics", label: "Analytics", icon: BarChart2 },
   ] },
   { name: "More pages", items: [
+    { href: "/ai-provider", label: "AI provider", icon: Bot },
+    { href: "/market-lens", label: "Market Lens", icon: Activity },
+    { href: "/contract-lab", label: "Contract Lab", icon: Scale },
     { href: "/radar", label: "Radar", icon: Telescope },
     { href: "/scanner", label: "Scanner", icon: Radar },
     { href: "/theses", label: "Theses", icon: Lightbulb },
@@ -128,7 +140,7 @@ function SyncStatusLine({ inline = false }: { inline?: boolean }) {
   if (!health) return null;
   const { label, dot } = SYNC_STATUS[health.status];
   return (
-    <p className={cn("flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground", !inline && "mt-1")} title={health.message}>
+    <p className={cn("flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground", !inline && "mt-1", inline && health.action === "reconnect_gmail" && "sr-only")} title={health.message}>
       <span className={cn("inline-block h-1.5 w-1.5 rounded-full", dot)} />
       {health.action === "reconnect_gmail" ? "Gmail disconnected" : label}
     </p>
@@ -157,6 +169,7 @@ function SyncTrigger({ open, running, onToggle, compact = false }: { open: boole
     <button
       onClick={onToggle}
       title="Sync & enrichment status"
+      aria-expanded={open}
       className={cn(
         "relative flex h-11 items-center gap-1.5 rounded-md px-2 text-xs transition-colors md:h-auto md:py-1.5",
         open ? "bg-secondary text-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground"
@@ -168,7 +181,7 @@ function SyncTrigger({ open, running, onToggle, compact = false }: { open: boole
           <span className="relative inline-flex h-2 w-2 rounded-full bg-muted-foreground" />
         </span>
       )}
-      <span className="text-[11px] font-medium">Sync</span>
+      <span className="text-xs font-medium">{compact ? "Sync" : <><span className="sr-only">Sync </span>Status</>}</span>
       {!compact && <ChevronRight className={cn("h-3.5 w-3.5 transition-transform duration-200", open && "rotate-180")} />}
     </button>
   );
@@ -261,13 +274,13 @@ function NavLink({ item: { href, label, icon: Icon }, pathname, onNavigate, rail
         // min-h-11 keeps every row a comfortable tap target on a phone.
         rail
           ? "relative flex h-10 w-10 items-center justify-center rounded-md transition-colors"
-          : "flex min-h-11 items-center gap-2.5 rounded-md px-2.5 py-2 text-[13.5px] transition-colors md:min-h-9",
+          : "flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors md:min-h-10",
         isActive
-          ? "bg-secondary font-medium text-foreground"
-          : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+          ? "bg-primary/10 font-semibold text-primary"
+          : "text-foreground/75 hover:bg-secondary hover:text-foreground"
       )}
     >
-      <Icon className="h-4 w-4 shrink-0" />
+      <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden />
       {!rail && label}
       <Pending corner={rail} />
     </Link>
@@ -285,18 +298,20 @@ function NavLinks({ pathname, groups, onNavigate, rail = false }: { pathname: st
     <ul className="space-y-1">
       {withDesk(PRIMARY, copilot).filter(shown).map(item => <NavLink key={item.href} item={item} pathname={pathname} onNavigate={onNavigate} rail={rail} />)}
     </ul>
-    {groups && <ul className="mt-3 space-y-1">
+    {groups && <ul className="mt-4 space-y-1 border-t pt-4">
       {navGroups(copilot).map(({ name, items }) => {
         const visible = items.filter(shown);
         if (!visible.length) return null;
         const open = groups.isOpen(name);
+        const Icon = name === "Journal" ? BookOpen : Layers;
         return <li key={name}>
           <button type="button" onClick={() => groups.toggle(name)} aria-expanded={open}
-            className="flex min-h-11 w-full items-center gap-1.5 rounded-md px-2.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground md:min-h-8">
-            <ChevronRight aria-hidden className={cn("h-3.5 w-3.5 shrink-0 transition-transform duration-200", open && "rotate-90")} />
+            className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-sm text-foreground/75 transition-colors hover:bg-secondary hover:text-foreground md:min-h-10">
+            <Icon aria-hidden className="h-[18px] w-[18px] shrink-0" />
             {name}
+            <ChevronRight aria-hidden className={cn("ml-auto h-4 w-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
           </button>
-          {open && <ul className="mt-1 space-y-1">
+          {open && <ul className="ml-3 mt-1 space-y-1 border-l pl-2">
             {visible.map(item => <NavLink key={item.href} item={item} pathname={pathname} onNavigate={onNavigate} />)}
           </ul>}
         </li>;
@@ -330,18 +345,21 @@ export function Nav({ owner = true, journal = true }: { owner?: boolean; journal
   // On the charts page the sidebar is a rail of icons unless this device asked for the full one.
   const chartsRoute = fullScreenRoute(pathname);
   const [wide, setWide] = useState(false);
+  const [journalRail, setJournalRail] = useState(false);
   useEffect(() => {
+    try { setJournalRail(localStorage.getItem(JOURNAL_NAV_KEY) === "collapsed"); } catch { /* use the labelled sidebar */ }
     try { if (localStorage.getItem(CHARTS_NAV_KEY) === "expanded") setWide(true); } catch { /* the rail */ }
   }, []);
   const expand = (next: boolean) => {
-    setWide(next);
-    try { localStorage.setItem(CHARTS_NAV_KEY, next ? "expanded" : "collapsed"); } catch { /* remembered for this visit only */ }
+    if (chartsRoute) setWide(next);
+    else setJournalRail(!next);
+    try { localStorage.setItem(chartsRoute ? CHARTS_NAV_KEY : JOURNAL_NAV_KEY, next ? "expanded" : "collapsed"); } catch { /* remembered for this visit only */ }
   };
   // The desk folds the rail into its bar's Menu button; the full sidebar still shows when this device asked for it.
   const deskMenu = pathname === "/copilot-lab" && !wide;
   // The phone's tab bar on the desk is the desk's own (the owner's, while the lab is on).
   const deskBar = pathname === "/copilot-lab" && copilot && access.owner;
-  const rail = chartsRoute && !wide && !deskMenu;
+  const rail = chartsRoute ? !wide && !deskMenu : journalRail;
   const groups = useNavGroups(pathname, copilot);
   useNotificationWorker(access.owner);
   useEffect(() => {
@@ -363,9 +381,10 @@ export function Nav({ owner = true, journal = true }: { owner?: boolean; journal
   return (
     <>
       {/* Phone: a slim title bar in normal flow; navigation is the tab bar at the bottom. The charts page gives this height to the chart. */}
-      <header className={cn("sticky top-0 z-30 items-center gap-2 border-b bg-card px-3 pb-1.5 pt-[calc(0.375rem+env(safe-area-inset-top))] md:hidden", chartsRoute ? "hidden" : "flex")}>
-        <div className="flex min-w-0 flex-1 items-baseline gap-2">
-          <h1 className="truncate text-sm font-semibold text-foreground">Trade Journal</h1>
+      <header className={cn("sticky top-0 z-30 items-center gap-2 border-b bg-card px-4 pb-0.5 pt-[calc(0.125rem+env(safe-area-inset-top))] md:hidden", chartsRoute ? "hidden" : "flex")}>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <JournalMark />
+          <h1 className="truncate text-base font-semibold tracking-tight text-foreground">Trade Journal</h1>
           {owner && <SyncStatusLine inline />}
         </div>
         {owner && <SyncTrigger open={panelOpen} running={anyRunning} onToggle={() => setPanelOpen((o) => !o)} />}
@@ -374,10 +393,10 @@ export function Nav({ owner = true, journal = true }: { owner?: boolean; journal
       {menuOpen && (
         <div role="dialog" aria-modal="true" aria-label="Menu" className={cn("fixed inset-0 z-50", !deskMenu && !rail && "md:hidden")}>
           <div className="absolute inset-0 bg-black/60" onClick={() => setMenuOpen(false)} aria-hidden />
-          <nav className="absolute inset-y-0 left-0 flex w-64 max-w-[80%] flex-col overflow-y-auto border-r bg-background p-4 pt-[calc(1rem+env(safe-area-inset-top))]">
-            <div className="mb-6 flex items-start justify-between gap-2">
+          <nav className="absolute inset-y-0 left-0 flex w-80 max-w-[90%] flex-col overflow-y-auto border-r bg-background p-4 pt-[calc(1rem+env(safe-area-inset-top))]">
+            <div className="mb-4 flex items-start justify-between gap-2 border-b pb-2">
               <div className="min-w-0">
-                <h2 className="flex items-center gap-2.5 text-base font-semibold tracking-tight text-foreground"><span aria-hidden className="h-[22px] w-[22px] shrink-0 rounded-md bg-primary" />Trade Journal</h2>
+                <h2 className="flex items-center gap-2.5 text-base font-semibold tracking-tight text-foreground"><JournalMark />Trade Journal</h2>
                 {owner && <SyncStatusLine />}
                 {/* The charts page hides the phone title bar; the Sync drawer stays reachable here. */}
                 {owner && <div className="mt-2 -ml-2"><SyncTrigger open={panelOpen} running={anyRunning} onToggle={() => { setMenuOpen(false); setPanelOpen(true); }} /></div>}
@@ -410,7 +429,7 @@ export function Nav({ owner = true, journal = true }: { owner?: boolean; journal
           const active = isCurrent(pathname, href);
           return (
             <Link key={href} href={href} aria-current={active ? "page" : undefined}
-              className={cn("relative flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors", active ? "text-foreground" : "text-muted-foreground hover:text-foreground")}>
+              className={cn("relative flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors", active ? "bg-primary/5 text-primary before:absolute before:inset-x-3 before:top-0 before:h-0.5 before:bg-primary" : "text-muted-foreground hover:text-foreground")}>
               <Icon className={cn("h-5 w-5", active && "text-primary")} />
               {label}
               <Pending corner />
@@ -422,7 +441,7 @@ export function Nav({ owner = true, journal = true }: { owner?: boolean; journal
 
       {/* Desktop: on the charts page, a rail of icons that gives the charts the width */}
       {rail && (
-        <nav className="sticky top-0 hidden h-screen w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r bg-background py-2 md:flex">
+        <nav className="sticky top-0 hidden h-screen w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r bg-card py-2 md:flex">
           <NavHint label="Expand navigation"><button
             onClick={() => expand(true)}
             aria-label="Expand navigation"
@@ -446,22 +465,19 @@ export function Nav({ owner = true, journal = true }: { owner?: boolean; journal
       )}
 
       {/* Desktop sidebar */}
-      <nav className={cn("sticky top-0 hidden h-screen w-56 shrink-0 flex-col overflow-y-auto border-r bg-background p-3", !rail && !deskMenu && "md:flex")}>
-        <div className="mb-4 flex items-start justify-between gap-2 px-1.5 pt-1">
+      <nav className={cn("sticky top-0 hidden h-screen w-56 shrink-0 flex-col overflow-y-auto border-r bg-card p-3", !rail && !deskMenu && "md:flex")}>
+        <div className="mb-4 flex items-center justify-between gap-1 border-b px-1 pb-5 pt-2">
           <div className="min-w-0">
-            <h1 className="flex items-center gap-2.5 text-sm font-semibold tracking-tight text-foreground"><span aria-hidden className="h-[22px] w-[22px] shrink-0 rounded-md bg-primary" />Trade Journal</h1>
-            {owner && <SyncStatusLine />}
+            <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-foreground"><JournalMark />Trade Journal</h1>
           </div>
-          {chartsRoute && (
-            <button
-              onClick={() => expand(false)}
-              aria-label="Collapse navigation"
-              title="Collapse navigation"
-              className="-mr-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground"
-            >
-              <PanelLeftClose className="h-4 w-4" />
-            </button>
-          )}
+          <button
+            onClick={() => expand(false)}
+            aria-label="Collapse navigation"
+            title="Collapse navigation"
+            className="-mr-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
         </div>
 
         <NavLinks pathname={pathname} groups={groups} />
@@ -469,10 +485,11 @@ export function Nav({ owner = true, journal = true }: { owner?: boolean; journal
         <div className="mt-auto" />
 
         {/* Bottom of the sidebar: the owner's quiet links, and the Sync trigger on the right */}
-        <div className="flex items-center pb-1 pt-3">
-          <QuietLinks pathname={pathname} />
-          {owner && <div className="ml-auto"><SyncTrigger open={panelOpen} running={anyRunning} onToggle={() => setPanelOpen((o) => !o)} compact /></div>}
-        </div>
+        {owner && <div className="mt-4 flex items-center justify-between gap-1 border-t pt-3">
+          <SyncStatusLine />
+          <SyncTrigger open={panelOpen} running={anyRunning} onToggle={() => setPanelOpen((o) => !o)} />
+        </div>}
+        <div className="flex flex-wrap items-center gap-3 py-1"><QuietLinks pathname={pathname} /></div>
       </nav>
 
       {/* Drawer — fixed, independent of nav DOM, slides in from left */}

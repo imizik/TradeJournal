@@ -357,10 +357,10 @@ function SyncCenterDrawer({
     const text =
       kind === "rebuild"
         ? "Rebuild All will delete derived trade rows and recreate FIFO trades from existing fills. Continue?"
-        : "Resync All will delete imported fills, keep manual fills, re-import from Gmail, and rebuild trades. Continue?";
+        : "Resync All will overwrite imported fills with what their Gmail emails say, undoing any edits to them, and rebuild trades. Manual fills stay. Continue?";
     if (!window.confirm(text)) return;
 
-    // Resync deletes fills. On a hosted database the backend refuses unless
+    // Resync overwrites fills. On a hosted database the backend refuses unless
     // the request names the target, so ask which database the user thinks
     // they are on rather than letting them find out from a 400. The generic
     // confirm above never says whether this is a dev branch or production.
@@ -810,7 +810,8 @@ function AdvancedSyncActions({
       <section className="rounded-lg border border-red-500/30 bg-red-500/10 p-4">
         <h3 className="text-sm font-semibold text-red-200">Resync All</h3>
         <p className="mt-1 text-xs leading-relaxed text-red-100/80">
-          Deletes imported Gmail fills, keeps manual fills, re-imports execution emails from Gmail, and rebuilds derived trades.
+          Reads every execution email again, corrects imported fills that differ, adds missing ones, and rebuilds trades.
+          Manual fills stay; edits to imported fills are undone.
           Use this only when import history needs repair.
         </p>
         <button

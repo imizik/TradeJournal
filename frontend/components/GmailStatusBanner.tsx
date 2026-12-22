@@ -13,7 +13,8 @@ import { useGmailHealth } from "@/lib/useGmailHealth";
 export default function GmailStatusBanner() {
   const health = useGmailHealth();
   const router = useRouter();
-  const compact = usePathname() !== "/";
+  const path = usePathname();
+  const compact = path !== "/";
   const seenVersion = useRef<string | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,9 +43,9 @@ export default function GmailStatusBanner() {
 
   if (health.action === "reconnect_gmail") {
     return (
-      <div role="alert" className={`mb-4 flex flex-wrap items-center rounded-md border border-red-500/30 bg-red-500/10 text-red-200 ${compact ? "gap-2 px-3 py-1 text-xs" : "gap-3 px-4 py-3 text-sm"}`}>
+      <div role="alert" className={`mb-4 flex flex-wrap items-center rounded-md border border-red-500/30 bg-red-500/10 text-red-200 ${compact ? "gap-2 px-3 py-1 text-xs" : "gap-3 px-4 py-3 text-sm"} ${path !== "/charts" && path !== "/copilot-lab" ? "max-md:-mx-4 max-md:-mt-4 max-md:min-h-11 max-md:rounded-none max-md:border-x-0 max-md:border-t-0 max-md:px-4" : ""}`}>
         <MailWarning className="h-4 w-4 shrink-0" />
-        <span className={compact ? "min-w-0 flex-1 truncate" : "min-w-0 flex-1"} title={compact ? health.message : undefined}>{compact ? <>Gmail disconnected<span className="hidden sm:inline">: new fills can&apos;t be imported.</span></> : health.message}</span>
+        <span className="min-w-0 flex-1" title={compact ? health.message : undefined}>{compact ? <>Gmail disconnected<span className="hidden sm:inline">: new fills can&apos;t be imported.</span></> : health.message}</span>
         <button
           type="button"
           onClick={reconnect}

@@ -272,7 +272,8 @@ def test_a_failed_call_is_recorded_and_the_api_being_unavailable_fails_the_run(f
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     with Session(engine) as session:
         status = plan_reviews.run(session)
-    assert status["state"] == "failed" and "Anthropic API is not available" in status["message"]
+    assert status["state"] == "failed" and "selected API is not available" in status["message"]
+    assert "ANTHROPIC_API_KEY" in status["message"] and "OPENAI_API_KEY" in status["message"]
 
 
 def test_main_writes_the_status_and_exits_1_only_on_failure(fake_claude, engine, monkeypatch):
@@ -367,6 +368,21 @@ def test_rules_from_an_old_review_carry_how_old_they_are(fake_claude, engine):
         history = daily_reviewer._history_context(datetime(2026, 9, 30).date(), session)
     assert history["prior_reviews"][0]["days_before"] == 29
     assert "more than 4" in daily_reviewer._SYSTEM_PROMPT
+
+
+def test_the_days_dollars_are_what_closed_that_day_as_the_calendar_counts_them(fake_claude, engine):
+    """A swing's P&L belongs to the day it closed, never also to the day it opened; a trim on an open one to neither."""
+    day = datetime(2026, 9, 29).date()
+    swing = trade(1, datetime(2026, 9, 29, 10, 0), datetime(2026, 9, 30, 11, 0), pnl=500.0)
+    scalp = trade(2, datetime(2026, 9, 29, 10, 0), datetime(2026, 9, 29, 11, 0), pnl=-40.0)
+    held = trade(3, datetime(2026, 9, 29, 10, 0), None, pnl=75.0, status="open")
+    with Session(engine) as session:
+        stats = daily_reviewer._assemble_daily_context(day.isoformat(), [swing, scalp, held], {}, session)["summary_stats"]
+    assert (stats["realized_pnl"], stats["closed_count"], stats["open_count"], stats["win_rate"]) == (-40.0, 1, 2, 0.0)
+    add(engine, swing, scalp, held)
+    with Session(engine) as session:
+        baseline = daily_reviewer._history_context(datetime(2026, 9, 30).date(), session)["baseline"]
+    assert (baseline["avg_day_pnl"], baseline["worst_day_pnl"], baseline["win_rate"]) == (-40.0, -40.0, 0.0)  # the swing had not closed yet
 
 
 # ---- one trade's review (the Review button on a trade) ----

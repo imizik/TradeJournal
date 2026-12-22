@@ -6,7 +6,7 @@
     python -m scripts.copilot_eval report --run <dir> [--run <other dir>]
     python -m scripts.copilot_eval export --out backend/data/copilot_eval/owner-cases.jsonl
 
-``run`` plays each case through ``copilot.run_turn`` with the scripted model or the Anthropic API, on fixture or replay
+``run`` plays each case through ``copilot.run_turn`` with the scripted model or a selected API, on fixture or replay
 evidence, and records the answer, every tool result the turn read, the metrics and the cost. Answers are cached by
 case, model, effort, evidence, system prompt and tool schemas, so a re-run is free and a prompt change is never read
 from stale answers. ``grade`` runs the deterministic checks in ``app.ai.copilot_graders`` and, on request, an Opus
@@ -32,7 +32,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from app.ai import copilot, copilot_answer, copilot_graders, copilot_tools
+from app.ai import copilot, copilot_answer, copilot_graders, copilot_tools, providers
 from app.ai.copilot_fixture import FixtureEvidence
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -126,10 +126,16 @@ def cache_key(case: dict, model: str, effort: str, backend: str, evidence: str, 
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def _backend(model: str) -> str:
+    if model == "fake":
+        return "fake"
+    return "openai" if model in providers.OPENAI_PRICES else "anthropic"
+
+
 def settings_for(model: str, effort: str, evidence: str, turn_budget_usd: float) -> copilot.Settings:
-    backend = "fake" if model == "fake" else "anthropic"
+    backend = _backend(model)
     return copilot.Settings(enabled=True, backend=backend, evidence=evidence, model=copilot.DEFAULT_MODEL if backend == "fake" else model,
-                            effort=effort, fallbacks=False, key_configured=bool(os.environ.get("ANTHROPIC_API_KEY")),
+                            effort=effort, fallbacks=False, key_configured=backend != "fake" and providers.configured(backend),
                             turn_budget_usd=turn_budget_usd)
 
 
@@ -169,7 +175,7 @@ async def run_all(cases: list[dict], args, cfg_for, adapter, evidence_for, repla
     spent = 0.0
     cap = args.max_cost_usd
     for case in cases:
-        backend = "fake" if args.model == "fake" else "anthropic"
+        backend = _backend(args.model)
         key = cache_dir / f"{cache_key(case, args.model, args.effort, backend, args.evidence, replay_at)}.json"
         parent = records.get(case["carry_from"]) if case.get("carry_from") else None
         if case.get("carry_from") and parent is None:
@@ -187,7 +193,7 @@ async def run_all(cases: list[dict], args, cfg_for, adapter, evidence_for, repla
             record.update(cached=True, carry_id=None, carry="unavailable" if case.get("carry_from") else None)
             records[case["id"]] = record
             continue
-        if backend == "anthropic" and cap is not None and spent >= cap:
+        if backend in copilot.BACKENDS and cap is not None and spent >= cap:
             records[case["id"]] = {"id": case["id"], "workflow": case.get("workflow"), "symbol": case.get("symbol"),
                                    "question": case["question"], "skipped": "budget", "cost_usd": 0.0, "cached": False}
             continue
@@ -205,11 +211,16 @@ async def run_all(cases: list[dict], args, cfg_for, adapter, evidence_for, repla
 
 def cmd_run(args) -> int:
     cases = load_cases(Path(args.cases))
+    if args.model != "fake":
+        from app.environment import load_env_files
+        load_env_files()
+    if args.model == "selected":
+        args.model = providers.model_for(providers.selected(), copilot.DEFAULT_MODEL)
     paid = args.model != "fake"
     if paid and args.max_cost_usd is None:
         return _err("A paid run needs --max-cost-usd; nothing was sent.")
-    if paid and not os.environ.get("ANTHROPIC_API_KEY"):
-        return _err("ANTHROPIC_API_KEY is not set; nothing was sent.")
+    if paid and not providers.configured(_backend(args.model)):
+        return _err(f"{providers.KEYS[_backend(args.model)]} is not set; nothing was sent.")
     if paid:
         from app.ai import copilot_spend
         exceeded, monthly_spent, monthly_cap = copilot_spend.monthly_status()
@@ -234,7 +245,7 @@ def cmd_run(args) -> int:
     def cfg_for(turn_budget: float) -> copilot.Settings:
         return settings_for(args.model, args.effort, args.evidence, turn_budget)
 
-    adapter = copilot.FakeAdapter(0) if not paid else copilot.AnthropicAdapter(cfg_for(0.25))
+    adapter = copilot.FakeAdapter(0) if not paid else copilot.adapter_for(cfg_for(0.25))
     out = Path(args.out) if args.out else DATA_DIR / "runs" / f"{datetime.now():%Y%m%d-%H%M%S}-{args.model}-{args.effort}"
     started = datetime.now()
     async def go():
@@ -248,7 +259,7 @@ def cmd_run(args) -> int:
 
     records, spent = asyncio.run(go())
     write_jsonl(out / "records.jsonl", records)
-    meta = {"model": args.model, "effort": args.effort, "backend": "fake" if not paid else "anthropic", "evidence": args.evidence,
+    meta = {"model": args.model, "effort": args.effort, "backend": _backend(args.model), "evidence": args.evidence,
             "replay_at": replay_at, "cases": str(Path(args.cases).resolve()), "started_at": started.isoformat(timespec="seconds"),
             "finished_at": datetime.now().isoformat(timespec="seconds"), "count": len(records),
             "skipped": sum(1 for r in records if r.get("skipped")), "cached": sum(1 for r in records if r.get("cached")),
@@ -271,7 +282,9 @@ def judge_one(record: dict, case: dict, rubric: str, model: str, client=None) ->
     message = (f"QUESTION:\n{record['question']}\n\nOWNER CONTEXT:\n{json.dumps(owner, default=str)[:4000]}\n\n"
                f"TOOL RESULTS THE COPILOT READ:\n{evidence}\n\nANSWER:\n{record.get('text') or ''}\n\n"
                f"Case notes: {json.dumps(case.get('expects') or {})}")
-    answer = api_runner.ask(rubric, message, JUDGE_SCHEMA, model=model, client=client)
+    provider = _backend(model) if model != "selected" else None
+    answer = api_runner.ask(rubric, message, JUDGE_SCHEMA, model=JUDGE_MODEL if model == "selected" else model,
+                            client=client, provider=provider)
     scores = {k: int(answer.data[k]) for k in JUDGE_ITEMS}
     return {**scores, "total": sum(scores.values()), "notes": str(answer.data.get("notes", ""))[:300],
             "model": answer.model, "usd": answer.usd, "rubric_sha": hashlib.sha256(rubric.encode()).hexdigest()[:12]}
@@ -486,7 +499,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="play the cases through the copilot and record the answers")
     run.add_argument("--cases", default=str(DEFAULT_CASES))
-    run.add_argument("--model", default="fake", help="fake (the scripted model, free) or a Claude model id")
+    run.add_argument("--model", default="fake", help="fake (the scripted model, free) or selected (app provider), a Claude id, gpt-6.2-sol or gpt-6-luna")
     run.add_argument("--effort", default="medium", choices=["low", "medium", "high"])
     run.add_argument("--evidence", default="fixture", choices=["fixture", "replay"])
     run.add_argument("--replay-store", help="replay: a read-only Radar snapshot file")
@@ -498,7 +511,7 @@ def build_parser() -> argparse.ArgumentParser:
     grade.add_argument("--run", required=True)
     grade.add_argument("--cases", default=str(DEFAULT_CASES))
     grade.add_argument("--judge", action="store_true")
-    grade.add_argument("--judge-model", default=JUDGE_MODEL)
+    grade.add_argument("--judge-model", default="selected")
     grade.add_argument("--max-cost-usd", type=float, help="required with --judge; judging stops at it")
     report = sub.add_parser("report", help="tabulate one run, or compare two")
     report.add_argument("--run", action="append", required=True)

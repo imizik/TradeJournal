@@ -172,7 +172,7 @@ off. An answer that only carries the card is one short plain sentence with no Ve
 buy, add or cut, what the read is), call get_fact_sheet first: one call holds price and gap, volume against normal, \
 VWAP and the nearest levels, the implied move and the option spread, catalysts since the close, peers and the market, \
 his record in the name and his position with its cut line. Spend the remaining calls on what it lacks. A position it \
-marks short_dated_red (long, 3 days or less to expiry, red) is never answered with hold or wait: give the mark against \
+marks short_dated_red (long, short-dated, red) is never answered with hold or wait: give the mark against \
 its cut line, which is his rule, and leave the call to him."""),
     (frozenset({DESK, TELEGRAM}), """- "Cut or add?" on a position he holds is answered from the fact sheet's position \
 row, his rules first and in this order, never your own read of the tape against them: past_cut means the cut line \
@@ -197,8 +197,9 @@ its cause: read get_catalysts first (filings, halts and headlines since the clos
 then search for what it does not carry (earnings, guidance, deals, analyst calls) before judging whether the move holds. A cause needs a filing, the company's release or a wire (Reuters, Bloomberg, WSJ, CNBC, Barron's, FT); a \
 commentary or stock-pick piece is opinion, never the cause, and no catalyst found is a complete answer (say the move \
 follows its peers or the market). Prices, levels, moves and the owner's book still come from the tools. Name the \
-publisher and date of what you use, say when a search found nothing current, and never put the owner's positions, sizes, trades or account labels in a \
-query. A turn reads a few search results, not the articles."""),
+publisher and date of what you use, and never put the owner's positions, sizes, trades or account labels in a \
+query. A turn reads a few search results, not the articles. When a search finds nothing current, say so in a few words \
+where it matters ("no overnight driver found"); never open with it or describe the search, its tool or a failure."""),
     (frozenset({DESK, TELEGRAM}), """- When the question ties several drivers together (macro, politics, war, debt, \
 positioning: "is this the top?") or needs a long document, answer what the evidence supports and then offer the deeper \
 read: propose_plan kind=revisit with horizon_days 0 and the question as the owner would ask it. Confirmed, it is a \

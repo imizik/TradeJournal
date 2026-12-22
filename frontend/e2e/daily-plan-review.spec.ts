@@ -37,7 +37,7 @@ test("the calendar says whether nightly plan reviews are set up, and a plan revi
     await route.fulfill({ json: { day: body.day, review, generated_at: "2026-10-01T00:05:00Z", trade_count: 3 } });
   });
   const run = page.getByRole("button", { name: /Run Daily Analysis|Regenerate Analysis/ });
-  await expect(page.getByText("Full-day Claude review for", { exact: false })).toBeVisible();
+  await expect(page.getByText("Full-day AI review for", { exact: false })).toBeVisible();
   await run.click();
   await expect(page.getByText("The Market That Day")).toBeVisible();
   const plans = page.getByLabel("Plan versus execution");
@@ -70,6 +70,18 @@ const monthly = {
   data_gaps: ["Path metrics for 30 of 46 trades"],
   generated_by: "claude-sonnet-5 through claude -p on the Claude plan",
 };
+
+test.describe("Monthly Review before the browser loads the app", () => {
+  test.use({ javaScriptEnabled: false });
+
+  test("the server keeps the run button disabled until it can handle a click", async ({ page }) => {
+    await page.goto("/daily");
+    const month = await page.locator('a[href^="/daily/month/"]').first().getAttribute("href");
+    expect(month).toBeTruthy();
+    await page.goto(month!);
+    await expect(page.locator('section[aria-label="Monthly review"] button')).toBeDisabled();
+  });
+});
 
 test("each calendar month links to its monthly review, which shows the edge, leaks, rules and one commitment", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });

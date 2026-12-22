@@ -70,8 +70,8 @@ place. What each of them proves is documented where it is enforced, not here.
 longer an open question, but the caveat is.
 
 The reconstructor's final tie-break is `str(fill.id)`, a random UUID — stable
-across ordinary rebuilds, not stable across `POST /fills/resync-all`, which
-re-imports fills with new ids. Measured against 4,326 real fills and 1,556
+across rebuilds and, since December 2026, across `POST /fills/resync-all`, which
+keeps the ids of the fills it corrects. Measured against 4,326 real fills and 1,556
 trades, it is worth **three cents**, on one open MSFT position: every
 candidate ordering (`raw_email_id`, price ascending, price descending)
 produces identical realized PnL on every closed or expired trade, and 104 of

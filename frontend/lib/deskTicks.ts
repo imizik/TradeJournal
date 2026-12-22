@@ -16,13 +16,13 @@ import { apiUrl } from "@/lib/api";
 import type { DeskBook, DeskChartData } from "@/lib/desk";
 
 /** One symbol's price (an option's OCC symbol: its mark per share of premium), change today and when it was read. */
-export type DeskTick = { last: number; change_pct: number | null; prev_close: number | null; at: number };
+export type DeskTick = { last: number; change_pct: number | null; prev_close: number | null; at: number; trade_at?: number };
 export type DeskTicksReply = {
   state: "ok" | "closed" | "unavailable"; as_of: string; rows: Record<string, DeskTick>;
   opens_at?: number | null; closes_at?: number; poll_seconds: number | null;
 };
 /** What the desk shows from: the rows kept, whether the session is open, and when the ticker last heard anything. */
-export type DeskTicks = { rows: Record<string, DeskTick>; open: boolean; checked: number };
+export type DeskTicks = { rows: Record<string, DeskTick>; open: boolean; checked: number; latestSymbols?: string[] };
 
 export const STALE_SECONDS = 20;
 /** A tick older than this is dropped: the desk's minute reads (newer by then) show instead, as before live prices. */
@@ -97,7 +97,8 @@ async function poll() {
     }
     restAt = 0;
     // Rows kept for symbols this read did not name stay: a piece that asked a moment earlier keeps its price.
-    emit({ rows: { ...snapshot.rows, ...reply.rows }, open: true, checked: now });
+    emit({ rows: { ...snapshot.rows, ...reply.rows }, open: true, checked: now,
+      latestSymbols: reply.state === "ok" ? Object.keys(reply.rows) : [] });
     if (reply.state === "unavailable") {
       failures += 1;
       schedule(Math.min(MAX_BACKOFF_MS, POLL_MS * 2 ** (failures - 1)));
@@ -109,7 +110,7 @@ async function poll() {
   } catch (error) {
     if ((error as Error).name === "AbortError") return;
     failures += 1;
-    emit({ ...snapshot, checked: Math.floor(Date.now() / 1000) });
+    emit({ ...snapshot, checked: Math.floor(Date.now() / 1000), latestSymbols: [] });
     schedule(Math.min(MAX_BACKOFF_MS, POLL_MS * 2 ** (failures - 1)));
   } finally {
     controller = null;
@@ -196,6 +197,26 @@ export function tickedBook(book: DeskBook | undefined, ticks: DeskTicks, now = D
     pct: Math.round(1000 * terms.sign * (mark - terms.cost) / terms.cost) / 10,
     at: tick.at, stale: tick.stale,
   };
+}
+
+/** A held contract's (or share's) price now and its move today, for the phone's row line and the position card: the live tick of the
+ * contract, else Robinhood's mark at its read; today is Robinhood's move at the read (``book.day_change``) carried to
+ * the live price, or, with the feed not live, a share held since before today: its move since yesterday's close from its tick. Null when unknown:
+ * shown as a dash, never zero. */
+export function rowNow(book: DeskBook | null | undefined, ticks: DeskTicks): { price: number | null; today: number | null; stale: boolean } {
+  if (!book) return { price: null, today: null, stale: false };
+  const terms = book.tick;
+  const tick = terms ? tickFor(ticks, terms.quote) : null;
+  const scale = terms?.scale ?? (book.option || book.expiry ? 100 : 1); // an option's mark is a contract's
+  const price = tick ? tick.last : book.live && book.live !== "not_on_robinhood" && book.mark ? book.mark / scale : null;
+  let today: number | null = null;
+  if (book.day_change != null) {
+    const moved = tickedBook(book, ticks);
+    today = Math.round((book.day_change + (moved.usd != null && book.usd != null ? moved.usd - book.usd : 0)) * 100) / 100;
+  } else if (!book.live && terms && tick && scale === 1 && tick.prev_close && book.days_held != null && book.days_held > 0) {
+    today = Math.round(terms.sign * (tick.last - tick.prev_close) * terms.quantity * 100) / 100;
+  }
+  return { price, today, stale: !!tick?.stale };
 }
 
 /** The oldest stale tick's time among ``symbols`` (null when every one is live or has none): the "prices as of" line. */

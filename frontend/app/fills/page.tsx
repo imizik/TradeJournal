@@ -2,6 +2,7 @@ import { api } from "@/lib/serverApi";
 import type { Account, Fill } from "@/lib/api";
 import { AddManualFill } from "@/components/ManualFillForm";
 import { RobinhoodReconciliation } from "@/components/RobinhoodReconciliation";
+import { accountLabel } from "@/lib/tradeFilters";
 import { cn } from "@/lib/utils";
 import { contractName, sideLabel, wallClockET } from "@/lib/format";
 
@@ -46,20 +47,19 @@ export default async function FillsPage() {
     <div className="space-y-4">
       <AddManualFill accounts={accounts}>
         <div className="flex items-baseline gap-2">
-          <h1 className="text-xl font-semibold">Fills</h1>
+          <h1 className="journal-title">Fills</h1>
           <span className="text-sm tabular-nums text-muted-foreground">{fills.length} recorded</span>
         </div>
-        <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-          Fills from your broker emails arrive here automatically. Add a manual fill for anything Gmail never had:
-          transferred positions, missing cost basis or older starter lots.
-        </p>
       </AddManualFill>
+      <p className="max-w-3xl text-sm text-muted-foreground">
+        Broker emails import automatically when connected. Add a manual fill for missing cost basis, transfers or older lots.
+      </p>
 
       {showReconciliation ? <RobinhoodReconciliation data={reconciliation} /> : null}
 
       <section className="overflow-hidden rounded-lg border bg-card">
         <div className="border-b px-3.5 py-2.5">
-          <h2 className="text-[13.5px] font-semibold tracking-tight">
+          <h2 className="text-base font-semibold tracking-tight">
             Fill History
           </h2>
         </div>
@@ -70,8 +70,8 @@ export default async function FillsPage() {
           </div>
         ) : (
           <div className="scroll-shadow-x overflow-x-auto">
-            <table className="w-full text-sm sm:min-w-[1280px]">
-              <thead className="border-b text-xs font-medium text-muted-foreground">
+            <table className="w-full text-sm max-sm:table-fixed sm:min-w-[990px]">
+              <thead className="border-b bg-secondary/60 text-xs font-medium text-muted-foreground max-sm:hidden">
                 <tr>
                   <Th>Executed</Th>
                   <Th wide>Account</Th>
@@ -91,25 +91,28 @@ export default async function FillsPage() {
                 {fills.map((fill) => {
                   const href = `/fills/${fill.id}?returnTo=${encodeURIComponent("/fills")}`;
                   return (
-                    <tr key={fill.id} className="relative hover:bg-muted/50">
-                      <Td num>
+                    <tr key={fill.id} className="relative hover:bg-muted/50 focus-within:bg-muted/50 max-sm:grid max-sm:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] max-sm:gap-x-2 max-sm:gap-y-0.5 max-sm:p-3">
+                      <Td num className="max-sm:col-span-2 max-sm:row-start-3 max-sm:mt-1 max-sm:text-xs max-sm:text-muted-foreground">
                         <a href={href} className="absolute inset-0" aria-label={`View fill ${fill.id}`} />
                         <span className="sm:hidden">{fmtDateTimeShort(fill.executed_at)}</span>
                         <span className="hidden sm:inline">{fmtDateTime(fill.executed_at)}</span>
                       </Td>
-                      <Td wide>{accountMap[fill.account_id]?.name ?? "-"}</Td>
-                      <Td>
-                        <div className="flex flex-col">
-                          <span className="font-semibold">{fill.ticker}</span>
+                      <Td wide>{accountLabel(accountMap[fill.account_id], accounts)}</Td>
+                      <Td className="max-sm:row-span-2 max-sm:row-start-1 max-sm:break-words">
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-base font-semibold">{fill.ticker}</span>
                           <span className="text-xs text-muted-foreground">{detailLabel(fill)}</span>
+                          <span className="text-xs text-muted-foreground sm:hidden">{accountLabel(accountMap[fill.account_id], accounts)}</span>
                         </div>
                       </Td>
                       <Td wide>
                         <span className="capitalize">{fill.instrument_type}</span>
                       </Td>
-                      <Td>{sideLabel(fill.side)}</Td>
-                      <Td num>{fmtQty(fill)}</Td>
-                      <Td num>{fmtPrice(fill)}</Td>
+                      <Td className="max-sm:col-start-2 max-sm:row-start-1 max-sm:text-right max-sm:font-semibold">{sideLabel(fill.side)}</Td>
+                      <Td num wide>{fmtQty(fill)}</Td>
+                      <Td num className="max-sm:col-start-2 max-sm:row-start-2 max-sm:text-right">
+                        <span className="sm:hidden">{fmtQty(fill)} @ </span>{fmtPrice(fill)}
+                      </Td>
                       <Td wide num>{fill.underlying_price_at_fill != null ? `$${fill.underlying_price_at_fill.toFixed(2)}` : "-"}</Td>
                       <Td wide num>{fill.iv_at_fill != null ? `${(fill.iv_at_fill * 100).toFixed(1)}%` : "-"}</Td>
                       <Td wide num>{fill.delta_at_fill != null ? fill.delta_at_fill.toFixed(2) : "-"}</Td>
@@ -131,12 +134,11 @@ export default async function FillsPage() {
   );
 }
 
-// Phones keep executed time, ticker, side, quantity and price; the enrichment
-// columns return from sm up, and a row still opens the full fill.
+// On phones group the execution with its account and the complete quantity × price.
 function Th({ children, wide }: { children: React.ReactNode; wide?: boolean }) {
-  return <th className={cn("px-1 py-2 text-left font-medium sm:px-4", wide && "hidden sm:table-cell")}>{children}</th>;
+  return <th className={cn("px-2 py-2.5 text-left font-medium", wide && "hidden sm:table-cell")}>{children}</th>;
 }
 
-function Td({ children, wide, num }: { children: React.ReactNode; wide?: boolean; num?: boolean }) {
-  return <td className={cn("px-1 py-3 align-top sm:px-4", wide && "hidden sm:table-cell", num && "tabular-nums")}>{children}</td>;
+function Td({ children, wide, num, className }: { children: React.ReactNode; wide?: boolean; num?: boolean; className?: string }) {
+  return <td className={cn("min-w-0 break-words align-top sm:px-2 sm:py-3", wide && "hidden sm:table-cell", num && "tabular-nums", className)}>{children}</td>;
 }

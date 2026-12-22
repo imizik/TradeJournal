@@ -186,7 +186,7 @@ def test_a_stale_option_quote_names_the_contract(live):
 def test_the_health_check_fails_only_when_a_source_cannot_be_read(engine, kept, monkeypatch):
     monkeypatch.setattr(copilot_desk, "_robinhood_health", lambda now: {"state": "off"})
     holder = {}
-    assert self_check.check_health(engine, AT, holder).startswith("8 sources read")
+    assert self_check.check_health(engine, AT, holder).startswith("9 sources read")
     monkeypatch.setattr(desk_health, "radar", lambda now, phase, regular: 1 / 0)
     with pytest.raises(self_check.CheckFailed, match="could not read Radar"):
         self_check.check_health(engine, AT, {})
@@ -230,14 +230,13 @@ def test_once_a_session_one_line_under_its_own_budget_and_kept_for_the_strip(eng
     assert not checker(engine, sent, now=OPEN + 30).due(OPEN + 30)  # 09:30:30: before a minute after the open
     assert check.due(AT)
     entry = asyncio.run(check.run())
-    assert sent == [("Self-check 09:31 ✅ all 6 OK", "Data: all live", "/copilot-lab")]
-    assert entry["ping"] == "sent" and entry["failed"] == 0
+    # All green and every source live: kept for the strip, no ping (Dec 14, 2026: the phone hears only problems).
+    assert sent == [] and entry["ping"] == self_check.QUIET and entry["failed"] == 0
     assert not check.due(AT + 60)  # once a day
     asyncio.run(check.run())
-    assert len(sent) == 1
+    assert sent == []
     with Session(engine) as db:
-        pings = db.exec(select(PhonePing)).all()
-        assert [(p.kind, p.decision) for p in pings] == [("self_check", "sent")]
+        assert db.exec(select(PhonePing)).all() == []
         assert db.exec(select(PaperEvent)).all() == [] and db.exec(select(PaperRun)).all() == []  # nothing in his books
     kept_entry = json.loads((kept / "2026-11-16.json").read_text())
     assert kept_entry["line"] == "Self-check 09:31 ✅ all 6 OK"
@@ -269,7 +268,7 @@ def test_a_hanging_or_failing_check_never_blocks_the_others(engine, kept, monkey
 
 
 def test_the_budget_holds_a_second_line_and_never_spends_another_kinds(engine, kept, monkeypatch):
-    fake_checks(monkeypatch)
+    fake_checks(monkeypatch, fail="deep links")  # a line worth sending
     monkeypatch.setenv("COPILOT_ENABLED", "true")
     with Session(engine) as db:  # a line already sent today under self_check (a restart with the day's file gone)
         ticket = notification_policy.decide(db, sender="self_check", source_id="earlier", kind="self_check", title="x", body="", now=AT - 30)
@@ -279,7 +278,7 @@ def test_the_budget_holds_a_second_line_and_never_spends_another_kinds(engine, k
     entry = asyncio.run(checker(engine, sent).run())
     assert sent == [] and entry["ping"].startswith("held:")
     with Session(engine) as db:
-        assert notification_policy.budget("paper") == 6
+        assert notification_policy.budget("paper") == 12
         assert {p.kind for p in db.exec(select(PhonePing)).all()} == {"self_check"}
 
 
@@ -315,7 +314,7 @@ def test_an_unwritable_folder_never_reruns_the_day(engine, tmp_path, monkeypatch
     blocker = tmp_path / "file"
     blocker.write_text("")
     monkeypatch.setattr(self_check, "ROOT", blocker / "self_check")  # under a file: every save fails
-    fake_checks(monkeypatch)
+    fake_checks(monkeypatch, fail="deep links")  # a line worth sending
     monkeypatch.setenv("COPILOT_ENABLED", "true")
     sent = []
     check = checker(engine, sent)
@@ -324,3 +323,16 @@ def test_an_unwritable_folder_never_reruns_the_day(engine, tmp_path, monkeypatch
     assert not check.due(AT + 20)
     asyncio.run(check.run())
     assert len(sent) == 1
+
+
+def test_a_green_run_with_a_source_behind_still_pings(engine, kept, monkeypatch):
+    fake_checks(monkeypatch)
+    monkeypatch.setenv("COPILOT_ENABLED", "true")
+
+    def health(engine, now, holder):
+        holder["health"] = {"overall": "warn", "sources": [{"id": "prices", "name": "Prices", "state": "stale"}]}
+        return "read"
+    monkeypatch.setattr(self_check, "check_health", health)
+    sent = []
+    entry = asyncio.run(checker(engine, sent).run())
+    assert sent == [("Self-check 09:31 ✅ all 6 OK", "Data: Prices behind", "/copilot-lab")] and entry["ping"] == "sent"

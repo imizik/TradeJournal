@@ -14,7 +14,7 @@ import os
 import time
 from datetime import datetime
 
-from app.ai import api_runner, copilot, copilot_spend, copilot_tools, research_job
+from app.ai import api_runner, copilot, providers, copilot_spend, copilot_tools, research_job
 
 # An allowlist, as for research jobs: market reads, the chart and the owner's saved research text, plus real option
 # contracts to name. Never the owner's book, a proposal, another investigation by id, or the web.
@@ -104,8 +104,9 @@ def _refused(code: str, message: str) -> dict:
 async def decide(event: dict, book: dict, now: datetime, *, client=None, evidence=None, model: str | None = None) -> dict:
     """One decision: ``{"answer": dict | None, "model", "error": dict | None, "metrics", "tool_calls"}``. Never raises
     for a refusal or a failed turn; the caller records it."""
-    if client is None and not api_runner.configured():
-        return _refused("api_not_configured", "The shadow book needs ANTHROPIC_API_KEY on the private backend.")
+    provider = providers.selected() if client is None else "anthropic"
+    if client is None and not providers.configured(provider):
+        return _refused("api_not_configured", providers.missing(provider))
     symbol = (event.get("symbols") or [None])[0]
     exceeded, monthly_spent, monthly_cap = await asyncio.to_thread(copilot_spend.monthly_status)
     if exceeded:
@@ -115,9 +116,9 @@ async def decide(event: dict, book: dict, now: datetime, *, client=None, evidenc
     if evidence is None:
         from app.ai.copilot_tools import LiveEvidence
         evidence = LiveEvidence()
-    model = copilot.model_id(model or os.environ.get("RESEARCH_MODEL") or copilot.DEFAULT_MODEL)
+    model = providers.model_for(provider, copilot.model_id(model or os.environ.get("RESEARCH_MODEL") or copilot.DEFAULT_MODEL))
     label = getattr(evidence, "label", "live")
-    cfg = copilot.Settings(enabled=True, backend="anthropic", evidence=label, model=model, effort="medium",
+    cfg = copilot.Settings(enabled=True, backend=provider, evidence=label, model=model, effort="medium",
                            fallbacks=False, key_configured=True)
     rec = research_job._Recorder(LIMITS, evidence, cfg, SHADOW_TOOLS)
     started = time.monotonic()
@@ -126,7 +127,7 @@ async def decide(event: dict, book: dict, now: datetime, *, client=None, evidenc
         result, _ = await copilot._run_tool(evidence, {"id": "shadow_chart", "name": "get_chart_context",
                                                        "input": {"symbol": symbol, "timeframe": "5m"}}, cfg)
         chart = result["content"]
-    run = api_runner.AgentRun(model=model)
+    run = api_runner.AgentRun(model=model, provider=provider)
     try:
         import anyio
         with anyio.fail_after(LIMITS.timeout_s):

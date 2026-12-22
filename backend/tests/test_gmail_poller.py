@@ -19,7 +19,7 @@ class _FakeMessagesApi:
         assert format == "full"
         if self.fetched_ids is not None:
             self.fetched_ids.append(id)
-        return SimpleNamespace(execute=lambda: self.payloads[id])
+        return SimpleNamespace(execute=lambda num_retries=0: self.payloads[id])
 
 
 class _FakeUsersApi:

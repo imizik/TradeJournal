@@ -39,7 +39,7 @@ from sqlmodel import Session, col, select
 from app.engine import robinhood_book as rb
 from app.engine import robinhood_read as rh
 from app.engine.chart_math import ET
-from app.models import FILL_LIGHT, Account, Fill, RobinhoodExecution, RobinhoodReconciliation
+from app.models import FILL_LIGHT, Account, Fill, RobinhoodExecution, RobinhoodReconciliation, utc_now_naive
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +66,11 @@ def mode() -> str:
     """``off``, ``shadow`` or ``on``, from ``ROBINHOOD_FILLS_ENABLED`` alone; the poller also needs the read feed on."""
     value = (os.environ.get("ROBINHOOD_FILLS_ENABLED") or "").strip().lower()
     return {"true": "on", "shadow": "shadow"}.get(value, "off")
+
+
+def feed_on() -> bool:
+    """Whether the read feed the poller needs is switched on (job health: signed out, or off on purpose?)."""
+    return bool(rb.settings().enabled)
 
 
 # --------------------------------------------------------------------------- parsing (defensive: odd = skipped)
@@ -632,6 +637,26 @@ def reconcile(session: Session, *, now_et: datetime, current: str, read: Read | 
     return PassResult(outcomes=dict(counts), written=written)
 
 
+def recheck_corrected(session: Session, fill_ids: list[uuid.UUID]) -> None:
+    """A resync changed these fills under their old ids: compare each with the order it was paired with, whatever its
+    age. The pair stays, so the fill stays taken; one that differs now is a mismatch, which a pass pairs again while
+    the order is recent."""
+    ids = set(fill_ids)
+    paired = [r for r in session.exec(select(RobinhoodReconciliation).where(
+        col(RobinhoodReconciliation.key).startswith("order:"), col(RobinhoodReconciliation.fill_id).is_not(None))).all() if r.fill_id in ids]
+    for row in paired:
+        orders = orders_from(session.exec(select(RobinhoodExecution).where(RobinhoodExecution.order_id == row.order_id)).all())
+        fill = session.get(Fill, row.fill_id)
+        j = JournalFill(fill, (session.get(Account, fill.account_id).last4 or "").strip(), source(fill.raw_email_id))
+        same = any(o.key == j.key and exact(o, j) for o in orders)
+        for name, value in _journal_values(j).items():
+            setattr(row, name, value)
+        row.outcome = "matched" if same else "mismatch"
+        row.note = f"paired with the {j.source} fill" if same else f"the {j.source} fill differs from this order after a resync"
+        row.updated_at = utc_now_naive()
+        session.add(row)
+
+
 def _fill_exists(session: Session, fill_id: uuid.UUID) -> bool:
     return session.exec(select(Fill.id).where(Fill.id == fill_id)).first() is not None
 
@@ -896,7 +921,7 @@ class Poller:
 
     def filled(self, now: float | None = None, *, whole: bool = False) -> list[dict] | None:
         """Every order line with a fill in the last good pass, whatever its day (the desk's account line asks for its
-        session's, which on a weekend is Friday's); None as ``desk``. With ``whole``, also None when the pass could not
+        last session's, on a weekend or holiday too); None as ``desk``. With ``whole``, also None when the pass could not
         read every account and kind it tried whole (as ``working``): holdings inferred from a partial read can miss an
         earlier order. No call and no write."""
         view, _now = self._current(now)

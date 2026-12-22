@@ -38,7 +38,7 @@ def review_trade(
     stats: Optional[dict] = None,
     session: Optional[Session] = None,
 ) -> dict:
-    """One trade's review, from Claude through the Anthropic API (app.ai.api_runner), like the daily review.
+    """One trade's review, through the selected API (app.ai.api_runner), like the daily review.
 
     The day's context (plans, market, sector, news, option walls, alerts) comes from ``review_context`` for
     the trade's New York open date.

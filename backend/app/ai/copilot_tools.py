@@ -1325,7 +1325,7 @@ PROVENANCE = {
     "get_paper_book": ("His paper book (TradeJournal paper fills) · the desk's kept prices · journal closed trades", "saved"),
     "get_my_record": ("His closed-trade record (TradeJournal closed and expired trades joined to AI review tags); Webull excluded", "saved"),
     "get_proof": ("Proof pages: exit habits and alert feedback, plan proof, outcomes, alert scorecard (TradeJournal)", "saved"),
-    "web_search": ("Anthropic web search (third-party pages, untrusted)", "fetched"),
+    "web_search": ("Web search (third-party pages, untrusted)", "fetched"),
     "get_macro": ("FRED, Federal Reserve Bank of St. Louis (daily and weekly series, cached 6 h)", "fetched"),
     "get_base_rates": ("Tradier daily history through the chart feed (split-adjusted); counts computed here", "fetched"),
     "get_breadth": ("Tradier quotes for the hand-kept S&P 500 list; counts computed here", "fetched"),

@@ -58,7 +58,7 @@ def test_a_desk_turn_writes_one_row_with_its_kind_tools_and_timings_and_the_done
     assert row.first_text_ms is not None and row.max_silence_ms is not None and row.cache_creation_input_tokens == 0
     assert row.effort == "medium" and row.evidence == "fixture" and row.error is None and row.billing == "none"
     timings = json.loads(row.timings)
-    assert timings["owner_context"]["name"] == "owner_context" and set(timings["owner_context"]) == set(copilot_spend.CALL_KEYS) - {"symbol"}
+    assert timings["owner_context"]["name"] == "owner_context" and set(timings["owner_context"]) == set(copilot_spend.CALL_KEYS) - {"symbol", "results"}
     assert [c["name"] for c in timings["tools"]] == names and all(c["ms"] is not None for c in timings["tools"])
     assert len(timings["rounds"]) == row.rounds and "tools_ms" in timings["rounds"][0] and "tools_ms" not in timings["rounds"][-1]
     assert timings["prefetch"] == []

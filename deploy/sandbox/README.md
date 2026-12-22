@@ -15,7 +15,7 @@ reach the phone, a broker, Robinhood or production.
 
 ## What is off, and how
 
-1. **No secrets.** The sandbox settings are production's `backend.env` minus everything that sends,
+1. **Filtered credentials.** Refresh keeps the OpenAI API key, excludes the Anthropic key and leaves the sandbox provider preference independent of production. The sandbox settings are production's `backend.env` minus everything that sends,
    signs in or names production (`DENY` in `sandboxctl.py`): no Telegram/ntfy, Robinhood, Gmail,
    Webull/moomoo, TradingView, access keys, database URL. `alerts.env` is never read.
 2. **No background loops.** `TJ_SANDBOX=true` makes `app/main.py` skip every listener and loop

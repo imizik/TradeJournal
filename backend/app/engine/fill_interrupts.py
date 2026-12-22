@@ -18,9 +18,9 @@ are larger. Eight pure rules judge each new **entry** fill, newest-first order:
   as dollars per contract) is at least ``LARGE_MULTIPLE`` times the median of the owner's closed long
   option positions entered in the last ``LARGE_LOOKBACK_DAYS`` (each position's largest entry fill), needing
   ``LARGE_MIN_ENTRIES`` of them, else it never fires;
-- ``size_by_adding``: an add below cost (``add_to_loser``) to a long option with at most ``BUILT_DAYS`` calendar days to
-  expiry that takes the premium paid into the position (every entry fill so far) to ``LARGE_MULTIPLE`` times that same
-  median or more;
+- ``size_by_adding``: an add below cost (``add_to_loser``) to a ``short_dated`` long option (at most ``BUILT_DAYS`` calendar
+  days to expiry, or expiring the next session over a holiday weekend) that takes the premium paid into the position
+  (every entry fill so far) to ``LARGE_MULTIPLE`` times that same median or more;
 - ``quick_reentry``: a position's first ``buy_to_open`` of an option within ``REENTRY_MINUTES`` of the account's latest
   close that New York day, when that minute's closes lost money together (an add to an open position is not a
   re-entry).
@@ -58,9 +58,10 @@ the journal and kept in memory for the New York day, rebuilt only when the close
 realized total, which a rebuild or a new close moves), so a fill never waits on a heavy query.
 
 **Cut line (the owner's own rule, not a record).** The November 25, 2026 edge audit found the money lost holding options
-with ``BUILT_DAYS`` (3) calendar days or less to expiry once they were deep red. So a long option position's first
-``buy_to_open`` with that little time left also says, once per position and only while ``CUT_LINE_PINGS=true`` (a second
-switch, off by default), the contract price ``CUT_PCT`` (30%) under that entry and what it costs there; bought on its
+with ``BUILT_DAYS`` (3) calendar days or less to expiry once they were deep red (a contract expiring the next session over
+a holiday weekend counts too, ``short_dated``). So a long option position's first ``buy_to_open`` with that little time
+left also says, once per position and only while ``CUT_LINE_PINGS=true`` (a second switch, off by default), the contract
+price ``CUT_PCT`` (30%) under that entry and what it costs there; bought on its
 expiration day before ``FLAT_BY`` (13:00 New York), also to be flat by then. The line is fixed at the first entry: an add
 never moves it. It leads the message and titles it (``Cut line $2.17: NBIS 160P``), makes a sound, and goes to the policy
 as its own kind (``cut_line``, just below ``interrupt``, no daily budget), so it never waits on the pattern lines' budget
@@ -76,8 +77,7 @@ runs it even while the pattern lines are off; then it is the only line sent. ``S
 same-day expiries (no tested rule there; off by default).
 
 **Cut, don't add (Dec 7, 2026 review).** The same guard also fires on an add below cost (``adds_to_loser``) to a long
-option with ``BUILT_DAYS`` or fewer calendar days to expiry, whatever the expiry, when it leaves more than the cap of open
-cost: four of the five worst short-dated losses since June were a $1,000+ first buy and then an add below cost, and two of
+``short_dated`` option, whatever the expiry, when it leaves more than the cap of open cost: four of the five worst short-dated losses since June were a $1,000+ first buy and then an add below cost, and two of
 the three worst were 0DTE or three days out, which the next-day rule never saw. A first buy over the cap on a same-day or
 3-day option is not judged (those made money as a group). It says to cut instead of adding (``size["add"]``) and how
 many to sell, in the same words the rest of the guard uses, and it is replayed the same way by the leak bill.
@@ -104,6 +104,7 @@ the trade page with ``noted=1``, where the page records the acknowledgement once
 
 from collections import defaultdict
 from datetime import date, datetime, time as clock_time, timedelta
+from functools import lru_cache
 import logging
 import math
 import os
@@ -211,6 +212,14 @@ def trading_days(day: date, expiration: date) -> int:
     return sum(1 for i in range(1, (expiration - day).days + 1) if (day + timedelta(days=i)).weekday() < 5)
 
 
+@lru_cache(maxsize=1024)  # asked for every minute of a replayed trade; the closures it reads ship with the code
+def short_dated(day: date, expiration: date) -> bool:
+    """The cut line's group on ``day``: at most ``BUILT_DAYS`` calendar days to expiry, or expiring the next session over a
+    holiday weekend (a Thursday Dec 24 buy of Monday Dec 28, four days away)."""
+    days = (expiration - day).days
+    return 0 <= days <= BUILT_DAYS or BUILT_DAYS < days <= SIZE_DAYS and expiration in trading_days_after(None, day, 1)
+
+
 def adds_to_loser(fill: dict, prior: list[dict]) -> bool:
     """A ``buy_to_open`` of an option into a long position still open after ``prior`` (the position's fills before
     it), below the open lots' average cost."""
@@ -260,12 +269,12 @@ def position_premium(fill: dict, prior: list[dict]) -> float:
 
 
 def size_by_adding(fill: dict, prior: list[dict], usual: float | None) -> bool:
-    """An add below cost to a long option with at most ``BUILT_DAYS`` calendar days to expiry that takes the premium
-    paid into the position to ``LARGE_MULTIPLE`` times ``usual`` or more (None: the history is too short to say)."""
+    """An add below cost to a ``short_dated`` long option that takes the premium paid into the position to
+    ``LARGE_MULTIPLE`` times ``usual`` or more (None: the history is too short to say)."""
     expiration = fill.get("expiration")
     if usual is None or expiration is None or not adds_to_loser(fill, prior):
         return False
-    return (0 <= (expiration - fill["executed_at"].date()).days <= BUILT_DAYS
+    return (short_dated(fill["executed_at"].date(), expiration)
             and position_premium(fill, prior) >= LARGE_MULTIPLE * usual - EPS)
 
 
@@ -284,7 +293,7 @@ def next_day_size(fill: dict, prior: list[dict], cap: float, same_day: bool = Fa
     # turn an add into a first buy.
     before = [f for f in prior if f["executed_at"] < fill["executed_at"]
               or (f["executed_at"] == fill["executed_at"] and f["side"] in OPEN_SIDES)]
-    adding = adds_to_loser(fill, before) and 0 <= (expiration - day).days <= BUILT_DAYS
+    adding = adds_to_loser(fill, before) and short_dated(day, expiration)
     if not ((same and same_day) or expiration in trading_days_after(calendar, day, 1) or adding):
         return None
     lots = open_lots([*prior, fill])
@@ -344,13 +353,13 @@ def size_now(db: Session, row: FillInterrupt, calendar=None) -> dict | None | bo
 
 
 def cut_line(fill: dict, prior: list[dict]) -> float | None:
-    """The cut-line price (per contract, as fills store it) for a long option position's first ``buy_to_open`` with at
-    most ``BUILT_DAYS`` calendar days to expiry: ``CUT_PCT`` under that fill's price. None for any other fill."""
+    """The cut-line price (per contract, as fills store it) for a long option position's first ``buy_to_open`` of a
+    ``short_dated`` contract: ``CUT_PCT`` under that fill's price. None for any other fill."""
     expiration = fill.get("expiration")
     if (fill["side"] != "buy_to_open" or fill.get("instrument_type") != "option" or expiration is None
             or any(f["side"] == "buy_to_open" for f in prior)):
         return None
-    if not 0 <= (expiration - fill["executed_at"].date()).days <= BUILT_DAYS:
+    if not short_dated(fill["executed_at"].date(), expiration):
         return None
     return cut_price(fill["price"])
 
@@ -447,7 +456,7 @@ def history_rows(trades: list[dict], fills_of: dict) -> list[dict]:
             # The most paid into the position at an add the size-by-adding rule could fire on (below cost, short-dated).
             "built": max((position_premium(f, fills[:i]) for i, f in enumerate(fills)
                           if long_option and f["role"] == "entry" and f is not first and t["expiration"] is not None
-                          and 0 <= (t["expiration"] - f["executed_at"].date()).days <= BUILT_DAYS
+                          and short_dated(f["executed_at"].date(), t["expiration"])
                           and adds_to_loser({**f, **option}, fills[:i])), default=0.0),
             "quick_reentry": long_option and quick_reentry({**first, **option}, last_close(before, first["executed_at"])),
         })
@@ -664,9 +673,9 @@ class FillInterrupts:
                               Fill.expiration >= at.date(), Fill.expiration <= at.date() + timedelta(days=SIZE_DAYS),
                               Fill.executed_at > size_since, Fill.executed_at <= at))
         if cut_line_enabled():
-            # A first buy with at most BUILT_DAYS to expiry has expired within that many days, so older ones can never
+            # A short-dated first buy has expired within SIZE_DAYS (a holiday weekend included), so older ones can never
             # need a cut line: bound the any-age read to them (no full-history scan each pass, no backlog on a deploy).
-            recent = at.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=BUILT_DAYS)
+            recent = at.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=SIZE_DAYS)
             conds.append(and_(Fill.instrument_type == "option", Fill.side == "buy_to_open", Fill.expiration.is_not(None),
                               Fill.expiration >= recent.date(), Trade.opened_at == Fill.executed_at,
                               Fill.executed_at >= recent, Fill.executed_at <= at))
@@ -686,7 +695,7 @@ class FillInterrupts:
             patterns = patterns_on() and market_open and r.executed_at > since
             size = (sized and r.instrument_type == "option" and r.side == "buy_to_open" and r.expiration is not None
                     and 0 <= (r.expiration - r.executed_at.date()).days <= SIZE_DAYS and r.executed_at > size_since)
-            cut = cut_line_enabled() and r.expiration and 0 <= (r.expiration - r.executed_at.date()).days <= BUILT_DAYS
+            cut = cut_line_enabled() and r.expiration and short_dated(r.executed_at.date(), r.expiration)
             if not patterns and not size and not cut:
                 continue
             out.append({"trade_id": r.trade_id, "id": r.id, "key": r.raw_email_id or str(r.id), "account_id": r.account_id,
@@ -745,7 +754,7 @@ class FillInterrupts:
             cut = None
             if not fill["patterns"] and size is None:
                 return FillInterrupt(**base, kinds="", title=label, body="", delivery="none")
-        early = None
+        early, said_kinds = None, "cut_line"
         if cut is not None:
             from app.engine import provisional_alerts
             early = provisional_alerts.adopt(self.engine, "cut_line", fill["account_id"], fill["key"], trade.id)
@@ -755,11 +764,13 @@ class FillInterrupts:
             cut_body = "\n".join(cut_lines(fill, cut) + ([late] if late else []))
             if early and provisional_alerts.waiting(early, now):
                 return None
+            if early and (early.cut_details or {}).get("size"):  # the early ping also said the size guard
+                said_kinds, size = "next_day_size,cut_line", None
             if early and provisional_alerts.unconfirmed(early) and size is None:
-                return FillInterrupt(**base, kinds="cut_line", title=early.title, body=early.body, delivery="unknown",
+                return FillInterrupt(**base, kinds=said_kinds, title=early.title, body=early.body, delivery="unknown",
                                      last_error=provisional_alerts.early_note(early))
             if early and (late or reason or not fill["patterns"]) and size is None:
-                return FillInterrupt(**base, kinds="cut_line", title=early.title, body=early.body, delivery="sent",
+                return FillInterrupt(**base, kinds=said_kinds, title=early.title, body=early.body, delivery="sent",
                                      delivered_at=early.delivered_at, late_reason=(early.cut_details or {}).get("late_reason"),
                                      last_error=provisional_alerts.early_note(early))
             if reason and size is None:
@@ -799,10 +810,11 @@ class FillInterrupts:
             kinds = ["next_day_size", *kinds]
         if early is not None and not kinds:  # recorded as sent then, never sent twice
             return FillInterrupt(
-                **base, kinds="cut_line", title=early.title, body=early.body, late_reason=(early.cut_details or {}).get("late_reason"),
+                **base, kinds=said_kinds, title=early.title, body=early.body, late_reason=(early.cut_details or {}).get("late_reason"),
                 delivery="sent", delivered_at=early.delivered_at, last_error=provisional_alerts.early_note(early))
         if early is not None:
-            cut = None  # the pattern lines still go; the cut line was already said
+            cut = None  # the pattern lines still go; the cut line (and any size guard on it) was already said. That
+            # early ping's row is the receipt; this one holds only the pattern lines it sends (a rare quick re-entry).
         if cut is not None and size is not None:  # the size guard keeps the title; the cut line follows its line
             body = "\n".join(size_body + cut_lines(fill, cut) + ([pattern_body] if pattern_body else []))
             kinds = ["next_day_size", "cut_line", *kinds[1:]]

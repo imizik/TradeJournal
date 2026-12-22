@@ -92,7 +92,7 @@ in market hours, one a quarter hour otherwise; the evening review's own desk rea
   desk open), or a reading without that value, leaves a gap, never a straight line or a drop to zero. Hover or tap the
   line for the high and low of the day, the latest value and every break with its times; a line whose newest reading is
   older than the feed allows says "last 10:59 AM". Outside regular hours the line is grey. Before the day's first
-  reading there is no line. A weekend shows Friday's.
+  reading there is no line. A weekend or market holiday shows the last session's.
 - **Dots** are the session's fills from the order-history pass's lines already in memory (no call; a ticker he does not
   follow has none), on the line at their time; a fill within three minutes of a reading sits on it, one further inside a
   break has no dot.

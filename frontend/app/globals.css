@@ -77,6 +77,34 @@
   }
 }
 
+@layer components {
+  /* The journal shares the desk palette. Give captions a little more contrast
+     against filled surfaces, without changing the full-screen chart canvas. */
+  .journal-shell {
+    --muted-foreground: 240 4% 66%;
+  }
+  .journal-shell :is(input[type="date"], select) {
+    color-scheme: dark;
+  }
+  .journal-title {
+    @apply text-2xl font-semibold leading-tight tracking-tight text-foreground md:text-3xl;
+  }
+  .journal-caption {
+    @apply text-xs font-medium text-muted-foreground;
+  }
+  .journal-action {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border bg-card px-3 text-sm font-medium text-foreground transition-colors hover:bg-secondary md:min-h-9;
+  }
+  .journal-control {
+    @apply mt-1 block min-h-11 w-full min-w-0 rounded-lg border bg-card px-3 text-sm text-foreground focus-visible:ring-1 focus-visible:ring-ring md:min-h-10;
+  }
+  @media (max-width: 767px) {
+    .journal-shell :where([id]) {
+      scroll-margin-top: calc(3.5rem + env(safe-area-inset-top));
+    }
+  }
+}
+
 /* Quiet chart chrome (UX-B): a smaller chart's header controls rest invisible on a hovering desktop
    and return while the pointer is over the chart or focus is inside it. They stay rendered and
    focusable; touch and mixed-input devices (no fine pointer) and phone widths never hide them,

@@ -1,6 +1,7 @@
 """Write-once whole-market 09:00 ET SIP rankings. Only market-data GETs."""
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, time as clock, timedelta
@@ -17,6 +18,18 @@ ROOT = Path(__file__).resolve().parents[2] / "data" / "premarket_archive"
 MIN_PRICE = 2
 MIN_DOLLARS = 1_000_000
 BATCH = 600
+# A leveraged or inverse ETF (TSLL, MSTZ, SQQQ...) moves a multiple of its underlying, so it crowds the movers lists
+# with copies of one stock's move: on Dec 4-10, 2026 about 100 of the lists' 500 places were these. Matched on the
+# fund's listed name, which always says it: "2X Long", "Daily ... Bull 3X", "UltraShort", "-1x Short VIX".
+LEVERAGED = re.compile(
+    r"(?<![\w.])-?\d+(\.\d+)?\s?x\b|\bultra(pro)?\b|\bultrashort\b|\binverse\b|\bbull\b|\bbear\b|\bleverag"
+    r"|\bdaily target\b|\bproshares (trust )?short\b"
+    r"|\bshort (s&p|qqq|dow|russell|midcap|smallcap|20\+|7-10|financials|real estate|bitcoin|ether)",
+    re.IGNORECASE)
+
+
+def leveraged(name):
+    return bool(name and LEVERAGED.search(name))
 
 
 def at(day, hour):
@@ -61,9 +74,10 @@ class Market:
         return days
 
     def symbols(self, day, kinds=("CS", "ETF")):
-        """Date-effective published CS/ETF list, including subsequently delisted listings."""
+        """Date-effective published CS/ETF list, including subsequently delisted listings; leveraged and inverse ETFs
+        (``leveraged``) are left out."""
         url = "https://api.polygon.io/v3/reference/tickers"
-        symbols = set()
+        symbols, listed = set(), set()
         for kind in kinds:
             params = dict(date=day.isoformat(), market="stocks", active="true", type=kind, limit=1000)
             seen = set()
@@ -76,9 +90,11 @@ class Market:
                             or not row["active"]):
                         raise ValueError("Unexpected listing record")
                     symbol = row["ticker"]
-                    if symbol in symbols:
+                    if symbol in listed:
                         raise ValueError("Duplicate listing")
-                    symbols.add(symbol)
+                    listed.add(symbol)
+                    if kind != "ETF" or not leveraged(row.get("name")):
+                        symbols.add(symbol)
                 if not page.get("next_url"):
                     break
                 cursor, = parse_qs(urlsplit(page["next_url"]).query)["cursor"]

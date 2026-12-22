@@ -134,13 +134,13 @@ def run_at(clock, watcher, *times):
         watcher.run()
 
 
-def email_fill(engine, when, qty=2, price=400, strike=230):
+def email_fill(engine, when, qty=2, price=400, strike=230, expiration=FRI):
     """The buy's fill email arriving: the journal's fill, as the email import writes it."""
     i = next(n)
     with Session(engine) as db:
         db.add(Fill(id=UUID(int=i), account_id=ROTH, ticker="SNDK", instrument_type="option", side="buy_to_open", contracts=qty,
                     price=price, executed_at=datetime.fromisoformat(when), raw_email_id=f"gmail:{i}", option_type="call",
-                    strike=strike, expiration=FRI))
+                    strike=strike, expiration=expiration))
         db.commit()
         _rebuild_trades(db, "test")
         db.commit()
@@ -187,6 +187,28 @@ def test_the_email_path_records_the_early_cut_line_as_sent_and_does_not_send_it_
     assert ping.anchor == f"{ROTH}:{row.position_key}" and ping.trade_id == row.trade_id  # one ping, on the journal position
     run_at(clock, early, "10:10")  # the journal holds it now: nothing more from the order history
     assert len(sent) == 1
+
+
+def test_a_next_day_buy_over_the_cap_leads_the_early_ping_and_the_email_path_records_both_as_said(engine, world, regular_sends,
+                                                                                                    monkeypatch):
+    monkeypatch.setenv("SIZE_GUARD_ENABLED", "true")
+    clock, book, quotes, sent, early = world
+    early.started_at = at("09:00")
+    book.buy("10:00", qty=4, expiry="2026-10-22")  # 4 SNDK 230C @ $4.00 = $1,600 on Thursday's expiry, a Wednesday buy
+    run_at(clock, early, "10:01", "10:02")
+    assert [t for t, _, _ in sent] == ["Size $1,600 on tomorrow's expiry: SNDK 230C"]
+    assert "Your cap is $1,000. Selling 2 of 4 gets you under." in sent[0][1] and "Cut line $2.80" in sent[0][1]
+    [ping] = pings(engine)
+    assert ping.kind == "cut_line" and ping.cut_details["size"] is True
+    email_fill(engine, "2026-10-21T10:00", qty=4, expiration=date(2026, 10, 22))
+    interrupts = FillInterrupts(engine, Calendar(), clock=clock)
+    interrupts.started_at = at("09:00")
+    run_at(clock, interrupts, "10:09")
+    interrupts.deliver()
+    with Session(engine) as db:
+        [row] = db.exec(select(FillInterrupt)).all()
+    assert (row.kinds, row.delivery, row.title) == ("next_day_size,cut_line", "sent", sent[0][0])  # the leak bill sees it
+    assert regular_sends == []  # one message, a minute after the buy
 
 
 def test_a_cross_and_a_missing_exit_order_are_said_early_and_adopted_by_the_open_trade_alerts(engine, world, regular_sends, monkeypatch):

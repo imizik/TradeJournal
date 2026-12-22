@@ -1,10 +1,12 @@
 import Link from "next/link";
+import { ArrowUpRight, CalendarDays, ChevronDown } from "lucide-react";
 import { Suspense, type ReactNode } from "react";
 import type { Account, DecisionRecord, PositionQuote, Stats, Trade } from "@/lib/api";
 import type { OpenPositionRow } from "@/lib/dashboard";
 import { getPositionMarketValue } from "@/lib/dashboard";
 import { closedInPeriod, recentCloses, weekStart } from "@/lib/dashboardSummary";
 import { money } from "@/lib/format";
+import JournalFilters from "@/components/JournalFilters";
 import DashboardActions from "@/components/DashboardActions";
 import PlanATrade from "@/components/copilot/PlanATrade";
 import ReviewMyWeek from "@/components/copilot/ReviewMyWeek";
@@ -13,7 +15,6 @@ import PerformanceOverview from "@/components/PerformanceOverview";
 import DataFreshness from "./DataFreshness";
 import MorningBriefing from "./MorningBriefing";
 import AttentionPanel, { AttentionLoading } from "./AttentionPanel";
-import JoTodayLine from "./JoTodayLine";
 import RadarPreview from "./RadarPreview";
 import ExitHabits from "./ExitHabits";
 import PlansCard from "./PlansCard";
@@ -35,21 +36,30 @@ type OwnerProps = {
 };
 
 export function OwnerDashboardShell({ today, journal, attention }: { today: string; journal: ReactNode; attention: ReactNode }) {
-  return <div className="min-w-0 space-y-4" data-testid="owner-dashboard">
-    <header>
-      <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-baseline gap-2"><h1 className="text-xl font-semibold">Dashboard</h1><span className="text-sm text-muted-foreground">{today} ET</span></div>
-        <div className="flex flex-wrap items-center gap-2"><PlanATrade origin="dashboard" /><ReviewMyWeek practice /><DashboardActions /></div></div>
+  const date = new Date(`${today}T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  return <div className="min-w-0 space-y-4 md:space-y-5" data-testid="owner-dashboard">
+    <header className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-4">
+        <h1 className="journal-title">Dashboard</h1>
+        <Link href={`/daily/${today}`} className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground sm:text-sm">
+          <CalendarDays size={15} aria-hidden /><time dateTime={today}>{date} ET</time>
+        </Link>
+      </div>
+      <div className="flex flex-wrap items-center gap-2"><PlanATrade origin="dashboard" /><ReviewMyWeek practice /><DashboardActions /></div>
     </header>
     <PlansCard />
-    <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
-      <aside className="min-w-0 xl:col-start-2 xl:row-start-1" aria-label="Attention and data status">
+    <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,2.2fr)_minmax(19rem,1fr)] xl:gap-5">
+      <aside className="min-w-0 space-y-2 xl:col-start-2 xl:row-start-1" aria-label="Attention and data status">
         <Suspense fallback={<AttentionLoading />}>{attention}</Suspense>
+        <DataFreshness />
       </aside>
-      <div className="min-w-0 space-y-4 xl:col-start-1 xl:row-start-1 xl:row-span-2" aria-label="Market and discovery"><JoTodayLine today={today} /><ScalpShortlistPanel /><MorningBriefing initialDay={today} compact /><RadarPreview /><ExitHabits /></div>
-      {/* Exit habits sits with the left column so the two columns end near each other instead of leaving a gap. */}
-      <div className="min-w-0 space-y-4 xl:col-start-2"><DataFreshness /></div>
+      {/* On a phone the journal follows urgent items. Market context sits beside those items on a wide screen. */}
+      <div className="min-w-0 xl:col-start-1 xl:row-start-2">{journal}</div>
+      <div className="min-w-0 space-y-3 xl:col-start-1 xl:row-start-1" aria-label="Market and discovery">
+        <ScalpShortlistPanel /><MorningBriefing initialDay={today} compact />
+      </div>
+      <div className="min-w-0 space-y-4 xl:col-start-2 xl:row-start-2"><RadarPreview /><ExitHabits /></div>
     </div>
-    {journal}
   </div>;
 }
 
@@ -93,25 +103,52 @@ export default function OwnerDashboard({ trades, accounts, stats, rows, quotes, 
     return `${base}${search.size ? `?${search}` : base === "/dashboard" ? "?account=all" : ""}`;
   }
 
+  const filters = [
+    { name: "account", label: "Account", choices: [{ value: "all", label: "All accounts" }, ...accountOptions.map((a) => ({ value: a.type, label: a.name }))] },
+    { name: "type", label: "Type", choices: [{ value: "all", label: "All types" }, { value: "option", label: "Options" }, { value: "stock", label: "Stocks" }] },
+  ] as const;
+  const scope = filters.map(({ name, choices }) => choices.find(choice => choice.value === (params[name] ?? "all"))?.label ?? "Unknown filter").join(" · ");
+
   return <div className="min-w-0 space-y-4">
     {quoteError && <p role="alert" className="rounded-md border border-amber-500/30 px-4 py-3 text-sm text-amber-300">Some position quotes could not load. Unavailable marks are shown as —. Reload to retry.</p>}
-    <section className="min-w-0 space-y-4" aria-label="Your journal">
-      <h2 className="text-base font-semibold">Your journal</h2>
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2" aria-label="Dashboard filters">
-        {[{ name: "account" as const, label: "Account", choices: [{ value: "all", label: "All accounts" }, ...accountOptions.map((a) => ({ value: a.type, label: a.name }))] },
-          { name: "type" as const, label: "Type", choices: [{ value: "all", label: "All types" }, { value: "option", label: "Options" }, { value: "stock", label: "Stocks" }] }].map(({ name, label, choices }) =>
-          <div key={name} className="flex flex-wrap items-center gap-1" role="group" aria-label={label}>
-            <span className="mr-1 text-xs text-muted-foreground">{label}</span>
-            {choices.map((choice) => <Link key={choice.value} href={filterHref(name, choice.value)} aria-current={(params[name] ?? "all") === choice.value ? "true" : undefined}
-              className={`inline-flex min-h-11 items-center rounded-md px-2.5 text-xs sm:min-h-8 ${(params[name] ?? "all") === choice.value ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"}`}>{choice.label}</Link>)}
-          </div>)}
+    <section className="min-w-0 space-y-2 md:space-y-3" aria-label="Your journal">
+      <JournalFilters key={scopes.toString()} scope={scope} title={<h2 className="text-lg font-semibold tracking-tight">Your journal</h2>}
+        action={<Link className="inline-flex shrink-0 items-center justify-end gap-1 text-sm font-medium text-primary hover:underline" href={tradesHref}>View trades <ArrowUpRight size={15} aria-hidden /></Link>}>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1" aria-label="Dashboard filters">
+          {filters.map(({ name, label, choices }) =>
+            <div key={name} className="flex max-w-full flex-wrap items-center rounded-lg bg-card p-0.5 ring-1 ring-border max-sm:w-full" role="group" aria-label={label}>
+              <span className="sr-only">{label}</span>
+              {choices.map((choice) => <Link key={choice.value} href={filterHref(name, choice.value)} aria-current={(params[name] ?? "all") === choice.value ? "true" : undefined}
+                className={`inline-flex min-h-11 min-w-0 flex-auto items-center justify-center break-words rounded-md px-2.5 text-[13px] font-medium sm:min-h-8 ${(params[name] ?? "all") === choice.value ? "bg-secondary text-foreground ring-1 ring-inset ring-foreground/10" : "text-muted-foreground hover:text-foreground"}`}>{choice.label}</Link>)}
+            </div>)}
+        </div>
+      </JournalFilters>
+      <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] items-stretch divide-x rounded-xl border bg-card py-3 sm:py-4">
+        <div className="min-w-0 px-3 sm:px-5">
+          <p className="journal-caption">Unrealized P&amp;L</p>
+          <p className={`my-1 break-words text-[22px] font-medium leading-tight tabular-nums sm:text-3xl ${pnlTone(unrealized)}`}>{money(unrealized, { signed: true })}</p>
+          <p className="text-xs text-muted-foreground">{quotedCount} of {rows.length} quoted · marks not labeled live</p>
+        </div>
+        <div className="flex min-w-0 flex-col justify-center gap-1.5 px-3 sm:px-5">
+          <p className="text-sm font-medium">{rows.length} open position{rows.length === 1 ? "" : "s"}</p>
+          {rows.length > 0 && <>
+            <div aria-hidden className="flex h-1.5 gap-0.5 overflow-hidden rounded-full">
+              {!!options.length && <span className="bg-primary" style={{ flex: options.length }} />}
+              {!!stocks.length && <span className="bg-muted-foreground" style={{ flex: stocks.length }} />}
+            </div>
+            <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-primary" />{options.length} option{options.length === 1 ? "" : "s"}</span>
+              <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-muted-foreground" />{stocks.length} stock{stocks.length === 1 ? "" : "s"}</span>
+            </p>
+          </>}
+        </div>
       </div>
-      <DashboardCard title="Active Options" action={<span className="text-xs text-muted-foreground" title="Position quote timestamps unavailable; marks are not labeled live.">{options.length} positions · {coverage(options)} · marks not labeled live</span>}>
+      <DashboardCard title="Active Options" flush={options.length > 0} className="overflow-hidden [&>div:last-child]:rounded-none [&>div:last-child]:border-0" action={<span className="text-xs text-muted-foreground" title="Position quote timestamps unavailable; marks are not labeled live.">{options.length} positions · {coverage(options)} · marks not labeled live</span>}>
         {options.length ? <OpenPositionsTable rows={options} accountMap={accountMap} quotes={quotes} today={today} compact /> : <p className="text-sm text-muted-foreground">No open options in this scope.</p>}
       </DashboardCard>
       <details className="group/journal min-w-0 rounded-lg border bg-card" data-testid="journal-details">
         <summary className="flex min-h-11 cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm font-semibold">
-          <span>Journal &amp; performance</span>
+          <span className="inline-flex items-center gap-2"><ChevronDown aria-hidden size={16} className="group-open/journal:rotate-180" />Journal &amp; performance</span>
           <span className="text-xs font-normal text-muted-foreground">P&amp;L, stocks &amp; trade history · <span className="group-open/journal:hidden">Expand</span><span className="hidden group-open/journal:inline">Collapse</span></span>
         </summary>
         <div className="min-w-0 space-y-4 border-t p-3 sm:p-4">
@@ -128,7 +165,7 @@ export default function OwnerDashboard({ trades, accounts, stats, rows, quotes, 
               <div>Trades closed<p className="mt-1 text-lg font-semibold tabular-nums text-foreground">{todayClosed.count}</p></div>
               <div className="col-span-2"><p>{openedToday || todayClosed.count ? "Journal activity for this ET date." : "No trades opened or closed today."}</p>
                 <p className="mt-1">Closed P&amp;L excludes trims of positions still open.</p>
-                <Link className={`${dashboardLink} mt-2`} href={tradesHref}>View trades →</Link></div>
+              </div>
             </div>
           </DashboardCard>
           <details className="group min-w-0 rounded-lg border bg-card" data-testid="stock-holdings">

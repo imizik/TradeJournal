@@ -1,7 +1,7 @@
 """Is everything behind the desk live? (``GET /copilot/desk/health``, docs/copilot-lab.md § Data health)
 
 One row per source the desk draws on: Robinhood (positions and orders), prices (Tradier), chatter (ApeWisdom),
-TradingView alerts, fill emails (Gmail), Radar, the copilot's API budget left today and the newest open self-check
+TradingView alerts, fill emails (Gmail), phone pings (whether any device is signed up), Radar, the copilot's API budget left today and the newest open self-check
 (``engine/self_check.py``). Level 2 (moomoo) is a session
 the browser opens itself, so the desk adds that row from its own Tape; the server never sees it.
 
@@ -214,6 +214,29 @@ def gmail(db: Session, now: float) -> dict:
     return _unknown("gmail", name, GMAIL_AFFECTS)
 
 
+PINGS_AFFECTS = "Cut, deep-red, size and expiry pings reach your phone through this."
+PINGS_TURN_ON = {"kind": "text", "text": "Open the app from your phone's home screen, then the menu, and turn notifications on again."}
+
+
+def pings(db: Session) -> dict:
+    """Whether a guard ping has a phone to reach. With app notifications as the only transport, a phone the push service
+    has dropped leaves every guard failing with nothing else to say so (the job-health ping uses the same path)."""
+    from app.engine import phone, position_alerts, web_push
+    name, transport = "Phone pings", phone.transport()
+    if transport is None:  # guards switched on with nowhere to send (a lost push key, say) are a fault
+        return (_row("pings", name, "down", "Phone pings are not set up on the server", None, PINGS_AFFECTS) if position_alerts.enabled()
+                else _row("pings", name, "off", "Not set up", None, PINGS_AFFECTS))
+    if transport != "web_push":
+        return _row("pings", name, "live", f"Live · {'Telegram' if transport == 'telegram' else 'ntfy'}", None, PINGS_AFFECTS)
+    devices = web_push.devices(db)
+    if not devices:
+        return _row("pings", name, "down", "No phone is signed up for pings", None, PINGS_AFFECTS, PINGS_TURN_ON)
+    on = [d for d in devices if "guards" in d.get("categories", web_push.CATEGORIES)]
+    if not on:  # his own choice in the menu, not a fault
+        return _row("pings", name, "off", "Guards are muted on every device", None, PINGS_AFFECTS)
+    return _row("pings", name, "live", "Live · " + ", ".join(d.get("label") or "device" for d in on), None, PINGS_AFFECTS)
+
+
 RADAR_AFFECTS = "Radar flags, setup cards and Moving may be missing or late."
 
 
@@ -254,7 +277,7 @@ def budget(db: Session) -> dict:
     from app.ai import copilot, copilot_spend
     found = copilot.settings()
     name = "Copilot budget"
-    if getattr(found, "backend", None) != "anthropic":
+    if getattr(found, "backend", None) not in copilot.BACKENDS:
         return _row("budget", name, "off", "Not on the paid API", None, BUDGET_AFFECTS)
     cap = float(found.daily_budget_usd)
     left = round(cap - copilot_spend.spent_today(db), 2)
@@ -326,6 +349,7 @@ def build(db: Session, now: float, robinhood_facts, mode: str = "live") -> dict:
         one("chatter", "Chatter", CHATTER_AFFECTS, lambda: chatter_row(now, regular)),
         one("tradingview", "TradingView", TRADINGVIEW_AFFECTS, lambda: tradingview(db, now)),
         one("gmail", "Fill emails", GMAIL_AFFECTS, lambda: gmail(db, now)),
+        one("pings", "Phone pings", PINGS_AFFECTS, lambda: pings(db)),
         one("radar", "Radar", RADAR_AFFECTS, lambda: radar(now, phase, regular)),
         one("budget", "Copilot budget", BUDGET_AFFECTS, lambda: budget(db)),
         one("self_check", "Self-check", SELF_CHECK_AFFECTS, lambda: self_check(now)),
@@ -342,6 +366,7 @@ def fixture(now: float) -> dict:
         _row("chatter", "Chatter", "live", f"Live · read {_clock(now - 6 * 60, now)}", now - 6 * 60, CHATTER_AFFECTS),
         _row("tradingview", "TradingView", "live", f"Last alert {_clock(now - 14 * 60, now)}", now - 14 * 60, TRADINGVIEW_AFFECTS),
         _row("gmail", "Fill emails", "live", f"Live · last email {_clock(now - 41 * 60, now)}", now - 41 * 60, GMAIL_AFFECTS),
+        _row("pings", "Phone pings", "live", "Live · iPhone", None, PINGS_AFFECTS),
         _row("radar", "Radar", "live", f"Recording · pass {_clock(now - 40, now)}", now - 40, RADAR_AFFECTS),
         _row("budget", "Copilot budget", "live", "$2.40 left of $4.00 today", None, BUDGET_AFFECTS),
         _row("self_check", "Self-check", "down", f"1 of 6 failed {_clock(now - 52 * 60, now)}: replay", now - 52 * 60,

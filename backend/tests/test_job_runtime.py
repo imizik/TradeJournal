@@ -263,7 +263,7 @@ def test_foreign_owners_and_legacy_jobs_are_not_assumed_dead(database):
 
 
 def test_destructive_job_without_persisted_confirmation_does_not_delete_fills(database, monkeypatch):
-    monkeypatch.setattr(sync, "_clear_derived_trade_data", lambda _: pytest.fail("Unconfirmed deletion"))
+    monkeypatch.setattr(sync, "resync_from_gmail", lambda *_a, **_k: pytest.fail("Unconfirmed resync"))
     job_id = create_run(database, "resync_all")
     runtime.execute_job(job_id)
     job = read_job(database, job_id)

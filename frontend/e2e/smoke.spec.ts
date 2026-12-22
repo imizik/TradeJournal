@@ -132,7 +132,7 @@ test.describe("trades", () => {
     // Short calendar expiries, cents on prices, hold in hours and days.
     const table = page.getByRole("table");
     await expect(table.getByRole("columnheader").nth(1)).toHaveText(/P&L/);
-    await expect(table.getByRole("columnheader", { name: /Quantity/ })).toBeVisible();
+    await expect(table.getByRole("columnheader", { name: /Size/ })).toBeVisible();
     await expect(table.getByRole("row").filter({ has: page.getByRole("link", { name: "NVDA", exact: true }) })).toContainText("5 contracts");
     await expect(table.getByRole("row").filter({ has: page.getByRole("link", { name: "RCAT", exact: true }) })).toContainText("9.5 shares");
     await expect(table.getByRole("link", { name: "AAPL", exact: true }).first().locator("..")).toContainText(/AAPL 230C · [A-Z][a-z]{2} \d{1,2} '\d{2}/);

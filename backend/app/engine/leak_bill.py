@@ -5,12 +5,12 @@ For each long option trade (every entry a ``buy_to_open``, Webull left out) that
 Sunday, by close date), this replays the trade's own fills first in, first out against the contract's minute bars and
 prices what each rule would have done instead:
 
-- ``add``: a buy below the open lots' average cost (``fill_interrupts.adds_to_loser``) with at most ``BUILT_DAYS``
-  calendar days to expiry. The rule: do not buy it. Its cost is what those contracts lost (their price minus what they
-  later sold for, nothing for any that expired). Needs no bars.
-- ``deep_red``: the first regular-session minute, ``HOLD_MINUTES`` or more after the first entry and with at most
-  ``SHORT_DATED_DAYS`` calendar days to expiry, where the open contracts are worth ``DEEP_RED_PCT`` or less against
-  their cost. The rule: sell there.
+- ``add``: a buy below the open lots' average cost (``fill_interrupts.adds_to_loser``) of a short-dated option
+  (``fill_interrupts.short_dated``: 3 calendar days or less to expiry, or the next session over a holiday weekend). The
+  rule: do not buy it. Its cost is what those contracts lost (their price minus what they later sold for, nothing for
+  any that expired). Needs no bars.
+- ``deep_red``: the first regular-session minute, ``HOLD_MINUTES`` or more after the first entry and while it is
+  short-dated, where the open contracts are worth ``DEEP_RED_PCT`` or less against their cost. The rule: sell there.
 - ``past_1pm``: an option that expires the day it was first bought, bought before noon and still open at 13:00 (the
   1 PM alert's own test, ``position_alerts.same_day_due``). The rule: sell there.
 
@@ -49,7 +49,8 @@ past the hour, or none from 13:00 for a same-day option still open then), cannot
 
 Off unless ``LEAK_BILL_ENABLED=true`` (the owner's switch). Sunday at or after ``note_digest.AT`` (18:00 New York), at
 most once a week through the notification policy (``new_only``, kind ``leak_bill``, its own budget of one a day), a
-failed send never retried. A week with no closed long option trade sends nothing. Read-only: nothing here writes a
+failed send never retried. A week with no closed long option trade sends nothing. A tap opens /proof on that
+week's breakdown (``breakdown``, ``GET /analytics/leak-bill``): the same bill, its contributors and exclusions. Read-only: nothing here writes a
 trade, fill or stored money value.
 """
 from __future__ import annotations
@@ -74,8 +75,8 @@ from app.engine.chart_calendar import chart_calendar
 from app.engine.exit_scoring import fifo_exits, is_roll, observed_exits
 from app.engine.factory_data import NYSE_EARLY_CLOSES
 from app.engine.alert_scorecard import ACT_MINUTES, priced_at_delivery
-from app.engine.fill_interrupts import BUILT_DAYS, _order, cut_price, next_day_size, size_cap
-from app.engine.position_alerts import AFTERNOON_MINUTE, DEEP_RED_PCT, HOLD_MINUTES, MORNING_END, SHORT_DATED_DAYS
+from app.engine.fill_interrupts import _order, cut_price, next_day_size, short_dated, size_cap
+from app.engine.position_alerts import AFTERNOON_MINUTE, DEEP_RED_PCT, HOLD_MINUTES, MORNING_END
 
 log = logging.getLogger(__name__)
 
@@ -161,7 +162,7 @@ def bill_trade(expiration: date, expired: bool, fills: list[dict], bars: list[di
             held = sum(lot[0] for lot in lots)
             # After the cut the rules hold nothing, so a later buy averages nothing down: it is left as it happened.
             below = out["cut"] is None and held > EPS and price < sum(lot[0] * lot[1] for lot in lots) / held - EPS
-            lots.append([qty, price, below and 0 <= (expiration - fill["executed_at"].date()).days <= BUILT_DAYS, False, is_roll(fill)])
+            lots.append([qty, price, below and short_dated(fill["executed_at"].date(), expiration), False, is_roll(fill)])
             return
         while qty > EPS and lots:
             used = min(qty, lots[0][0])
@@ -182,7 +183,7 @@ def bill_trade(expiration: date, expired: bool, fills: list[dict], bars: list[di
         held = sum(lot[0] for lot in lots)
         cost = sum(lot[0] * lot[1] for lot in lots)
         rule = None
-        if 0 <= days <= SHORT_DATED_DAYS and at >= first + timedelta(minutes=HOLD_MINUTES) and cost > EPS \
+        if short_dated(at.date(), expiration) and at >= first + timedelta(minutes=HOLD_MINUTES) and cost > EPS \
                 and price * held <= cost * (1 + DEEP_RED_PCT) + EPS:
             rule = "deep_red"
         elif days == 0 and first.date() == at.date() and _minute(first) < MORNING_END and _minute(at) >= AFTERNOON_MINUTE:
@@ -206,7 +207,7 @@ def unpriced(expiration: date, fills: list[dict], closed: datetime, bars: list[d
     first = min(f["executed_at"] for f in fills if f["role"] == "entry")
     busy = {f["executed_at"].replace(second=0, microsecond=0) for f in fills}
     usable = [at for at, _ in _regular(marks(bars)) if first + timedelta(minutes=HOLD_MINUTES) <= at < closed and at not in busy
-              and 0 <= (expiration - at.date()).days <= SHORT_DATED_DAYS]
+              and short_dated(at.date(), expiration)]
     past_one = expiration == first.date() == closed.date() and _minute(first) < MORNING_END and _minute(closed) > AFTERNOON_MINUTE
     hours = _session(first.date())
     return not usable or bool(past_one and hours and hours[1] > AFTERNOON_MINUTE
@@ -394,6 +395,8 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
     """The week's bill over the long option trades closed ``monday`` to ``sunday`` (New York dates, Webull left out):
     ``trades`` judged, their realized ``pnl``, ``broke`` (at least one rule), their realized ``broke_pnl``, ``saved`` (the number), per-rule
     trades and dollars in ``by_rule``, and ``unpriced`` short-dated trades held past the hour with no usable bar.
+    ``breaks`` names each rule-breaking trade (``position``, ``contract``, its ``pnl`` and ``rules``: each broken rule's
+    dollars, None when unmeasured) and ``unpriced_rows`` each unpriced one, so a reader can trace the number.
     ``cut_line`` tallies the cut-line pings (``follow``) and names each in ``rows``: ``position`` (account and first buy's key, as a position alert's), ``contract``, ``at`` (the cross,
     naive New York, None when not crossed), ``state`` and ``usd`` (``follow``'s cost, None when not priced); ``pings``
     are ``alert_scorecard.week_by_kind``'s rows for ``PING_KINDS``. ``said`` is the voice journal's notes against the
@@ -432,7 +435,7 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
     crosses = {(a.account_id, a.source_key): a for a in db.exec(select(PositionAlert).where(
         PositionAlert.kind == "cut_cross", PositionAlert.crossed_at.is_not(None),
         PositionAlert.source_key.in_([k for _, k in anchors.values()]))).all()}
-    out = {"trades": 0, "pnl": 0.0, "broke": 0, "broke_pnl": 0.0, "saved": 0.0, "unpriced": 0,
+    out = {"trades": 0, "pnl": 0.0, "broke": 0, "broke_pnl": 0.0, "saved": 0.0, "unpriced": 0, "breaks": [], "unpriced_rows": [],
            "by_rule": {rule: {"trades": 0, "saved": 0.0} for rule, _ in RULES},
            "cut_line": {"pings": 0, "acted": 0, "ignored": 0, "not_hit": 0, "unpriced": 0, "ignored_cost": 0.0, "ignored_priced": 0,
                         "rows": []},
@@ -447,7 +450,7 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
         out["trades"] += 1
         out["pnl"] += float(trade.realized_pnl or 0)
         first, closed = min(f["executed_at"] for f in entries), wall_time(trade.closed_at)
-        held = 0 <= (trade.expiration - closed.date()).days <= SHORT_DATED_DAYS and closed >= first + timedelta(minutes=HOLD_MINUTES)
+        held = short_dated(closed.date(), trade.expiration) and closed >= first + timedelta(minutes=HOLD_MINUTES)
         ordered = sorted(entries, key=_order)
         keys = [(trade.account_id, f["key"]) for f in ordered]
         receipt = next((k for k in keys if k in pinged), None)
@@ -491,8 +494,14 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
         judged.append((trade, contract_label(trade.ticker, "option", trade.option_type, trade.strike, trade.expiration),
                        sorted(broken, key=lambda rule: [r for r, _ in RULES].index(rule)), not blind))
         out["unpriced"] += blind
+        if blind:
+            out["unpriced_rows"].append({"position": f"{trade.account_id}:{ordered[0]['key']}", "contract": judged[-1][1]})
         if not broken:
             continue
+        out["breaks"].append({"position": f"{trade.account_id}:{ordered[0]['key']}", "contract": judged[-1][1],
+                              "pnl": round(float(trade.realized_pnl or 0), 2),
+                              "rules": {rule: (round(found["saved"][rule], 2) if rule in found["saved"] else None) for rule in judged[-1][2]},
+                              "unmeasured_contracts": dict(found["unmeasured_contracts"])})
         out["broke"] += 1
         out["broke_pnl"] += float(trade.realized_pnl or 0)
         for rule in broken:
@@ -596,7 +605,11 @@ def follow_lines(bill: dict) -> list[str]:
         if cut["ignored_priced"]:
             total = cut["ignored_cost"]
             what = f"cost ${total:,.0f}" if total > 0.5 else f"paid ${-total:,.0f}" if total < -0.5 else "came out even"
-            line += f" Holding past it {what}."
+            line += f" Holding past it {what}"
+            if bill.get("broke") and bill.get("saved") is not None:  # the bill never adds the cut line into its number
+                headline = f"the ${bill['saved']:,.0f}" if bill["saved"] > 0.5 else "the leak-rule number"
+                line += f", separate from {headline} and not added to it"
+            line += "."
         if missing := cut["ignored"] - cut["ignored_priced"]:
             line += f" Holding cost was unmeasured on {missing}."
         if rolled := cut.get("unmeasured_contracts"):
@@ -636,6 +649,28 @@ def follow_lines(bill: dict) -> list[str]:
     return out
 
 
+def week_path(monday: date) -> str:
+    """Where the Sunday ping opens: /proof with that week's breakdown first (``breakdown``)."""
+    return f"/proof?week={monday.isoformat()}"
+
+
+def breakdown(db: Session, day: date, bars_for: Callable = _bars) -> dict:
+    """The week holding ``day`` (Monday to Sunday, New York) as the Sunday ping read it, for its tap destination: the
+    ping's ``title`` and ``lines`` from this same bill, the ``bill`` itself, each rule's ping wording (``labels``), and ``sent`` (the ping's recorded title and
+    when the policy judged it, None when none was sent for the week), so a number that changed since Sunday (fills
+    reconciled, minute prices missing now) shows beside the one sent. Read-only."""
+    from app.models import PhonePing
+    monday = day - timedelta(days=day.weekday())
+    sunday = monday + timedelta(days=6)
+    bill = week_bill(db, monday, sunday, bars_for)
+    title, body = render(bill, monday.strftime("%b %-d"))
+    ping = db.exec(select(PhonePing).where(PhonePing.sender == KIND, PhonePing.source_id == sunday.isoformat(),
+                                           PhonePing.decision == "sent")).first()
+    sent = {"title": ping.title, "at": ping.decided_at.replace(tzinfo=UTC).timestamp() if ping.decided_at else None} if ping else None
+    return {"week": monday.isoformat(), "sunday": sunday.isoformat(), "title": title, "lines": body.splitlines(),
+            "bill": bill, "labels": dict(RULES), "sent": sent}
+
+
 def build(db: Session, now: float, bars_for: Callable = _bars) -> tuple[str, str, str] | None:
     """(week key, title, body) for the New York week ending at the latest Sunday send time at or before ``now``; None
     when no long option trade closed in it."""
@@ -673,7 +708,7 @@ class LeakBill:
                                                     now=now, new_only=True)
                 if ticket.held:
                     return f"held: {ticket.reason}"
-                path = "/proof"  # the weekly leak trend
+                path = week_path(date.fromisoformat(week) - timedelta(days=6))  # this week's breakdown on /proof
                 if self._send is not None:
                     self._send(title, body, path=path)
                 else:

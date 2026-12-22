@@ -1,4 +1,3 @@
-import type { MorningMonth } from "./joMorning";
 import type { MarketReadsView } from "./marketReads";
 import type { PlansView } from "./conditionalPlans";
 export const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080";
@@ -139,6 +138,7 @@ export type Account = {
   name: string;
   type: string;
   last4: string;
+  broker?: string | null; // "webull"; null for Robinhood
 };
 
 export type Trade = {
@@ -1000,7 +1000,7 @@ return {
   startGmailAuth: () => get<{ auth_url: string }>("/auth/gmail/start"),
   enrichMissing: (range: "day" | "week" | "month" | "all") => post<{ started: boolean; total_missing: number }>(`/fills/enrich?range=${range}`),
   enrichStatus: () => get<JobStatus>("/fills/enrich/status"),
-  resyncAll: (confirm?: string) => post<{ status: string; saved: number; skipped: number; trades_rebuilt: number; anomalies: string[] }>("/fills/resync-all", confirm ? { confirm } : undefined),
+  resyncAll: (confirm?: string) => post<{ status: string; saved: number; corrected: number; kept: number; trades_rebuilt: number; anomalies: string[] }>("/fills/resync-all", confirm ? { confirm } : undefined),
   rebuild: () => post<{ status: string; trades_rebuilt: number; anomalies: string[] }>("/rebuild"),
   reviewTrade: (id: string) => post<Trade>(`/trades/${id}/review`),
   dailyReviews: () => get<DailyReviewIndexItem[]>("/daily-review"),
@@ -1009,8 +1009,6 @@ return {
   dayJournal: (day: string) => get<DayJournal>(`/day-journal/${day}`),
   addDayJournalEntry: (day: string, body: DayJournalWrite) => post<DayJournalEntry>(`/day-journal/${day}/entries`, body),
   monthlyReviews: () => get<MonthlyReviewIndexItem[]>("/monthly-review"),
-  joMorningMonth: (month: string) => get<MorningMonth>(`/jo/morning?month=${encodeURIComponent(month)}`),
-  joMarketReadsMonth: (month: string) => get<MarketReadsView>(`/jo/market-reads?month=${encodeURIComponent(month)}`),
   joPlans: () => get<PlansView>("/jo/conditional-plans"),
   monthlyReview: (month: string) => get<MonthlyReviewResponse | null>(`/monthly-review/${month}`),
   reviewMonth: (month: string) => post<MonthlyReviewResponse>("/monthly-review", { month }),

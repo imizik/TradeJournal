@@ -20,7 +20,8 @@ the numbers that decide a short-dated trade, each with where it came from:
   line (``fill_interrupts.cut_line``: 30% under the first entry) and how far the mark sits from it; a long option whose
   give-back watch has armed, its breakeven floor (``position_alerts.breakeven_floors``); and a long option under its cost,
   his record of adding below cost in that kind of spot (``add_check.add_view``, the same answer as the Check service's
-  "should I add?", read from the journal itself);
+  "should I add?" except over a holiday weekend, where only the desk counts the next session as short-dated; read from
+  the journal itself);
 - **day call**: today's latest risk-on or risk-off call (``day_call``) with its paper record, while that switch is on.
   It is on paper and unproven, so it is context, never a reason to hold past a cut line.
 
@@ -237,7 +238,7 @@ def like_now(history: list[dict] | None, as_of: datetime, vs_vwap, session: bool
     return {k: v for k, v in out.items() if v is not None}
 
 
-def add_answer(symbol: str, p: dict, dte: int | None, adds: list[dict] | None, now: datetime | None) -> dict | None:
+def add_answer(symbol: str, p: dict, dte: int | None, short: bool, adds: list[dict] | None, now: datetime | None) -> dict | None:
     """``add_check.add_view`` for one long option under its cost, from a book row: the answer and its headline, and
     whether it sits in the audit's leak spot. None where the record does not apply (no quote, not under cost, no
     opening time, the record unread)."""
@@ -253,7 +254,7 @@ def add_answer(symbol: str, p: dict, dte: int | None, adds: list[dict] | None, n
     opt = p.get("option") or {}
     view = {"position": {"ticker": symbol, "instrument_type": "option", "option_type": opt.get("side"),
                          "avg_entry_premium": entry, "contracts": p.get("quantity"), "total_premium_paid": None},
-            "option": {"mid": mark / 100}, "days_to_expiration": dte, "held_minutes": held,
+            "option": {"mid": mark / 100}, "days_to_expiration": dte, "short_dated": short, "held_minutes": held,
             "mark": {"unrealized_pnl": p.get("unrealized_usd")}}
     answer = add_view(view, adds, now.astimezone(_et()).replace(tzinfo=None))
     out = {"answer": answer["answer"], "headline": answer["headline"][:ADD_HEADLINE_CHARS]}
@@ -270,6 +271,7 @@ def position(symbol: str, book: dict, today: date, adds: list[dict] | None = Non
     (``add_history``) and ``now``, a long option under its cost carries ``add_check``."""
     if not _ok(book):
         return None
+    from app.engine.fill_interrupts import short_dated
     out = []
     for p in book.get("positions") or []:
         if p.get("symbol") != symbol:
@@ -279,9 +281,11 @@ def position(symbol: str, book: dict, today: date, adds: list[dict] | None = Non
         if opt:
             row["option"] = opt
             try:
-                dte = (date.fromisoformat(str(opt.get("expiry"))) - today).days
+                expiry = date.fromisoformat(str(opt.get("expiry")))
+                dte = (expiry - today).days
+                short = dte <= SHORT_DATED_DAYS or short_dated(today, expiry)
             except ValueError:
-                dte = None
+                dte, short = None, False
             row["days_to_expiry"] = dte
             cut = p.get("_cut")
             if cut is not None:
@@ -294,10 +298,10 @@ def position(symbol: str, book: dict, today: date, adds: list[dict] | None = Non
                 row["breakeven_floor"] = round(floor, 2)  # his cost: the give-back watch armed, a stop here keeps it green
                 if isinstance(p.get("mark"), (int, float)):
                     row["above_floor"] = p["mark"] > floor
-            added = add_answer(symbol, p, dte, adds, now)
+            added = add_answer(symbol, p, dte, short, adds, now)
             if added is not None:
                 row["add_check"] = added
-            if (dte is not None and dte <= SHORT_DATED_DAYS and p.get("direction") == "long"
+            if (short and p.get("direction") == "long"
                     and isinstance(p.get("unrealized_pct"), (int, float)) and p["unrealized_pct"] < 0):
                 row["short_dated_red"] = True  # the leak the edge audit measured: never answered with "hold"
         out.append({k: v for k, v in row.items() if v is not None})

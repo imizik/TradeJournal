@@ -2,11 +2,12 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AUTO_WEEK_REVIEW_TITLE, answerParts, asOfText, verdictPending, copilotStatus, pickedModel, rememberModel, pickedBackend, rememberBackend, createInvestigation, fromSaved, getInvestigation, getPractice, listInvestigations, saveOutcome, saveRating, streamTurn, toSaved, planOrigin, updateInvestigation, whatChangedPrompt, IMAGE_PREFILL, MAX_IMAGES, imageUrl, spokenText, uploadImage,
-  type Backend, type Compare, type CopilotStatus, type LinkOrigin, type Findings, type Investigation, type InvestigationSummary, type LabMessage, type LevelHistory, type Proposal, type ProposalOutcome, type Rating, type ToolEvent, type TradePlan, type TurnMetrics, type OptionCandidates, type DrawnPlan,
+  AUTO_WEEK_REVIEW_TITLE, answerParts, asOfText, verdictPending, copilotStatus, pickedModel, rememberModel, PROVIDER_CHANGED, createInvestigation, fromSaved, getInvestigation, getPractice, listInvestigations, saveOutcome, saveRating, streamTurn, toSaved, planOrigin, updateInvestigation, whatChangedPrompt, IMAGE_PREFILL, MAX_IMAGES, imageUrl, spokenText, uploadImage,
+  type Compare, type CopilotStatus, type LinkOrigin, type Findings, type Investigation, type InvestigationSummary, type LabMessage, type LevelHistory, type Proposal, type ProposalOutcome, type Rating, type ToolEvent, type TradePlan, type TurnMetrics, type OptionCandidates, type DrawnPlan,
   appendMainExchange, mainPlanThread, openDailyMain, tradePlanLine, BRIEFING_TITLE, historyAnswer, INTERRUPTED, type TurnSource,
 } from "@/lib/copilot";
 import Link from "next/link";
+import AiProvider from "@/components/AiProvider";
 import { chartDraftThread, draftKey, readDraft, rememberChartDraft, storeDraft, type CopilotDraft } from "@/lib/copilotDraft";
 import { Eye, ImagePlus, Loader2, MoreHorizontal, Plus, Reply, ThumbsDown, ThumbsUp, X } from "lucide-react";
 import MarkPlanDone from "@/components/copilot/MarkPlanDone";
@@ -41,6 +42,9 @@ export const remember = (id: string | null) => {
 };
 export const rememberedThread = () => { try { return window.localStorage.getItem(CURRENT_KEY); } catch { return null; } };
 const shortTime = (iso: string) => new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+/** What went wrong, in words: a dropped connection arrives as the browser's own "TypeError: Failed to fetch". */
+const why = (error: unknown, fallback: string) =>
+  error instanceof TypeError ? "TradeJournal could not be reached." : error instanceof Error ? error.message : fallback;
 // The picker may finish after its chart dock is closed. A remounted editor can join the same upload.
 const uploads = new Map<string, Promise<void>>();
 const MAX_CHARS = 4000, MAX_MESSAGES = 23, MAX_TOTAL = 38_000;
@@ -323,7 +327,7 @@ function Metrics({ metrics }: { metrics: TurnMetrics }) {
  * detail (the model's name, the backend and model pickers, the follow-up model) folds behind a small "Model ▸" toggle,
  * and only what is unusual stays in view: a simulated model or market data, a replay, spend past half the budget, no key.
  * The page's own description says what the lab may and may not do. */
-const BACKEND_LABEL: Record<Backend, string> = { anthropic: "Claude API (credits)" };
+
 
 // "claude-haiku-5-5" -> "Haiku 5.5"; anything else as sent.
 const followupLabel = (id: string) => {
@@ -331,14 +335,14 @@ const followupLabel = (id: string) => {
   return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : id;
 };
 
-function StatusLine({ status, error, model, onModel, backend, onBackend, quiet = false }: { status: CopilotStatus | null; error: string | null; quiet?: boolean;
-  model: string | null; onModel: (model: string | null) => void; backend: Backend | null; onBackend: (backend: Backend | null) => void }) {
+function StatusLine({ status, error, model, onModel, quiet = false }: { status: CopilotStatus | null; error: string | null; quiet?: boolean;
+  model: string | null; onModel: (model: string | null) => void }) {
   const [shown, setShown] = useState(false); // the desk's "Model ▸": closed until he opens it
   if (error) return <p role="alert" className="rounded border border-rose-500/30 bg-rose-500/5 px-3 py-2 text-sm text-rose-300">{error}</p>;
   if (!status) return <p className="text-sm text-muted-foreground">Checking Copilot Lab…</p>;
   if (!status.enabled) return <p className="rounded border px-3 py-2 text-sm text-muted-foreground">{status.reason}</p>;
   const simulated = status.backend === "fake";
-  const effective = backend ?? status.backend;
+  const effective = status.backend;
   // A chip's tone; on the desk's quiet line every part is plain text, a dot between each.
   const chip = (tone: string) => quiet ? undefined : cn("rounded px-1.5 py-0.5", tone);
   const pick = quiet ? "min-h-11 rounded border-0 bg-transparent text-[11px] text-muted-foreground hover:text-foreground sm:min-h-0"
@@ -347,19 +351,11 @@ function StatusLine({ status, error, model, onModel, backend, onBackend, quiet =
   // What answers: the model's name (the desk names it once, in its picker when there is one). A simulated model is a
   // warning and always shows.
   const named = !simulated && !(quiet && pickers) && (
-    <span key="named" className={chip("bg-emerald-500/10 text-emerald-300")}>{`Claude API · ${model ?? status.model}`}</span>
+    <span key="named" className={chip("bg-emerald-500/10 text-emerald-300")}>{`${effective === "openai" ? "Codex" : "Claude"} API · ${model ?? status.model}`}</span>
   );
-  const backendPick = !simulated && (status.backends?.length ?? 0) > 1 && (
-    <label key="backend" className="inline-flex items-center gap-1">
-      <span className="sr-only">Backend</span>
-      <select aria-label="Backend" value={effective} onChange={e => onBackend(e.target.value === status.backend ? null : e.target.value as Backend)}
-        className={pick}>
-        {status.backends!.map(b => <option key={b} value={b}>{BACKEND_LABEL[b]}{b === status.backend ? " (default)" : ""}</option>)}
-      </select>
-    </label>
-  );
+  const backendPick = !simulated && status.ai_provider && <AiProvider key="provider" initial={status.ai_provider} />;
   // The desk shows the day's spend once it passes half the budget.
-  const spend = !simulated && effective === "anthropic" && status.spend_today_usd != null && status.daily_budget_usd != null && (!quiet || status.spend_today_usd >= status.daily_budget_usd / 2) && (
+  const spend = !simulated && status.spend_today_usd != null && status.daily_budget_usd != null && (!quiet || status.spend_today_usd >= status.daily_budget_usd / 2) && (
     <span key="spend" className={status.spend_today_usd >= status.daily_budget_usd ? cn(chip("bg-rose-500/10"), "text-rose-300") : chip("bg-muted")}>
       API today ${status.spend_today_usd.toFixed(2)} of ${status.daily_budget_usd.toFixed(2)}
     </span>
@@ -387,7 +383,7 @@ function StatusLine({ status, error, model, onModel, backend, onBackend, quiet =
       {status.evidence === "fixture" ? "Simulated market data" : "Read-only TradeJournal data"}
     </span>
   );
-  const noKey = status.backend === "anthropic" && !status.key_configured && <span key="key" className="text-rose-300">API key not set</span>;
+  const noKey = !simulated && !status.key_configured && <span key="key" className="text-rose-300">API key not set</span>;
   const fake = simulated && (
     <span key="fake" className={chip("bg-amber-500/10 text-amber-300")}>Simulated model — no API calls</span>
   );
@@ -488,12 +484,14 @@ function savedFields(messages: LabMessage[], current: Current | null, symbol: st
  * ``desk`` (page only) is the Copilot desk's hand-off: its thread list opens investigations or asks through
  * ``command``, the open investigation goes up through ``onThread``, and its activity shows in the desk's inspector.
  */
-function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, onClose, home, strip, look, desk, daily = false, rightNow = null }: {
+function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, onClose, home, strip, look, desk, daily = false, rightNow = null, replyPreview }: {
   link?: PanelLink | null; variant?: "page" | "panel"; pageSymbol?: string; pageContext?: string; onClose?(): void;
   home?: (actions: HomeActions) => ReactNode; strip?: (actions: PanelActions) => ReactNode; look?: () => Promise<ChartLook>;
   desk?: DeskHooks; daily?: boolean;
   /** The desk's Right now (``DeskRightNow``): in place of the hint while the conversation has no word in it. */
   rightNow?: ReactNode;
+  /** Local, opt-in preview for the latest completed reply in the originating panel. */
+  replyPreview?: (text: string, offerDraft: ((text: string) => void) | null) => ReactNode;
 }) {
   const panel = variant === "panel";
   const [openingMain, setOpeningMain] = useState(daily || !!link?.investigation);
@@ -522,7 +520,27 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   const [answered, setAnswered] = useState(0); // turns whose done event arrived: each is read aloud when the speaker is on
   // The model for this browser's turns, when the server offers more than one; the metrics line shows what answered.
   const [model, setModel] = useState<string | null>(null);
-  const [backend, setBackend] = useState<Backend | null>(null);
+  useEffect(() => {
+    let active = true;
+    function refresh(event: Event) {
+      if (event instanceof StorageEvent && event.key !== PROVIDER_CHANGED) return;
+      copilotStatus(event.type !== PROVIDER_CHANGED).then(next => {
+        if (!active) return;
+        setStatus(next);
+        setModel(pickedModel(next));
+        setStatusError(null);
+      }).catch(() => { if (active) setStatusError("Couldn’t refresh the AI provider. Reload to try again."); });
+    }
+    window.addEventListener(PROVIDER_CHANGED, refresh);
+    window.addEventListener("storage", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      active = false;
+      window.removeEventListener(PROVIDER_CHANGED, refresh);
+      window.removeEventListener("storage", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
   const abort = useRef<AbortController | null>(null);
   const end = useRef<HTMLDivElement | null>(null);
   // The reader is at the bottom, so new text scrolls into view. A side panel is a chat and opens on its latest message;
@@ -715,6 +733,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   async function resume(id: string, text?: string) {
     if (busy) return;
     const request = ++selection.current;
+    desk?.onOpening?.(id);
     try {
       const saved = await getInvestigation(id);
       if (request !== selection.current) return;
@@ -722,7 +741,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       if (text) fill(text);
     } catch (error) {
       if (request !== selection.current) return;
-      setSaveState({ state: "error", message: error instanceof Error ? error.message : "Could not open that investigation." });
+      desk?.onOpening?.(null);
+      setSaveState({ state: "error", message: why(error, "Could not open that investigation.") });
     }
   }
 
@@ -732,7 +752,6 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       if (controller.signal.aborted) return;
       setStatus(next);
       setModel(pickedModel(next));
-      setBackend(pickedBackend(next));
       if (!next.enabled || !owner) return;
       if (panel && !link) {
         // Mark this destination before the asynchronous follow so early typing stays with the visible symbol.
@@ -744,11 +763,11 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
         const request = ++selection.current;
         openDailyMain(controller.signal).then(saved => {
           if (!controller.signal.aborted && request === selection.current) open(saved);
-        }).catch(error => {
+        }).catch(() => {
           if (controller.signal.aborted) return;
           // Main chat would not open: the box still asks, as a new conversation, rather than waiting for it.
           setOpeningMain(false);
-          setSaveState({ state: "error", message: String(error) });
+          setSaveState({ state: "error", message: "Main chat could not be opened. Ask here and it starts a new one." });
         });
         return;
       }
@@ -772,7 +791,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
         }).catch(() => { if (!controller.signal.aborted && request === selection.current) setSaveState({ state: "error", message: "Could not open this conversation." }); });
       }
     }).catch(error => {
-      if (!controller.signal.aborted) setStatusError(error instanceof Error ? error.message : "Copilot Lab is unavailable.");
+      if (!controller.signal.aborted) setStatusError(why(error, "Copilot Lab is unavailable."));
     });
     return () => controller.abort();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- mount only; the page remounts the lab per deep link
@@ -826,7 +845,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       pendingRatings.current.clear();
       for (const [index, rating] of ratings) sendRating(saved.id, index, rating);
     } catch (error) {
-      setSaveState({ state: "error", message: error instanceof Error ? error.message : "Saving failed." });
+      setSaveState({ state: "error", message: why(error, "Saving failed.") });
     } finally {
       persisting.current = false;
     }
@@ -974,7 +993,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     openDailyMain().then(saved => { if (request === selection.current) open(saved); }).catch(error => {
       if (request !== selection.current) return;
       setOpeningMain(false);
-      setSaveState({ state: "error", message: String(error) });
+      setSaveState({ state: "error", message: why(error, "Main chat could not be opened.") });
     });
   }
 
@@ -987,8 +1006,14 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     const ready = !busy && status?.enabled === true;
     if ((command.kind === "link" || command.kind === "now") && !ready) return;
     handled.current = command.n;
-    // ⌘K's ask while a turn runs: its words wait in the message box, unsent, rather than being lost.
-    if (!ready) { if (command.kind === "ask" && command.here) fill(command.text); return; }
+    // ⌘K's ask while a turn runs, or while the Main chat still opens or saves the last answer (nothing sends then): its
+    // words wait in the message box, unsent, rather than being lost.
+    const held = openingMain || (!!current?.main_day && messages.length > current.message_count);
+    if (!ready || (held && command.kind === "ask" && command.here)) {
+      if (command.kind === "ask" && command.here) fill(command.text);
+      else if (command.kind === "open") desk?.onOpening?.(null);
+      return;
+    }
     if (command.kind === "open") void resume(command.id, command.text);
     else if (command.kind === "fill") fill(command.text);
     else if (command.kind === "home") startNew("");
@@ -1051,6 +1076,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     const content = text.trim() || (shots.length ? IMAGE_PREFILL : "");
     if (openingMain || (current?.main_day && messages.length > current.message_count) || current?.main_at_capacity || !content || busy || running.current || !status?.enabled || attaching?.state === "busy") return;
     selection.current++;
+    desk?.onOpening?.(null); // a conversation still loading gives way to this message
     stopLanding();
     following.current = true; // the owner's own message: show it and follow the answer
     if (lookOnSend.current && look && shots.length < MAX_IMAGES) {
@@ -1128,7 +1154,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
         });
         else if (event.type === "error") update(last => ({ ...last, error: { code: event.code, message: event.message } }));
         else if (event.type === "done") { update(last => ({ ...last, progress: undefined, metrics: event.metrics, carry: event.carry_id ?? undefined, turnId: event.turn_id ?? undefined })); setAnswered(n => n + 1); }
-      }, controller.signal, model, shots.map(s => s.id), backend, carry, source, current?.id ?? null);
+      }, controller.signal, model, shots.map(s => s.id), null, carry, source, current?.id ?? null);
     } catch (error) {
       update(last => ({ ...last, error: controller.signal.aborted ? { code: "stopped", message: "Stopped." }
         : { code: "network", message: error instanceof Error && error.message ? "Copilot Lab could not be reached." : "Copilot Lab failed." } }));
@@ -1148,7 +1174,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       if (saved) { setAttached(saved.images); setDraft(saved.text); }
       setAttaching(failure ? { state: "error", message: failure } : null);
     };
-    void upload.then(() => finish(), error => finish(error instanceof Error ? error.message : "The screenshot could not be attached."));
+    void upload.then(() => finish(), error => finish(why(error, "The screenshot could not be attached.")));
   }
 
   /** Keep the selection with the editor that started the upload, even if the dock unmounts meanwhile. */
@@ -1196,7 +1222,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       await send(own ? `Context: ${line}.\n\n${own}` : `Context: ${line}. What do you see?`, symbol,
         [...attached, { id: stored.id, url: URL.createObjectURL(image) }]);
     } catch (error) {
-      if (activeSlot.current === slot) setAttaching({ state: "error", message: error instanceof Error ? error.message : "The chart could not be read." });
+      if (activeSlot.current === slot) setAttaching({ state: "error", message: why(error, "The chart could not be read.") });
     }
   }
 
@@ -1259,7 +1285,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       const gist = result.conclusion || result.findings?.summary || "";
       setDraft(`Context: background research "${result.title}" (saved ${shortTime(result.created_at)} ET)${gist ? `: ${gist}` : ""}`.slice(0, 600) + "\n\n");
     } catch (error) {
-      setSaveState({ state: "error", message: error instanceof Error ? error.message : "Could not open that result." });
+      setSaveState({ state: "error", message: why(error, "Could not open that result.") });
     }
   }
 
@@ -1316,7 +1342,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   // Deep read: the same thread's next turn, on this symbol's fact sheet and catalysts, with the deep turn's room. Live,
   // in the chat, in a minute; Research deeper beside it is the background job for questions that need minutes.
   const deepRead = desk && symbol && (
-    <button type="button" onClick={() => void send(`Deep read ${symbol}`)} disabled={busy}
+    <button type="button" onClick={() => void send(`Deep read ${symbol}`)} disabled={busy || !enabled || openingMain}
       className="min-h-11 px-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-40 sm:min-h-7">Deep read</button>
   );
   // The desk's answer row: the last answer that shows its rating carries Deep read and Research deeper.
@@ -1406,8 +1432,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       {desk ? (
         // The desk: one quiet line (what answers, what data), then New and the thread's menu.
         <div className="flex items-center gap-2">
-          <StatusLine quiet status={status} error={statusError} model={model} onModel={next => { setModel(next); rememberModel(next); }}
-            backend={backend} onBackend={next => { setBackend(next); rememberBackend(next); }} />
+          <StatusLine quiet status={status} error={statusError} model={model} onModel={next => { setModel(next); rememberModel(next); }} />
           <span className="ml-auto flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
             {saveState?.state !== "error" && saving}
             {current?.status === "closed" && <span>Closed</span>}
@@ -1456,8 +1481,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
           </span>
         </div>
       ) : (
-        <StatusLine status={status} error={statusError} model={model} onModel={next => { setModel(next); rememberModel(next); }}
-          backend={backend} onBackend={next => { setBackend(next); rememberBackend(next); }} />
+        <StatusLine status={status} error={statusError} model={model} onModel={next => { setModel(next); rememberModel(next); }} />
       )}
       {/* A failed save says so on its own line, where a long message can wrap. */}
       {desk && saveState?.state === "error" && saving}
@@ -1572,6 +1596,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
                 ))}
               </>
             )}
+            {replyPreview && !busy && !message.error && message.metrics && i === messages.length - 1 &&
+              symbol === link?.symbol && replyPreview(message.content, draft || attached.length || attaching || voice.listening ? null : fill)}
             {cutOff(message, i) ? (
               // Cut off before it finished (a restart, a dropped connection, a sleeping tab): a quiet line and the question again.
               <p data-testid="copilot-interrupted" className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">

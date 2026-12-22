@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
+import { pageSeconds } from "./desk-fixtures";
 import { exitOrders } from "@/components/copilot/PingCard";
 
 // The ping card (docs/copilot-lab.md § Where a ping opens): a position ping's tap lands on what fired, what holding past
@@ -82,7 +83,7 @@ async function open(page: Page, { width = 390, height = 844, path = LINK, card =
   await page.route("**/copilot/desk/*/{picture,chart}*", route => route.request().url().includes(PLAN) && route.request().url().includes("/chart")
     ? route.fulfill({ json: orclChart() }) : route.fulfill({ status: 503, json: { detail: "No chart in this test." } }));
   await page.route("**/copilot/desk/ticks?*", async route => {
-    const at = Math.floor(await page.evaluate(() => Date.now() / 1000));
+    const at = Math.floor(await pageSeconds(page));
     return route.fulfill({ json: { state: "ok", as_of: "", poll_seconds: 5, closes_at: epoch("2026-11-13T21:00:00Z"), rows: {
       [ORCL_CALL]: { last: 4.1, change_pct: null, prev_close: null, at }, ORCL261120C00255000: { last: 4.2, change_pct: null, prev_close: null, at }, ORCL: { last: 247, change_pct: -1.0, prev_close: 249.5, at },
       [NBIS_CALL]: { last: 3.8, change_pct: null, prev_close: null, at }, NBIS: { last: 98.2, change_pct: 1.1, prev_close: 97.1, at },
@@ -110,6 +111,46 @@ const card = (page: Page) => page.getByRole("region", { name: "Ping" });
 // Without a Robinhood link the card copies the order lines as before; with one, Robinhood is the main button.
 const COPY = { ...CARD, broker: null };
 const posted = (writes: Request[]) => writes.filter(w => w.url().endsWith("/entries")).map(w => w.postDataJSON().text);
+
+test.describe("fresh Chart seat", () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test("a wide ping keeps the strip above the decisions until the side is requested", async ({ page }) => {
+    const writes = await open(page, { width: 1180, height: 900 });
+    await expect(page.getByTestId("seat-chart")).toHaveAttribute("aria-selected", "true");
+    await expect(card(page).getByTestId("ping-card-trigger")).toContainText("Give-back");
+    const centre = page.locator("#desk-centre");
+    const strip = page.getByTestId("position-strip");
+    for (const width of [1180, 1179, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(strip).toBeInViewport();
+      const panel = (await centre.boundingBox())!;
+      expect(panel.width).toBeGreaterThan(width * 0.9);
+      expect((await strip.boundingBox())!.y).toBeLessThan(panel.y);
+      const figures = (await card(page).getByTestId("ping-card-figures").boundingBox())!;
+      const actions = (await card(page).getByRole("group", { name: "Act on this position" }).boundingBox())!;
+      expect(actions.x).toBeGreaterThanOrEqual(figures.x + figures.width - 1);
+      for (const id of ["ping-card-robinhood", "ping-card-cut", "ping-card-holding"]) {
+        const action = card(page).getByTestId(id);
+        await expect(action).toBeInViewport({ ratio: 1 });
+        await action.click({ trial: true });
+      }
+      if (width === 1180) await page.screenshot({ path: test.info().outputPath("chart-alert-1180.png") });
+    }
+    await page.getByTestId("seat-desk").click();
+    await expect(page.getByTestId("desk-book")).toBeVisible();
+    await page.getByTestId("seat-chart").click();
+    await expect(card(page).getByTestId("ping-card-holding")).toBeInViewport({ ratio: 1 });
+    await page.getByRole("button", { name: "Feed", exact: true }).click();
+    await expect(page.getByTestId("desk-feed")).toBeVisible();
+    await page.getByRole("tab", { name: /^Copilot/ }).click();
+    await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Put the card away" }).click();
+    await expect(card(page)).toBeHidden();
+    await expect(strip).toBeVisible();
+    expect(posted(writes)).toEqual([]);
+  });
+});
 
 test("a give-back ping on a phone lands on its card, not the copilot's sheet", async ({ page }) => {
   const writes = await open(page);

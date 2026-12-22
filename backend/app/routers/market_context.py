@@ -9,7 +9,8 @@ GET  /market-context/trade/{trade_id} TradePathMetrics for one trade
 """
 
 import uuid
-from fastapi import APIRouter, Depends, HTTPException
+from datetime import datetime
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlmodel import Session, select
 
 from app.database import get_session
@@ -38,8 +39,16 @@ def _start_job_thread(job_id: uuid.UUID) -> None:
 # Endpoints
 # ---------------------------------------------------------------------------
 
+@router.get("/lens")
+def market_lens(response: Response):
+    """Owner's read-only morning checkpoint, driven by the visible page."""
+    from app.engine.market_lens import ET, lens
+    response.headers["Cache-Control"] = "private, no-store"
+    return lens.read(datetime.now(ET))
+
+
 @router.get("/enrich/status")
-async def enrich_status(session: Session = Depends(get_session)):
+def enrich_status(session: Session = Depends(get_session)):
     return job_status(latest_job(session, JOB_ALPACA_ENRICH))
 
 
@@ -66,7 +75,7 @@ async def enrich_missing(
 
 
 @router.get("/fill/{fill_id}", response_model=FillMarketContext)
-async def get_fill_context(fill_id: uuid.UUID, session: Session = Depends(get_session)):
+def get_fill_context(fill_id: uuid.UUID, session: Session = Depends(get_session)):
     ctx = session.get(FillMarketContext, fill_id)
     if not ctx:
         raise HTTPException(status_code=404, detail="No Alpaca context for this fill")
@@ -74,7 +83,7 @@ async def get_fill_context(fill_id: uuid.UUID, session: Session = Depends(get_se
 
 
 @router.get("/fills/bulk", response_model=dict[str, FillMarketContext])
-async def get_bulk_fill_contexts(ids: str, session: Session = Depends(get_session)):
+def get_bulk_fill_contexts(ids: str, session: Session = Depends(get_session)):
     """
     Return FillMarketContext for multiple fills.
     ids: comma-separated fill UUIDs.
@@ -90,7 +99,7 @@ async def get_bulk_fill_contexts(ids: str, session: Session = Depends(get_sessio
 
 
 @router.get("/trade/{trade_id}", response_model=TradePathMetrics)
-async def get_trade_path(trade_id: uuid.UUID, session: Session = Depends(get_session)):
+def get_trade_path(trade_id: uuid.UUID, session: Session = Depends(get_session)):
     metrics = session.get(TradePathMetrics, trade_id)
     if not metrics:
         raise HTTPException(status_code=404, detail="No path metrics for this trade")
@@ -98,7 +107,7 @@ async def get_trade_path(trade_id: uuid.UUID, session: Session = Depends(get_ses
 
 
 @router.get("/trade-path/bulk", response_model=dict[str, TradePathMetrics])
-async def get_bulk_trade_paths(ids: str, session: Session = Depends(get_session)):
+def get_bulk_trade_paths(ids: str, session: Session = Depends(get_session)):
     """
     Return TradePathMetrics for multiple trades in one query.
     ids: comma-separated trade UUIDs.
@@ -114,12 +123,12 @@ async def get_bulk_trade_paths(ids: str, session: Session = Depends(get_session)
 
 
 @router.get("/trade-path/status")
-async def trade_path_status(session: Session = Depends(get_session)):
+def trade_path_status(session: Session = Depends(get_session)):
     return job_status(latest_job(session, JOB_TRADE_PATH))
 
 
 @router.get("/coverage")
-async def get_coverage(session: Session = Depends(get_session)):
+def get_coverage(session: Session = Depends(get_session)):
     """
     Returns enrichment coverage counts for fills and closed trades.
 
@@ -165,7 +174,7 @@ async def get_coverage(session: Session = Depends(get_session)):
 
 
 @router.get("/audit/{trade_id}")
-async def get_trade_audit(trade_id: uuid.UUID, session: Session = Depends(get_session)):
+def get_trade_audit(trade_id: uuid.UUID, session: Session = Depends(get_session)):
     """
     Compare covered metrics with independent math on existing cached bars.
     Missing/stale/error evidence remains explicit; never fetches provider data.

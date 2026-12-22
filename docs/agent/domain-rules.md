@@ -91,7 +91,7 @@ patterns that can create N+1 calls.
   remaining short-option premium. Previously realized partial closes retain
   their result in both cases.
 - Manual fills default to `backend/data/manual_fills.json` and are restored on
-  startup and after a destructive resync. `TJ_MANUAL_FILLS_BACKUP` explicitly
+  startup and during a resync. `TJ_MANUAL_FILLS_BACKUP` explicitly
   overrides that path for isolated tests; backup and restore use the same
   configured path. Pytest and each Playwright browser configuration provide a
   disposable location so startup restore and `POST /fills` cannot consume or
@@ -107,16 +107,17 @@ patterns that can create N+1 calls.
   rebuild itself: every five minutes it queues one `trade_rebuild` job when an
   open option is past its expiration and no sync job is active
   (`LevelAlertMonitor.settle_expired`, `sync.queue_expiry_rebuild`), so a
-  Friday expiry is written off before the 16:45 week review.
+  Friday expiry is written off before the 16:45 week review. The same check
+  (`fills.has_unmatched_fills`) and the scheduled sync also rebuild when a saved
+  fill is in no trade or a saved roll can now be matched, which happens when an import commits and the rebuild
+  after it never runs. A close with nothing to close does not count.
 
 ### Known: same-timestamp ordering is arbitrary
 
 When two fills share an `executed_at` **and** are both opens (or both closes),
 FIFO order is decided by `str(fill.id)`, a random UUID. It is stable for a
-given set of fill rows, so ordinary rebuilds reproduce the same PnL. It is not
-stable across a destructive resync, which re-imports fills with new ids — so
-realized PnL attribution for same-second fills can change after
-`POST /fills/resync-all`. Multiple prints of one order at the same second are
+given set of fill rows, so rebuilds reproduce the same PnL, and a resync keeps
+the ids of the fills it corrects. Multiple prints of one order at the same second are
 common. Changing the tie-break is a PnL-semantics decision, not a cleanup.
 Quantify the current database first with
 `backend/scripts/analyze_tiebreak_impact.py`; the script is read-only and does
@@ -172,6 +173,11 @@ is verifiable rather than hopeful.
 - [Analytics definitions](../analytics.md) describe the concentration,
   breakdown, sample, and coverage semantics.
 
+- A day's realized P&L is the trades that closed that day, whole, by New York
+  date: on the dashboard, the review calendar, the day page and the daily
+  review's own numbers. A trim on a position still open is in no day's figure;
+  the day page says so when it is part of Marked P&L.
+
 ## Accounts
 
 - Roth IRA `8267` and Individual `1113` are the live accounts.
@@ -184,6 +190,20 @@ is verifiable rather than hopeful.
   report cumulative filled counts, so a 3-of-13 email followed by the final
   13-of-13 email would import 16 contracts. Only `"Option order executed"` is
   in `OPTION_SUBJECTS`. See `backend/scripts/find_phantoms.py`.
+- An ordinary import searches from a day before the newest fill.
+- A resync (`fills.resync_from_gmail`, both the route and the job) reads every
+  email since January 1, 2024 before it changes anything, and stops if one
+  cannot be fetched. Then, in one transaction, it rewrites the fills that differ
+  from their email under the same id, adds missing ones, matches rolls
+  again and rebuilds. A fill with no readable email stays and is counted. Rolls
+  are matched oldest first, as a fresh import would (`option_rolls.resync_rolls`),
+  and legs keep their ids, so a rolled trade keeps its review and tags. A roll the
+  whole book makes ambiguous keeps the contracts it had while they still pass
+  the rules above; otherwise its legs go. Edits to a leg are undone. Edits made
+  to an imported fill are undone. A corrected fill's market context is removed
+  first, because Postgres enforces that link, and enrichment writes it again.
+- An option email with no year in its expiration is read as the next such date,
+  so a contract more than a year out needs its expiration corrected by hand.
 - The poller still lists partial-subject message ids. After the first fetch,
   their ids are recorded in `backend/data/gmail_skipped_message_ids.json` so
   later syncs skip them without putting sentinel rows in `fill`.
@@ -209,7 +229,9 @@ is verifiable rather than hopeful.
   price. Otherwise, or if the email says "credit" next to its usual "average
   price" wording, the order and every later
   one on that ticker stay unresolved and the copilot's position read says so. A
-  resolved roll is not revisited and its fills are never rewritten by a rebuild, so
+  resolved roll is not revisited and its fills are never rewritten by a rebuild (a
+  resync does match again, and a roll that turns up after a later one on its ticker
+  was resolved waits for it), so
   a two-leg order that was not a roll can still pair wrongly while its other
   contract is unsold, and one unrelated orphan sale of the same
   quantity is indistinguishable from the new leg: the email cannot tell them apart.
@@ -389,8 +411,8 @@ on ([operator note](../robinhood-order-fills.md)).
   Path fingerprints include contract identity and fill enrichment. A separate
   market-input fingerprint invalidates paths when context changes; failed runs
   may retain values only from the same calculation version and input hashes.
-- Only destructive resync paths, which re-import fills with new ids, may call
-  `_clear_derived_trade_data` + `_persist_rebuild` directly.
+- Nothing calls `_clear_derived_trade_data` + `_persist_rebuild` outside
+  `_rebuild_trades`: a resync goes through it too.
 
 ## Sync pipeline
 

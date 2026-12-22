@@ -24,10 +24,14 @@ const hasZone = (value: string) => /(?:Z|[+-]\d{2}:?\d{2})$/.test(value);
 
 function stamp(date: Date, timeZone: string, { year = false, seconds = false }: StampOptions): string {
   if (Number.isNaN(date.getTime())) return "—";
-  return `${date.toLocaleString("en-US", {
+  // ICU joins date and time with either ", " or " at ". Compose the parts so
+  // a WebKit phone hydrates the server's timestamp without replacing the page.
+  const parts = new Intl.DateTimeFormat("en-US", {
     timeZone, month: "short", day: "numeric", ...(year ? { year: "numeric" } : {}),
-    hour: "numeric", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}),
-  })} ET`;
+    hour: "numeric", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}), hour12: true,
+  }).formatToParts(date);
+  const fields = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${fields.month} ${fields.day}${year ? `, ${fields.year}` : ""}, ${fields.hour}:${fields.minute}${seconds ? `:${fields.second}` : ""} ${fields.dayPeriod} ET`;
 }
 
 /**
@@ -73,11 +77,16 @@ export function fmtDate(value: string, thisYear: number) {
 
 /** Keep the full option identity visible even when its detail columns are hidden. */
 export function contractName(trade: { ticker: string; strike?: number | null; expiration?: string | null; option_type?: string | null }) {
+  return `${trade.ticker} ${contractDetails(trade)}`;
+}
+
+/** Short second line when the ticker already has its own link. */
+export function contractDetails(trade: { strike?: number | null; expiration?: string | null; option_type?: string | null }) {
   const expiry = trade.expiration;
   const date = expiry ? fmtDate(expiry, Number(expiry.slice(0, 4))) : null;
   const year = expiry?.slice(2, 4);
   const side = trade.option_type === "call" ? "C" : trade.option_type === "put" ? "P" : "";
-  return `${trade.ticker} ${trade.strike ?? "—"}${side}${date ? ` · ${date} '${year}` : ""}`;
+  return `${trade.strike ?? "—"}${side}${date ? ` · ${date} '${year}` : ""}`;
 }
 
 

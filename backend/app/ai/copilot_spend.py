@@ -22,7 +22,7 @@ from typing import AsyncIterator, Iterable, Sequence
 log = logging.getLogger(__name__)
 
 # "plan" only labels turns recorded before everything moved to the API.
-BILLING = {"anthropic": "api", "shadow": "api_background", "api_background": "api_background",
+BILLING = {"openai": "api", "anthropic": "api", "shadow": "api_background", "api_background": "api_background",
            "plan": "claude_plan", "fake": "none"}
 KINDS = frozenset({"ask", "briefing", "plan", "review", "week_review", "moment", "changes", "compare", "pushback", "prep",
                    "companion", "shadow", "check_call", "desk_read", "day_read", "paper_review", "research",
@@ -96,7 +96,7 @@ def record_refused(*, kind: str, source: str, backend: str, code: str, symbol: s
                   kind=kind, source=source, error=code)
 
 
-CALL_KEYS = ("name", "status", "ms", "queue_ms", "feed_wait_ms", "feed_ms", "symbol")  # copilot.call_metrics' row
+CALL_KEYS = ("name", "status", "ms", "queue_ms", "feed_wait_ms", "feed_ms", "symbol", "results")  # copilot.call_metrics' row; results: a web search's hits
 MAX_ROUNDS = 12
 
 
@@ -221,7 +221,7 @@ def link(db, investigation_id: uuid.UUID | str, turn_ids: Iterable[str]) -> int:
 
 
 def spent_today(session=None) -> float:
-    """Estimated API dollars for today's ``anthropic`` turns (New York day)."""
+    """Estimated API dollars for today's interactive API turns (New York day)."""
     from sqlmodel import Session, col, select
     from app.database import engine
     from app.models import CopilotTurn

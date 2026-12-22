@@ -11,6 +11,35 @@ test("a retained trade opens on its new page when another close changes its posi
 
 const API = `http://127.0.0.1:${Number(process.env.E2E_BACKEND_PORT || 8099)}`;
 
+test("phone drill-down keeps the group, trade and return visible together", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/analytics");
+  const breakdown = page.getByRole("table", { name: "Analytics breakdown" });
+  const group = breakdown.getByRole("row").filter({ hasText: "NVDA" });
+  await group.scrollIntoViewIfNeeded();
+  await expect(group.getByText("Small sample")).toBeVisible();
+  await expect(group).toContainText("1 trade · 1 entry day");
+  await expect(group.getByText("+$1,300.00", { exact: true }).filter({ visible: true })).toBeInViewport({ ratio: 1 });
+  await group.getByText("Group metrics").click();
+  await expect(group.getByText("Profit factor")).toBeVisible();
+  await group.getByRole("button", { name: "NVDA" }).click();
+  await expect(page).toHaveURL(/group=NVDA/);
+  const trades = page.getByRole("table", { name: "Analytics trades" });
+  const row = trades.getByRole("row").filter({ hasText: "NVDA" });
+  await expect(row.getByRole("link")).toBeInViewport({ ratio: 1 });
+  await expect(row.getByText(/\+\$1,300\.00/)).toBeInViewport({ ratio: 1 });
+  await expect(row.getByText("Roth IRA").filter({ visible: true })).toBeVisible();
+  await row.getByText("Trade times").click();
+  await expect(row.getByText(/10:15 AM ET/)).toBeVisible();
+  for (const table of [breakdown, trades]) {
+    expect(await table.evaluate(t => t.scrollWidth <= t.parentElement!.clientWidth)).toBe(true);
+  }
+  await page.screenshot({ path: test.info().outputPath("analytics-trade-phone.png") });
+  await row.getByRole("link").click();
+  await page.getByRole("link", { name: "Back to Ticker: NVDA" }).click();
+  await expect(row).toHaveClass(/bg-primary\/10/);
+});
+
 test("analytics drills into groups and winning outliers", async ({ page }, testInfo) => {
   await page.goto("/analytics");
   await expect(page.getByRole("heading", { name: "Breakdown explorer" })).toBeVisible();
@@ -54,6 +83,23 @@ test("analytics drills into groups and winning outliers", async ({ page }, testI
   await expect(page.getByRole("heading", { name: "Best 1 winning trades" })).toBeVisible();
   await expect(trades.locator("tbody tr")).toHaveCount(1);
   await expect(trades.getByRole("link", { name: "NVDA", exact: true })).toBeVisible();
+});
+
+test("phone filters keep the applied scope readable and the chart in reach", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/analytics");
+  const filters = page.getByRole("button", { name: "Filters", exact: true });
+  await expect(filters).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("img", { name: "Cumulative closed-trade P&L by trading day" })).toBeInViewport({ ratio: 1 });
+  await filters.click();
+  await page.getByLabel("Instrument", { exact: true }).selectOption("stock");
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await expect(page).toHaveURL(/instrument_type=stock/);
+  await expect(page.getByText("All accounts · Stocks · All dates")).toBeVisible();
+  await filters.click();
+  await expect(page.getByLabel("Instrument", { exact: true })).toHaveValue("stock");
+  await page.getByRole("link", { name: "Reset", exact: true }).click();
+  await expect(page.getByText("All accounts · All instruments · All dates")).toBeVisible();
 });
 
 test("date, exact account, and instrument filters affect the same population", async ({ page, request }) => {
@@ -110,4 +156,15 @@ test("invalid filter combinations have a recoverable error", async ({ page }) =>
   await expect(page.getByRole("alert").filter({ hasText: "Check your filters" })).toBeVisible();
   await page.getByRole("link", { name: "Reset", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Breakdown explorer" })).toBeVisible();
+});
+
+test("a date range is one tap and keeps the other filters", async ({ page }) => {
+  await page.goto("/analytics?instrument_type=option&end=2020-01-01");
+  const ranges = page.getByRole("navigation", { name: "Date range" });
+  await expect(ranges.locator('[aria-current="true"]')).toHaveCount(0);
+  await ranges.getByRole("link", { name: "This year" }).click();
+  await expect(page).toHaveURL(/\/analytics\?instrument_type=option&start=\d{4}-01-01$/);
+  await expect(ranges.locator('[aria-current="true"]')).toHaveText("This year");
+  await ranges.getByRole("link", { name: "All", exact: true }).click();
+  await expect(page).toHaveURL(/\/analytics\?instrument_type=option$/);
 });
