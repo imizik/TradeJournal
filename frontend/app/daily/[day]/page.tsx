@@ -306,7 +306,7 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
       >
         {[
           { href: "#trades", label: `Trades · ${selectedTrades.length}` },
-          ...(access.owner ? [{ href: "#jo", label: "Jo's day" }, { href: "#thoughts", label: "Your thoughts" }] : []),
+          ...(access.owner ? [{ href: "#thoughts", label: "Your thoughts" }] : []),
           { href: "#ai-review", label: "AI analysis" },
           { href: "#practice", label: "Practice" },
         ].map((section) => (

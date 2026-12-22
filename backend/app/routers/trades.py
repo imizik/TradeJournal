@@ -13,7 +13,7 @@ router = APIRouter()
 
 
 @router.get("", response_model=list[Trade])
-async def get_trades(
+def get_trades(
     status: str | None = None,
     ticker: str | None = None,
     start_date: date | None = None,
@@ -34,7 +34,7 @@ async def get_trades(
 
 
 @router.get("/{trade_id}", response_model=Trade)
-async def get_trade(trade_id: uuid.UUID, session: Session = Depends(get_session)):
+def get_trade(trade_id: uuid.UUID, session: Session = Depends(get_session)):
     trade = session.get(Trade, trade_id)
     if not trade:
         raise HTTPException(status_code=404, detail="Trade not found")
@@ -42,7 +42,7 @@ async def get_trade(trade_id: uuid.UUID, session: Session = Depends(get_session)
 
 
 @router.get("/fills/bulk", response_model=dict[str, list[FillOut]])
-async def get_bulk_trade_fills(ids: str, session: Session = Depends(get_session)):
+def get_bulk_trade_fills(ids: str, session: Session = Depends(get_session)):
     """Return fills for multiple trades in two queries. ids is a comma-separated list of trade UUIDs."""
     trade_ids = [uuid.UUID(i.strip()) for i in ids.split(",") if i.strip()]
     if not trade_ids:
@@ -68,7 +68,7 @@ async def get_bulk_trade_fills(ids: str, session: Session = Depends(get_session)
 
 
 @router.get("/{trade_id}/fills", response_model=list[FillOut])
-async def get_trade_fills(trade_id: uuid.UUID, session: Session = Depends(get_session)):
+def get_trade_fills(trade_id: uuid.UUID, session: Session = Depends(get_session)):
     trade = session.get(Trade, trade_id)
     if not trade:
         raise HTTPException(status_code=404, detail="Trade not found")

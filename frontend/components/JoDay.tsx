@@ -330,36 +330,40 @@ function Group({ title, items, empty }: { title: string; items: Item[]; empty: s
   </div>;
 }
 
+/** Whether Jo did anything on this day: a briefing, a read, a price watch or a call on a setup. Missed jobs alone are not a record. */
+const joActed = (data: JoDayData, day: string) => !!data.morning?.briefing || !!data.reads?.reads_not_credited_to_a_slot.length
+  || !!data.reads?.slots.some((s) => s.received_at) || plansFor(data, day).length > 0 || refusalsFor(data, day).length > 0
+  || !!data.scanner?.candidates.some((c) => c.shadow.decision);
+
+/** Shown only for a day Jo worked on, or when a record would not load. */
 export default function JoDay({ day, live }: { day: string; live: boolean }) {
   const { data, refresh } = useJoDay(day, live);
-  const headline = data ? joHeadline(data, day, live) : null;
-  const items = data ? joItems(data, day, live) : null;
+  if (!data || (!data.failed.length && !joActed(data, day))) return null;
+  const headline = joHeadline(data, day, live);
+  const items = joItems(data, day, live);
   return <section id="jo" className="scroll-mt-28 rounded-lg border bg-card md:scroll-mt-16" data-testid="jo-day">
     <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2.5">
       <h2 className="text-[13.5px] font-semibold tracking-tight">Jo&apos;s day</h2>
       <button type="button" onClick={refresh} className="inline-flex min-h-11 items-center rounded-md border px-3 text-sm font-medium hover:bg-secondary sm:min-h-9">Refresh</button>
     </div>
     <div className="space-y-4 p-4">
-        {headline ? <p className="text-base text-foreground" data-testid="jo-day-headline" data-trouble={headline.trouble}>
-          {headline.parts.map((part, i) => <span key={i}>{i ? " · " : ""}<span className={part.tone === "trouble" ? "text-primary" : part.tone === "news" ? "font-medium" : undefined}>{part.text}</span></span>)}</p>
-          : <p role="status" className="text-sm text-muted-foreground">Loading Jo&apos;s records…</p>}
-    {data?.failed.length ? <p role="alert" className="rounded-md border border-red-500/40 px-3 py-2 text-sm text-red-400">Couldn&apos;t load {data.failed.join(", ")}. What&apos;s shown may be incomplete.</p> : null}
-    {data?.readsOff && <p className="text-xs text-muted-foreground" data-testid="jo-day-reads-note">{data.readsOff === "unavailable"
-      ? "Market-read records aren't available on this server, so reads can't be shown."
-      : "Market watch is off on this server, so no new reads will arrive; saved reads are shown."}</p>}
-    {items && <>
+      <p className="text-base text-foreground" data-testid="jo-day-headline" data-trouble={headline.trouble}>
+        {headline.parts.map((part, i) => <span key={i}>{i ? " · " : ""}<span className={part.tone === "trouble" ? "text-primary" : part.tone === "news" ? "font-medium" : undefined}>{part.text}</span></span>)}</p>
+      {data.failed.length ? <p role="alert" className="rounded-md border border-red-500/40 px-3 py-2 text-sm text-red-400">Couldn&apos;t load {data.failed.join(", ")}. What&apos;s shown may be incomplete.</p> : null}
+      {data.readsOff && <p className="text-xs text-muted-foreground" data-testid="jo-day-reads-note">{data.readsOff === "unavailable"
+        ? "Market-read records aren't available on this server, so reads can't be shown."
+        : "Market watch is off on this server, so no new reads will arrive; saved reads are shown."}</p>}
       {(live || items.done.length > 0) && <Group title="Done" items={items.done} empty="Nothing from Jo yet today." />}
       {live && items.closed && <p className="text-sm text-muted-foreground">The market has closed; nothing is being watched and nothing else is scheduled today.</p>}
       {live && !items.closed && <Group title="Watching now" items={items.watching} empty="Nothing is being watched right now." />}
       {live && !items.closed && <Group title="Coming up" items={items.next} empty="Nothing else scheduled today." />}
-    </>}
-    {data && (live || items?.done.length) ? <PhoneAlerts data={data} day={day} live={live} /> : null}
-    <p className="flex flex-wrap gap-x-4 gap-y-1">
-      <a className={link} href={`/morning?day=${day}`}>Briefing →</a>
-      <a className={link} href="/morning/market-reads">All market reads →</a>
-      <a className={link} href="/morning/watches">Price watches →</a>
-      <a className={link} href={`/scanner?day=${day}`}>Scanner for this day →</a>
-    </p>
+      {live || items.done.length ? <PhoneAlerts data={data} day={day} live={live} /> : null}
+      <p className="flex flex-wrap gap-x-4 gap-y-1">
+        <a className={link} href={`/morning?day=${day}`}>Briefing →</a>
+        <a className={link} href="/morning/market-reads">All market reads →</a>
+        <a className={link} href="/morning/watches">Price watches →</a>
+        <a className={link} href={`/scanner?day=${day}`}>Scanner for this day →</a>
+      </p>
     </div>
   </section>;
 }

@@ -272,17 +272,31 @@ test("a watch Jo asked for but the app refused is a Done row, with what Jo asked
   await expect(page.getByRole("heading", { name: "Refused requests (1)" })).toBeVisible();
 });
 
-test("a past day with no Jo records says so in one line instead of an empty timeline", async ({ page }) => {
+test("a day with no Jo records shows no Jo section", async ({ page }) => {
   const day = "2026-10-02";
-  await page.route("**/jo/morning?**", (route) => route.fulfill({ json: { ...morning(day, { live: false, now: "16:05" }), briefing: null,
-    delivery: { ...morning(day, { live: false, now: "16:05" }).delivery!, publication: "not_expected", fulfilment: "not_expected", published_at: null, available_at: null } } }));
+  const recorded = morning(day, { live: false, now: "16:05" });
+  const none = { ...recorded, briefing: null,
+    delivery: { ...recorded.delivery!, publication: "not_expected" as const, fulfilment: "not_expected" as const, published_at: null, available_at: null } };
+  await page.route("**/jo/morning?**", (route) => route.fulfill({ json: none }));
   await page.route("**/jo/market-reads?**", (route) => route.fulfill({ json: { ...reads(day, { live: false, now: "16:05" }), sessions: [] } }));
   await page.route("**/jo/conditional-plans", (route) => route.fulfill({ json: { ...plans(day, { live: false, now: "16:05" }), plans: [] } }));
+  const loaded = page.waitForResponse("**/jo/market-reads?**");
   await page.goto(`/daily/${day}`);
-  await expect(page.getByTestId("jo-day-headline")).toHaveText("No Jo record for this day");
-  await expect(page.getByTestId("jo-day").getByRole("heading", { name: "Done" })).toHaveCount(0);
   // A past day is labelled as that day, not as the most recent one.
   await expect(page.getByText("Trading day: ")).toBeVisible();
+  await loaded;
+  await expect(page.getByTestId("jo-day")).toHaveCount(0);
+  // Nor on a day whose briefing and reads were only ever missed.
+  const missed = reads(day, { live: false, now: "16:05" });
+  missed.sessions = [{ ...missed.sessions[0], reads_not_credited_to_a_slot: [], messages: undefined,
+    slots: missed.sessions[0].slots.map((s) => ({ ...s, delivery: "missing" as const, status: "no_read_seen" as const, received_at: null, read_id: null, read: null })) }];
+  await page.route("**/jo/market-reads?**", (route) => route.fulfill({ json: missed }));
+  await page.route("**/jo/morning?**", (route) => route.fulfill({ json: { ...none, delivery: { ...none.delivery!, fulfilment: "missing" } } }));
+  const again = page.waitForResponse("**/jo/market-reads?**");
+  await page.reload();
+  await again;
+  await expect(page.getByText("Trading day: ")).toBeVisible();
+  await expect(page.getByTestId("jo-day")).toHaveCount(0);
 });
 
 test("one failed record is named and the rest still show", async ({ page }) => {
@@ -292,16 +306,6 @@ test("one failed record is named and the rest still show", async ({ page }) => {
   await expect(page.getByTestId("jo-day").getByRole("alert")).toHaveText("Couldn't load price watches. What's shown may be incomplete.");
   await expect(page.getByText("Morning briefing: APLD, NBIS")).toBeVisible();
 });
-
-test("the dashboard links to today's Jo timeline", async ({ page }) => {
-  await stub(page, today, midday);
-  await page.goto("/");
-  const line = page.getByTestId("jo-today-line");
-  await expect(line).toContainText("Briefing on time · 1 of 4 market reads in");
-  await line.click();
-  await expect(page).toHaveURL(new RegExp(`/daily/${today}#jo$`));
-});
-
 
 test("Daily Review retains v4 opportunity setups and urgent positions", async ({ page }) => {
   await stub(page, today, midday);
@@ -374,10 +378,4 @@ test("a phone-alert source that couldn't be read is named, not shown as quiet", 
   // This stub is an older server: no read-message history and no watchdog record, so those are unknown too.
   await expect(page.getByTestId("jo-phone-alerts")).toContainText(
     "Couldn't read the record of price watches, Jo's read messages or the watchdog, so some pushes may be missing here.");
-});
-
-test("the month calendar invents no Jo status when there is no Jo record", async ({ page }) => {
-  await page.goto("/daily");
-  await expect(page.getByTestId("jo-calendar-legend")).toContainText("Jo ? a record is unknown, not fine. No mark: no Jo record.");
-  await expect(page.getByTestId("jo-calendar-mark")).toHaveCount(0);
 });

@@ -8,5 +8,5 @@ router = APIRouter()
 
 
 @router.get("", response_model=list[Account])
-async def get_accounts(session: Session = Depends(get_session)):
+def get_accounts(session: Session = Depends(get_session)):
     return session.exec(select(Account)).all()

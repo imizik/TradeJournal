@@ -45,7 +45,7 @@ function Tip({ text }: { text: string }) {
         ?
       </span>
       {/* Pops above — won't clip against card bottom */}
-      <span className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50 w-56 rounded-md border border-border bg-popover px-2.5 py-2 text-[11px] leading-relaxed text-foreground shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150 whitespace-normal">
+      <span className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 hidden w-56 -translate-x-1/2 group-hover:block rounded-md border border-border bg-popover px-2.5 py-2 text-[11px] leading-relaxed text-foreground shadow-xl whitespace-normal">
         {text}
       </span>
     </span>
@@ -95,7 +95,7 @@ function Flag({ label, value, tip }: { label: string; value: number | null; tip?
         {label}
       </span>
       {tip && (
-        <span className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50 w-56 rounded-md border border-border bg-popover px-2.5 py-2 text-[11px] leading-relaxed text-foreground shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150 whitespace-normal">
+        <span className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 hidden w-56 -translate-x-1/2 group-hover:block rounded-md border border-border bg-popover px-2.5 py-2 text-[11px] leading-relaxed text-foreground shadow-xl whitespace-normal">
           {tip}
         </span>
       )}

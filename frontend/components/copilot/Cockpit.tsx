@@ -511,7 +511,7 @@ export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read
   const phonePnl = live?.state === "off" && openShown.length ? Math.round(openShown.reduce((a, b) => a + b, 0) * 100) / 100 : null;
   return (
     <section aria-label="Your book" data-testid="desk-book" data-desk-book className="rounded-lg border bg-card">
-      {/* One line: "Your book · 8 · at risk $1,969" and its REAL mark; the open P&L and today's realized on hover; where
+      {/* One line: "Your book · 8 · options at risk $1,969" and its REAL mark; the open P&L and today's realized on hover; where
           the numbers come from only when Robinhood is behind. */}
       <div data-testid="book-head" className="flex min-w-0 flex-wrap items-baseline gap-x-2 px-3 pb-1.5 pt-2.5 max-sm:items-center max-sm:py-0">
         <h2 data-use="pnl" className={cn(LABEL, "shrink-0")} title={moneyWords ? `${moneyWords} · ${shown.length} followed` : undefined}>
@@ -776,7 +776,7 @@ function useExposure(asOf: string | undefined): Exposure | null {
   return exposure;
 }
 
-/** The book's safety figure, in its heading: "· at risk $6,400", the full line on hover (in how many options, against a
+/** The book's safety figure, in its heading: "· options at risk $6,400", the full line on hover (in how many options, against a
  * usual day). Never folded (``dayfacts``). Nothing when the read fails or no long option is open. */
 export function RiskWord({ session }: { session: DeskSession | null }) {
   const exposure = useExposure(session?.as_of);
@@ -785,7 +785,7 @@ export function RiskWord({ session }: { session: DeskSession | null }) {
   return (
     <span data-testid="exposure-line" data-use="dayfacts" title={exposure.line} aria-label={exposure.line}
       className={cn(LABEL, "shrink-0 normal-case tracking-normal")}>
-      {figure ? <>· at risk <span className="tabular-nums text-foreground/90">{figure}</span></> : exposure.line}
+      {figure ? <>· options at risk <span className="tabular-nums text-foreground/90">{figure}</span></> : exposure.line}
     </span>
   );
 }
@@ -974,7 +974,7 @@ export function CentreChart({ symbol, thread, row, hideCut = false, sparks, acti
         {tapePanel}
       </>}
       {chartLater ? <div data-testid="desk-chart-later" className="min-h-64 flex-1" /> : onContract ? <ContractChart held={held} data={contract.data!} /> : (
-        <DeskChart id={ref?.id ?? DESK_MARKET} timeframe={timeframe} refreshKey={ref?.refreshKey ?? 0} onRead={setShown} actions={actions} live={live} guides={guides}
+        <DeskChart id={ref?.id ?? DESK_MARKET} symbol={name} timeframe={timeframe} refreshKey={ref?.refreshKey ?? 0} onRead={setShown} actions={actions} live={live} guides={guides}
           head={head} under={tapePanel} reading={<ReadingLine part="facts" symbol={name} data={reading} fallback={fallback} live={live} />} onTimeframe={pickTimeframe}
           split={{ timeframe: layout.side, onPick: layout.pickSide }}
           label={`${name} ${SPAN[timeframe]}${ref ? " with the plan's entry and invalidation lines, your fills, and today's pings and Radar hits" : " with your fills and the phone pings sent today"}`} />
