@@ -14,9 +14,12 @@ four deviations. Outcomes are the close an hour later at least 0.5% away, and
 both 0.5% levels touched in that hour. The second is recalibrated with a cubic
 on forecasts each quarter's model made for the *next* quarter, never on fits
 to its own training days. `fit` prints that walk-forward record. Read it before
-shipping. For Q1 2027 the recipe clearly beat the average rate on Q4 2026 and
+shipping. The bar is to beat the average rate and be no worse than the shipped
+model on the latest quarter. That comparison only means something before the new
+file replaces `lens_model.py`. Quarters before June 2026 use a stock list chosen
+later, so they flatter the recipe a little. For Q1 2027 the recipe clearly beat the average rate on Q4 2026 and
 was level with the model it replaced: marginally worse on the move, level or
-slightly better on both sides. It has said the move is 1 to 6 points more
+slightly better on both sides, so the second half was narrowly missed. It has said the move is 1 to 6 points more
 likely than it proved in most quarters since late 2024.
 """
 
