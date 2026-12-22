@@ -338,6 +338,7 @@ def test_weekly_leak_counts_expiries_and_give_backs_once_by_close_week():
         trade(4, 300, closed="2026-11-24T11:00", peak_pct=50, peak_dollars=400),  # green: not a leak
         trade(5, -50, closed="2026-11-20T15:00", expired=True),  # last week (Mon Nov 16)
         trade(6, -999, closed="2026-08-03T15:00", expired=True),  # older than 12 weeks: left out
+        trade(7, 900, closed="2026-11-23T16:00", expired=True),  # sold most for a gain, the last runner expired: green
     ]
     for r in rows:
         r["flags"] = habit_flags(r)

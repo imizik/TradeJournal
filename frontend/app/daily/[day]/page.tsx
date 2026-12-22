@@ -9,6 +9,7 @@ import JoDay from "@/components/JoDay";
 import PracticeRoutine from "@/components/PracticeRoutine";
 import { api } from "@/lib/serverApi";
 import type { Account, Fill, FillMarketContext, PositionQuote, Trade } from "@/lib/api";
+import { realizedOn } from "@/lib/dashboardSummary";
 import { contractDetails, newYorkToday, wallClockET } from "@/lib/format";
 import { accountLabel } from "@/lib/tradeFilters";
 import { buildOpenPositionMeta, formatHoldDuration, computeUnrealizedPnl, isEntryFill, type OpenPositionMeta } from "@/lib/dashboard";
@@ -82,6 +83,9 @@ function fridaysMonday(day: string | null) {
   date.setUTCDate(date.getUTCDate() - 4);
   return date.toISOString().slice(0, 10);
 }
+
+/** Trims on a position still open: in Marked P&L, but in no day's realized P&L until the position closes. */
+const openTrim = (trade: Trade) => trade.status === "open" ? trade.realized_pnl ?? 0 : 0;
 
 function tradeActivityKeys(trade: Trade) {
   return [dateKey(trade.opened_at), dateKey(trade.closed_at)].filter(Boolean) as string[];
@@ -211,15 +215,16 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
     }),
   );
 
-  const realizedPnl = selectedTrades.reduce((sum, trade) => sum + (trade.realized_pnl ?? 0), 0);
+  const realizedPnl = selectedTrades.reduce((sum, trade) => sum + (realizedOn(trade, selectedDay) ?? 0), 0);
+  const openTrimPnl = selectedTrades.reduce((sum, trade) => sum + openTrim(trade), 0);
   const totalUnrealizedPnl = selectedTrades.reduce<number | null>((sum, trade) => {
     const pnl = unrealizedPnlByTradeId[trade.id];
     if (pnl == null) return sum;
     return (sum ?? 0) + pnl;
   }, null);
-  const totalMarkedPnl = realizedPnl + (totalUnrealizedPnl ?? 0);
-  const winners = selectedTrades.filter((trade) => (trade.realized_pnl ?? 0) > 0).length;
-  const losers = selectedTrades.filter((trade) => (trade.realized_pnl ?? 0) < 0).length;
+  const totalMarkedPnl = realizedPnl + openTrimPnl + (totalUnrealizedPnl ?? 0);
+  const winners = selectedTrades.filter((trade) => (realizedOn(trade, selectedDay) ?? 0) > 0).length;
+  const losers = selectedTrades.filter((trade) => (realizedOn(trade, selectedDay) ?? 0) < 0).length;
   const premiumRisked = selectedTrades.reduce((sum, trade) => sum + trade.total_premium_paid, 0);
   const fillCount = rows.reduce((sum, row) => sum + row.fills.length, 0);
   const dayLabel = selectedDay ? formatDate(selectedDay) : "No trade day";
@@ -254,7 +259,8 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
     return {
       ticker,
       count: tickerTrades.length,
-      realizedPnl: tickerTrades.reduce((sum, trade) => sum + (trade.realized_pnl ?? 0), 0),
+      realizedPnl: tickerTrades.reduce((sum, trade) => sum + (realizedOn(trade, selectedDay) ?? 0), 0),
+      openTrimPnl: tickerTrades.reduce((sum, trade) => sum + openTrim(trade), 0),
       unrealizedPnl: tickerTrades.reduce<number | null>((sum, trade) => {
         const pnl = unrealizedPnlByTradeId[trade.id];
         if (pnl == null) return sum;
@@ -329,6 +335,9 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
           <DayFigure label="Marked P&L" value={fmtSignedMoney(totalMarkedPnl)} valueClass={pnlColor(totalMarkedPnl)} />
           <DayFigure label="Premium Risked" value={fmtMoney(premiumRisked, 0)} />
         </dl>
+        {openTrimPnl !== 0 && <p className="-mt-1 px-4 pb-3 text-xs text-muted-foreground">
+          Marked P&amp;L includes {fmtSignedMoney(openTrimPnl)} from trims on positions still open. It counts as realized the day each one closes.
+        </p>}
         <dl className="mx-4 grid grid-cols-[1.5fr_1fr_1fr] gap-3 border-t py-3 [&_dd]:text-base">
           <DayFigure label="Winners / Losers" value={`${winners} / ${losers}`} />
           <DayFigure label="Trades" value={String(selectedTrades.length)} />
@@ -361,8 +370,8 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
           <section className="grid gap-4 lg:grid-cols-3">
             {tickerSummary.map((summary) => (
               <DashboardCard key={summary.ticker} title={summary.ticker} action={
-                <span className={`text-sm tabular-nums ${pnlColor(summary.realizedPnl + (summary.unrealizedPnl ?? 0))}`}>
-                  {fmtSignedMoney(summary.realizedPnl + (summary.unrealizedPnl ?? 0))}
+                <span className={`text-sm tabular-nums ${pnlColor(summary.realizedPnl + summary.openTrimPnl + (summary.unrealizedPnl ?? 0))}`}>
+                  {fmtSignedMoney(summary.realizedPnl + summary.openTrimPnl + (summary.unrealizedPnl ?? 0))}
                 </span>}>
                 <div className="grid grid-cols-2 gap-3 text-sm">
                   <MiniMetric label="Trades" value={String(summary.count)} />
@@ -373,6 +382,7 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
                     value={summary.unrealizedPnl != null ? fmtSignedMoney(summary.unrealizedPnl) : "-"}
                     valueClass={pnlColor(summary.unrealizedPnl)}
                   />
+                  {summary.openTrimPnl !== 0 && <MiniMetric label="Trimmed, Still Open" value={fmtSignedMoney(summary.openTrimPnl)} valueClass={pnlColor(summary.openTrimPnl)} />}
                 </div>
               </DashboardCard>
             ))}
