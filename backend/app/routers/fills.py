@@ -358,6 +358,14 @@ def _persist_rebuild(session: Session, anomalies_label: str) -> tuple[int, list[
     return len(result.trades), result.anomalies
 
 
+def _rebuild_after_resync(session: Session, anomalies_label: str) -> tuple[int, list[str]]:
+    """The rebuild a resync ends with. Another one may have run on the few kept fills while Gmail was read, so its
+    trades go, and so do its ``roll:`` fills: matched against a partial book they can be wrong, and are derived again."""
+    _clear_derived_trade_data(session)
+    session.exec(delete(Fill).where(Fill.raw_email_id.like("roll:%")))
+    return _persist_rebuild(session, anomalies_label=anomalies_label)
+
+
 def _current_trade_fingerprints(session: Session) -> dict[uuid.UUID, str]:
     """Fingerprint every current trade by its status + fills (one bulk read)."""
     from app.engine.trade_path import trade_inputs_fingerprint
@@ -665,8 +673,7 @@ def resync_all(
     session.commit()
 
     import_result = _import_fills_from_gmail(session, whole_history=True)
-    _clear_derived_trade_data(session)  # a rebuild may have run on the kept fills while Gmail was read
-    trades_rebuilt, anomalies = _persist_rebuild(session, anomalies_label="/fills/resync-all")
+    trades_rebuilt, anomalies = _rebuild_after_resync(session, anomalies_label="/fills/resync-all")
     session.commit()
 
     log.warning(

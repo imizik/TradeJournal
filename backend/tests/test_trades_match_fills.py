@@ -136,6 +136,33 @@ def test_a_rebuild_during_a_resync_leaves_no_second_copy_of_a_trade(engine, monk
 
 
 @pytest.mark.parametrize("path", ["route", "job"])
+def test_a_roll_matched_during_a_resync_is_matched_again_on_the_whole_book(engine, monkeypatch, path):
+    """With the emailed buy of the 110 call missing, its sale looks like a roll's new leg; with it, the roll has no match."""
+    option = {"account_id": ACCOUNT, "ticker": "NBIS", "instrument_type": "option", "option_type": "call", "contracts": Decimal(2)}
+    with Session(engine) as db:
+        db.add(Fill(**option, side="buy_to_open", price=Decimal(100), executed_at=datetime(2026, 10, 26, 10), raw_email_id="manual:1",
+                    strike=Decimal(100), expiration=date(2099, 11, 20)))
+        db.add(Fill(**option, side="sell_to_close", price=Decimal(200), executed_at=datetime(2026, 10, 29, 12), raw_email_id="manual:2",
+                    strike=Decimal(110), expiration=date(2099, 11, 27)))
+        db.add(OptionRollOrder(raw_email_id="roll", ticker="NBIS", contracts=Decimal(2), net_per_contract=Decimal(50),
+                               credit_mentioned=False, executed_at=datetime(2026, 10, 29, 11)))
+        db.commit()
+
+    def poll(**_kw):
+        rebuild(engine)
+        return [ParsedFill("NBIS", "buy_to_open", Decimal(2), Decimal(150), datetime(2026, 10, 27, 10, tzinfo=ET), "option", "email", "0001",
+                           "roth_ira", "call", Decimal(110), date(2099, 11, 27))]
+
+    monkeypatch.setattr(gmail_poller, "poll_new_fills", poll)
+    monkeypatch.setattr(fills_router, "restore_manual_fills_from_backup", lambda _s: 0)
+    with Session(engine) as db:
+        resync(db, path)
+        assert {(float(t.strike), t.status, t.realized_pnl and float(t.realized_pnl)) for t in db.exec(select(Trade)).all()} == {
+            (100.0, "open", None), (110.0, "closed", 100.0)}
+        assert {f.raw_email_id for f in db.exec(select(Fill)).all()} == {"manual:1", "manual:2", "email"}
+
+
+@pytest.mark.parametrize("path", ["route", "job"])
 def test_a_resync_reads_all_of_gmail_even_when_a_newer_manual_fill_stays(engine, monkeypatch, path):
     """Every email fill is deleted first, so a search from the newest kept fill would lose the history before it."""
     with Session(engine) as db:
