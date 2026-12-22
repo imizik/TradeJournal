@@ -7,7 +7,7 @@
  * or when the read fails.
  */
 
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { getDeskTax, money, saveTaxRate, type DeskTax, type DeskTaxYear } from "@/lib/desk";
 import { tone } from "@/components/copilot/Cockpit";
 import { cn } from "@/lib/utils";
@@ -16,23 +16,26 @@ const about = (value: number) => `~$${value.toLocaleString("en-US", { maximumFra
 const aside = (y: DeskTaxYear) => y.accounts.some(a => a.taxed)
   ? <>set aside <span className="tabular-nums">{about(y.set_aside)}</span></> : "IRA, not taxed";
 
-/** ``realizedToday``: the session read's figure; a trade closing moves it, and the year is read again. */
-export default function TaxLine({ realizedToday }: { realizedToday: number | null }) {
+/** ``changed``: today's realized P&L and fill count; when a fill (a trim too) moves it, the year is read again. */
+export default function TaxLine({ changed }: { changed: string }) {
   const [tax, setTax] = useState<DeskTax | null>(null);
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const saving = useRef(false); // Enter saves, and the blur after it must not save again
   useEffect(() => {
     let gone = false;
     getDeskTax().then(read => { if (!gone) setTax(read); }, () => { /* the line keeps its last read */ });
     return () => { gone = true; };
-  }, [realizedToday]);
+  }, [changed]);
   if (!tax?.years.length) return null;
   const save = () => {
+    if (saving.current) return;
     const rate = Number(typed);
     if (typed === null || !typed.trim() || !(rate >= 0 && rate <= 100) || rate === tax.rate) { setTyped(null); return; }
     setFailed(false);
-    saveTaxRate(rate).then(saved => { setTax(saved); setTyped(null); }, () => setFailed(true));
+    saving.current = true;
+    saveTaxRate(rate).then(saved => { setTax(saved); setTyped(null); }, () => setFailed(true)).finally(() => { saving.current = false; });
   };
   const [first] = tax.years;
   return (
@@ -65,7 +68,7 @@ export default function TaxLine({ realizedToday }: { realizedToday: number | nul
               % of the taxed gain</label>
           </form>
           {failed && <p role="alert" className="text-rose-300">Rate not saved. Try again.</p>}
-          <p className="text-[11px]">An estimate. It leaves out wash sales, losses carried from earlier years, fees and your other income.</p>
+          <p className="text-[11px]">An estimate. It leaves out wash sales, losses carried from earlier years, fees and your other income. A rolled option counts when the new leg closes.</p>
         </div>
       )}
     </div>

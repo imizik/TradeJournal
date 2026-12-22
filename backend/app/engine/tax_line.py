@@ -16,7 +16,7 @@ from uuid import UUID
 from sqlmodel import Session, col, func, or_, select
 
 from app.engine.reconstructor import FillInput, reconstruct
-from app.models import Account, ChartSettingsRecord, Fill, Trade, TradeFill, utc_now_naive
+from app.models import FILL_LIGHT, Account, ChartSettingsRecord, Fill, Trade, TradeFill, utc_now_naive
 
 SETTINGS_KEY = "tax-set-aside"
 DEFAULT_RATE = 30.0  # percent; a starting point until he sets his own
@@ -44,7 +44,7 @@ def _realized_before(db: Session, end: datetime, today: date) -> dict[UUID, Deci
     # Still open at ``end``: the stored figure may hold later exits, so match only the fills there were by then.
     fills = db.exec(select(Fill).join(TradeFill, col(TradeFill.fill_id) == Fill.id).join(Trade, col(Trade.id) == TradeFill.trade_id)
                     .where(Trade.opened_at < end, Fill.executed_at < end)
-                    .where(or_(col(Trade.closed_at).is_(None), col(Trade.closed_at) >= end))).all()
+                    .where(or_(col(Trade.closed_at).is_(None), col(Trade.closed_at) >= end)).options(*FILL_LIGHT)).all()
     held = reconstruct([FillInput(id=f.id, account_id=f.account_id, ticker=f.ticker, instrument_type=f.instrument_type,
                                   side=f.side, contracts=f.contracts, price=f.price, executed_at=f.executed_at,
                                   option_type=f.option_type, strike=f.strike, expiration=f.expiration) for f in fills],

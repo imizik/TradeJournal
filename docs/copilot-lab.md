@@ -650,7 +650,8 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
   happened, partial exits of open positions included. A tap opens each account's part and the rate, which is his to
   change (saved for every device; 30% until he does). Only taxed accounts reach the set-aside: IRA trades do not, and
   Webull's do, unlike the rest of the desk. A losing year sets $0 aside. From January 1 through April 15 last year leads
-  and the new one is in the detail. It is an estimate: no wash sales, carried losses, fees or other income.
+  and the new one is in the detail. It is an estimate: no wash sales, carried losses, fees or other income, and a rolled
+  option's result counts when its new leg closes, as the journal books it.
   Under the book's heading, **the account line** while the Robinhood feed is live ([the feed](robinhood-read-feed.md)): one tappable group
   per account (Roth IRA, MCP; Individual only while it holds something), its label and number masked to the last four,
   total value, today's change in dollars and percent, options value, cash, buying power and **open** (its positions'

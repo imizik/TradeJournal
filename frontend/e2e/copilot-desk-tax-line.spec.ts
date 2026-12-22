@@ -32,6 +32,7 @@ for (const width of [1440, 390]) {
     const rate = line.getByLabel("Set-aside rate, percent");
     await rate.fill("24");
     await rate.press("Enter");
+    await rate.blur(); // leaving the field while it saves does not save twice
     await expect(line.getByRole("button")).toContainText("set aside ~$2,880");
     await rate.fill("140"); // not a rate: put back, never saved
     await rate.blur();

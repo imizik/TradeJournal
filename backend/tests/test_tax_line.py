@@ -5,9 +5,9 @@ from datetime import date, datetime
 import uuid
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 
-from app.models import Account, Fill
+from app.models import Account, Fill, Trade
 from app.routers.fills import _rebuild_trades
 from tests.test_browser_access import boundary, signin  # noqa: F401  (the shared access fixture)
 from tests.test_copilot_desk import desk  # noqa: F401
@@ -73,6 +73,18 @@ def test_an_option_that_expired_worthless_after_a_trim(desk, fills):  # noqa: F8
           expiration=date(2026, 1, 16))
     [year] = read(desk)["years"]
     assert (year["realized"], year["set_aside"]) == (-200, 0)
+
+
+def test_a_december_31_expiry_stays_in_its_year_before_the_rebuild(desk, engine, fills, clock):  # noqa: F811
+    """Read on Jan 1 while the journal still has the expired option open: the loss is 2025's."""
+    fills((CASH, "MU", "buy_to_open", 2, 100, datetime(2025, 12, 30, 10)), expiration=date(2025, 12, 31))
+    with Session(engine) as db:
+        trade = db.exec(select(Trade)).one()
+        trade.status, trade.closed_at, trade.realized_pnl = "open", None, None
+        db.add(trade)
+        db.commit()
+    clock["t"] = int(datetime(2026, 1, 1, 17).timestamp())
+    assert [(y["year"], y["realized"]) for y in read(desk)["years"]] == [(2025, -200)]
 
 
 def test_his_rate_is_saved(desk, fills):  # noqa: F811
