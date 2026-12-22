@@ -157,10 +157,10 @@ def _position_investigations(db: Session, book: dict) -> dict[str, str]:
     from app.engine import capture_links, plan_nudges
     from app.models import PlanTimeStop
     out = {}
-    for row in book["positions"]:
-        if row["plan"] is None:
-            continue
-        linked = capture_links.for_trade(db, uuid.UUID(row["trade_id"]))
+    planned = [row for row in book["positions"] if row["plan"] is not None]
+    captures = capture_links.for_trades(db, [uuid.UUID(row["trade_id"]) for row in planned])
+    for row in planned:
+        linked = captures[uuid.UUID(row["trade_id"])]
         if not linked:
             continue
         capture = min(linked, key=lambda c: c.received_at)
@@ -718,6 +718,7 @@ def threads(db: Session, now: float) -> dict:
     # The board first: its read covers every armed plan, so the positions' invalidations need no second read.
     board = today._section(db, "desk board", lambda: _board(db, quotes))
     if marks is not None:
+        db.rollback()  # hands the database connection back while the quotes are awaited: nothing is written here
         marks.get()
     found = today._section(db, "desk positions", lambda: _positions(db, quotes, now, day))
     investigations = today._section(db, "desk investigations", lambda: _investigations(db))

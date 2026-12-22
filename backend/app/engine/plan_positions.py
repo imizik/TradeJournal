@@ -75,10 +75,10 @@ def _time_stop(stop: PlanTimeStop | None, now: float) -> dict | None:
     return out
 
 
-def _watch(db: Session, trade) -> tuple[str | None, dict | None, bool]:
-    """The give-back watch state (options only), the latest open-trade alert sent for this position, and whether the
-    give-back fired with no new high since (the desk book's Giving back, which also needs a gain now)."""
-    found = position_alerts.for_trade(db, trade)
+def _watch(found: dict) -> tuple[str | None, dict | None, bool]:
+    """The give-back watch state (options only), the latest open-trade alert sent for this position
+    (``position_alerts.for_trades``), and whether the give-back fired with no new high since (the desk book's Giving
+    back, which also needs a gain now)."""
     watch = found.get("watch")
     giveback = None if watch is None else "fired" if watch.get("fired") else "armed" if watch.get("armed") else "watching"
     sent = [a for a in found.get("alerts", []) if a.get("delivery") in ("sent", "unknown")]
@@ -89,18 +89,19 @@ def _watch(db: Session, trade) -> tuple[str | None, dict | None, bool]:
 
 def positions(db: Session, quotes=None) -> dict:
     """``quotes`` replaces the one batched quote read (the Today screen shares one read across readers)."""
-    from app.engine import day_journal, position_companion, trader_context
+    from app.engine import day_journal, position_companion, trade_notes, trader_context
     now = _now()
     pairs, total = copilot_book.position_rows(db, limit=MAX_ROWS)
-    planned = {}
-    for trade, _row in pairs:
-        linked = capture_links.for_trade(db, trade.id)
-        if linked:
-            planned[trade.id] = min(linked, key=lambda c: c.received_at)
+    # Each of these is one read for the whole book, not one per position.
+    ids = [trade.id for trade, _row in pairs]
+    linked, notes = capture_links.for_trades(db, ids), trade_notes.for_trades(db, ids, with_ids=True)
+    watched = position_alerts.for_trades(db, [trade for trade, _row in pairs])
+    planned = {trade_id: min(found, key=lambda c: c.received_at) for trade_id, found in linked.items() if found}
     parts = {trade_id: _plan_parts(db, capture) for trade_id, capture in planned.items()}
     # Every position's thesis object (trader_context): a position the companion adopted has its plan there, not in a capture.
     adopted, horizons = position_companion.adopted_trades(db), day_journal.check_ins(db)[0]
-    theses = {trade.id: trader_context.thesis_for(db, trade, adopted=adopted, horizons=horizons) for trade, _row in pairs}
+    theses = {trade.id: trader_context.thesis_for(db, trade, adopted=adopted, horizons=horizons, linked=linked[trade.id], notes=notes)
+              for trade, _row in pairs}
     adopted_alerts = {}
     for trade, _row in pairs:
         row = adopted.get(str(trade.id))
@@ -112,7 +113,7 @@ def positions(db: Session, quotes=None) -> dict:
 
     rows = []
     for trade, row in pairs:
-        giveback, latest, since_peak = _watch(db, trade)
+        giveback, latest, since_peak = _watch(watched[trade.id])
         out = {
             "trade_id": str(trade.id), "symbol": trade.ticker,
             "contract": contract_label(trade.ticker, trade.instrument_type, trade.option_type, trade.strike, trade.expiration),
@@ -143,7 +144,7 @@ def positions(db: Session, quotes=None) -> dict:
             out["plan"] = {"setup": theses[trade.id]["label"], "thesis": theses[trade.id]["text"], "timing": "late",
                            "invalidation": level, "time_stop": None}
         else:
-            page = plan_nudges.link_page(db, trade, now)
+            page = plan_nudges.link_page(db, trade, now, linked=linked[trade.id])
             if page and page["candidates"]:
                 out["link_path"] = f"{plan_nudges.LINK_PATH}?" + urlencode({"trade": str(trade.id)})
             else:
