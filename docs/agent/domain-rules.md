@@ -195,8 +195,9 @@ is verifiable rather than hopeful.
   email since January 1, 2024 before it changes anything, and stops if one
   cannot be fetched. Then, in one transaction, it rewrites the fills that differ
   from their email under the same id, adds missing ones, derives rolls again
-  and rebuilds. A fill with no readable email stays and is counted. Roll legs
-  are derived again, under their old ids, only on a ticker where a fill changed. Edits made
+  and rebuilds. A fill with no readable email stays and is counted. A resolved
+  roll keeps its legs, repriced if its old contract's cost changed, unless its own
+  two contracts now contradict it. Edits made
   to an imported fill are undone. A corrected fill's market context is removed
   first, because Postgres enforces that link, and enrichment writes it again.
 - An option email with no year in its expiration is read as the next such date,

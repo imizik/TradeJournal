@@ -316,8 +316,9 @@ def test_a_resync_keeps_a_rolled_trades_review_and_tags(keyed, monkeypatch, chan
         assert {t.trade_id for t in db.exec(select(TradeTag)).all()} == ids
 
 
-def test_a_resync_leaves_a_resolved_roll_alone_when_its_ticker_did_not_change(keyed, monkeypatch):
-    """A later orphan sale would make the match ambiguous; a resolved roll is not matched again for it."""
+@pytest.mark.parametrize("change", ["none", "a stock buy", "the old contract's price"])
+def test_a_resync_leaves_a_resolved_roll_alone_despite_a_later_orphan_sale(keyed, monkeypatch, change):
+    """The orphan sale would make the match ambiguous; a resolved roll is not matched again for it."""
     emails = [option_email("old", "buy_to_open", 100, 100, datetime(2026, 10, 28, 10)),
               option_email("new", "sell_to_close", 110, 200, datetime(2026, 10, 29, 12))]
     orphan = option_email("orphan", "sell_to_close", 130, 90, datetime(2026, 10, 30, 12))
@@ -330,14 +331,46 @@ def test_a_resync_leaves_a_resolved_roll_alone_when_its_ticker_did_not_change(ke
     with Session(keyed) as db:
         db.add(option_fill(orphan))
         db.commit()
+    if change == "a stock buy":
+        emails.append(email_fill("stock", "buy", 1, 10, datetime(2026, 11, 2, 10)))
+    elif change == "the old contract's price":
+        emails[0] = replace(emails[0], price=Decimal(120))
     monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **_kw: [*emails, orphan])
     with Session(keyed) as db:
         fills_router.resync_from_gmail(db, "test")
         db.commit()
-        assert len(db.exec(select(Fill).where(Fill.raw_email_id.like("roll:%"))).all()) == 2
+        legs = db.exec(select(Fill).where(Fill.raw_email_id.like("roll:%"))).all()
+        cost = 120 if change == "the old contract's price" else 100
+        assert sorted(float(f.price) for f in legs) == [cost, cost + 50]
 
 
-def test_a_corrected_fill_keeps_its_account_when_the_email_names_none_and_its_order_is_paired_again(keyed, monkeypatch):
+def test_a_resync_reprices_a_chain_of_rolls_and_keeps_its_trades(keyed, monkeypatch):
+    """100 rolls to 110; 110 is sold, bought back and rolled to 120. A corrected first buy moves only the first roll's cost."""
+    emails = [option_email("a", "buy_to_open", 100, 100, datetime(2026, 10, 1, 10)),
+              option_email("b", "sell_to_close", 110, 200, datetime(2026, 10, 3, 10)),
+              option_email("c", "buy_to_open", 110, 80, datetime(2026, 10, 5, 10)),
+              option_email("d", "sell_to_close", 120, 300, datetime(2026, 10, 7, 10))]
+    with Session(keyed) as db:
+        db.add_all([option_fill(e) for e in emails])
+        db.add_all([OptionRollOrder(raw_email_id=f"roll{day}", ticker="NBIS", contracts=Decimal(2), net_per_contract=Decimal(50),
+                                    credit_mentioned=False, executed_at=datetime(2026, 10, day, 10)) for day in (2, 6)])
+        db.commit()
+    rebuild(keyed)
+    with Session(keyed) as db:
+        before = {f.raw_email_id: f.id for f in db.exec(select(Fill)).all()}
+        trades = {t.id for t in db.exec(select(Trade)).all()}
+        assert len(before) == 8
+    monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **_kw: [replace(emails[0], price=Decimal(120)), *emails[1:]])
+    with Session(keyed) as db:
+        fills_router.resync_from_gmail(db, "test")
+        db.commit()
+    with Session(keyed) as db:
+        fills = {f.raw_email_id: f for f in db.exec(select(Fill)).all()}
+        assert {k: f.id for k, f in fills.items()} == before and {t.id for t in db.exec(select(Trade)).all()} == trades
+        assert [float(fills[k].price) for k in ("roll:roll2:close", "roll:roll2:open", "roll:roll6:close", "roll:roll6:open")] == [120, 170, 80, 130]
+
+
+def test_a_corrected_fill_keeps_its_account_when_the_email_names_none_and_stays_paired_as_a_mismatch(keyed, monkeypatch):
     with Session(keyed) as db:
         bought = fill("buy", "buy", 1, 193, datetime(2026, 1, 12, 10))
         db.add_all([bought, fill("sell", "sell", 1, 500, datetime(2026, 1, 12, 11))])
@@ -345,6 +378,7 @@ def test_a_corrected_fill_keeps_its_account_when_the_email_names_none_and_its_or
         db.add(RobinhoodReconciliation(key="order:1", order_id="1", fill_id=bought.id, outcome="matched", mode="on", account_last4="0001",
                                        instrument_type="stock", ticker="NBIS", side="buy"))
         db.commit()
+        bought_id = bought.id
     monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **_kw: [
         replace(email_fill("buy", "buy", 1, 150, datetime(2026, 1, 12, 10)), account_last4=""),
         replace(email_fill("sell", "sell", 1, 500, datetime(2026, 1, 12, 11)), account_last4="")])
@@ -354,7 +388,8 @@ def test_a_corrected_fill_keeps_its_account_when_the_email_names_none_and_its_or
     with Session(keyed) as db:
         assert float(db.exec(select(Trade)).one().realized_pnl) == 350
         assert {f.account_id for f in db.exec(select(Fill)).all()} == {ACCOUNT}
-        assert db.exec(select(RobinhoodReconciliation)).one().fill_id is None  # a paired order is never looked at again
+        row = db.exec(select(RobinhoodReconciliation)).one()  # still paired, so no other order can call it a duplicate
+        assert (row.fill_id, row.outcome, float(row.journal_price)) == (bought_id, "mismatch", 150)
 
 
 def test_an_edited_manual_fill_is_what_the_backup_restores(engine, tmp_path, monkeypatch):

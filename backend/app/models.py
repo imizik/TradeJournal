@@ -2535,8 +2535,8 @@ class RobinhoodReconciliation(SQLModel, table=True):
     (``engine/robinhood_fills.py``). ``key`` is ``order:<order id>`` or ``fill:<fill id>``. ``outcome``: pending (seen,
     its email not yet due), matched, order_only, email_only or mismatch; ``action``: none, wrote_fill (a fill no email
     will ever bring, written from the order) or would_write_fill (shadow mode's record of the same). Both versions are
-    kept on a mismatch; nothing here changes a fill. ``fill_id`` has no foreign key; a resync clears it for each
-    fill it corrects, and the next pass pairs the order again."""
+    kept on a mismatch; nothing here changes a fill. ``fill_id`` has no foreign key; a resync that corrects
+    the fill compares the pair again (``recheck_corrected``)."""
 
     __tablename__ = "robinhood_reconciliation"
 

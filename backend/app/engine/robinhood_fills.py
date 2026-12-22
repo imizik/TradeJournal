@@ -39,7 +39,7 @@ from sqlmodel import Session, col, select
 from app.engine import robinhood_book as rb
 from app.engine import robinhood_read as rh
 from app.engine.chart_math import ET
-from app.models import FILL_LIGHT, Account, Fill, RobinhoodExecution, RobinhoodReconciliation
+from app.models import FILL_LIGHT, Account, Fill, RobinhoodExecution, RobinhoodReconciliation, utc_now_naive
 
 log = logging.getLogger(__name__)
 
@@ -635,6 +635,26 @@ def reconcile(session: Session, *, now_et: datetime, current: str, read: Read | 
     for row in rows.values():
         counts[row.outcome] += 1
     return PassResult(outcomes=dict(counts), written=written)
+
+
+def recheck_corrected(session: Session, fill_ids: list[uuid.UUID]) -> None:
+    """A resync changed these fills under their old ids: compare each with the order it was paired with, whatever its
+    age. The pair stays, so the fill stays taken; one that differs now is a mismatch, which a pass pairs again while
+    the order is recent."""
+    ids = set(fill_ids)
+    paired = [r for r in session.exec(select(RobinhoodReconciliation).where(
+        col(RobinhoodReconciliation.key).startswith("order:"), col(RobinhoodReconciliation.fill_id).is_not(None))).all() if r.fill_id in ids]
+    for row in paired:
+        orders = orders_from(session.exec(select(RobinhoodExecution).where(RobinhoodExecution.order_id == row.order_id)).all())
+        fill = session.get(Fill, row.fill_id)
+        j = JournalFill(fill, (session.get(Account, fill.account_id).last4 or "").strip(), source(fill.raw_email_id))
+        same = any(o.key == j.key and exact(o, j) for o in orders)
+        for name, value in _journal_values(j).items():
+            setattr(row, name, value)
+        row.outcome = "matched" if same else "mismatch"
+        row.note = f"paired with the {j.source} fill" if same else f"the {j.source} fill differs from this order after a resync"
+        row.updated_at = utc_now_naive()
+        session.add(row)
 
 
 def _fill_exists(session: Session, fill_id: uuid.UUID) -> bool:

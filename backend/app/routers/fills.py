@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import exists, update
+from sqlalchemy import exists
 from sqlmodel import Session, delete, select
 
 from app.database import get_session
@@ -22,13 +22,13 @@ from app.engine.jobs import (
     running_job,
 )
 from app.engine.email_parser import ParsedFill, ParsedRoll
-from app.engine.option_rolls import resolve_rolls, unresolved_rolls
+from app.engine.option_rolls import recheck_rolls, resolve_rolls, unresolved_rolls
 from app.engine.reconstructor import FillInput, reconstruct
-from app.engine.robinhood_fills import email_already_written, written_email_ids
+from app.engine.robinhood_fills import email_already_written, recheck_corrected, written_email_ids
 from app.engine.job_runtime import submit_job
 from app.environment import require_destructive_confirmation
 from app.models import (
-    Account, DailyReviewRecord, FILL_LIGHT, Fill, FillMarketContext, FillOut, OptionRollOrder, RobinhoodReconciliation, Trade, TradeFill, TradeTag, TradePathMetrics,
+    Account, DailyReviewRecord, FILL_LIGHT, Fill, FillMarketContext, FillOut, OptionRollOrder, Trade, TradeFill, TradeTag, TradePathMetrics,
 )
 
 MANUAL_FILLS_BACKUP = Path(__file__).parent.parent.parent / "data" / "manual_fills.json"
@@ -508,8 +508,6 @@ def _delete_fills(session: Session, ids: list[uuid.UUID]) -> None:
     for start in range(0, len(ids), 500):
         batch = ids[start:start + 500]
         session.exec(delete(FillMarketContext).where(FillMarketContext.fill_id.in_(batch)))
-        # A Robinhood order paired with the old values is paired again on the next pass.
-        session.exec(update(RobinhoodReconciliation).where(RobinhoodReconciliation.fill_id.in_(batch)).values(fill_id=None))
         session.exec(delete(Fill).where(Fill.id.in_(batch)))
     session.expire_all()
 
@@ -521,7 +519,7 @@ def resync_from_gmail(session: Session, anomalies_label: str) -> dict[str, objec
     leaves the journal as it was. A fill that already matches its email is untouched: it keeps its id, and with it its
     market context and its trade's id, reviews and tags. One that differs is written afresh under the same id. One
     with no readable email (deleted from Gmail, or never imported from it) stays as it is and is counted in ``kept``.
-    A roll's derived fills are derived again, under their old ids, only on a ticker where some fill changed.
+    A resolved roll stays unless its own two contracts now contradict it.
     """
     from app.engine.gmail_poller import GmailPollingError, poll_new_fills
 
@@ -530,11 +528,10 @@ def resync_from_gmail(session: Session, anomalies_label: str) -> dict[str, objec
     except GmailPollingError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    before = _known_email_ids(session)
     restore_manual_fills_from_backup(session)
     emails = {item.raw_email_id: item for item in parsed if isinstance(item, ParsedFill)}
     last4 = {account.id: account.last4 for account in session.exec(select(Account)).all()}
-    kept, rewrite, changed = 0, {}, set()
+    kept, rewrite = 0, {}
     for fill in session.exec(select(Fill).options(*FILL_LIGHT)).all():
         email = emails.get(fill.raw_email_id)
         if email is None:
@@ -544,7 +541,6 @@ def resync_from_gmail(session: Session, anomalies_label: str) -> dict[str, objec
         if not same_account or not all(
                 _same_value(getattr(fill, name), value) for name, value in _parsed_values(email).items()):
             rewrite[fill.id] = email, fill.account_id if same_account else None
-            changed |= {fill.ticker, email.ticker}
 
     session.exec(delete(TradeFill))  # the rebuild below writes every trade link again
     _delete_fills(session, list(rewrite))
@@ -554,13 +550,8 @@ def resync_from_gmail(session: Session, anomalies_label: str) -> dict[str, objec
     saved = _save_parsed_fills(session, parsed, _known_email_ids(session))
     session.flush()
 
-    for source in (Fill, OptionRollOrder):
-        changed |= {ticker for raw_id, ticker in session.exec(select(source.raw_email_id, source.ticker)).all()
-                    if raw_id not in before}
-    rolls = {raw_id: fill_id for raw_id, fill_id in session.exec(select(Fill.raw_email_id, Fill.id).where(
-        Fill.raw_email_id.like("roll:%"), Fill.ticker.in_(changed))).all()}
-    _delete_fills(session, list(rolls.values()))
-    resolve_rolls(session, rolls)
+    recheck_corrected(session, list(rewrite))
+    resolve_rolls(session, recheck_rolls(session, lambda ids: _delete_fills(session, ids)))
     rebuilt, anomalies = _rebuild_trades(session, anomalies_label=anomalies_label)
     log.warning("%s: %d added, %d corrected, %d with no email kept", anomalies_label, saved, len(rewrite), kept)
     return {"saved": saved, "corrected": len(rewrite), "kept": kept, "trades_rebuilt": rebuilt, "anomalies": anomalies}

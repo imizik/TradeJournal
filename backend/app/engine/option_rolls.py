@@ -10,6 +10,7 @@ derived, not broker prices. Anything short of exactly one match stays unresolved
 
 import uuid
 from collections import defaultdict, deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -107,18 +108,71 @@ def _match(roll: OptionRollOrder, fills: list[Fill], next_roll_at) -> _Match | N
     sold_at = _new_leg_sold_at(to_key, quantity, fills, at)
     if sold_at is None or (next_roll_at is not None and sold_at >= next_roll_at) or (sold_at - at).days > _MAX_SALE_DAYS:
         return None
+    return _Match(from_key[0], from_key[1], from_key, to_key, _cost(lots[from_key], quantity))
+
+
+def _cost(lots: deque, quantity: Decimal) -> Decimal:
+    """Per contract, of the oldest ``quantity`` held."""
     remaining, cost = quantity, Decimal(0)
-    for contracts, price in lots[from_key]:
+    for contracts, price in lots:
         used = min(contracts, remaining)
         cost += used * price
         remaining -= used
         if not remaining:
             break
-    return _Match(from_key[0], from_key[1], from_key, to_key, cost / quantity)
+    return cost / quantity
 
 
 def _is_resolved(roll: OptionRollOrder, known: set[str]) -> bool:
     return _derived_id(roll, "open") in known
+
+
+def _ticker_fills(session: Session, ticker: str) -> list[Fill]:
+    return sorted(session.exec(select(Fill).options(*FILL_LIGHT).where(
+        Fill.ticker == ticker, Fill.instrument_type == "option", Fill.option_type.is_not(None),
+        Fill.strike.is_not(None), Fill.expiration.is_not(None))).all(), key=_order)
+
+
+def _legs(roll: OptionRollOrder, found: _Match, ids: dict[str, uuid.UUID]) -> list[Fill]:
+    net = Decimal(str(roll.net_per_contract))
+    legs = (("close", "sell_to_close", found.old, found.cost),
+            ("open", "buy_to_open", found.new, found.cost + net))
+    return [Fill(id=ids.get(_derived_id(roll, leg)) or uuid.uuid4(), account_id=found.account_id, ticker=roll.ticker,
+                 instrument_type="option", side=side, contracts=roll.contracts,
+                 price=price.quantize(_PRICE, rounding=ROUND_HALF_UP), executed_at=roll.executed_at,
+                 raw_email_id=_derived_id(roll, leg), option_type=found.option_type, strike=key[2], expiration=key[3],
+                 email_subject="Derived from a two-leg roll email") for leg, side, key, price in legs]
+
+
+def recheck_rolls(session: Session, delete_fills: Callable[[list[uuid.UUID]], None]) -> dict[str, uuid.UUID]:
+    """After a resync changed the fills: keep each resolved roll that its own two contracts still allow, at today's cost.
+
+    It is not matched again, so an unrelated fill cannot undo it. One the book now contradicts (its old contract was
+    not held, or its new one was bought or sold otherwise) loses its legs. Returns the ids those had, for ``resolve_rolls``."""
+    rolls = session.exec(select(OptionRollOrder).order_by(OptionRollOrder.executed_at)).all()
+    later = {_derived_id(roll, leg) for roll in rolls for leg in ("close", "open")}
+    dropped: dict[str, uuid.UUID] = {}
+    for roll in rolls:
+        names = [_derived_id(roll, leg) for leg in ("close", "open")]
+        every = _ticker_fills(session, roll.ticker)
+        legs = [next((f for f in every if f.raw_email_id == name), None) for name in names]
+        fills = [f for f in every if f.raw_email_id not in later]  # this roll's legs, and any later one's, follow from it
+        later -= set(names)
+        if None in legs:
+            continue
+        old, new = map(_key, legs)
+        quantity = Decimal(str(roll.contracts))
+        held = _open_lots([f for f in fills if f.executed_at <= roll.executed_at])[old]
+        if sum(lot[0] for lot in held) < quantity or _new_leg_sold_at(new, quantity, fills, roll.executed_at) is None:
+            dropped |= {leg.raw_email_id: leg.id for leg in legs}
+            delete_fills([leg.id for leg in legs])
+            continue
+        again = _legs(roll, _Match(old[0], old[1], old, new, _cost(held, quantity)), {leg.raw_email_id: leg.id for leg in legs})
+        if [Decimal(str(leg.price)) for leg in legs] != [leg.price for leg in again]:
+            delete_fills([leg.id for leg in legs])
+            session.add_all(again)
+            session.flush()
+    return dropped
 
 
 def resolve_rolls(session: Session, ids: dict[str, uuid.UUID] | None = None) -> int:
@@ -136,23 +190,13 @@ def resolve_rolls(session: Session, ids: dict[str, uuid.UUID] | None = None) -> 
         if roll.credit_mentioned or roll.ticker in blocked:
             blocked.add(roll.ticker)
             continue
-        fills = sorted(session.exec(select(Fill).options(*FILL_LIGHT).where(
-            Fill.ticker == roll.ticker, Fill.instrument_type == "option", Fill.option_type.is_not(None),
-            Fill.strike.is_not(None), Fill.expiration.is_not(None))).all(), key=_order)
+        fills = _ticker_fills(session, roll.ticker)
         next_roll_at = next((r.executed_at for r in rolls[index + 1:] if r.ticker == roll.ticker), None)
         found = _match(roll, fills, next_roll_at)
         if found is None:
             blocked.add(roll.ticker)
             continue
-        net = Decimal(str(roll.net_per_contract))
-        legs = (("close", "sell_to_close", found.old, found.cost),
-                ("open", "buy_to_open", found.new, found.cost + net))
-        for leg, side, key, price in legs:
-            session.add(Fill(id=(ids or {}).get(_derived_id(roll, leg)) or uuid.uuid4(), account_id=found.account_id, ticker=roll.ticker, instrument_type="option", side=side,
-                             contracts=roll.contracts, price=price.quantize(_PRICE, rounding=ROUND_HALF_UP),
-                             executed_at=roll.executed_at, raw_email_id=_derived_id(roll, leg),
-                             option_type=found.option_type, strike=key[2], expiration=key[3],
-                             email_subject="Derived from a two-leg roll email"))
+        session.add_all(_legs(roll, found, ids or {}))
         session.flush()
         known.add(_derived_id(roll, "open"))
         added += 1
