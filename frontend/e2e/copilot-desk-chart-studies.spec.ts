@@ -294,5 +294,8 @@ test("never chosen on the desk, the chart starts from the lines his Charts works
   await expect(canvas).toHaveAttribute("data-studies", "vwap");  // EMAs off there, so off here
   await expect(canvas).toHaveAttribute("data-volume", "on");
   await expect(canvas).toHaveAttribute("data-rsi", "off");  // RSI stays off here until he turns it on in Studies
+  await (await studies(pane)).getByTestId("desk-study-rsi").click();
+  await expect(canvas).toHaveAttribute("data-rsi", "on");
+  await expect(pane.getByTestId("desk-study-rsi")).toHaveText(/^RSI 14 \d+\.\d{2}$/);  // the read-out has the value its pane draws
   await pane.screenshot({ path: test.info().outputPath("desk-chart-rsi.png") });
 });

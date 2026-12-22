@@ -515,6 +515,13 @@ def test_the_sync_pipeline_rebuilds_when_an_option_expired_with_no_new_fill(monk
             db.delete(run)
         db.commit()
     assert "trade_rebuild" not in run_pipeline()  # nothing new and nothing expired: the rebuild is skipped as before
+    with Session(engine) as db:  # an earlier import saved this fill and its rebuild never ran
+        for run in db.exec(select(JobRun)).all():
+            db.delete(run)
+        db.add(Fill(account_id=account, ticker="MU", instrument_type="stock", side="buy", contracts=Decimal("1"), price=Decimal("90"),
+                    executed_at=datetime(2026, 11, 13, 10, 0), raw_email_id="left-unmatched"))
+        db.commit()
+    assert "trade_rebuild" in run_pipeline()
 
 
 def test_the_monitor_queues_one_rebuild_for_an_expired_option_and_not_again_while_it_waits(monkeypatch):

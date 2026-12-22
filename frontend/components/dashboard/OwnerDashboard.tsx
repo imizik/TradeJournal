@@ -15,7 +15,6 @@ import PerformanceOverview from "@/components/PerformanceOverview";
 import DataFreshness from "./DataFreshness";
 import MorningBriefing from "./MorningBriefing";
 import AttentionPanel, { AttentionLoading } from "./AttentionPanel";
-import JoTodayLine from "./JoTodayLine";
 import RadarPreview from "./RadarPreview";
 import ExitHabits from "./ExitHabits";
 import PlansCard from "./PlansCard";
@@ -57,7 +56,7 @@ export function OwnerDashboardShell({ today, journal, attention }: { today: stri
       {/* On a phone the journal follows urgent items. Market context sits beside those items on a wide screen. */}
       <div className="min-w-0 xl:col-start-1 xl:row-start-2">{journal}</div>
       <div className="min-w-0 space-y-3 xl:col-start-1 xl:row-start-1" aria-label="Market and discovery">
-        <JoTodayLine today={today} /><ScalpShortlistPanel /><MorningBriefing initialDay={today} compact />
+        <ScalpShortlistPanel /><MorningBriefing initialDay={today} compact />
       </div>
       <div className="min-w-0 space-y-4 xl:col-start-2 xl:row-start-2"><RadarPreview /><ExitHabits /></div>
     </div>

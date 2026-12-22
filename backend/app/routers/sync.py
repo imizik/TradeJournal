@@ -37,7 +37,8 @@ from app.routers.fills import (
     DestructiveConfirmation,
     _clear_derived_trade_data,
     _import_fills_from_gmail,
-    _persist_rebuild,
+    has_unmatched_fills,
+    _rebuild_after_resync,
     _rebuild_trades,
 )
 
@@ -295,13 +296,22 @@ def _expired_still_open(session: Session | None = None) -> bool:
                                                Trade.expiration < expiry_cutoff()).limit(1)).first() is not None
 
 
+def _rebuild_due(session: Session | None = None) -> bool:
+    """The trades no longer match the fills: an expired option still open, or a saved fill no rebuild has matched."""
+    if session is None:
+        with Session(engine) as own:
+            return _rebuild_due(own)
+    return _expired_still_open(session) or has_unmatched_fills(session)
+
+
 def queue_expiry_rebuild(session: Session) -> JobRun | None:
     """Queue one trade rebuild when an open option is past its expiration, so it is written off soon after its last
-    session settles instead of at the next fill or scheduled sync. Nothing is queued while another sync or enrichment
+    session settles instead of at the next fill or scheduled sync, or when a saved fill is in no trade because the
+    rebuild after its import never ran (a restart between the two, or an import on its own). Nothing is queued while another sync or enrichment
     job is queued or running (that includes a rebuild this already asked for); the caller asks again later."""
-    if not _expired_still_open(session) or _active_job(session):
+    if _active_job(session) or not _rebuild_due(session):
         return None
-    job = _create_run(session, JOB_TRADE_REBUILD, "Queued to write off expired options")
+    job = _create_run(session, JOB_TRADE_REBUILD, "Queued to write off expired options or match new fills")
     submit_job(job.id)
     return job
 
@@ -342,9 +352,9 @@ def _run_pipeline(pipeline_id: uuid.UUID) -> None:
 
         _run_step(1, JOB_GMAIL_SYNC, _gmail_step)
         _run_step(2, JOB_FILL_CHECK, _run_fill_check)
-        if import_result.get("saved", 0) > 0 or _expired_still_open():
+        if import_result.get("saved", 0) > 0 or _rebuild_due():
             _run_step(3, JOB_TRADE_REBUILD, _run_trade_rebuild)
-        # No new fills and no option past its expiration → derived trades already
+        # No new or unmatched fills and no option past its expiration → derived trades already
         # match the fill history, so the full clear+rebuild is skipped. An expired
         # option is only written off by a rebuild, and a quiet day (a weekend most
         # of all) brings no new fill to start one. Fill edits rebuild inline in their
@@ -557,7 +567,7 @@ def queue_gmail_push_pipeline(
 
 
 @router.get("/summary")
-async def sync_summary(session: Session = Depends(get_session)):
+def sync_summary(session: Session = Depends(get_session)):
     active = _active_job(session)
     latest_failures = [
         latest
@@ -584,12 +594,12 @@ async def sync_summary(session: Session = Depends(get_session)):
 
 
 @router.get("/jobs")
-async def list_sync_jobs(session: Session = Depends(get_session)):
+def list_sync_jobs(session: Session = Depends(get_session)):
     return [_job_to_row(session, config) for config in JOB_CONFIG]
 
 
 @router.get("/runs")
-async def list_sync_runs(limit: int = 50, session: Session = Depends(get_session)):
+def list_sync_runs(limit: int = 50, session: Session = Depends(get_session)):
     runs = session.exec(select(JobRun).order_by(JobRun.created_at.desc()).limit(limit)).all()
     labels = {config["job_type"]: config["label"] for config in JOB_CONFIG}
     labels[JOB_FULL_PIPELINE] = "Full sync pipeline"
@@ -697,8 +707,8 @@ def _run_resync_all(session: Session, job_id: uuid.UUID) -> tuple[int, str]:
     # Manual fills and fills written from Robinhood's order history stay: no email will re-import them.
     session.exec(delete(Fill).where(not_(Fill.raw_email_id.like("manual:%")), not_(Fill.raw_email_id.like("robinhood:%"))))
     session.commit()
-    result = _import_fills_from_gmail(session, start_enrichment=False)
-    rebuilt, anomalies = _persist_rebuild(session, anomalies_label="/sync/resync-all")
+    result = _import_fills_from_gmail(session, start_enrichment=False, whole_history=True)
+    rebuilt, anomalies = _rebuild_after_resync(session, anomalies_label="/sync/resync-all")
     session.commit()
     message = f"Resynced {_count(result['saved'], 'fill')}, rebuilt {_count(rebuilt, 'trade')}."
     if anomalies:

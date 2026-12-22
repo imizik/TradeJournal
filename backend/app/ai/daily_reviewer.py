@@ -101,14 +101,20 @@ def _history_context(review_day: date, session: Session) -> dict:
     ).all()
     days = sorted({trade.opened_at.date() for trade in earlier}, reverse=True)[:BASELINE_DAYS]
     in_window = [trade for trade in earlier if trade.opened_at.date() in set(days)]
-    closed = [trade for trade in in_window if trade.status in {"closed", "expired"} and trade.realized_pnl is not None]
+    day_start = datetime.combine(review_day, datetime.min.time())
+    closed = [trade for trade in in_window if trade.status in {"closed", "expired"} and trade.realized_pnl is not None
+              and trade.closed_at and trade.closed_at < day_start]
     wins = [float(trade.realized_pnl) for trade in closed if trade.realized_pnl > 0]
     losses = [float(trade.realized_pnl) for trade in closed if trade.realized_pnl < 0]
     premiums = [float(trade.total_premium_paid) for trade in in_window if trade.total_premium_paid]
     holds = [trade.hold_duration_mins for trade in closed if trade.hold_duration_mins is not None]
-    by_day: dict[date, float] = {}
-    for trade in closed:
-        by_day[trade.opened_at.date()] = by_day.get(trade.opened_at.date(), 0.0) + float(trade.realized_pnl)
+    by_day: dict[date, float] = {}  # by the day each trade closed, as the calendar and summary_stats count a day's P&L
+    for closed_at, pnl in session.exec(
+        select(Trade.closed_at, Trade.realized_pnl).where(
+            Trade.status.in_(("closed", "expired")), Trade.realized_pnl.is_not(None),
+            Trade.closed_at >= datetime.combine(days[-1], datetime.min.time()), Trade.closed_at < day_start)
+    ).all() if days else []:
+        by_day[closed_at.date()] = by_day.get(closed_at.date(), 0.0) + float(pnl)
     baseline = {
         "trading_days": len(days),
         "first_day": days[-1].isoformat() if days else None,
@@ -204,7 +210,10 @@ def _assemble_daily_context(
             }
         )
 
-    closed = [trade for trade in trades if trade.status in {"closed", "expired"}]
+    # A day's dollars are the trades that closed that day, as on the calendar: one opened today and closed later
+    # counts on its closing day, and a trim on a position still open on neither.
+    closed = [trade for trade in trades if trade.status in {"closed", "expired"} and trade.closed_at
+              and trade.closed_at.date() == review_day]
     winners = [trade for trade in closed if trade.realized_pnl is not None and trade.realized_pnl > 0]
     opened_today_count = len([trade for trade in trades if trade.opened_at and trade.opened_at.date() == review_day])
     closed_today_count = len([trade for trade in trades if trade.closed_at and trade.closed_at.date() == review_day])
@@ -248,8 +257,8 @@ def _assemble_daily_context(
             "closed_today_count": closed_today_count,
             "same_day_count": same_day_count,
             "closed_count": len(closed),
-            "open_count": len([trade for trade in trades if trade.status == "open"]),
-            "realized_pnl": round(sum(float(trade.realized_pnl or 0) for trade in trades), 2),
+            "open_count": len(trades) - len(closed),
+            "realized_pnl": round(sum(float(trade.realized_pnl or 0) for trade in closed), 2),
             "win_rate": round(len(winners) / len(closed), 4) if closed else None,
             "premium_risked": round(sum(float(trade.total_premium_paid or 0) for trade in trades), 2),
             "tickers": sorted({trade.ticker for trade in trades}),
@@ -406,7 +415,8 @@ reviewing one day from their own journal. Your job is to make tomorrow better, n
 
 You receive JSON: summary_stats, trades (each with fills, enrichment and path_metrics) and history. A trade is included
 when it opened or closed on the review day; use activity_today / opened_today / closed_today to separate entry decisions
-from exit decisions.
+from exit decisions. summary_stats.realized_pnl, win_rate and closed_count cover the trades that closed on the review
+day; open_count is the ones still open when it ended.
 
 ## How to judge
 

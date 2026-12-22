@@ -2,7 +2,6 @@
 that match ``/stats``, bucket edges in New York time, too-few buckets never a verdict, missing facts never zero, the
 ticket's paper record line and the Friday review's one leak line. Invented trades, no network."""
 
-import asyncio
 import json
 import uuid
 from datetime import UTC, date, datetime, timedelta
@@ -105,7 +104,7 @@ def test_real_buckets_sum_exactly_and_match_stats(db):
     seed_real(db)
     out = ww.report(db, NOW)
     every = out["windows"]["all"]["real"]
-    stats = asyncio.run(get_stats(account="roth_ira", type=None, session=db))  # Webull left out, as here
+    stats = get_stats(account="roth_ira", type=None, session=db)  # Webull left out, as here
     assert every["pnl"] == stats["total_pnl"] == 1312.34
     assert every["trades"] == stats["closed_trades"] - 1  # the one with no P&L is missing, not a zero
     assert every["win_rate"] == round(stats["win_rate"] * 100, 1)
@@ -137,7 +136,7 @@ def test_real_buckets_sum_exactly_and_match_stats(db):
     real(db, opened=datetime(2026, 11, 17, 11, 0), closed=datetime(2026, 11, 17, 12, 0), pnl=0.005, expiry=date(2026, 11, 20))
     real(db, opened=datetime(2026, 11, 17, 11, 0), closed=datetime(2026, 11, 17, 12, 0), pnl=2.67, expiry=date(2026, 11, 20))
     db.commit()
-    assert ww.report(db, NOW)["windows"]["all"]["real"]["pnl"] == asyncio.run(get_stats(account="roth_ira", type=None, session=db))["total_pnl"]
+    assert ww.report(db, NOW)["windows"]["all"]["real"]["pnl"] == get_stats(account="roth_ira", type=None, session=db)["total_pnl"]
 
 
 def test_top_three_are_only_judged_buckets_and_ties_go_to_the_narrower(db):

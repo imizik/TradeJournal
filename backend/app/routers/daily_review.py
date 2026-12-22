@@ -38,7 +38,7 @@ class DailyReviewIndexItem(BaseModel):
 
 
 @router.get("", response_model=list[DailyReviewIndexItem])
-async def list_daily_reviews(request: Request, session: Session = Depends(get_session)):
+def list_daily_reviews(request: Request, session: Session = Depends(get_session)):
     trades = session.exec(select(Trade)).all()
     trade_ids_by_day: dict[date, set[uuid.UUID]] = {}
     closed_pnl_by_day: dict[date, Decimal] = {}
@@ -93,7 +93,7 @@ def plan_runner_status():
 
 
 @router.get("/{review_day}", response_model=DailyReviewResponse | None)
-async def get_daily_review(review_day: date, request: Request, session: Session = Depends(get_session)):
+def get_daily_review(review_day: date, request: Request, session: Session = Depends(get_session)):
     record = session.exec(select(DailyReviewRecord).where(DailyReviewRecord.day == review_day)).first()
     if not record:
         return None

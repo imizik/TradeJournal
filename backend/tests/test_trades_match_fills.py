@@ -1,0 +1,205 @@
+"""Saved fills always reach the trades, and a resync or a restore brings back every fill as it last was."""
+import json
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy.pool import StaticPool
+from sqlmodel import Session, SQLModel, create_engine, select
+
+from app.database import get_session
+from app.engine import gmail_poller, level_alert_monitor
+from app.engine.email_parser import ET, ParsedFill
+from app.models import Account, Fill, JobRun, OptionRollOrder, Trade
+from app.routers import fills as fills_router
+from app.routers import sync
+
+ACCOUNT = uuid.uuid4()
+
+
+@pytest.fixture
+def engine():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add(Account(id=ACCOUNT, name="Roth", type="roth_ira", last4="0001"))
+        db.commit()
+    yield engine
+    engine.dispose()
+
+
+def fill(raw_id, side, contracts, price, at, **values):
+    return Fill(account_id=ACCOUNT, ticker="NBIS", instrument_type="stock", side=side, contracts=Decimal(str(contracts)),
+                price=Decimal(str(price)), executed_at=at, raw_email_id=raw_id, **values)
+
+
+def rebuild(engine):
+    with Session(engine) as db:
+        fills_router._rebuild_trades(db, "test")
+        db.commit()
+
+
+def resync(db, path):
+    if path == "route":
+        fills_router.resync_all(None, db)
+        return
+    job = JobRun(job_type="resync_all", status="running", params_json=json.dumps({"confirmed_database": "local"}))
+    db.add(job)
+    db.commit()
+    sync._run_resync_all(db, job.id)
+
+
+@pytest.fixture
+def held(engine):
+    """Ten shares held, matched; then the sale is saved and nothing rebuilds (a restart, or an import on its own)."""
+    with Session(engine) as db:
+        db.add(fill("buy", "buy", 10, 100, datetime(2026, 11, 12, 10, 0)))
+        db.commit()
+    rebuild(engine)
+    with Session(engine) as db:
+        db.add(fill("sell", "sell", 10, 90, datetime(2026, 11, 12, 11, 0)))
+        db.commit()
+    return engine
+
+
+def test_the_monitor_rebuilds_when_a_saved_fill_is_in_no_trade_and_stops_once_it_is(held, monkeypatch):
+    monkeypatch.setattr(sync, "submit_job", lambda _id: None)
+    clock = [1_000_000.0]
+    monitor = level_alert_monitor.LevelAlertMonitor(held, clock=lambda: clock[0])
+    monitor.settle_expired()
+    with Session(held) as db:
+        assert [r.job_type for r in db.exec(select(JobRun)).all()] == ["trade_rebuild"]
+        for run in db.exec(select(JobRun)).all():
+            db.delete(run)
+        db.commit()
+    rebuild(held)
+    with Session(held) as db:
+        trade = db.exec(select(Trade)).one()
+        assert (trade.status, float(trade.realized_pnl)) == ("closed", -100.0)
+    clock[0] += level_alert_monitor.EXPIRY_REBUILD_SECONDS
+    monitor.settle_expired()
+    with Session(held) as db:
+        assert db.exec(select(JobRun)).all() == []
+
+
+def test_a_sale_of_something_never_bought_does_not_ask_for_a_rebuild_forever(engine, monkeypatch):
+    monkeypatch.setattr(sync, "submit_job", lambda _id: None)
+    with Session(engine) as db:
+        db.add(fill("orphan", "sell", 5, 90, datetime(2026, 11, 12, 11, 0)))
+        db.commit()
+        assert sync.queue_expiry_rebuild(db) is None
+
+
+def test_a_sale_that_only_a_roll_explains_asks_for_the_rebuild_and_the_check_writes_nothing(engine):
+    """The new leg of a two-leg roll was never bought by email: only the rebuild's own roll step can match its sale."""
+    option = {"account_id": ACCOUNT, "ticker": "NBIS", "instrument_type": "option", "option_type": "call", "contracts": Decimal(2)}
+    with Session(engine) as db:
+        db.add(Fill(**option, side="buy_to_open", price=Decimal(100), executed_at=datetime(2026, 10, 28, 10), raw_email_id="old",
+                    strike=Decimal(100), expiration=date(2099, 11, 20)))
+        db.add(OptionRollOrder(raw_email_id="roll", ticker="NBIS", contracts=Decimal(2), net_per_contract=Decimal(50),
+                               credit_mentioned=False, executed_at=datetime(2026, 10, 29, 11)))
+        db.commit()
+    rebuild(engine)
+    with Session(engine) as db:
+        assert sync._rebuild_due(db) is False  # nothing to match the roll with yet
+        db.add(Fill(**option, side="sell_to_close", price=Decimal(200), executed_at=datetime(2026, 10, 29, 12), raw_email_id="new",
+                    strike=Decimal(110), expiration=date(2099, 11, 27)))
+        db.commit()
+        assert sync._rebuild_due(db) is True
+    with Session(engine) as db:
+        assert {f.raw_email_id for f in db.exec(select(Fill)).all()} == {"old", "new"}
+    rebuild(engine)
+    with Session(engine) as db:
+        assert sync._rebuild_due(db) is False
+        assert sum(t.realized_pnl for t in db.exec(select(Trade)).all()) == Decimal(100)
+
+
+@pytest.mark.parametrize("path", ["route", "job"])
+def test_a_rebuild_during_a_resync_leaves_no_second_copy_of_a_trade(engine, monkeypatch, path):
+    """The resync commits its deletes, then reads Gmail for minutes; the kept manual fill is unmatched all that time."""
+    with Session(engine) as db:
+        db.add(fill("manual:1", "buy", 10, 100, datetime(2026, 11, 12, 10, 0)))
+        db.commit()
+
+    def poll(**_kw):
+        rebuild(engine)
+        return [ParsedFill("NBIS", "buy", Decimal(5), Decimal(90), datetime(2026, 1, 5, 10, tzinfo=ET), "stock", "email", "0001", "roth_ira")]
+
+    monkeypatch.setattr(gmail_poller, "poll_new_fills", poll)
+    monkeypatch.setattr(fills_router, "restore_manual_fills_from_backup", lambda _s: 0)
+    with Session(engine) as db:
+        resync(db, path)
+        assert [(t.status, float(t.contracts)) for t in db.exec(select(Trade)).all()] == [("open", 15.0)]
+
+
+@pytest.mark.parametrize("path", ["route", "job"])
+def test_a_roll_matched_during_a_resync_is_matched_again_on_the_whole_book(engine, monkeypatch, path):
+    """With the emailed buy of the 110 call missing, its sale looks like a roll's new leg; with it, the roll has no match."""
+    option = {"account_id": ACCOUNT, "ticker": "NBIS", "instrument_type": "option", "option_type": "call", "contracts": Decimal(2)}
+    with Session(engine) as db:
+        db.add(Fill(**option, side="buy_to_open", price=Decimal(100), executed_at=datetime(2026, 10, 26, 10), raw_email_id="manual:1",
+                    strike=Decimal(100), expiration=date(2099, 11, 20)))
+        db.add(Fill(**option, side="sell_to_close", price=Decimal(200), executed_at=datetime(2026, 10, 29, 12), raw_email_id="manual:2",
+                    strike=Decimal(110), expiration=date(2099, 11, 27)))
+        db.add(OptionRollOrder(raw_email_id="roll", ticker="NBIS", contracts=Decimal(2), net_per_contract=Decimal(50),
+                               credit_mentioned=False, executed_at=datetime(2026, 10, 29, 11)))
+        db.commit()
+
+    def poll(**_kw):
+        rebuild(engine)
+        return [ParsedFill("NBIS", "buy_to_open", Decimal(2), Decimal(150), datetime(2026, 10, 27, 10, tzinfo=ET), "option", "email", "0001",
+                           "roth_ira", "call", Decimal(110), date(2099, 11, 27))]
+
+    monkeypatch.setattr(gmail_poller, "poll_new_fills", poll)
+    monkeypatch.setattr(fills_router, "restore_manual_fills_from_backup", lambda _s: 0)
+    with Session(engine) as db:
+        resync(db, path)
+        assert {(float(t.strike), t.status, t.realized_pnl and float(t.realized_pnl)) for t in db.exec(select(Trade)).all()} == {
+            (100.0, "open", None), (110.0, "closed", 100.0)}
+        assert {f.raw_email_id for f in db.exec(select(Fill)).all()} == {"manual:1", "manual:2", "email"}
+
+
+@pytest.mark.parametrize("path", ["route", "job"])
+def test_a_resync_reads_all_of_gmail_even_when_a_newer_manual_fill_stays(engine, monkeypatch, path):
+    """Every email fill is deleted first, so a search from the newest kept fill would lose the history before it."""
+    with Session(engine) as db:
+        db.add(fill("old-email", "buy", 10, 100, datetime(2026, 1, 12, 10, 0)))
+        db.add(fill("manual:1", "buy", 1, 100, datetime(2026, 11, 12, 10, 0)))
+        db.commit()
+    asked = []
+    monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **kw: asked.append(kw["since_date"]) or [])
+    monkeypatch.setattr(fills_router, "restore_manual_fills_from_backup", lambda _s: 0)
+    with Session(engine) as db:
+        resync(db, path)
+        assert asked == [None]
+        fills_router._import_fills_from_gmail(db)  # an ordinary import still searches from the newest fill
+    assert asked[1] == "2026/11/11"
+
+
+def test_an_edited_manual_fill_is_what_the_backup_restores(engine, tmp_path, monkeypatch):
+    monkeypatch.setenv("TJ_MANUAL_FILLS_BACKUP", str(tmp_path / "manual.json"))
+    monkeypatch.setattr("app.engine.enricher.enrich_fills", lambda *_a, **_k: None)
+    app = FastAPI()
+    app.include_router(fills_router.router, prefix="/fills")
+
+    def session():
+        with Session(engine) as db:
+            yield db
+
+    app.dependency_overrides[get_session] = session
+    body = {"account_id": str(ACCOUNT), "ticker": "NBIS", "instrument_type": "option", "option_type": "call", "strike": "100",
+            "expiration": str(date(2099, 1, 16)), "side": "buy_to_open", "contracts": "1", "price": "330",
+            "executed_at": "2026-11-12T10:00:00"}
+    with TestClient(app) as client:
+        made = client.post("/fills", json=body).json()["fill"]
+        assert client.put(f"/fills/{made['id']}", json={**body, "price": "250", "contracts": "2"}).status_code == 200
+    with Session(engine) as db:
+        fills_router._clear_derived_trade_data(db)
+        db.delete(db.get(Fill, uuid.UUID(made["id"])))
+        db.commit()
+        assert fills_router.restore_manual_fills_from_backup(db) == 1
+        restored = db.get(Fill, uuid.UUID(made["id"]))
+        assert (float(restored.price), float(restored.contracts)) == (250.0, 2.0)
