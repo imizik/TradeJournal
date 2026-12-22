@@ -1001,8 +1001,10 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     const ready = !busy && status?.enabled === true;
     if ((command.kind === "link" || command.kind === "now") && !ready) return;
     handled.current = command.n;
-    // ⌘K's ask while a turn runs: its words wait in the message box, unsent, rather than being lost.
-    if (!ready) { if (command.kind === "ask" && command.here) fill(command.text); return; }
+    // ⌘K's ask while a turn runs, or while the Main chat still opens or saves the last answer (nothing sends then): its
+    // words wait in the message box, unsent, rather than being lost.
+    const held = openingMain || (!!current?.main_day && messages.length > current.message_count);
+    if (!ready || (held && command.kind === "ask" && command.here)) { if (command.kind === "ask" && command.here) fill(command.text); return; }
     if (command.kind === "open") void resume(command.id, command.text);
     else if (command.kind === "fill") fill(command.text);
     else if (command.kind === "home") startNew("");
@@ -1330,7 +1332,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   // Deep read: the same thread's next turn, on this symbol's fact sheet and catalysts, with the deep turn's room. Live,
   // in the chat, in a minute; Research deeper beside it is the background job for questions that need minutes.
   const deepRead = desk && symbol && (
-    <button type="button" onClick={() => void send(`Deep read ${symbol}`)} disabled={busy}
+    <button type="button" onClick={() => void send(`Deep read ${symbol}`)} disabled={busy || !enabled || openingMain}
       className="min-h-11 px-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-40 sm:min-h-7">Deep read</button>
   );
   // The desk's answer row: the last answer that shows its rating carries Deep read and Research deeper.

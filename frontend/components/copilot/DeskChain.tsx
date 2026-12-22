@@ -254,6 +254,9 @@ export default function DeskChain({ symbol, plans, onCheck, onPlan, onTicket, un
       </div>
     );
   }
+  // Another expiry was tapped and its strikes are still on their way: the ones on screen are the old expiry's, so none
+  // can be picked until they are replaced (a tap would take the wrong contract). A failed read hands the old ones back.
+  const reading = expiry && expiry !== shown.expiration && !error && shown.expiries.some(e => e.date === expiry) ? expiry : null;
   const price = live?.last ?? shown.spot;
   const readAge = shown.fetched_at ? nowS - shown.fetched_at : null;
   // Stale: the server says so, or no good read has landed for a while in the session (a failing refresh).
@@ -284,7 +287,7 @@ export default function DeskChain({ symbol, plans, onCheck, onPlan, onTicket, un
         <QuoteAge reply={shown} stale={stale} failedAt={failedAt} error={error} />
       </div>
       {paperFirst && !roll && <p data-testid="chain-paper-hint" className="text-xs text-violet-200">Paper: tap a contract to buy it on paper. Not real money.</p>}
-      <ExpiryPicker expiries={shown.expiries} chosen={shown.expiration} report={shown.earnings ?? null} onPick={e => { setExpiry(e); setPicked(null); setSpreadFrom(null); }} />
+      <ExpiryPicker expiries={shown.expiries} chosen={reading ?? shown.expiration} report={shown.earnings ?? null} onPick={e => { setExpiry(e); setPicked(null); setSpreadFrom(null); }} />
       {!both && shown.rows.length > 0 && (
         <span role="radiogroup" aria-label="Calls or puts" className="inline-flex overflow-hidden rounded-md border">
           {(["call", "put"] as const).map(s => (
@@ -295,9 +298,11 @@ export default function DeskChain({ symbol, plans, onCheck, onPlan, onTicket, un
           ))}
         </span>
       )}
-      {shown.state === "ok" && <WallsRead walls={wallsHere} failed={walls.failed} />}
+      {reading && <p role="status" data-testid="chain-reading" className="text-xs text-muted-foreground">Reading {shortDate(reading)}…</p>}
+      {shown.state === "ok" && !reading && <WallsRead walls={wallsHere} failed={walls.failed} />}
       {shown.state !== "ok" ? <p className="text-sm text-muted-foreground">{shown.message}</p> : (
-        <div className={cn("overflow-x-auto rounded-lg border", stale && "opacity-60")} data-stale={stale ? "true" : undefined}>
+        <div className={cn("overflow-x-auto rounded-lg border", stale && "opacity-60", reading && "pointer-events-none opacity-40")} data-stale={stale ? "true" : undefined}
+          aria-busy={!!reading} inert={!!reading}>
           <table className="w-full border-collapse text-xs tabular-nums" aria-label={`${symbol} ${shown.expiration} option chain`}>
             <thead className="text-[11px] text-muted-foreground">
               {both && (
