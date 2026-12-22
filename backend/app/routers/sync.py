@@ -6,8 +6,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, not_, update
-from sqlmodel import Session, delete, select
+from sqlalchemy import func, update
+from sqlmodel import Session, select
 
 from app.database import engine, get_session
 from app.engine.jobs import (
@@ -35,10 +35,9 @@ from app.models import Fill, JobRun, Trade
 from app.environment import require_destructive_confirmation
 from app.routers.fills import (
     DestructiveConfirmation,
-    _clear_derived_trade_data,
     _import_fills_from_gmail,
     has_unmatched_fills,
-    _rebuild_after_resync,
+    resync_from_gmail,
     _rebuild_trades,
 )
 
@@ -703,14 +702,11 @@ def _run_resync_all(session: Session, job_id: uuid.UUID) -> tuple[int, str]:
     if not confirmation:
         raise RuntimeError("Resync has no recorded database confirmation; submit a new request.")
     require_destructive_confirmation(confirmation, "background resync-all")
-    _clear_derived_trade_data(session)
-    # Manual fills and fills written from Robinhood's order history stay: no email will re-import them.
-    session.exec(delete(Fill).where(not_(Fill.raw_email_id.like("manual:%")), not_(Fill.raw_email_id.like("robinhood:%"))))
+    result = resync_from_gmail(session, anomalies_label="/sync/resync-all")
     session.commit()
-    result = _import_fills_from_gmail(session, start_enrichment=False, whole_history=True)
-    rebuilt, anomalies = _rebuild_after_resync(session, anomalies_label="/sync/resync-all")
-    session.commit()
-    message = f"Resynced {_count(result['saved'], 'fill')}, rebuilt {_count(rebuilt, 'trade')}."
+    rebuilt, anomalies = result["trades_rebuilt"], result["anomalies"]
+    message = (f"Resynced: {_count(result['saved'], 'fill')} added, {result['corrected']} corrected, "
+               f"{result['kept']} with no readable email kept; rebuilt {_count(rebuilt, 'trade')}.")
     if anomalies:
         message += f" {len(anomalies)} anomaly/anomalies logged."
     return result["saved"], message

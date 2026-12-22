@@ -63,7 +63,7 @@ points at the production database keeps both off.
 
 ## Destructive operations
 
-Two endpoints delete fills the application cannot rebuild from itself:
+Two endpoints overwrite fills, undoing any edits to imported ones:
 
 - `POST /fills/resync-all`
 - `POST /sync/advanced/resync-all`
@@ -82,7 +82,7 @@ name. The 400 response also spells out exactly what to send.
 `POST /sync/advanced/rebuild-all` is **not** guarded. It calls the normal
 `_rebuild_trades` path with `preserve_path_metrics=True`; rebuilding derived
 trades is routine (`domain-rules.md`) and gating it would be friction with no
-benefit. Only resync deletes fills.
+benefit. Only resync changes fills.
 
 ### Why confirmation is per-request and not a setting
 

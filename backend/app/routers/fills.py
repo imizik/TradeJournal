@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import exists, not_
+from sqlalchemy import exists
 from sqlmodel import Session, delete, select
 
 from app.database import get_session
@@ -21,13 +21,15 @@ from app.engine.jobs import (
     latest_job,
     running_job,
 )
-from app.engine.email_parser import ParsedRoll
-from app.engine.option_rolls import resolve_rolls, unresolved_rolls
+from app.engine.email_parser import ParsedFill, ParsedRoll
+from app.engine.option_rolls import resolve_rolls, resync_rolls, unresolved_rolls
 from app.engine.reconstructor import FillInput, reconstruct
-from app.engine.robinhood_fills import email_already_written, written_email_ids
+from app.engine.robinhood_fills import email_already_written, recheck_corrected, written_email_ids
 from app.engine.job_runtime import submit_job
 from app.environment import require_destructive_confirmation
-from app.models import Account, DailyReviewRecord, FILL_LIGHT, Fill, FillOut, OptionRollOrder, Trade, TradeFill, TradeTag, TradePathMetrics
+from app.models import (
+    Account, DailyReviewRecord, FILL_LIGHT, Fill, FillMarketContext, FillOut, OptionRollOrder, Trade, TradeFill, TradeTag, TradePathMetrics,
+)
 
 MANUAL_FILLS_BACKUP = Path(__file__).parent.parent.parent / "data" / "manual_fills.json"
 
@@ -48,6 +50,7 @@ _ACCOUNT_NAMES = {
 }
 _OPTION_SIDES = {"buy_to_open", "sell_to_open", "buy_to_close", "sell_to_close"}
 _STOCK_SIDES = {"buy", "sell"}
+_STORED_PLACES = Decimal("0.000001")  # quantities, prices and strikes are stored to six places
 
 
 def _get_or_create_account(session: Session, last4: str, account_type: str) -> Account:
@@ -167,50 +170,31 @@ def _normalize_executed_at(executed_at: datetime) -> datetime:
     return executed_at.astimezone(ET).replace(tzinfo=None)
 
 
-def _import_fills_from_gmail(
-    session: Session,
-    *,
-    start_enrichment: bool = True,
-    message_ids: list[str] | None = None,
-    whole_history: bool = False,
-) -> dict[str, int]:
-    """Search Gmail for new execution emails, or import only `message_ids`.
-
-    The search starts a day before the newest fill. A resync has just deleted
-    the email fills, so it passes `whole_history`: a newer manual fill that
-    stayed must not hide the emails before it. Both paths share the parser and the raw_email_id dedupe below.
-    """
-    from app.engine.gmail_poller import GmailPollingError, poll_fills_by_ids, poll_new_fills
-
-    t0 = time.monotonic()
-    log.info("BEGIN /fills/import")
-
+def _known_email_ids(session: Session) -> set[str]:
     known_ids: set[str] = {raw_id for raw_id in session.exec(select(Fill.raw_email_id)).all() if raw_id}
     known_ids |= set(session.exec(select(OptionRollOrder.raw_email_id)).all())
     # An email for an order already written from Robinhood's order history (a recurring buy) is recorded there, never
     # imported as a second fill (docs/robinhood-order-fills.md). Empty unless that switch has written something.
-    known_ids |= written_email_ids(session)
-    log.info("Loaded %d known email IDs", len(known_ids))
+    return known_ids | written_email_ids(session)
 
-    try:
-        if message_ids is not None:
-            log.info("Fetching %d Gmail message(s) from history", len(message_ids))
-            parsed_fills = poll_fills_by_ids(message_ids, known_ids=known_ids)
-        else:
-            latest_fill = session.exec(select(Fill).options(*FILL_LIGHT).order_by(Fill.executed_at.desc())).first()
-            since_date: str | None = None
-            if latest_fill and latest_fill.executed_at and not whole_history:
-                d = latest_fill.executed_at.date() - timedelta(days=1)
-                since_date = d.strftime("%Y/%m/%d")
-            log.info("Polling Gmail since_date=%s", since_date)
-            log.info("Calling Gmail poller for /fills/import")
-            parsed_fills = poll_new_fills(known_ids=known_ids, since_date=since_date)
-    except GmailPollingError as exc:
-        log.warning("FAIL /fills/import: %s", exc)
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    log.info("Gmail poll returned %d new fills in %.1fs", len(parsed_fills), time.monotonic() - t0)
+def _parsed_values(parsed: ParsedFill) -> dict[str, object]:
+    """What an execution email says about a fill, by Fill column; the account is looked up apart."""
+    return {
+        "ticker": parsed.ticker,
+        "instrument_type": parsed.instrument_type,
+        "side": parsed.side,
+        "contracts": parsed.contracts,
+        "price": parsed.price,
+        "executed_at": _normalize_executed_at(parsed.executed_at),
+        "option_type": parsed.option_type,
+        "strike": parsed.strike,
+        "expiration": parsed.expiration,
+    }
 
+
+def _save_parsed_fills(session: Session, parsed_fills: list[ParsedFill | ParsedRoll], known_ids: set[str]) -> int:
+    """Add each email not in ``known_ids`` (updated in place). Commits nothing."""
     account_cache: dict[str, Account] = {}
     saved = 0
 
@@ -239,46 +223,73 @@ def _import_fills_from_gmail(
             known_ids.add(parsed_fill.raw_email_id)
             continue
 
-        session.add(Fill(
-            id=uuid.uuid4(),
-            account_id=account.id,
-            ticker=parsed_fill.ticker,
-            instrument_type=parsed_fill.instrument_type,
-            side=parsed_fill.side,
-            contracts=parsed_fill.contracts,
-            price=parsed_fill.price,
-            executed_at=_normalize_executed_at(parsed_fill.executed_at),
-            option_type=parsed_fill.option_type,
-            strike=parsed_fill.strike,
-            expiration=parsed_fill.expiration,
-            raw_email_id=parsed_fill.raw_email_id,
-        ))
+        session.add(Fill(id=uuid.uuid4(), account_id=account.id, raw_email_id=parsed_fill.raw_email_id,
+                         **_parsed_values(parsed_fill)))
         known_ids.add(parsed_fill.raw_email_id)
         saved += 1
+    return saved
 
+
+def _start_enrichment(session: Session) -> dict[str, object]:
+    """Start durable enrichment work in the background so the response returns immediately."""
+    if not running_job(session, JOB_POLYGON_ENRICH):
+        job = create_polygon_enrichment_job(session, range_value="all")
+        if job.total:
+            _start_job_thread(job.id)
+            return {"enrich_started": True, "enrich_total": job.total, "enrich_job_id": str(job.id)}
+    return {"enrich_started": False, "enrich_total": 0, "enrich_job_id": None}
+
+
+def _import_fills_from_gmail(
+    session: Session,
+    *,
+    start_enrichment: bool = True,
+    message_ids: list[str] | None = None,
+) -> dict[str, int]:
+    """Search Gmail for new execution emails, or import only `message_ids`.
+
+    The search starts a day before the newest fill. Both paths share the parser and the raw_email_id dedupe below.
+    """
+    from app.engine.gmail_poller import GmailPollingError, poll_fills_by_ids, poll_new_fills
+
+    t0 = time.monotonic()
+    log.info("BEGIN /fills/import")
+
+    known_ids = _known_email_ids(session)
+    log.info("Loaded %d known email IDs", len(known_ids))
+
+    try:
+        if message_ids is not None:
+            log.info("Fetching %d Gmail message(s) from history", len(message_ids))
+            parsed_fills = poll_fills_by_ids(message_ids, known_ids=known_ids)
+        else:
+            latest_fill = session.exec(select(Fill).options(*FILL_LIGHT).order_by(Fill.executed_at.desc())).first()
+            since_date: str | None = None
+            if latest_fill and latest_fill.executed_at:
+                d = latest_fill.executed_at.date() - timedelta(days=1)
+                since_date = d.strftime("%Y/%m/%d")
+            log.info("Polling Gmail since_date=%s", since_date)
+            log.info("Calling Gmail poller for /fills/import")
+            parsed_fills = poll_new_fills(known_ids=known_ids, since_date=since_date)
+    except GmailPollingError as exc:
+        log.warning("FAIL /fills/import: %s", exc)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    log.info("Gmail poll returned %d new fills in %.1fs", len(parsed_fills), time.monotonic() - t0)
+
+    saved = _save_parsed_fills(session, parsed_fills, known_ids)
     session.commit()
     log.info("Import complete: saved=%d elapsed=%.1fs", saved, time.monotonic() - t0)
 
-    # Kick off durable enrichment work in the background so the import response returns immediately.
-    enrich_started = False
-    enrich_total = 0
-    enrich_job_id = None
+    enrichment = {"enrich_started": False, "enrich_total": 0, "enrich_job_id": None}
     if saved > 0 and start_enrichment:
-        if not running_job(session, JOB_POLYGON_ENRICH):
-            job = create_polygon_enrichment_job(session, range_value="all")
-            if job.total:
-                _start_job_thread(job.id)
-                enrich_started = True
-                enrich_total = job.total
-                enrich_job_id = str(job.id)
+        enrichment = _start_enrichment(session)
 
     log.info("END /fills/import")
     return {
         "saved": saved,
         "skipped": len(parsed_fills) - saved,
-        "enrich_started": enrich_started,
-        "enrich_total": enrich_total,
-        "enrich_job_id": enrich_job_id,
+        **enrichment,
     }
 
 
@@ -358,14 +369,6 @@ def _persist_rebuild(session: Session, anomalies_label: str) -> tuple[int, list[
     return len(result.trades), result.anomalies
 
 
-def _rebuild_after_resync(session: Session, anomalies_label: str) -> tuple[int, list[str]]:
-    """The rebuild a resync ends with. Another one may have run on the few kept fills while Gmail was read, so its
-    trades go, and so do its ``roll:`` fills: matched against a partial book they can be wrong, and are derived again."""
-    _clear_derived_trade_data(session)
-    session.exec(delete(Fill).where(Fill.raw_email_id.like("roll:%")))
-    return _persist_rebuild(session, anomalies_label=anomalies_label)
-
-
 def _current_trade_fingerprints(session: Session) -> dict[uuid.UUID, str]:
     """Fingerprint every current trade by its status + fills (one bulk read)."""
     from app.engine.trade_path import trade_inputs_fingerprint
@@ -408,8 +411,7 @@ def _rebuild_trades(
     foreign-key safe: TradePathMetrics references Trade, so the rows cannot
     survive the Trade delete on Postgres.
 
-    preserve_path_metrics=False is the destructive path (e.g. a resync that
-    re-imports fills with brand-new ids, which invalidates every row anyway).
+    preserve_path_metrics=False drops every row, for a full recompute.
     """
     old_trades = session.exec(select(Trade)).all()
     saved_annotations = {t.id: (t.ai_review, t.roll_group_id, {
@@ -493,6 +495,66 @@ def _rebuild_trades(
         )
 
     return rebuilt, anomalies
+
+
+def _same_value(stored, parsed) -> bool:
+    if isinstance(parsed, Decimal) and stored is not None:
+        return Decimal(str(stored)).quantize(_STORED_PLACES) == parsed.quantize(_STORED_PLACES)
+    return stored == parsed
+
+
+def _delete_fills(session: Session, ids: list[uuid.UUID]) -> None:
+    """Delete fills about to be written again, with what describes their old values. No trade may still link to them."""
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        session.exec(delete(FillMarketContext).where(FillMarketContext.fill_id.in_(batch)))
+        session.exec(delete(Fill).where(Fill.id.in_(batch)))
+    session.expire_all()
+
+
+def resync_from_gmail(session: Session, anomalies_label: str) -> dict[str, object]:
+    """Make the email fills what their emails say, then rebuild. The caller commits.
+
+    Every email is read before anything changes, and one that cannot be read stops the resync, so a Gmail failure
+    leaves the journal as it was. A fill that already matches its email is untouched: it keeps its id, and with it its
+    market context and its trade's id, reviews and tags. One that differs is written afresh under the same id. One
+    with no readable email (deleted from Gmail, or never imported from it) stays as it is and is counted in ``kept``.
+    Rolls are matched again on the corrected book, and their legs keep their ids too.
+    """
+    from app.engine.gmail_poller import GmailPollingError, poll_new_fills
+
+    try:
+        parsed = poll_new_fills(known_ids=set(), strict=True)
+    except GmailPollingError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    restore_manual_fills_from_backup(session)
+    emails = {item.raw_email_id: item for item in parsed if isinstance(item, ParsedFill)}
+    last4 = {account.id: account.last4 for account in session.exec(select(Account)).all()}
+    kept, rewrite = 0, {}
+    for fill in session.exec(select(Fill).options(*FILL_LIGHT)).all():
+        email = emails.get(fill.raw_email_id)
+        if email is None:
+            kept += ":" not in fill.raw_email_id  # a prefix marks a fill no email made
+            continue
+        same_account = email.account_last4 in ("", last4.get(fill.account_id))  # an email with no digits says nothing
+        if not same_account or not all(
+                _same_value(getattr(fill, name), value) for name, value in _parsed_values(email).items()):
+            rewrite[fill.id] = email, fill.account_id if same_account else None
+
+    session.exec(delete(TradeFill))  # the rebuild below writes every trade link again
+    _delete_fills(session, list(rewrite))
+    for fill_id, (email, account_id) in rewrite.items():
+        account_id = account_id or _get_or_create_account(session, email.account_last4, email.account_type).id
+        session.add(Fill(id=fill_id, account_id=account_id, raw_email_id=email.raw_email_id, **_parsed_values(email)))
+    saved = _save_parsed_fills(session, parsed, _known_email_ids(session))
+    session.flush()
+
+    recheck_corrected(session, list(rewrite))
+    resync_rolls(session, lambda ids: _delete_fills(session, ids))
+    rebuilt, anomalies = _rebuild_trades(session, anomalies_label=anomalies_label)
+    log.warning("%s: %d added, %d corrected, %d with no email kept", anomalies_label, saved, len(rewrite), kept)
+    return {"saved": saved, "corrected": len(rewrite), "kept": kept, "trades_rebuilt": rebuilt, "anomalies": anomalies}
 
 
 class FillCreate(BaseModel):
@@ -655,40 +717,18 @@ def resync_all(
     body: DestructiveConfirmation | None = None,
     session: Session = Depends(get_session),
 ):
-    """Delete fills and derived trade data, then import from Gmail and rebuild from scratch."""
+    """Correct every email fill against Gmail, then rebuild (`resync_from_gmail`)."""
     environment = require_destructive_confirmation(
         body.confirm if body else None, "POST /fills/resync-all"
     )
     t0 = time.monotonic()
     log.warning("BEGIN /fills/resync-all on %s (%s)", environment.identity, environment.name)
-
-    _clear_derived_trade_data(session)
-    # Manual fills and fills written from Robinhood's order history (recurring buys no email will ever re-import) stay.
-    session.exec(delete(Fill).where(not_(Fill.raw_email_id.like("manual:%")), not_(Fill.raw_email_id.like("robinhood:%"))))
+    result = resync_from_gmail(session, anomalies_label="/fills/resync-all")
     session.commit()
-    log.warning("Cleared email fills and derived trade data for /fills/resync-all")
-
-    # Safety net: restore any manual fills missing from the DB (e.g. if DB was recreated)
-    restore_manual_fills_from_backup(session)
-    session.commit()
-
-    import_result = _import_fills_from_gmail(session, whole_history=True)
-    trades_rebuilt, anomalies = _rebuild_after_resync(session, anomalies_label="/fills/resync-all")
-    session.commit()
-
-    log.warning(
-        "END /fills/resync-all saved=%d rebuilt=%d elapsed=%.1fs",
-        import_result["saved"],
-        trades_rebuilt,
-        time.monotonic() - t0,
-    )
-    return {
-        "status": "ok",
-        "saved": import_result["saved"],
-        "skipped": import_result["skipped"],
-        "trades_rebuilt": trades_rebuilt,
-        "anomalies": anomalies,
-    }
+    if result["saved"] or result["corrected"]:
+        _start_enrichment(session)
+    log.warning("END /fills/resync-all rebuilt=%d elapsed=%.1fs", result["trades_rebuilt"], time.monotonic() - t0)
+    return {"status": "ok", **result}
 
 
 @router.get("/robinhood/reconciliation")
