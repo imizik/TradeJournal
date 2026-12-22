@@ -540,7 +540,7 @@ def _fetch_and_parse(
         try:
             msg = service.users().messages().get(
                 userId="me", id=msg_id, format="full"
-            ).execute()
+            ).execute(num_retries=3 if strict else 0)  # one brief error must not throw away a read of the whole history
             fetched += 1
 
             headers = {header["name"]: header["value"] for header in msg["payload"].get("headers", [])}

@@ -706,7 +706,7 @@ def _run_resync_all(session: Session, job_id: uuid.UUID) -> tuple[int, str]:
     session.commit()
     rebuilt, anomalies = result["trades_rebuilt"], result["anomalies"]
     message = (f"Resynced: {_count(result['saved'], 'fill')} added, {result['corrected']} corrected, "
-               f"{result['kept']} with no email kept; rebuilt {_count(rebuilt, 'trade')}.")
+               f"{result['kept']} with no readable email kept; rebuilt {_count(rebuilt, 'trade')}.")
     if anomalies:
         message += f" {len(anomalies)} anomaly/anomalies logged."
     return result["saved"], message

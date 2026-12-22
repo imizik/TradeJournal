@@ -8,6 +8,7 @@ and the new leg opens at that cost plus the debit. ``roll:`` fills are therefore
 derived, not broker prices. Anything short of exactly one match stays unresolved.
 """
 
+import uuid
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
@@ -120,8 +121,11 @@ def _is_resolved(roll: OptionRollOrder, known: set[str]) -> bool:
     return _derived_id(roll, "open") in known
 
 
-def resolve_rolls(session: Session) -> int:
-    """Add the derived fills for each roll that now has exactly one match, oldest first. Never edits a fill."""
+def resolve_rolls(session: Session, ids: dict[str, uuid.UUID] | None = None) -> int:
+    """Add the derived fills for each roll that now has exactly one match, oldest first. Never edits a fill.
+
+    ``ids``: the ids to reuse, by ``raw_email_id``, when a resync derives a roll again. A trade's id is its first
+    entry fill's, so a new one would cost the rolled-into trade its review and tags."""
     rolls = session.exec(select(OptionRollOrder).order_by(OptionRollOrder.executed_at)).all()
     known = set(session.exec(select(Fill.raw_email_id).where(Fill.raw_email_id.like("roll:%"))).all())
     added = 0
@@ -144,7 +148,7 @@ def resolve_rolls(session: Session) -> int:
         legs = (("close", "sell_to_close", found.old, found.cost),
                 ("open", "buy_to_open", found.new, found.cost + net))
         for leg, side, key, price in legs:
-            session.add(Fill(account_id=found.account_id, ticker=roll.ticker, instrument_type="option", side=side,
+            session.add(Fill(id=(ids or {}).get(_derived_id(roll, leg)) or uuid.uuid4(), account_id=found.account_id, ticker=roll.ticker, instrument_type="option", side=side,
                              contracts=roll.contracts, price=price.quantize(_PRICE, rounding=ROUND_HALF_UP),
                              executed_at=roll.executed_at, raw_email_id=_derived_id(roll, leg),
                              option_type=found.option_type, strike=key[2], expiration=key[3],
