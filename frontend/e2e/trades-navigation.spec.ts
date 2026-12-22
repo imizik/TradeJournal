@@ -138,7 +138,7 @@ test("the trades list opens on what is held, then each day's closes with that da
   const heads = page.locator('th[scope="rowgroup"]');
   await expect(heads.first()).toContainText("Open now");
   await expect(heads.nth(1).getByRole("link")).toHaveAttribute("href", `/daily/${day}`);
-  await expect(heads.nth(1).locator("xpath=following-sibling::td")).toHaveText(money(total, { signed: true, cents: false }));
+  await expect(heads.nth(1).locator("xpath=following-sibling::td")).toHaveText(`Realized ${money(total, { signed: true, cents: false })}`);
   // A sort is a flat list, largest first; a third press brings the days back.
   const sort = page.getByRole("button", { name: /^Realized P&L/ });
   await sort.click();

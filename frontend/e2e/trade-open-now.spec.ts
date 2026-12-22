@@ -38,3 +38,17 @@ test("with no desk row the page says there is no live price and keeps the journa
   await expect(page.getByTestId("trade-size")).toContainText("left");
   await expect(page.getByTestId("trade-now")).toHaveCount(0);
 });
+
+test("a trimmed position off the live feed keeps its cut line, its trims and the broker warning", async ({ page }) => {
+  await page.route("**/api/backend/trades/*", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), realized_pnl: 85 } });
+  });
+  await openOption(page, { usd: null, pct: null, expiry: "2027-01-15", days_held: 1, track: null, state: "no_plan", stop_pct: null, live: "not_on_robinhood",
+    mark: null, quantity: 4, day_change: null, cut_line: 126, robinhood_url: null, tick: null });
+  await expect(page.getByTestId("trade-now")).toContainText("Cut $1.26");
+  await expect(page.getByTestId("trade-now")).toContainText("Not on Robinhood");
+  const summary = page.getByRole("region", { name: "Trade Summary" });
+  await expect(summary).toContainText(/Already realized from trims \+?\$85/);
+  await expect(summary).toContainText("Journal fills may lag the broker.");
+});

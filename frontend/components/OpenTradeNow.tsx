@@ -21,9 +21,10 @@ const ContractChart = dynamic(() => import("@/components/copilot/DeskContractCha
 
 export type OpenTrade = { row: DeskThread; rows: DeskThread[] } | null;
 
-/** The desk's row for an open trade, read again on the desk's minute beat; null while there is none to show. */
-export function useOpenTrade(tradeId: string, on: boolean): OpenTrade {
-  const [found, setFound] = useState<OpenTrade>(null);
+/** The desk's row for an open trade, read again on the desk's minute beat: undefined until the first read answers, null
+ * when the desk has none to show. */
+export function useOpenTrade(tradeId: string, on: boolean): OpenTrade | undefined {
+  const [found, setFound] = useState<OpenTrade>();
   useEffect(() => {
     if (!on) return;
     let gone = false;
@@ -35,7 +36,7 @@ export function useOpenTrade(tradeId: string, on: boolean): OpenTrade {
     const stop = everyDeskMinute(() => void read());
     return () => { gone = true; stop(); };
   }, [tradeId, on]);
-  return on ? found : null;
+  return on ? found : undefined;
 }
 
 const price = (value: number) => `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -61,8 +62,9 @@ export function OpenTradeFigures({ row }: { row: DeskThread }) {
         {today != null && today !== pnl.usd && <span>today <span className={pnlTone(today)}>{money(today)}</span></span>}
         {held && <span>held {held}</span>}
       </p>
-      {last != null && <p className="mt-2 text-sm tabular-nums">Now {price(last)}
-        {cut != null && <span className={past ? "font-medium text-red-400" : "text-muted-foreground"}> · {past ? "past your cut" : "cut"} {price(cut)}</span>}</p>}
+      {(last != null || cut != null) && <p className="mt-2 text-sm tabular-nums">{last != null && <>Now {price(last)}{cut != null && " · "}</>}
+        {cut != null && <span className={past ? "font-medium text-red-400" : "text-muted-foreground"}>{past ? "past your cut" : last == null ? "Cut" : "cut"} {price(cut)}</span>}</p>}
+      {book.live === "not_on_robinhood" && <p className="mt-1 text-xs text-primary">Not on Robinhood: it may already be sold there.</p>}
       {book.robinhood_url && <a href={book.robinhood_url} target="_blank" rel="noreferrer" data-testid="trade-robinhood"
         className={cn("mt-3 inline-flex min-h-11 items-center rounded-md border px-3 text-sm font-medium sm:min-h-9",
           past ? "border-red-500 bg-red-500 text-white hover:bg-red-500/90" : "hover:bg-secondary")}>Open in Robinhood</a>}
@@ -74,7 +76,7 @@ export function OpenTradeFigures({ row }: { row: DeskThread }) {
  * stock, one leg of a spread, or a contract with no trades to draw. */
 export function OpenTradeChart({ row, rows }: { row: DeskThread; rows: DeskThread[] }) {
   const held = useMemo(() => heldContract(row, rows), [row, rows]);
-  const { data } = useContractView(held);
+  const { data } = useContractView(held, true);
   if (!held || !data) return null;
   return <section aria-label="Contract chart" data-testid="trade-chart" className="min-w-0 rounded-lg border bg-card p-3">
     <ContractChart held={held} data={data} /></section>;

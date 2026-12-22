@@ -214,7 +214,7 @@ export default function TradesTable({
                   <span className="ml-2 font-normal text-muted-foreground">{group.trades.length} trade{group.trades.length === 1 ? "" : "s"}</span>
                 </th>
                 <td colSpan={columns - 1} className={cn("font-medium tabular-nums lg:px-2 xl:px-2.5", pnlColor(group.pnl))}>
-                  {group.key !== "open" && fmt$(group.pnl)}
+                  {group.key !== "open" && <><span className="sr-only">Realized </span>{fmt$(group.pnl)}</>}
                 </td>
               </tr>
             )}

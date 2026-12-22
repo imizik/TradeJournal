@@ -92,7 +92,7 @@ export default function TradeReplayChart({ replay, events, index }: { replay: Tr
     }
     const shown = events.filter(e => e.index <= index).map(e => marker(e, bars[e.index].time));
     p.markers.setMarkers(shown.sort((a, b) => (a.time as number) - (b.time as number)));
-    // First view: the trade itself, first fill to last with half an hour of bars either side. After that the view is his
+    // First view: the trade itself, first fill to last with 30 bars either side. After that the view is his
     // to pan and zoom; it only moves when the playhead runs off either edge.
     const scale = p.chart.timeScale();
     const range = scale.getVisibleLogicalRange();

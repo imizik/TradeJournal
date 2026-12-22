@@ -56,6 +56,7 @@ function DayTradeRow({ row: { trade, fills, meta, quote, unrealized }, day, acco
     `in ${money(trade.avg_entry_premium)}`,
     trade.avg_exit_premium != null && `out ${money(trade.avg_exit_premium)}`,
     open && markPrice != null && `now ${money(markPrice)}`,
+    open && trade.instrument_type === "option" && quote?.underlying_price != null && `${trade.ticker} at ${money(quote.underlying_price)}`,
   ].filter(Boolean).join(", ");
   const when = [
     openedBefore && `opened ${fmtDate(trade.opened_at, thisYear)}`,
@@ -86,10 +87,10 @@ function DayTradeRow({ row: { trade, fills, meta, quote, unrealized }, day, acco
             {trade.realized_pnl != null && <p className="text-xs text-muted-foreground">
               Trimmed <span className={pnlTone(trade.realized_pnl)}>{money(trade.realized_pnl, { signed: true })}</span>
             </p>}
-            {unrealized == null && trade.realized_pnl == null && <p className="text-xs text-muted-foreground">No live price</p>}
+            {unrealized == null && trade.realized_pnl == null && <p className="text-xs text-muted-foreground">{mark == null ? "No live price" : "Cost unknown"}</p>}
           </> : <>
-            <p className={`font-medium ${pnlTone(trade.realized_pnl)}`}>{money(trade.realized_pnl, { signed: true })}</p>
-            {trade.pnl_pct != null && <p className={`text-xs ${pnlTone(trade.realized_pnl)}`}>
+            <p className={`font-medium ${closedLater ? "text-muted-foreground" : pnlTone(trade.realized_pnl)}`}>{money(trade.realized_pnl, { signed: true })}</p>
+            {closedLater ? trade.closed_at && <p className="text-xs text-muted-foreground">counts {fmtDate(trade.closed_at, thisYear)}</p> : trade.pnl_pct != null && <p className={`text-xs ${pnlTone(trade.realized_pnl)}`}>
               {trade.pnl_pct > 0 ? "+" : ""}{(trade.pnl_pct * 100).toFixed(1)}%
             </p>}
           </>}
@@ -117,6 +118,7 @@ function FillLine({ fill, context, returnTo }: { fill: Fill; context: FillMarket
         <span className="font-medium tabular-nums">
           <span className={isEntryFill(fill) ? "" : "text-muted-foreground"}>{sideLabel(fill.side)}</span> {quantity(fill.contracts)} @ {money(fill.price)}
         </span>
+        <span className="text-xs tabular-nums text-muted-foreground">{money(fill.contracts * fill.price)} total</span>
         <span className="text-xs tabular-nums text-muted-foreground">{wallClockET(fill.executed_at, { year: true, seconds: true })}</span>
         {flags.map((flag) => <span key={flag.label} className={flag.warn ? AMBER_CHIP : CHIP}>{flag.label}</span>)}
       </div>

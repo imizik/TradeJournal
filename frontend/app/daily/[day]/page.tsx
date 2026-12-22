@@ -205,7 +205,7 @@ export default async function DailyReviewDayPage({ params }: { params: Promise<{
         </div>
         {(openTrimPnl !== 0 || unpriced > 0) && <p className="-mt-1 px-4 pb-3 text-xs text-muted-foreground">
           {openTrimPnl !== 0 && <>{money(openTrimPnl, { signed: true })} from trims on open positions {totalUnrealizedPnl == null ? "isn’t in realized P&L yet" : "is in marked P&L, not realized"}: it counts the day each one closes. </>}
-          {unpriced > 0 && <>{unpriced} open position{unpriced === 1 ? " has" : "s have"} no live price, so {unpriced === 1 ? "it isn’t" : "they aren’t"} counted.</>}
+          {unpriced > 0 && <>{unpriced} open position{unpriced === 1 ? " has" : "s have"} no live P&amp;L, so {unpriced === 1 ? "it isn’t" : "they aren’t"} counted.</>}
         </p>}
         {selectedTrades.length === 0 ? <p className="border-t p-8 text-center text-sm text-muted-foreground">No trades found yet.</p> : <>
           <DayTrades rows={rows} day={selectedDay!} accounts={accounts} contexts={alpacaContexts} />

@@ -36,6 +36,8 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
     return { label, href: `/analytics${target.size ? `?${target}` : ""}`, active: (params.start || null) === start && !params.end };
   });
 
+  const activeRange = ranges.find(({ active }) => active)?.label; // early January, "Week" can also be all of this year
+
   return (
     <div className="min-w-0 space-y-4">
       <JournalFilters key={query.toString()} scope={scope} invalid={invalidFilters} title={<h1 className="journal-title">Analytics</h1>}>
@@ -74,8 +76,8 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
         </form>
       </JournalFilters>
       <nav aria-label="Date range" className="flex flex-wrap gap-1">
-        {ranges.map(({ label, href, active }) => (
-          <Link key={label} href={href} prefetch={false} aria-current={active ? "true" : undefined}
+        {ranges.map(({ label, href }) => (
+          <Link key={label} href={href} prefetch={false} aria-current={label === activeRange ? "true" : undefined}
             className="inline-flex min-h-11 items-center rounded-lg px-3 text-[13px] font-medium text-muted-foreground hover:bg-card hover:text-foreground aria-[current=true]:bg-secondary aria-[current=true]:text-foreground md:min-h-9">
             {label}
           </Link>

@@ -170,9 +170,9 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
             <p className="journal-caption">Realized P&amp;L</p>
             <p className={`mt-1 break-words text-xl font-medium tabular-nums sm:text-3xl ${pnlColor(trade.realized_pnl)}`}>{fmt$(trade.realized_pnl)}</p>
             <p className="mt-1 text-xs text-muted-foreground"><span className="sr-only">P&amp;L % </span><span className={`font-medium tabular-nums ${pnlColor(trade.pnl_pct)}`}>{fmtPct(trade.pnl_pct)}</span>{trade.hold_duration_mins != null && <> · held {formatHoldDuration(trade.hold_duration_mins)}</>}</p>
-          </div> : open ? <OpenTradeFigures row={open.row} /> : <div className="min-w-0">
+          </div> : open ? <OpenTradeFigures row={open.row} /> : copilotOn && <div className="min-w-0">
             <p className="journal-caption">P&amp;L now</p>
-            <p className="mt-1 text-sm text-muted-foreground">No live price</p>
+            <p className="mt-1 text-sm text-muted-foreground">{open === undefined ? "Loading…" : "No live price"}</p>
           </div>}
           {trade.status === "open" ? <div className={`min-w-0 break-words ${open ? "sm:border-l sm:pl-6" : "border-l pl-3 sm:pl-6"}`} data-testid="trade-size">
             <p className="journal-caption">Position size</p>
@@ -185,7 +185,9 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
             <p className="journal-caption">{stock ? "Peak shares" : "Peak contracts"}</p>
             <p className="mt-1 break-words text-xl font-medium tabular-nums sm:text-3xl">{trade.contracts}</p>
           </div>}
-          {trade.status === "open" && !open && <p className="col-span-full text-xs text-muted-foreground">Journal fills may lag the broker.</p>}
+          {trade.status === "open" && <p className="col-span-full text-xs text-muted-foreground">
+            {trade.realized_pnl != null && <>Already realized from trims <span className={`font-medium tabular-nums ${pnlColor(trade.realized_pnl)}`}>{fmt$(trade.realized_pnl)}</span>. </>}
+            Journal fills may lag the broker.</p>}
         </div>
         <dl className="grid grid-cols-3 gap-x-3 gap-y-4 pt-4">
           {[

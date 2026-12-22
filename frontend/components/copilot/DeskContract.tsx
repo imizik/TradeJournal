@@ -81,8 +81,9 @@ const readViews = (): Views => {
 
 export type ContractView = { available: boolean; view: "stock" | "contract"; pick(view: "stock" | "contract"): void; data: DeskContractData | null };
 
-/** The selected contract's read and the remembered Stock / Contract choice for it. */
-export function useContractView(held: HeldContract | null): ContractView {
+/** The selected contract's read and the remembered Stock / Contract choice for it. ``shown``: the caller draws the
+ * contract whatever that choice is, so a live one keeps refreshing. */
+export function useContractView(held: HeldContract | null, shown = false): ContractView {
   const occ = held?.occ ?? null, symbol = held?.symbol ?? null;
   const [read, setRead] = useState<DeskContractData | null>(null);
   const [views, setViews] = useState<Views>({});
@@ -105,10 +106,10 @@ export function useContractView(held: HeldContract | null): ContractView {
   const view = available && chosen === "contract" ? "contract" : "stock";
   const live = !!data?.live;
   useEffect(() => {
-    if (view !== "contract" || !live) return;
+    if ((view !== "contract" && !shown) || !live) return;
     const timer = setInterval(() => { if (document.visibilityState === "visible") setTick(n => n + 1); }, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [view, live, occ]);
+  }, [view, shown, live, occ]);
   const pick = (next: "stock" | "contract") => {
     if (!occ) return;
     setViews(prev => {
