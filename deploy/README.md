@@ -277,10 +277,10 @@ The release installs five timers:
   snapshots, and checks the repository. Without the two root-only offsite
   credential files, the service is skipped.
 - `tradejournal-gmail-sync.timer` checks Gmail every five minutes 09:00–16:55 New
-  York on weekdays and hourly (at :35) nights and weekends. A failed check is
-  tried again after five minutes at any hour, and `Persistent=true` runs a slot
-  missed during downtime. It treats an
-  already-active sync as a safe skip. When Gmail imports new fills, it waits
+  York on weekdays and hourly (at :35) nights and weekends. A check that
+  fails or meets another active job exits non-zero and systemd tries it again
+  after five minutes; a deploy during that wait leaves it to the next slot.
+  `Persistent=true` runs a slot missed during downtime. When Gmail imports new fills, it waits
   for that durable job and then queues a trade rebuild; it does not start
   market-data enrichment.
   With real-time import enabled this is the safety net for a dropped
