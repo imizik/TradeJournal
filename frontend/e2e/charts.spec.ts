@@ -1987,6 +1987,29 @@ test("without the server, settings stay in this browser and save when it returns
   expect(server.saves).toHaveLength(3);
 });
 
+for (const also of ["nothing else", "another change"]) test(`a change undone after its save lost the answer stays undone, with ${also}`, async ({ page, context }) => {
+  const server = await fakeChartSettings(context);
+  await stub(page);
+  await page.goto("/charts");
+  await expect(syncStatus(page)).toHaveText("Saved");
+  await addLevel(page, "Before", "262.00"); // the server holds a copy of this browser's settings
+  await expect.poll(() => server.saves.length).toBe(1);
+  await expect(syncStatus(page)).toHaveText("Saved");
+  const link = page.getByRole("button", { name: "Link time ranges" });
+  server.loseAnswer = true;
+  await link.click();
+  await expect(syncStatus(page)).toHaveText("Saved in this browser · server unavailable");
+  expect(server.data).toMatchObject({ linkRange: true }); // it was saved after all
+  await link.click();
+  await expect(link).toHaveAttribute("aria-pressed", "false");
+  if (also === "another change") await addLevel(page, "After", "263.00");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => server.data).toMatchObject({ linkRange: false });
+  await expect(syncStatus(page)).toHaveText("Saved");
+  await expect(link).toHaveAttribute("aria-pressed", "false");
+  if (also === "another change") expect(JSON.stringify(server.data)).toContain('"After"');
+});
+
 // ---- Per-panel symbols (C7.1): SPY, QQQ and the traded name side by side ----
 
 type StreamWindow = typeof window & { __streams: string[]; __emit: (type: string, value: unknown) => void };
