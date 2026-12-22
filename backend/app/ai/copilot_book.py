@@ -233,7 +233,7 @@ def live_book(db, now: datetime | None = None) -> dict | None:
                    .where(Trade.status == "open").where(_not_webull())).all()
     # Every open position the journal shows (with open lots, as position_rows and the desk read them), not just the
     # shown rows: a position past a row cut is still the journal's, never "new".
-    lots = {p["trade_id"] for ticker in sorted({t.ticker for t, _ in held}) for p in chart_journal.positions(db, ticker)}
+    lots = {p["trade_id"] for p in chart_journal.positions_for(db, sorted({t.ticker for t, _ in held}))}
     held = [(t, last4) for t, last4 in held if str(t.id) in lots]
     journal = [{"trade_id": str(t.id), "last4": last4,
                 "key": rb.contract_key(t.ticker, t.instrument_type, t.option_type, t.strike,
@@ -353,7 +353,7 @@ def position_rows(db, limit: int = MAX_POSITIONS, first: str | None = None, only
     if only is not None:
         trades = {k: t for k, t in trades.items() if k == str(only.id)}
     tickers = sorted({t.ticker for t in trades.values()})
-    held = [p for ticker in tickers for p in chart_journal.positions(db, ticker) if p["trade_id"] in trades]
+    held = [p for p in chart_journal.positions_for(db, tickers) if p["trade_id"] in trades]
     if first:
         held.sort(key=lambda p: trades[p["trade_id"]].ticker != first)  # stable: the alphabetical order holds within each part
     quotes = get_stock_quotes(sorted({trades[p["trade_id"]].ticker for p in held if trades[p["trade_id"]].instrument_type == "stock"})) if held else {}
