@@ -23,7 +23,12 @@ DEFAULT_DATABASE_URL = f"sqlite:///{db_path}"
 DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
 
 connect_args = {"check_same_thread": False, "timeout": 30} if DATABASE_URL.startswith("sqlite") else {}
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
+# A read that waits on a quote keeps its connection while it waits, and up to 40 requests run at once (Starlette's
+# thread pool). SQLAlchemy's default of 15 connections would make quick reads queue behind slow ones. Extra connections
+# close when they are returned; the server allows 100 across this app, its workers and the sandbox. SQLite keeps the
+# default: an in-memory URL refuses the option.
+pool_args = {} if DATABASE_URL.startswith("sqlite") else {"max_overflow": 40}
+engine = create_engine(DATABASE_URL, connect_args=connect_args, **pool_args)
 
 if DATABASE_URL.startswith("sqlite"):
     @event.listens_for(engine, "connect")

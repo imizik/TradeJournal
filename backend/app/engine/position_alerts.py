@@ -94,8 +94,8 @@ monitor's loop (``level_alert_monitor.py``), at most every ``RUN_SECONDS``:
   or more than ``WRONG_WAY_GRACE`` minutes late, it is skipped.
 
 - **Crossed the cut line.** Also off unless ``POSITION_CUT_LINE_ALERTS=true``. The owner's cut line
-  (``fill_interrupts.cut_line``: 30% under a long option's first buy, for one bought with 3 calendar days or less to
-  expiry; the line the desk shows and the at-entry cut-line ping states) used to show only on the desk once crossed. The
+  (``fill_interrupts.cut_line``: 30% under a long option's first buy, for one bought ``short_dated``: 3 calendar days
+  or less to expiry, or the next session; the line the desk shows and the at-entry cut-line ping states) used to show only on the desk once crossed. The
   first pass with a qualifying quote midpoint, dated last trade or one-minute low at or under the line sends one alert (kind ``cut_cross``, once per
   position: generation 0, so an add does not re-arm it; a position already under its line at switch-on fires on the
   first pass). The message names the line, the mark and what it is down; no Claude call, no "Why?": the November 27, 2026 leak
@@ -109,8 +109,8 @@ monitor's loop (``level_alert_monitor.py``), at most every ``RUN_SECONDS``:
   cost (so an add below cost made the position look less red), and a wide quote silenced it; the cut-cross fired once,
   usually inside the first hour. The leak itself was a handful of short-dated positions held deep red for hours and
   into expiry day. This is a state, not a moment: on every pass, a position with a cut line (a long option bought with
-  ``SHORT_DATED_DAYS`` or fewer days to expiry) that has been held ``HOLD_MINUTES`` of the regular session or more (a
-  position from an earlier day always has) and whose price is at or under the cut line (30% under the FIRST buy, never
+  ``SHORT_DATED_DAYS`` or fewer days to expiry, or expiring the next session: ``fill_interrupts.short_dated``) that has
+  been held ``HOLD_MINUTES`` of the regular session or more (a position from an earlier day always has) and whose price is at or under the cut line (30% under the FIRST buy, never
   the average) gets one alert, then another every ``DEEP_RED_REPEAT_MINUTES`` while it stays there, at most
   ``DEEP_RED_MAX_PER_DAY`` a session. The price is the quote midpoint, else a last trade from the past
   ``DEEP_RED_LAST_SECONDS`` (a collapsing option's quote is often too wide to judge), else today's ask while there is
@@ -230,8 +230,8 @@ CUT_KINDS = frozenset({"cut_cross", "hold_hour", "same_day_1pm", "deep_red"})
 NOT_SENT = {"expiry_first": "Not sent: the 90-minute last-day alert was retired; the 1 PM and 30-minute alerts cover the day.",
             "wrong_way": "Not sent: the wrong-way alert was retired; selling at it would have cost more than holding."}
 NO_STOP_NOT_SENT = "Not sent: by the time it went out a stop was set, or the take-profit was gone (or the orders could not be read)."
-HOUR_NOT_SENT = ("Not sent: the one-hour alert goes out only for an option with 3 days or less to expiry that is down 30% or "
-                 "more. Small red at the hour recovered; that did not.")
+HOUR_NOT_SENT = ("Not sent: the one-hour alert goes out only for a short-dated option (3 days or less to expiry, or "
+                 "the next session) that is down 30% or more. Small red at the hour recovered; that did not.")
 
 
 def enabled() -> bool:
@@ -312,7 +312,7 @@ def cut_cross_enabled() -> bool:
 
 def position_cut(position: dict) -> float | None:
     """The position's cut line (per contract, ``fill_interrupts.cut_line`` on its first buy), or None when the rule does
-    not cover it (more than 3 days to expiry at the first buy, or no first buy)."""
+    not cover it (not ``short_dated`` at the first buy, or no first buy)."""
     from app.engine.fill_interrupts import cut_line  # fill_interrupts reads this module's helpers
     first = position.get("first_entry")
     if not first:
@@ -586,6 +586,7 @@ def not_sent(alert: PositionAlert, facts: dict | None) -> str | None:
 def hold_facts(db: Session, alert: PositionAlert, now: float) -> dict:
     """What a one-hour message says when the position is short-dated and deep red: the calendar days to expiry and the
     owner's record. Empty for any other position, and then the alert is not sent (``not_sent``); a failure reads as empty."""
+    from app.engine.fill_interrupts import short_dated
     facts = {"days": None, "record": None}
     try:
         if alert.gain_pct is None or alert.gain_pct > DEEP_RED_PCT + 1e-9:  # exactly 30% down counts, whatever the float says
@@ -594,8 +595,9 @@ def hold_facts(db: Session, alert: PositionAlert, now: float) -> dict:
         expiration = db.exec(select(Trade.expiration).where(Trade.id.in_(own), Trade.expiration.is_not(None))).first()
         if expiration is None:
             return facts
-        days = (expiration - datetime.fromtimestamp(now, ET).date()).days
-        if 0 <= days <= SHORT_DATED_DAYS:
+        today = datetime.fromtimestamp(now, ET).date()
+        days = (expiration - today).days
+        if short_dated(today, expiration):
             facts["days"] = days
             facts["record"] = short_dated_record(db, own)
     except Exception:  # noqa: BLE001 - the alert matters more than its extras

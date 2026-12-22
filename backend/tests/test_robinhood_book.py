@@ -162,6 +162,12 @@ def test_a_weekend_read_belongs_to_fridays_session():
     assert [rb.session_day(at(2026, 11, d, 12)) for d in (13, 14, 15, 16)] == ["2026-11-13", "2026-11-13", "2026-11-13", "2026-11-16"]
 
 
+def test_a_read_over_the_christmas_weekend_belongs_to_thursdays_session():
+    from app.engine.chart_math import ET
+    at = lambda *a: datetime(*a, tzinfo=ET).timestamp()  # noqa: E731
+    assert [rb.session_day(at(2026, 12, d, 12)) for d in (24, 25, 26, 27, 28)] == ["2026-12-24"] * 4 + ["2026-12-28"]
+
+
 def test_an_opening_fill_today_on_a_position_held_from_before_leaves_todays_change_unknown(tmp_path, fake):
     view, snapshot = snap(tmp_path)
     friday = datetime(2026, 11, 13, 11, tzinfo=rb.ET).timestamp()

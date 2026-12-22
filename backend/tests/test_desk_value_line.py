@@ -74,6 +74,14 @@ def test_a_weekend_reading_is_not_stored_and_a_week_old_day_is_dropped(engine):
         assert sorted({r.day for r in db.exec(select(DeskAccountValue)).all()}) == ["2026-10-14", "2026-10-21"]
 
 
+def test_christmas_day_stores_nothing_and_shows_thursdays_line(engine):
+    thursday, christmas = (int(datetime(2026, 12, d, 11, tzinfo=ET).timestamp()) for d in (24, 25))
+    vl.record(engine, snapshot(thursday))
+    assert vl.record(engine, snapshot(christmas)) == 0
+    line = draw(engine, christmas)
+    assert line["day"] == "2026-12-24" and set(line["series"]) >= {"all"}
+
+
 def test_before_the_first_reading_there_is_no_line(engine):
     vl.record(engine, snapshot(at(20, 15)))  # yesterday's readings are not today's line
     line = draw(engine, at(21, 8))

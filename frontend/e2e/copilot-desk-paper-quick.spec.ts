@@ -20,13 +20,14 @@ const DESK = {
   as_of: NOW.toISOString(), quotes_at: null, quote_issue: null, day: { phase: "regular", need_you: 0, streak: null }, sections: { positions: "ok" }, plans: [],
   threads: [HELD],
 };
-// A Monday call bought Friday at 3.40: its cut line is 2.38, and the live tick (2.10) is under it.
+// A Monday call bought Friday at 3.40: its cut line is 2.38 (the server works it out), and the live tick (2.10) is under it.
 const OPEN = {
   id: "11111111-1111-4111-8111-111111111111", symbol: "NBIS", instrument: "option", option_type: "call", expiry: "2026-11-16",
   label: "NBIS $100 Call 11/16/26", bias: "long", credit: false, width: null, multiplier: 100, quantity: 2, remaining: 2, per_share: -3.4,
   cash: -680, basis: -680, stock: 98.05, note: null, stop: null, target: null, opened_at: at("2026-11-13T14:40:00Z"),
   status: "open", closed_at: null, realized: 0, legs: [{ quote: OCC, action: "buy", strike: 100 }], awaiting_close: false,
   mark: { per_share: 2.1, value: 420, pnl: -260, pct: -38.2, at: at("2026-11-13T15:59:00Z") }, auto: false, touched: {}, exiting: false, held: 0,
+  cut: 2.38,
 };
 const BOOK = {
   run: { id: "r1", number: 1, starting_cash: 10000, started_at: at("2026-11-10T15:00:00Z") },

@@ -901,7 +901,7 @@ class Poller:
 
     def filled(self, now: float | None = None, *, whole: bool = False) -> list[dict] | None:
         """Every order line with a fill in the last good pass, whatever its day (the desk's account line asks for its
-        session's, which on a weekend is Friday's); None as ``desk``. With ``whole``, also None when the pass could not
+        last session's, on a weekend or holiday too); None as ``desk``. With ``whole``, also None when the pass could not
         read every account and kind it tried whole (as ``working``): holdings inferred from a partial read can miss an
         earlier order. No call and no write."""
         view, _now = self._current(now)

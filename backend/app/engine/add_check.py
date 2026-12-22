@@ -127,7 +127,9 @@ def add_view(view: dict, rows: Optional[Iterable[dict]], receipt_ny: datetime) -
            "mid_per_contract": round(mid * 100, 2), "contracts": position.get("contracts"),
            "paid": position.get("total_premium_paid"), "unrealized_pnl": (view.get("mark") or {}).get("unrealized_pnl"),
            "basis": "live mid against the average entry of every buy; a fill could differ by the spread"}
-    short_dated, deep, long_hold = dte <= SHORT_DATED_DAYS, down <= -DEEP_PCT, held >= LONG_HOLD_MINUTES
+    # The desk says it itself: over a holiday weekend the next session is four days away (``fill_interrupts.short_dated``).
+    short_dated = view.get("short_dated", dte <= SHORT_DATED_DAYS)
+    deep, long_hold = down <= -DEEP_PCT, held >= LONG_HOLD_MINUTES
     pattern = {"short_dated": short_dated, "down_20_or_more": deep, "held_over_an_hour": long_hold,
                "all_three": short_dated and deep and long_hold,
                "note": f"the November 24, 2026 audit's leak: {SHORT_DATED_DAYS} or fewer days to expiry, down "

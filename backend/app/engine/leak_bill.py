@@ -5,12 +5,12 @@ For each long option trade (every entry a ``buy_to_open``, Webull left out) that
 Sunday, by close date), this replays the trade's own fills first in, first out against the contract's minute bars and
 prices what each rule would have done instead:
 
-- ``add``: a buy below the open lots' average cost (``fill_interrupts.adds_to_loser``) with at most ``BUILT_DAYS``
-  calendar days to expiry. The rule: do not buy it. Its cost is what those contracts lost (their price minus what they
-  later sold for, nothing for any that expired). Needs no bars.
-- ``deep_red``: the first regular-session minute, ``HOLD_MINUTES`` or more after the first entry and with at most
-  ``SHORT_DATED_DAYS`` calendar days to expiry, where the open contracts are worth ``DEEP_RED_PCT`` or less against
-  their cost. The rule: sell there.
+- ``add``: a buy below the open lots' average cost (``fill_interrupts.adds_to_loser``) of a short-dated option
+  (``fill_interrupts.short_dated``: 3 calendar days or less to expiry, or the next session over a holiday weekend). The
+  rule: do not buy it. Its cost is what those contracts lost (their price minus what they later sold for, nothing for
+  any that expired). Needs no bars.
+- ``deep_red``: the first regular-session minute, ``HOLD_MINUTES`` or more after the first entry and while it is
+  short-dated, where the open contracts are worth ``DEEP_RED_PCT`` or less against their cost. The rule: sell there.
 - ``past_1pm``: an option that expires the day it was first bought, bought before noon and still open at 13:00 (the
   1 PM alert's own test, ``position_alerts.same_day_due``). The rule: sell there.
 
@@ -75,8 +75,8 @@ from app.engine.chart_calendar import chart_calendar
 from app.engine.exit_scoring import fifo_exits, is_roll, observed_exits
 from app.engine.factory_data import NYSE_EARLY_CLOSES
 from app.engine.alert_scorecard import ACT_MINUTES, priced_at_delivery
-from app.engine.fill_interrupts import BUILT_DAYS, _order, cut_price, next_day_size, size_cap
-from app.engine.position_alerts import AFTERNOON_MINUTE, DEEP_RED_PCT, HOLD_MINUTES, MORNING_END, SHORT_DATED_DAYS
+from app.engine.fill_interrupts import _order, cut_price, next_day_size, short_dated, size_cap
+from app.engine.position_alerts import AFTERNOON_MINUTE, DEEP_RED_PCT, HOLD_MINUTES, MORNING_END
 
 log = logging.getLogger(__name__)
 
@@ -162,7 +162,7 @@ def bill_trade(expiration: date, expired: bool, fills: list[dict], bars: list[di
             held = sum(lot[0] for lot in lots)
             # After the cut the rules hold nothing, so a later buy averages nothing down: it is left as it happened.
             below = out["cut"] is None and held > EPS and price < sum(lot[0] * lot[1] for lot in lots) / held - EPS
-            lots.append([qty, price, below and 0 <= (expiration - fill["executed_at"].date()).days <= BUILT_DAYS, False, is_roll(fill)])
+            lots.append([qty, price, below and short_dated(fill["executed_at"].date(), expiration), False, is_roll(fill)])
             return
         while qty > EPS and lots:
             used = min(qty, lots[0][0])
@@ -183,7 +183,7 @@ def bill_trade(expiration: date, expired: bool, fills: list[dict], bars: list[di
         held = sum(lot[0] for lot in lots)
         cost = sum(lot[0] * lot[1] for lot in lots)
         rule = None
-        if 0 <= days <= SHORT_DATED_DAYS and at >= first + timedelta(minutes=HOLD_MINUTES) and cost > EPS \
+        if short_dated(at.date(), expiration) and at >= first + timedelta(minutes=HOLD_MINUTES) and cost > EPS \
                 and price * held <= cost * (1 + DEEP_RED_PCT) + EPS:
             rule = "deep_red"
         elif days == 0 and first.date() == at.date() and _minute(first) < MORNING_END and _minute(at) >= AFTERNOON_MINUTE:
@@ -207,7 +207,7 @@ def unpriced(expiration: date, fills: list[dict], closed: datetime, bars: list[d
     first = min(f["executed_at"] for f in fills if f["role"] == "entry")
     busy = {f["executed_at"].replace(second=0, microsecond=0) for f in fills}
     usable = [at for at, _ in _regular(marks(bars)) if first + timedelta(minutes=HOLD_MINUTES) <= at < closed and at not in busy
-              and 0 <= (expiration - at.date()).days <= SHORT_DATED_DAYS]
+              and short_dated(at.date(), expiration)]
     past_one = expiration == first.date() == closed.date() and _minute(first) < MORNING_END and _minute(closed) > AFTERNOON_MINUTE
     hours = _session(first.date())
     return not usable or bool(past_one and hours and hours[1] > AFTERNOON_MINUTE
@@ -450,7 +450,7 @@ def week_bill(db: Session, monday: date, sunday: date, bars_for: Callable = _bar
         out["trades"] += 1
         out["pnl"] += float(trade.realized_pnl or 0)
         first, closed = min(f["executed_at"] for f in entries), wall_time(trade.closed_at)
-        held = 0 <= (trade.expiration - closed.date()).days <= SHORT_DATED_DAYS and closed >= first + timedelta(minutes=HOLD_MINUTES)
+        held = short_dated(closed.date(), trade.expiration) and closed >= first + timedelta(minutes=HOLD_MINUTES)
         ordered = sorted(entries, key=_order)
         keys = [(trade.account_id, f["key"]) for f in ordered]
         receipt = next((k for k in keys if k in pinged), None)

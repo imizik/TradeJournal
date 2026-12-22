@@ -209,7 +209,7 @@ def _last_close(db: Session, account_id, moment: datetime) -> tuple[datetime, fl
 
 def _held(position: list[dict], expiry: date | None) -> dict | None:
     """One open long position's parts: contracts, average cost, premium paid in, its first buy, and whether the cut
-    line covers it (``fill_interrupts.cut_line`` on that first buy: 3 days or less to expiry when it was bought)."""
+    line covers it (``fill_interrupts.cut_line`` on that first buy: ``short_dated`` when it was bought)."""
     lots = rules.open_lots(position) if position else None
     if not (lots and lots["open"] > rules.EPS and lots["direction"] == "long" and lots["avg_cost"] is not None):
         return None
@@ -232,7 +232,7 @@ def guards(db: Session, held: list[list[dict]], *, expiry: date | None, moment: 
     for position in held:
         if position and (parts := _held(position, expiry)) is not None:
             by_account.setdefault(position[0]["account_id"], parts)
-    short = expiry is not None and 0 <= (expiry - moment.date()).days <= rules.BUILT_DAYS
+    short = expiry is not None and rules.short_dated(moment.date(), expiry)
     usual = built.get("median")
     n = built["n"]
     tail = f"your {n:,} past short-dated position{'' if n == 1 else 's'} built this way"

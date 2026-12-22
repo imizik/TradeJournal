@@ -666,6 +666,14 @@ test("Arm today's plans is one tap from Jump to on a phone", async ({ page }) =>
   await expect(page.getByRole("region", { name: "Arm today's plans" })).toBeVisible();
 });
 
+for (const [clock, label] of [["17:59", "Day"], ["18:05", "Close the day"]] as const)
+  test(`on Christmas Eve's 13:00 close the Day button reads "${label}" at ${clock} UTC`, async ({ page }) => {
+    const time = new Date(`2026-12-24T${clock}:00Z`); // 12:59 and 13:05 New York
+    await lab(page, { time, session: { ...SESSION, now: time.getTime() / 1000, phase: label === "Day" ? "regular" : "post", time_stops: [] } });
+    await expect(page.getByTestId("desk-day-button")).toHaveAttribute("data-phase", label === "Day" ? "session" : "close");
+    await expect(page.getByTestId("desk-day-button")).toContainText(label);
+  });
+
 test("Close the day is one tap from Jump to on a phone", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await lab(page, { time: new Date("2026-10-23T21:00:00Z"), session: { ...SESSION, now: epoch("2026-10-23T21:00:00Z"), phase: "post", time_stops: [] }, showThreads: false });

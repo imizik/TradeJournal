@@ -107,6 +107,26 @@ def test_the_backend_places_are_the_desks_one_list():
     assert dict(listed) == copilot_tools.DESK_PLACES and [i for i, _ in listed] == list(copilot_tools.DESK_PLACES)
 
 
+def test_close_the_day_opens_at_the_early_close_on_the_server_and_on_the_page():
+    """``frontend/lib/desk.ts`` EARLY_CLOSES is the server's published list from December 24, 2026 on, every one at 13:00."""
+    import re
+    from datetime import date, datetime
+    from pathlib import Path
+    from app.engine.chart_math import ET
+    from app.engine.factory_data import NYSE_EARLY_CLOSES
+    from app.routers.copilot_desk import _after_close
+    source = (Path(__file__).resolve().parents[2] / "frontend/lib/desk.ts").read_text()
+    listed = re.findall(r'"(\d{4}-\d\d-\d\d)"', re.search(r"const EARLY_CLOSES = \[(.*?)\]", source, re.S).group(1))
+    ahead = {day: close for day, close in NYSE_EARLY_CLOSES.items() if day >= date(2026, 12, 24)}
+    assert listed == [day.isoformat() for day in sorted(ahead)] and set(ahead.values()) == {13 * 60}
+
+    def after(month, day, hour, minute):
+        return _after_close(datetime(2026, month, day, hour, minute, tzinfo=ET).timestamp())
+    assert not after(12, 24, 12, 59) and after(12, 24, 13, 0)
+    assert not after(12, 23, 15, 59) and after(12, 23, 16, 0)
+    assert not after(12, 26, 16, 0)  # a Saturday
+
+
 def test_an_alert_card_says_what_it_sets_and_keeps_the_price_it_was_made_at():
     made = card(Desk(), action="alert", symbol="NBIS", side="below", price=98)
     assert copilot_actions.line(made) == "Set alert: NBIS below 98.00"

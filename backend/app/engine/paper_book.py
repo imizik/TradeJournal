@@ -1241,7 +1241,9 @@ def _position_view(p: dict, marks: dict | None, extra: dict | None = None) -> di
     out["basis"] = p["basis_left"]
     out["awaiting_close"] = bool(p.get("awaiting_close"))
     if marks is not None:
+        from app.engine import paper_cut_line  # reads this module
         out["mark"] = worth(p, marks)
+        out["cut"] = paper_cut_line.cut_of(p)
         out.update(extra or {})
     else:
         out["exits"] = [{k: e.get(k) for k in ("kind", "at", "quantity", "per_share", "cash", "pnl", "stock")} for e in p["exits"]]

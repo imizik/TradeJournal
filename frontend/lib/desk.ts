@@ -76,7 +76,7 @@ export type DeskThread = {
   changedAt: number | null;
   /** A row with a position or a plan: how often the desk checks in on its symbol (``HORIZONS``); null for any other row. */
   horizon: DeskHorizon | null;
-  /** After 16:00 New York on a weekday, a row its horizon asks about today: its close-of-day question (the decision
+  /** After the close on a weekday (``afterClose``), a row its horizon asks about today: its close-of-day question (the decision
    * bar's; ``plan_ask`` is a position with no plan, asked once) and the first words of today's answer once one is saved. */
   close: { kind: "position" | "plan" | "plan_ask" | "exit"; question: string; reviewed: string | null } | null;
   /** The open trade whose fill waits to be linked to a plan (a position the link ping offers plans for, or the plan the
@@ -392,11 +392,15 @@ export function deskDecision(row: DeskActRow) {
 export const decisionChoice = (text: string): DeskDecision["choice"] | null =>
   text.startsWith("Holding.") ? "holding" : text.startsWith("Exiting.") ? "exiting" : null;
 
-/** After the regular close (16:00 New York) on a weekday, by ``at`` (an ISO time); holidays and early closes are not known here. */
+/** The NYSE's published 13:00 closes from here on: the server's ``factory_data.NYSE_EARLY_CLOSES``, which a backend test holds this to. */
+const EARLY_CLOSES = ["2026-12-24", "2027-11-26"];
+
+/** After the regular close on a weekday, by ``at`` (an ISO time): 16:00 New York, 13:00 on an early close. Full holidays are not known here. */
 export function afterClose(at: string) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "2-digit", hourCycle: "h23" })
     .formatToParts(new Date(at)).map(p => [p.type, p.value]));
-  return !["Sat", "Sun"].includes(parts.weekday) && Number(parts.hour) >= 16;
+  const close = EARLY_CLOSES.includes(new Date(at).toLocaleDateString("en-CA", { timeZone: "America/New_York" })) ? 13 : 16;
+  return !["Sat", "Sun"].includes(parts.weekday) && Number(parts.hour) >= close;
 }
 
 /** A close-of-day question skipped for the day, remembered in this browser only (``day`` is New York's, YYYY-MM-DD). */
@@ -991,7 +995,7 @@ const nyClock = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString
  *    session read's; a rating on the phone or the desk counts as the decision);
  * 2. a confirmed plan's level reached: a position past its invalidation, or an armed plan whose entry or invalidation
  *    was hit today (``plans``); or a card waiting for Confirm or Dismiss;
- * 3. before the close, an option that expires today, with or without a plan (after 16:00 it has expired);
+ * 3. before the close, an option that expires today, with or without a plan (after it, it has expired);
  * 4. before the close, the fills waiting to link to a plan (one item).
  * Within a rank the thread list's order holds. An item about a ticker the owner opened today (``opened``: symbol to
  * epoch seconds of the latest open) clears itself: an alert or a level hit before that open, anything else for the day.
