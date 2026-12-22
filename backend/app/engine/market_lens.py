@@ -16,7 +16,7 @@ import time
 from app.engine import alpaca
 from app.engine.chart_calendar import chart_calendar
 from app.engine.chart_math import ET
-from app.engine.lens_model import FITS, STOCKS
+from app.engine.lens_model import FITS, LAST_SESSION, PERIOD, STOCKS
 
 logbook = logging.getLogger(__name__)
 SYMBOLS = (*STOCKS, "SPY", "QQQ")
@@ -192,6 +192,11 @@ class Lens:
     def _update(self, now, minute):
         days = _sessions(now.date())
         day = days[0]
+        if day > LAST_SESSION:
+            raise Unavailable(
+                f"Odds expired. The {PERIOD} model stopped after "
+                f"{LAST_SESSION:%B} {LAST_SESSION.day}, {LAST_SESSION.year} and needs a refit."
+            )
         review = day != now.date()
         if self.session != day:
             self.session = day
@@ -251,7 +256,7 @@ class Lens:
 
     def read(self, now: datetime):
         minute = now.hour * 60 + now.minute
-        meta = {"now": now.isoformat(), "symbols": STOCKS}
+        meta = {"now": now.isoformat(), "symbols": STOCKS, "period": PERIOD}
         if not alpaca.alpaca_configured():
             return {
                 **meta,

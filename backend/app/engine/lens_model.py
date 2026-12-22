@@ -6,6 +6,11 @@ volatility, log relative volume, log market and SPY range volatility, log pace.
 The second outcome uses a separate cubic calibration of its log odds.
 """
 
+from datetime import date
+
+PERIOD = "Q4 2026"
+LAST_SESSION = date(2026, 12, 31)  # No odds for any later session.
+
 STOCKS = tuple("""
 AAL AAOI AAPL ABBV ABT ACN ADBE ADI ALAB AMAT AMD AMGN AMZN ANET APH APLD APP ASTS AVGO AXP AXTI AZO
 BA BAC BE BKNG BRK.B BSX C CAT CBRS CDNS CEG CIEN CLS CME COF COHR COIN COST CRCL CRDO CRM CRWD CRWV
