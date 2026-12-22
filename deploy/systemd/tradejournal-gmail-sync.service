@@ -11,6 +11,9 @@ Group=tradejournal
 WorkingDirectory=/opt/tradejournal/current/backend
 ExecStart=/opt/tradejournal/current/backend/.venv/bin/python /opt/tradejournal/current/deploy/automation.py gmail-sync
 TimeoutStartSec=10min
+# A failed check is tried again in five minutes, so an off-hours blip neither waits an hour nor sends an alert.
+Restart=on-failure
+RestartSec=5min
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
