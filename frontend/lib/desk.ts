@@ -36,7 +36,9 @@ export type DeskHooks = { command: DeskCommand | null; onThread(thread: DeskThre
   /** Something at the top of the thread still asks for an answer: a conversation opens there, not on its latest turn. */
   holdTop?: boolean;
   /** The latest question and its finished answer, so the Context pane can follow the ticker they are about. */
-  onAnswer?(text: string | null): void };
+  onAnswer?(text: string | null): void;
+  /** The conversation being loaded, before it shows; null when it was not opened after all (a turn is running, a failed read). */
+  onOpening?(id: string | null): void };
 
 /** The thread list's groups, in order: what needs a decision first, what is only being watched last. */
 export type DeskGroup = "pinned" | "act" | "near" | "draft" | "new" | "watch";

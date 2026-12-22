@@ -323,6 +323,27 @@ test("J pressed again before the first conversation has loaded moves on to the o
   await expect(conversation(page)).not.toContainText("NBIS answer");
 });
 
+test("J pressed while an answer is still coming opens nothing, and keeps its place for after", async ({ page }) => {
+  await lab(page);
+  let answer = () => {};
+  const held = new Promise<void>(resolve => { answer = resolve; });
+  await page.route("**/copilot/chat", async route => { await held; return route.abort(); });
+  const thread = conversation(page), message = page.getByRole("textbox", { name: "Message" });
+  await page.keyboard.press("j");
+  await expect(thread.getByText("NBIS answer: hold above 92.30.")).toBeVisible();
+  await message.fill("Still good?");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(thread.getByRole("button", { name: "Stop" })).toBeVisible();
+  await message.blur();
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  answer();
+  await expect(thread.getByText("Copilot Lab could not be reached.")).toBeVisible();
+  await expect(thread.getByText("NBIS answer: hold above 92.30.")).toBeVisible();
+  await page.keyboard.press("j");
+  await expect(thread.getByText("CRWV answer: short under 99.00.")).toBeVisible();
+});
+
 test("the thread list is a drawer: [ and the top bar open it, Escape closes it, and the cockpit stays under it", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await lab(page, { showThreads: false });

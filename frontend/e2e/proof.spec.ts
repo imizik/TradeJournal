@@ -393,13 +393,14 @@ test("proving ground card shows graduation progress toward 40 trades on desktop 
 
 test("a source that had its full sample and failed the score is not called closest", async ({ page }) => {
   await page.route(PROVING_GROUND, route => route.fulfill({ json: { ...PROVING_EMPTY, enabled: true, board: [
-    paperSource("radar_setup", "Radar setups", { closed: 43, counted: 43, days: 22, reviewed_days: 20, score: -3.5, pnl: -900 }),
+    paperSource("radar_setup", "Radar setups", { closed: 43, counted: 43, days: 22, reviewed_days: 20, score: -3.5, pnl: -900,
+      status: "PAPER · score -3.5 of 3.2, next look at day 30" }),
     paperSource("jo_morning", "Jo's morning picks", { closed: 12, counted: 12, days: 9 }), ...PROVING_EMPTY.board.slice(2),
   ] } }));
   await page.goto("/proof");
   await page.getByText("Exit habits and other evidence", { exact: true }).click();
   await expect(page.getByRole("region", { name: "Proving ground graduation" }))
-    .toContainText("0 of 5 sources graduated. Most tested: Radar setups, which failed its test (score -3.5, needs 3.2, after 43 trades).");
+    .toContainText("0 of 5 sources graduated. Most tested: Radar setups, not passed after 43 trades (score -3.5 of 3.2, next look at day 30).");
 });
 
 test("proving ground card handles off-with-zero-trades and error states", async ({ page }) => {

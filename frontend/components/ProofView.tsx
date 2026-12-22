@@ -247,11 +247,10 @@ export function provingSummary(body: ProvingGround): { label: string; tone: stri
     tone: VERDICT.not_enough_data.tone,
     reason: body.enabled ? "No closed paper trades yet." : "Proving ground is off; no closed paper trades yet.",
   };
-  const failed = countedOf(closest) >= body.graduate_trades && closest.days >= body.graduate_days && closest.score != null && closest.score < body.graduate_score;
-  if (failed) return {
+  if (countedOf(closest) >= body.graduate_trades && closest.days >= body.graduate_days) return {
     label: "In paper",
     tone: VERDICT.not_enough_data.tone,
-    reason: `0 of ${body.board.length} sources graduated. Most tested: ${closest.name}, which failed its test (score ${closest.score!.toFixed(1)}, needs ${body.graduate_score.toFixed(1)}, after ${countedOf(closest)} trades).`,
+    reason: `0 of ${body.board.length} sources graduated. Most tested: ${closest.name}, not passed after ${countedOf(closest)} trades (${closest.status.replace("PAPER · ", "")}).`,
   };
   return {
     label: "In paper",

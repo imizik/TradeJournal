@@ -464,10 +464,12 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // address, as a fresh load's does.
   const addressed = useRef<string | null>(null);
   const toNow = useRef(false);
-  // A conversation asked for shows a moment later: ``opening`` until then. A link or Now followed meanwhile makes it
-  // ``overtaken``, so when it does land the address stays with what he picked last.
+  // A conversation asked for shows a moment later: ``opening`` until then (the panel says when it starts, and when it
+  // did not open after all). A link or Now followed meanwhile makes it ``overtaken``, so should it still land the address
+  // stays with what he picked last.
   const opening = useRef<string | null>(null);
   const overtaken = useRef<string | null>(null);
+  const onOpening = useCallback((id: string | null) => { opening.current = id; if (id) overtaken.current = null; }, []);
   const overtake = useCallback(() => { overtaken.current = opening.current === addressed.current ? null : opening.current; opening.current = null; }, []);
   // A desk link followed in place: the address changes (a step Back undoes; the same address again replaces itself), the
   // copilot starts its conversation as a fresh load of it would. Anything else (a Radar hit, an investigation, another
@@ -499,11 +501,11 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     setDayList(false);
   }, [overtake]);
   const actions = useMemo<HomeActions>(() => ({
-    open: id => { opening.current = id; overtaken.current = null; setCommand({ kind: "open", id, n: ++sent.current }); showCopilot(); if (narrow()) setThreadsShown(false); },
+    open: id => { onOpening(id); setCommand({ kind: "open", id, n: ++sent.current }); showCopilot(); if (narrow()) setThreadsShown(false); },
     ask: text => { setCommand({ kind: "ask", text, n: ++sent.current }); showCopilot(); },
     // Back to Now from any thread or deep link, without carrying its conversation into the new view.
     home: () => goNow(true),
-  }), [goNow, showCopilot]);
+  }), [goNow, showCopilot, onOpening]);
   const fill = useCallback((text: string) => { setCommand({ kind: "fill", text, n: ++sent.current }); showCopilot(); }, [showCopilot]);
   // ⌘K's "Ask the copilot": the words sent now in the open conversation, as its message box would send them.
   const askHere = useCallback((text: string) => { setCommand({ kind: "ask", text, here: true, n: ++sent.current }); showCopilot(); }, [showCopilot]);
@@ -570,8 +572,8 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const asking = deciding || !!session.data?.to_answer?.alerts?.rows.some(a => a.today && !a.feedback && a.symbol === thread?.symbol);
   const [turnText, setTurnText] = useState<string | null>(null);
   // Now opens at its top, above the day's conversation, as a thread asking something does.
-  const hooks = useMemo<DeskHooks>(() => ({ command, onThread: setThread, holdTop: asking || onNow, onAnswer: setTurnText,
-    planDone: planSymbol ? { symbol: planSymbol, done: () => setRefresh(n => n + 1) } : null }), [command, planSymbol, asking, onNow]);
+  const hooks = useMemo<DeskHooks>(() => ({ command, onThread: setThread, onOpening, holdTop: asking || onNow, onAnswer: setTurnText,
+    planDone: planSymbol ? { symbol: planSymbol, done: () => setRefresh(n => n + 1) } : null }), [command, planSymbol, asking, onNow, onOpening]);
 
   // The open thread is in the address, so Back and a reload come back to it: opening another adds a step, and the thread
   // the desk reopened by itself takes the bare address's place. Only the address changes, so the lab stays mounted.
@@ -582,7 +584,9 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   useEffect(() => {
     if (threadId === addressed.current) return;
     opening.current = null;
-    if (threadId && threadId === overtaken.current) { overtaken.current = null; addressed.current = threadId; return; }
+    const late = threadId !== null && threadId === overtaken.current && !(toNow.current && threadMain);
+    overtaken.current = null;
+    if (late) { addressed.current = threadId; return; }
     // Only the Main chat Now opened (or the thread the desk reopened) takes the bare address's place; a thread the owner
     // opens from Now adds a step, so Back returns to Now even before (or without) today's Main chat.
     const quiet = (toNow.current && threadMain) || (!addressed.current && ((daily && threadMain) || threadId === reopened.current));

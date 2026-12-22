@@ -733,6 +733,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   async function resume(id: string, text?: string) {
     if (busy) return;
     const request = ++selection.current;
+    desk?.onOpening?.(id);
     try {
       const saved = await getInvestigation(id);
       if (request !== selection.current) return;
@@ -740,6 +741,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       if (text) fill(text);
     } catch (error) {
       if (request !== selection.current) return;
+      desk?.onOpening?.(null);
       setSaveState({ state: "error", message: why(error, "Could not open that investigation.") });
     }
   }
@@ -1005,7 +1007,11 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     if ((command.kind === "link" || command.kind === "now") && !ready) return;
     handled.current = command.n;
     // ⌘K's ask while a turn runs: its words wait in the message box, unsent, rather than being lost.
-    if (!ready) { if (command.kind === "ask" && command.here) fill(command.text); return; }
+    if (!ready) {
+      if (command.kind === "ask" && command.here) fill(command.text);
+      else if (command.kind === "open") desk?.onOpening?.(null);
+      return;
+    }
     if (command.kind === "open") void resume(command.id, command.text);
     else if (command.kind === "fill") fill(command.text);
     else if (command.kind === "home") startNew("");
