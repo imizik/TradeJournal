@@ -47,7 +47,7 @@ async function request<T>(suffix = "", body?: object, signal?: AbortSignal): Pro
 }
 
 function Candidate({ id, idea, edit }: { id: Key; idea: Idea; edit: (idea: Idea) => void }) {
-  return <section id="record" ref={record} className="min-w-0 scroll-mt-20 space-y-3">
+  return <section className="min-w-0 space-y-3">
     <label className="block">
       <span className={quiet}>Stock {id.toUpperCase()}</span>
       <input required pattern={symbolPattern} maxLength={7} autoCapitalize="characters" autoComplete="off" spellCheck={false}

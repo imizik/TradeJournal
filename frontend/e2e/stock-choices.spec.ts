@@ -28,6 +28,8 @@ test("lock a pair on mobile, revisit the result and retain rejected winners and 
   const lock = page.getByRole("button", { name: "Lock NVDA" });
   await expect(lock).toBeDisabled();
   await page.getByRole("button", { name: "Yes", exact: true }).click();
+  await expect(page.locator("#record")).toHaveCount(1);
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: info.outputPath("stock-mobile.png"), fullPage: true });
   await lock.click();
   await expect(page.getByTestId("stock-receipt")).toContainText("Picked NVDA");
