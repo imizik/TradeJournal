@@ -114,7 +114,7 @@ const NBIS_CALL = "NBIS261120C00100000";
 const ORCL = {
   key: `trade:${ORCL_ID}`, group: "watch", symbol: "ORCL", title: "ORCL 11/20/26 250C", instrument: "11/20/26 250C", trade_id: ORCL_ID,
   value: null, status: { text: "On plan", tone: "muted" }, path: null, hidden: false, meter: null, investigation_id: PLAN, radar_event_id: null,
-  changed_at: null, book: { usd: -420, pct: -33.9, expiry: "2026-11-20", days_held: 1, track: null, state: "on_plan", planned: true, stop_pct: null,
+  changed_at: null, book: { usd: -420, pct: -33.9, expiry: "2026-11-20", days_held: 1, day_change: 60, track: null, state: "on_plan", planned: true, stop_pct: null,
     account: { label: "Roth IRA", masked: "••8267" }, plan_levels: { stop: 240, target: 258 },
     tick: { quote: ORCL_CALL, scale: 100, cost: 620, quantity: 2, sign: 1 },
     option: { side: "call", strike: 250, expiry: "2026-11-20", direction: "long", quantity: 2, multiplier: 100, cost: 620,
@@ -202,6 +202,7 @@ test("a real option: the panel shows the position and its plan, and the book row
   await expect(p.getByTestId("position-head")).toContainText("ORCL 11/20/26 250C ×2");
   await page.clock.runFor(6_000); // the live ticks land
   await expect(p.getByTestId("position-pnl")).toContainText("−$420 (−33.9%)"); // 2 × (410 − 620)
+  await expect(p.getByTestId("position-today")).toHaveText("Today +$60"); // beside the P&L since entry
   await expect(p.getByTestId("position-mark")).toHaveText("Now 4.10 a share");
   await expect(p.getByTestId("position-stock")).toContainText("ORCL 247.00 −1.0% today");
   await expect(p.getByTestId("position-plan")).toContainText("Entry 245.00");

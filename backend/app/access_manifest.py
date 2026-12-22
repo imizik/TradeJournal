@@ -112,6 +112,7 @@ DOMAIN_ROUTES = frozenset({
     'GET /copilot/desk/threads',
     'GET /copilot/desk/session',
     'GET /copilot/desk/sparks',
+    'GET /copilot/desk/pnl',
     'GET /copilot/desk/tax',
     'PUT /copilot/desk/tax',  # owner-only: saves one number, his set-aside rate
     'GET /copilot/desk/moving',  # day changes from Radar's file and one batched quote read; no Robinhood, no write

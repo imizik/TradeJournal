@@ -26,8 +26,9 @@ for (const width of [1440, 390]) {
   test(`the year, what to set aside, and his rate at ${width}px`, async ({ page }) => {
     const saved = await open(page, width, rate => [year(rate)]);
     const line = page.getByTestId("desk-book").getByTestId("tax-line");
-    await expect(line).toHaveText("2026 realized +$25,012· set aside ~$3,600 ▾");
+    await expect(line).toHaveText("2026 tax· set aside ~$3,600 ▾");
     await line.getByRole("button").click();
+    await expect(line).toContainText("2026 realized +$25,012");
     await expect(line.getByRole("listitem")).toHaveText(["Individual+$12,000", "Roth IRA · not taxed+$13,012"]);
     const rate = line.getByLabel("Set-aside rate, percent");
     await rate.fill("24");
@@ -45,7 +46,7 @@ for (const width of [1440, 390]) {
 
 test("IRA trades alone set nothing aside, and a year with nothing realized shows no line", async ({ page }) => {
   await open(page, 1440, () => [{ year: 2026, realized: 500, taxable: 0, set_aside: 0, accounts: [{ label: "Roth IRA", usd: 500, taxed: false }] }]);
-  await expect(page.getByTestId("tax-line")).toHaveText("2026 realized +$500· IRA, not taxed ▾");
+  await expect(page.getByTestId("tax-line")).toHaveText("2026 tax· IRA, not taxed ▾");
   await page.unroute("**/copilot/desk/tax");
   await page.route("**/copilot/desk/tax", route => route.fulfill({ json: { rate: 30, years: [] } }));
   await page.reload();

@@ -45,6 +45,7 @@
    in the page (a phone puts their row on top), so here they are ordered after the bar. */
 .head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px 14px;
   min-height: 52px;
@@ -58,7 +59,7 @@
 
 .bar {
   order: 1;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-wrap: wrap;

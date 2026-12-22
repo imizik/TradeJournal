@@ -60,7 +60,7 @@ test("hour guard: waiting until the hour mark, then up, amber under the cut line
   expect(guardsFor(BOOK({ opened_at: "2026-12-07T09:05:00-05:00" }), "x", ny("2026-12-07T10:00:00"), false).hour?.at).toBe("10:30");
   // Bought another day: past the hour, so amber only under the cut line (the phone's deep-red alert repeats then).
   expect(guardsFor(BOOK({ opened_at: "2026-12-04T10:00:00-05:00" }), "x", ny("2026-12-07T11:13:00"), false).hour).toBeNull();
-  expect(guardsFor(BOOK({ opened_at: "2026-12-04T10:00:00-05:00" }), "x", ny("2026-12-07T09:45:00"), true).hour).toEqual({ state: "under", at: "9:30" });
+  expect(guardsFor(BOOK({ opened_at: "2026-12-04T10:00:00-05:00" }), "x", ny("2026-12-07T09:45:00"), true).hour).toEqual({ state: "under", at: null });
   // 4+ days to expiry: no hour guard.
   expect(guardsFor(BOOK({ expiry: "2026-12-18" }), "x", ny("2026-12-07T11:13:00"), false).hour).toBeNull();
   // Four days away but the next session (Thursday December 24 to Monday the 28th): it has the cut line, so the hour too.

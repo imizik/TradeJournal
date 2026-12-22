@@ -9,6 +9,7 @@ import type { PlanPosition } from "@/components/dashboard/PlansCard";
 import type { AlertFeedback } from "@/lib/alertFeedback";
 import { api, apiUrl } from "@/lib/api";
 import { deskGet } from "@/lib/deskMinute";
+import type { PnlDay } from "@/lib/pnlPeriods";
 import { UUID_RE, readDeepLink, type ExitLesson, type InvestigationSummary, type PlanBoardLevel, type PlanBoardRow, type PlansBoard } from "@/lib/copilot";
 import type { OptionTerms } from "@/lib/optionStanding";
 import type { RadarRating } from "@/lib/radar";
@@ -723,6 +724,9 @@ export type DeskTaxYear = { year: number; realized: number; taxable: number; set
   accounts: { label: string; usd: number; taxed: boolean }[] };
 export type DeskTax = { rate: number; years: DeskTaxYear[] };
 export const getDeskTax = () => watchCall<DeskTax>("/copilot/desk/tax");
+/** Closed P&L by New York day and account (``GET /copilot/desk/pnl``), summed by period in ``lib/pnlPeriods.ts``. */
+export type DeskPnlRead = { today: string; days: PnlDay[] };
+export const getDeskPnl = () => watchCall<DeskPnlRead>("/copilot/desk/pnl");
 export const saveTaxRate = (rate: number) => watchCall<DeskTax>("/copilot/desk/tax", { method: "PUT", body: JSON.stringify({ rate }) });
 
 // --------------------------------------------------------------------------- the alert scorecard

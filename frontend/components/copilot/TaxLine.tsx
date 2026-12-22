@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * The book's tax line (docs/copilot-lab.md § The desk, the tax line): "2026 realized +$25,012 · set aside ~$3,600", one
- * grey row under his positions. A tap opens the sum: each account's part, which of them are taxed (an IRA's trades are
+ * The book's tax line (docs/copilot-lab.md § The desk, the tax line): "2026 tax · set aside ~$3,600", one
+ * grey row under his positions. A tap opens the sum: the year's realized P&L, each account's part, which of them are taxed (an IRA's trades are
  * not), and the rate, which is his to change and is saved for every device. Nothing shows until something was realized,
  * or when the read fails.
  */
@@ -42,14 +42,14 @@ export default function TaxLine({ changed }: { changed: string }) {
     <div data-testid="tax-line" className="border-t text-xs text-muted-foreground">
       <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)}
         className="flex min-h-11 w-full flex-wrap items-center gap-x-1 px-3 text-left hover:bg-secondary hover:text-foreground sm:min-h-8">
-        <span>{first.year} realized <span className={cn("tabular-nums", tone(first.realized))}>{money(first.realized)}</span></span>
+        <span>{first.year} tax</span>
         <span>· {aside(first)} {open ? "▴" : "▾"}</span>
       </button>
       {open && (
         <div className="space-y-2 px-3 pb-2.5">
           {tax.years.map((y, i) => (
             <Fragment key={y.year}>
-              {i > 0 && <p>{y.year} realized <span className={cn("tabular-nums", tone(y.realized))}>{money(y.realized)}</span> · {aside(y)}</p>}
+              <p>{y.year} realized <span className={cn("tabular-nums", tone(y.realized))}>{money(y.realized)}</span>{i > 0 && <> · {aside(y)}</>}</p>
               <ul aria-label={`${y.year} by account`}>
                 {y.accounts.map((a, n) => (
                   <li key={n} className="flex justify-between gap-2">

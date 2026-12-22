@@ -35,10 +35,11 @@ import DeskFeed, { feedQuestion, useDeskFeed, useFeedNew, type FeedItem, type Fe
 import { useDeskUnusual } from "@/components/copilot/DeskUnusual";
 import { scannerGuides, useDeskScanner, type DeskScannerRow } from "@/components/copilot/DeskScanner";
 import { FuturesLine, marketWords, useDeskSession } from "@/components/copilot/SessionTape";
-import { Book, CentreChart, DayFacts, ExpiringLine, warmCharts, PositionStrip, RiskWord, SinceYouLooked, dayMoneyWords, pastCut, positionRows, rowNow, useSparks } from "@/components/copilot/Cockpit";
-import { useDeskTicks } from "@/lib/deskTicks";
+import { Book, CentreChart, DayFacts, ExpiringLine, warmCharts, PositionStrip, RiskWord, SinceYouLooked, dayMoneyWords, pastCut, positionRows, useSparks } from "@/components/copilot/Cockpit";
+import { rowNow, useDeskTicks } from "@/lib/deskTicks";
 import type { DeskChartActions, DeskGuide } from "@/components/copilot/DeskChart";
 import MorningBrief from "@/components/copilot/MorningBrief";
+import { DeskMoney, PnlPeriods, useDeskPnl } from "@/components/copilot/DeskPnl";
 import Watching, { useWatching } from "@/components/copilot/Watching";
 import { useDeskEvents } from "@/components/copilot/EarningsTag";
 import { MovingStrip } from "@/components/copilot/MovingStrip";
@@ -206,6 +207,9 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const { link, daily } = view;
   const navFolded = useFoldedNav();
   const session = useDeskSession(on);
+  // Moves when a fill does: the closed P&L and the tax line read again then.
+  const closes = `${session.data?.day}·${session.data?.realized_today}·${session.data?.events.filter(e => e.kind === "fill").length}`;
+  const pnl = useDeskPnl(on, closes);
   // Below 1180 px the copilot is a sheet: a deep link or a saved thread opens on it, Now on the cockpit.
   // A position ping's card comes first: the conversation waits behind Ask.
   const [sheet, setSheet] = useState(!daily && !feedLink && !cardLink);
@@ -865,7 +869,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     { id: "desk-use", name: "How I use the desk", hint: "What you use most and least; fold away what you don't", run: openUse },
     // The old pages' pieces the desk has no home for yet (the pages themselves now open the desk).
     { id: "sync", name: "Data sync", hint: "Run a sync or one job, job history, Gmail. Rebuild and Resync All ask first.", run: openSyncCenter },
-    { id: "journal", name: "Journal summary", hint: "Today's, this week's and all-time P&L, performance and the latest trades", run: openJournal },
+    { id: "journal", name: "Journal summary", hint: "P&L today, this week, month and year, and the trades behind it", run: () => openJournal() },
     { id: "scanner-history", name: "Scanner history", hint: "Past days, scorecards, shadow decisions and the scanner's tickers", run: () => openScannerHistory() },
     { id: "radar-log", name: "Radar log", hint: "Every Radar event with its evidence, Outside your list and the Shadow book", run: () => openRadarLog() },
     { id: "daily-practice", name: "Daily practice", hint: "Prepare morning setups and save choices in Practice", run: () => reveal([], "practice-line-daily", false, "daily") },
@@ -1367,6 +1371,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
             ))}
           </div>
         )}
+        {on && !phone && viewMode === "real" && <DeskMoney pnl={pnl} live={rowsFresh ? live : null} rows={rows} account={account} />}
         {/* Real, Paper or Replay: a view only (a phone has it in its top menu). On the real desk it waits in ⌘K (Paper mode,
             Replay, R) and shows only once he is in Paper or Replay, as the way back (Dec 5, 2026: he trades real). */}
         {on && mode !== "real" && <div className={cn("contents", styles.wideOnly)}><ModeSwitch mode={mode} onPick={pickMode} /></div>}
@@ -1377,7 +1382,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
         {on && viewMode === "paper" && <div className={cn("contents", styles.wideOnly)}><PaperValue book={paper.book} failed={paper.failed} onOpen={openPaper} className="sm:order-last" /></div>}
         {on && lab && <ScalpShortlistNudge onOpen={() => reveal([], "practice-line-scalp", false, "scalp")} />}
       </header>
-      {on && <div className="px-3 empty:hidden md:px-4">
+      {on && <div className="px-3 empty:hidden md:order-3 md:basis-full md:px-0">
             {blind.length > 0 && (
               <div role="alert" data-testid="desk-blind-bar" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-rose-400 bg-rose-500/20 px-3 py-2 text-sm font-semibold text-rose-100">
                 <span className="min-w-0 flex-1">{blind[0].title}{blind.length > 1 && <span className="font-normal text-rose-200"> +{blind.length - 1} more in the bell</span>}</span>
@@ -1398,7 +1403,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
             {/* The mode switch sits at the top of Positions on a phone (its top row has no room), beside the total; Paper
                 adds the paper value under it. */}
             <PhoneValue live={rowsFresh ? live : null} rows={rows} booked={booked} active={account} onPick={setAccount} day={today}
-              realized={session.data?.realized_today ?? null} feedOff={live?.state === "off"} aside={
+              periods={<PnlPeriods pnl={pnl} account={account} />} feedOff={live?.state === "off"} aside={
                 viewMode === "paper" ? <div className="flex justify-end pb-1"><PaperValue book={paper.book} failed={paper.failed} onOpen={openPaper} /></div> : null} />
           </div>
         )}
@@ -1445,7 +1450,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
               accounts={!phone && <div className={cn("min-w-0 px-3 pb-1.5", styles.wideOnly)}><Fold id="accounts" compact><DeskAccounts live={rowsFresh && liveOn(live) ? live : null} rows={rows} active={account} onPick={setAccount} stacked /></Fold></div>}
               filter={account ? { label: live?.accounts?.find(a => a.masked === account)?.label ?? account, onShowAll: () => setAccount(null) } : null}
               live={booked.live} onRefreshLive={() => { refreshRobinhood().catch(() => { /* the line says so on the next read */ }).finally(() => setRefresh(n => n + 1)); }}>
-              <TaxLine changed={`${session.data?.realized_today}·${session.data?.events.filter(e => e.kind === "fill").length}`} />
+              <TaxLine changed={closes} />
               <PaperBookRows positions={paper.book?.positions} selected={centreSymbol} onSelect={symbol => { selectWatched(symbol); setDockPick("position"); showCentre(); }} />
             </Book></div>
             {!phone && watchShown && <div className={styles.moving}><Fold id="moving"><MovingStrip on={on} selected={centreSymbol} onSelect={selectWatched} /></Fold></div>}

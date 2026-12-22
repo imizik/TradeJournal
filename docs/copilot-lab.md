@@ -645,13 +645,20 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
   whose hint is the day's money (**Open**, every open position's unrealized P&L at the book's last read, and
   **Realized today**, the trades closed today, New York's day, Webull left out: the session read's `realized_today`;
   absent until it is not $0), and the status line's hover. Today's Main chat is ⌘K's **Now** (and the breadcrumb's).
-  Under his positions, **the tax line** ("2026 realized +$25,012 · set aside ~$3,600"; `components/copilot/TaxLine.tsx`,
-  `GET`/`PUT /copilot/desk/tax`, `app/engine/tax_line.py`): the year's realized P&L, each exit in the calendar year it
-  happened, partial exits of open positions included. A tap opens each account's part and the rate, which is his to
+  Under his positions, **the tax line** ("2026 tax · set aside ~$3,600"; `components/copilot/TaxLine.tsx`,
+  `GET`/`PUT /copilot/desk/tax`, `app/engine/tax_line.py`): what to set aside from the year's realized P&L, each exit in the calendar year it
+  happened, partial exits of open positions included. A tap opens that P&L, each account's part and the rate, which is his to
   change (saved for every device; 30% until he does). Only taxed accounts reach the set-aside: IRA trades do not, and
   Webull's do, unlike the rest of the desk. A losing year sets $0 aside. From January 1 through April 15 last year leads
   and the new one is in the detail. It is an estimate: no wash sales, carried losses, fees or other income, and a rolled
   option's result counts when its new leg closes, as the journal books it.
+  **Closed P&L** by period (`components/copilot/DeskPnl.tsx`, `GET /copilot/desk/pnl`): Closed today, Week (from Monday),
+  Month and Year, under the account value on a phone and in the top bar from 1280 px, where the account value and today's
+  change stand beside it on every seat. Each trade counts whole on the New York day it closed, as
+  `realized_today` counts it; Webull is left out (the review calendar keeps it) and the book's account filter applies. Open positions are not in it, and
+  partial exits of open ones wait for the close (the tax line counts those per exit, so its year can differ). A tap opens
+  Journal summary on that period, for the same account. The position card shows **Today** beside its P&L since entry: Robinhood's move today
+  carried to the live price, left out when unknown or when the position was opened today.
   Under the book's heading, **the account line** while the Robinhood feed is live ([the feed](robinhood-read-feed.md)): one tappable group
   per account (Roth IRA, MCP; Individual only while it holds something), its label and number masked to the last four,
   total value, today's change in dollars and percent, options value, cash, buying power and **open** (its positions'
@@ -1746,7 +1753,7 @@ day" before 9:30, "Close-of-day checklist" after the close, "Day checklist" othe
 Chart, Chain, Ticket, Check a call, Position, Notes, Grid, Feed, Copilot, Book, Threads; then Now, and the book side's places, each of
 which also has its own button where it lives: Paper book, My rules, This week's goals, Watchlist, Note on this position,
 Data health (the health list), Replay a past day and Redo one of my trades; Paper mode and Real mode, the mode
-switch's; How I use the desk; then four pieces of the old pages: **Journal summary** (the Dashboard's closed P&L today / this week / all time, performance chart and five latest closes, a drawer from ⌘K and More → Journal, `DeskJournal`; the Dashboard's other pieces were already on the desk), **Data sync** (the Dashboard's Data Sync Center,
+switch's; How I use the desk; then four pieces of the old pages: **Journal summary** (closed P&L today / this week / month / year / all time, its bars by day or month, win rate, average green and red, profit factor and the trades behind it, a drawer from ⌘K and More → Journal, `DeskJournal`; the Dashboard's other pieces were already on the desk), **Data sync** (the Dashboard's Data Sync Center,
 unchanged, also under the Data health list's "Data sync" line), **Scanner history** (past days, setups, shadow
 decisions, scorecards and scanner tickers, in a desk drawer `DeskLogs`), and **Radar log** (Developments, event detail
 with revisions and ratings, Outside your list, movers and the Shadow book, in `DeskLogs`), and Practice's four lines (**Daily practice**, **Saved decisions**, **9:40 scalp shortlist**, and

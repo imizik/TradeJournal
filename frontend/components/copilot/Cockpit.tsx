@@ -29,7 +29,7 @@ import {
   type DeskBookState, type DeskChartData, type DeskEvents, type DeskLive, type DeskLook, type DeskTimeframe, type DeskNeed, type DeskSession, type DeskSparks, type DeskThread, type DeskThreadRef,
 } from "@/lib/desk";
 import { closeOn, guardsFor, heldClock, sizeWords, tradingDaysTo } from "@/lib/guards";
-import { staleSince, tickFor, tickedBook, useDeskTicks } from "@/lib/deskTicks";
+import { rowNow, staleSince, tickFor, tickedBook, useDeskTicks } from "@/lib/deskTicks";
 import { Flash, PricesAsOf } from "@/components/copilot/Ticks";
 import { DeskPaperPosition, DeskPosition } from "@/components/copilot/DeskPosition";
 import type { PanelPlan } from "@/lib/deskPosition";
@@ -402,27 +402,6 @@ const sparkPrice = (sparks: DeskSparks | null, symbol: string | null) => {
 };
 
 const premium = (value: number) => `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-/** A held contract's (or share's) price now and its move today, for the phone's row line: the live tick of the
- * contract, else Robinhood's mark at its read; today is Robinhood's move at the read (``book.day_change``) carried to
- * the live price, or, with the feed not live, a share held since before today: its move since yesterday's close from its tick. Null when unknown:
- * shown as a dash, never zero. */
-export function rowNow(book: DeskThread["book"], ticks: ReturnType<typeof useDeskTicks>): { price: number | null; today: number | null; stale: boolean } {
-  if (!book) return { price: null, today: null, stale: false };
-  const terms = book.tick;
-  const tick = terms ? tickFor(ticks, terms.quote) : null;
-  const scale = terms?.scale ?? (book.option || book.expiry ? 100 : 1); // an option's mark is a contract's
-  const price = tick ? tick.last : book.live && book.live !== "not_on_robinhood" && book.mark ? book.mark / scale : null;
-  let today: number | null = null;
-  if (book.day_change != null) {
-    const moved = tickedBook(book, ticks);
-    today = Math.round((book.day_change + (moved.usd != null && book.usd != null ? moved.usd - book.usd : 0)) * 100) / 100;
-  } else if (!book.live && terms && tick && scale === 1 && tick.prev_close && book.days_held != null && book.days_held > 0) {
-    today = Math.round(terms.sign * (tick.last - tick.prev_close) * terms.quantity * 100) / 100;
-  }
-  return { price, today, stale: !!tick?.stale };
-}
-
 
 /** An option that expires today (the book's ``day``, New York). */
 export const zeroDte = (row: DeskThread, day: string) => !!row.book?.expiry && row.instrument !== "stock" && daysTo(row.book.expiry, day) === 0;
