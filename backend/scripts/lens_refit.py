@@ -14,8 +14,10 @@ four deviations. Outcomes are the close an hour later at least 0.5% away, and
 both 0.5% levels touched in that hour. The second is recalibrated with a cubic
 on forecasts each quarter's model made for the *next* quarter, never on fits
 to its own training days. `fit` prints that walk-forward record. Read it before
-shipping. The bar used in December 2026 was "beats the average rate, and is no
-worse than the model it replaces, on the latest quarter".
+shipping. For Q1 2027 the recipe clearly beat the average rate on Q4 2026 and
+was level with the model it replaced: marginally worse on the move, level or
+slightly better on both sides. It has said the move is 1 to 6 points more
+likely than it proved in most quarters since late 2024.
 """
 
 from __future__ import annotations
