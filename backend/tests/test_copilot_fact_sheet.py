@@ -76,11 +76,16 @@ def test_a_short_dated_red_option_carries_its_cut_line():
 
 def test_a_holiday_weekend_s_next_session_is_flagged_like_any_short_dated_option():
     from datetime import date
-    book = {"state": "ok", "positions": [{**BOOK["positions"][0], "option": {"side": "call", "strike": 95.0, "expiry": expiry}}
+    book = {"state": "ok", "positions": [{**BOOK["positions"][0], "opened_at": "2026-12-24T09:40:00-05:00",
+                                          "option": {"side": "call", "strike": 95.0, "expiry": expiry}}
                                          for expiry in ("2026-12-28", "2026-12-29")]}
-    monday, tuesday = fs.position("NBIS", book, date(2026, 12, 24))
+    at = datetime.fromisoformat("2026-12-24T11:10:00-05:00")
+    monday, tuesday = fs.position("NBIS", book, date(2026, 12, 24), ADDS, at)
     assert (monday["days_to_expiry"], monday.get("short_dated_red")) == (4, True)
     assert (tuesday["days_to_expiry"], tuesday.get("short_dated_red")) == (5, None)
+    # "Cut or add?" reads the short-dated record for Monday's, in the leak spot 90 minutes in; Tuesday's has no such record.
+    assert (monday["add_check"]["answer"], monday["add_check"].get("leak_spot")) == ("no", True)
+    assert (tuesday["add_check"]["answer"], tuesday["add_check"].get("leak_spot")) == ("no_clear_record", None)
 
 
 def test_a_longer_dated_or_green_option_is_not_flagged():

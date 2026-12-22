@@ -799,17 +799,18 @@ def test_a_next_session_expiry_over_a_holiday_weekend_is_short_dated(bought, exp
     assert fill_interrupts.size_by_adding(add, [first], 500.0) is covered
 
 
-def test_a_holiday_weekend_buy_still_gets_its_cut_line_on_the_morning_it_expires(engine, sent, monkeypatch):
-    # Bought Thursday December 24, its email read Monday the 28th before the open: four calendar days later.
+@pytest.mark.parametrize("read_on, hour, delivery", [(date(2026, 12, 24), 11, "sent"), (date(2026, 12, 28), 9, "expired")])
+def test_a_holiday_weekend_buy_gets_its_cut_line_ping_and_one_read_on_monday_is_only_recorded(engine, sent, monkeypatch, read_on, hour, delivery):
     monkeypatch.setenv("FILL_INTERRUPTS_ENABLED", "true")
     monkeypatch.setenv("CUT_LINE_PINGS", "true")
-    thursday, monday = date(2026, 12, 24), date(2026, 12, 28)
-    fill(engine, ny("12:40", thursday), "AMD", option_type="call", strike=210, qty=2, price=150, expiration=monday)
-    clock = Clock(datetime.combine(monday, datetime.min.time(), tzinfo=ET).replace(hour=9, minute=35).timestamp())
+    fill(engine, ny("11:40", date(2026, 12, 24)), "AMD", option_type="call", strike=210, qty=2, price=150, expiration=date(2026, 12, 28))
+    clock = Clock(datetime.combine(read_on, datetime.min.time(), tzinfo=ET).replace(hour=hour, minute=45).timestamp())
     interrupts = FillInterrupts(engine, Calendar(), clock=clock)
     interrupts.run()
+    interrupts.deliver()
     [row] = rows(engine)
-    assert (row.ticker, row.kinds) == ("AMD", "cut_line")
+    assert (row.kinds, row.delivery) == ("cut_line", delivery)
+    assert [t for t, _, _ in sent] == (["Cut line $1.05: AMD 210C"] if delivery == "sent" else [])
 
 
 def test_the_cut_line_needs_its_own_switch_and_the_interrupts(engine, world, sent, monkeypatch):

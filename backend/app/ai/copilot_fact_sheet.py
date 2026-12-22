@@ -237,7 +237,7 @@ def like_now(history: list[dict] | None, as_of: datetime, vs_vwap, session: bool
     return {k: v for k, v in out.items() if v is not None}
 
 
-def add_answer(symbol: str, p: dict, dte: int | None, adds: list[dict] | None, now: datetime | None) -> dict | None:
+def add_answer(symbol: str, p: dict, dte: int | None, short: bool, adds: list[dict] | None, now: datetime | None) -> dict | None:
     """``add_check.add_view`` for one long option under its cost, from a book row: the answer and its headline, and
     whether it sits in the audit's leak spot. None where the record does not apply (no quote, not under cost, no
     opening time, the record unread)."""
@@ -253,7 +253,7 @@ def add_answer(symbol: str, p: dict, dte: int | None, adds: list[dict] | None, n
     opt = p.get("option") or {}
     view = {"position": {"ticker": symbol, "instrument_type": "option", "option_type": opt.get("side"),
                          "avg_entry_premium": entry, "contracts": p.get("quantity"), "total_premium_paid": None},
-            "option": {"mid": mark / 100}, "days_to_expiration": dte, "held_minutes": held,
+            "option": {"mid": mark / 100}, "days_to_expiration": dte, "short_dated": short, "held_minutes": held,
             "mark": {"unrealized_pnl": p.get("unrealized_usd")}}
     answer = add_view(view, adds, now.astimezone(_et()).replace(tzinfo=None))
     out = {"answer": answer["answer"], "headline": answer["headline"][:ADD_HEADLINE_CHARS]}
@@ -297,7 +297,7 @@ def position(symbol: str, book: dict, today: date, adds: list[dict] | None = Non
                 row["breakeven_floor"] = round(floor, 2)  # his cost: the give-back watch armed, a stop here keeps it green
                 if isinstance(p.get("mark"), (int, float)):
                     row["above_floor"] = p["mark"] > floor
-            added = add_answer(symbol, p, dte, adds, now)
+            added = add_answer(symbol, p, dte, short, adds, now)
             if added is not None:
                 row["add_check"] = added
             if (short and p.get("direction") == "long"
