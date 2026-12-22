@@ -2155,6 +2155,31 @@ once. The cache clears on a new session or process restart. New checkpoints and 
 chart use the latest validated bars. If an earlier close differs, the table flags the revised
 price without overwriting the original row. This is a display history in memory only.
 
+#### Stock choices
+
+Open **Market Lens → Compare stocks** to record two different stocks you are considering now.
+This separate owner-only page needs the live desk. Nothing is saved until **Lock**. Choose both
+directions, each distance to invalidation, a shared budget and planned risk, one holding period and
+whether you had prior help. Pick one or pass on both. A note is optional. The server validates a fresh
+regular-session trade for each name and locks the pair together. Reusing a receipt cannot change it.
+The same pair in either order cannot overlap its prior hold. The ledger lives in
+`backend/data/stock_choices.sqlite3`, apart from Contract Lab, First Pick, replay and Morning call.
+
+**Check results** reviews due records from oldest to newest. This works after leaving the page
+and returning. There is no timer. Entry is the first whole minute at least 60 seconds after the server
+lock. Exit is the minute 15, 30 or 60 minutes later, strictly before the confirmed close. After the exit
+plus 17 minutes, the first successful review uses raw Alpaca SIP minute opens at exactly those times.
+A provider failure leaves the review due. A missing opening print or a leg that cannot fit one share
+leaves the whole pair unscored. No nearest-minute replacement or order is involved.
+
+Each side costs a hypothetical 3¢ per share. Compare signed price change less 6¢ divided by the raw
+entry open. Dollars use whole shares, limited by both the budget divided by entry plus 3¢ and planned
+risk divided by the entry times the distance fraction plus 6¢. The distance sizes exposure. No stop
+is simulated and actual losses can exceed that amount. Shorts assume availability. Fees, borrow and
+option prices are excluded. A pass keeps cash. Only scored, same-direction picks contribute to the
+head-to-head count. Opposite directions and passes stay visible separately. Repeated dates, assistance,
+discretionary omissions and different holding periods limit inference. These are descriptive comparisons.
+
 ### Contract Lab
 
 Open **More pages → Contract Lab**, bring the ticker from Market Lens, or select a single contract on the
