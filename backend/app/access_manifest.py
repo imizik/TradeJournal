@@ -112,6 +112,8 @@ DOMAIN_ROUTES = frozenset({
     'GET /copilot/desk/threads',
     'GET /copilot/desk/session',
     'GET /copilot/desk/sparks',
+    'GET /copilot/desk/tax',
+    'PUT /copilot/desk/tax',  # owner-only: saves one number, his set-aside rate
     'GET /copilot/desk/moving',  # day changes from Radar's file and one batched quote read; no Robinhood, no write
     'GET /copilot/desk/events',  # earnings tags from the 12-hour earnings cache (one batched background read); no Robinhood, no write
     'GET /copilot/desk/grid',  # the centre's Grid: up to nine names' cached minutes, one batched Alpaca read, budgeted chart-feed reads; no Robinhood, no write

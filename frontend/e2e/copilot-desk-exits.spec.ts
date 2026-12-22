@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Request, type Route } from "@playwright/test";
+import { pageSeconds } from "./desk-fixtures";
 import { closeNowTicket, trimCount, type HeldLeg } from "../lib/closingTicket";
 import { legWorth } from "../lib/deskAction";
 import type { DeskBook } from "../lib/desk";
@@ -90,7 +91,7 @@ async function desk(page: Page, cards: unknown[], { width = 1440, threads = THRE
   // The NBIS call's live mark is 4.20 now (the book read 4.10): the ticket takes the newer price. Without ``optionTick``
   // the feed has no row for the contract, so the ticket uses the book's last mark.
   await page.route("**/copilot/desk/ticks?*", async (r) => {
-    const at = Math.floor(await page.evaluate(() => Date.now() / 1000));
+    const at = Math.floor(await pageSeconds(page));
     return r.fulfill({ json: { state: "ok", as_of: "", poll_seconds: 5, closes_at: epoch("2026-11-13T21:00:00Z"), rows: {
       ...(optionTick ? { [NBIS_CALL]: { last: 4.2, change_pct: null, prev_close: null, at } } : {}), NBIS: { last: 101.2, change_pct: 1, prev_close: 100.2, at },
       IREN: { last: 41.5, change_pct: 1, prev_close: 41, at } } } });

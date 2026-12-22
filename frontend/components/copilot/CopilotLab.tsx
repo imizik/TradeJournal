@@ -61,6 +61,7 @@ import { DeskLogs, openRadarLog, openScannerHistory } from "@/components/copilot
 import { DeskResearch } from "@/components/copilot/DeskResearch";
 import { ModeSwitch, PaperValue, setDeskMode, useDeskMode } from "@/components/copilot/DeskMode";
 import ModeMark, { type Mode } from "@/components/copilot/ModeMark";
+import TaxLine from "@/components/copilot/TaxLine";
 import { DeskUseRoot, Fold, FoldMore, FoldSuggestion, useCountOpen, useDeskUse } from "@/components/copilot/DeskUse";
 import { PIECE, countOpen, countTap } from "@/lib/deskUse";
 import { DESK_PLACES, PLACE, openDeskPlace, placeFromWords, type DeskPlace, type DeskPlaceId } from "@/lib/deskPlaces";
@@ -1444,6 +1445,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
               accounts={!phone && <div className={cn("min-w-0 px-3 pb-1.5", styles.wideOnly)}><Fold id="accounts" compact><DeskAccounts live={rowsFresh && liveOn(live) ? live : null} rows={rows} active={account} onPick={setAccount} stacked /></Fold></div>}
               filter={account ? { label: live?.accounts?.find(a => a.masked === account)?.label ?? account, onShowAll: () => setAccount(null) } : null}
               live={booked.live} onRefreshLive={() => { refreshRobinhood().catch(() => { /* the line says so on the next read */ }).finally(() => setRefresh(n => n + 1)); }}>
+              <TaxLine changed={`${session.data?.realized_today}·${session.data?.events.filter(e => e.kind === "fill").length}`} />
               <PaperBookRows positions={paper.book?.positions} selected={centreSymbol} onSelect={symbol => { selectWatched(symbol); setDockPick("position"); showCentre(); }} />
             </Book></div>
             {!phone && watchShown && <div className={styles.moving}><Fold id="moving"><MovingStrip on={on} selected={centreSymbol} onSelect={selectWatched} /></Fold></div>}

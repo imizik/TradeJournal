@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
+import { pageSeconds } from "./desk-fixtures";
 import { minutesToClose, noExit, zeroDte } from "../components/copilot/Cockpit";
 import type { DeskThread } from "../lib/desk";
 
@@ -83,7 +84,7 @@ async function open(page: Page, { width = 375, height = 812, threads = THREADS, 
   await page.route("**/copilot/desk/*/{picture,chart}*", route => route.request().url().includes(PLAN) && route.request().url().includes("/chart")
     ? route.fulfill({ json: orclChart() }) : route.fulfill({ status: 503, json: { detail: "No chart in this test." } }));
   await page.route("**/copilot/desk/ticks?*", async route => {
-    const at = Math.floor(await page.evaluate(() => Date.now() / 1000));
+    const at = Math.floor(await pageSeconds(page));
     return route.fulfill({ json: { state: "ok", as_of: "", poll_seconds: 5, closes_at: epoch("2026-11-13T21:00:00Z"), rows: {
       [ORCL_CALL]: { last: 4.1, change_pct: null, prev_close: null, at }, ORCL: { last: 247, change_pct: -1.0, prev_close: 249.5, at },
       [NBIS_CALL]: { last: 3.8, change_pct: null, prev_close: null, at }, NBIS: { last: 98.2, change_pct: 1.1, prev_close: 97.1, at },

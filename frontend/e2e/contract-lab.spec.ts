@@ -1,6 +1,7 @@
 import { delayedCheck } from "../app/contract-lab/PlanCheck";
 import { evaluate, readIdea } from "../app/contract-lab/ideas";
 import { expect, test, type Page } from "@playwright/test";
+import { pageSeconds } from "./desk-fixtures";
 import type { ChainReply } from "../components/copilot/DeskChain";
 import type { RecordView } from "../app/contract-lab/Decisions";
 import { comparePicks, delayedResult } from "../app/contract-lab/outcomes";
@@ -108,7 +109,7 @@ async function setup(page:Page,path="/contract-lab?symbol=NVDA",checkpoint=100){
   await page.route("**/copilot/chain?*",async r=>{
     const url=new URL(r.request().url());
     polls++;
-    const stamp=Math.floor((await page.evaluate(()=>Date.now()))/1000);
+    const stamp=Math.floor(await pageSeconds(page));
     if(failed) return r.fulfill({status:503,json:{detail:"Price feed interrupted"}});
     return r.fulfill({json:chain(url.searchParams.get("expiration")||expiries[0],stamp)});
   });
