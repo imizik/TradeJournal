@@ -422,7 +422,7 @@ def morning_view(session, day, now, briefing_id=None, config=None, calendar=None
 
 
 def weekdays_in_month(month, today):
-    """Weekdays of ``month`` (YYYY-MM) up to ``today``, newest first, for the calendar's Jo marks."""
+    """Weekdays of ``month`` (YYYY-MM) up to ``today``, newest first, for the month views."""
     first = date.fromisoformat(f"{month}-01")
     days, day = [], first
     while day.month == first.month and day <= today:

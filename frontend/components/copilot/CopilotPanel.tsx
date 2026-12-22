@@ -1074,6 +1074,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     const content = text.trim() || (shots.length ? IMAGE_PREFILL : "");
     if (openingMain || (current?.main_day && messages.length > current.message_count) || current?.main_at_capacity || !content || busy || running.current || !status?.enabled || attaching?.state === "busy") return;
     selection.current++;
+    desk?.onOpening?.(null); // a conversation still loading gives way to this message
     stopLanding();
     following.current = true; // the owner's own message: show it and follow the answer
     if (lookOnSend.current && look && shots.length < MAX_IMAGES) {
