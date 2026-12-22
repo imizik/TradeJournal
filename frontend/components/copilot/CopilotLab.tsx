@@ -631,7 +631,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // Fills waiting for their plan: one bar at the top of the symbol's thread, and "N fills to link" opening each in turn.
   const fills = useFillLinks(rows, pick, () => setRefresh(n => n + 1));
 
-  // The day's phase command: Prep the day before the open on a weekday, Close the day after 16:00 (New York clock).
+  // The day's phase command: Prep the day before the open on a weekday, Close the day after the close (``afterClose``).
   const [dayPhase, setDayPhase] = useState<"pre" | "close" | null>(null);
   useEffect(() => {
     const read = () => {
@@ -667,7 +667,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const [passed, setPassed] = useState<ReadonlySet<string>>(() => new Set()); // answered or skipped this visit
   const steps = dayPhase === "close" ? closeSteps(fills.waiting, passed) : [];
   const pass = useCallback((id: string) => setPassed(prev => new Set(prev).add(id)), []);
-  // "N of M done": every followed thread asked today (one per symbol) and, after 16:00, the fills to link. A skip is not done.
+  // "N of M done": every followed thread asked today (one per symbol) and, after the close, the fills to link. A skip is not done.
   const asked = new Map(rows.filter(r => r.close && r.symbol && !r.hidden).map(r => [r.symbol, !!r.close!.reviewed]));
   const fillsHere = dayPhase === "close" ? fills.answeredHere : 0;
   const tally = {
@@ -715,7 +715,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   useEffect(() => { if (answering && !steps.length) setAnswering(false); }, [answering, steps.length]); // eslint-disable-line react-hooks/set-state-in-effect -- the last answer ends the pass
 
   // The desk bar's phase action: before the open on a weekday, Arm today's plans (a checklist of the armed plans in the
-  // conversation pane; nothing is armed, sized or sent from it); after 16:00, Close the day.
+  // conversation pane; nothing is armed, sized or sent from it); after the close, Close the day.
   // Opening another thread leaves the checklist or the pass; Main chat arriving under Now (a first open, from no thread)
   // does not, so ?close=1's pass or an early Arm survives a Main chat that loads after it started.
   const lastThread = useRef<string | null>(null);
@@ -725,7 +725,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
     if (was !== null) { setArming(false); setAnswering(false); setDayList(false); }
   }, [thread?.id]);
   // The Day button (the top bar's, ⌘K's, D): Start the day before the open and through the session, Close the day after
-  // 16:00, one checklist in the conversation pane. Opening it reads nothing new and sends nothing (DayChecklist.tsx). It
+  // the close, one checklist in the conversation pane. Opening it reads nothing new and sends nothing (DayChecklist.tsx). It
   // is amber only while something is still to do: before the open until its list was opened today, after the close while
   // any close question or fill waits.
   const dayKind = dayPhase === "close" ? "close" : "start";

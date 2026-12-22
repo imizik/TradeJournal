@@ -782,6 +782,36 @@ def test_the_cut_line_is_thirty_percent_under_a_short_dated_position_s_first_buy
     assert len(fill_interrupts.cut_lines(option_fill(price=150, hhmm="13:00", expiration=WED), 105.0)) == 1  # 1 PM has passed
 
 
+@pytest.mark.parametrize("bought, expires, covered", [
+    (date(2026, 12, 24), date(2026, 12, 28), True),  # Christmas on the Friday
+    (date(2026, 12, 31), date(2027, 1, 4), True),
+    (date(2027, 1, 15), date(2027, 1, 19), True),  # a Monday holiday: Friday to Tuesday
+    (date(2026, 12, 24), date(2026, 12, 29), False),  # the session after next
+    (date(2026, 12, 23), date(2026, 12, 28), False),  # the 24th trades in between
+    (date(2026, 12, 14), date(2026, 12, 18), False),  # four plain weekdays
+])
+def test_a_next_session_expiry_over_a_holiday_weekend_is_short_dated(bought, expires, covered):
+    when = datetime.combine(bought, datetime.min.time()).replace(hour=10)
+    first = {**option_fill(price=310, expiration=expires), "executed_at": when}
+    assert fill_interrupts.short_dated(bought, expires) is covered
+    assert fill_interrupts.cut_line(first, []) == (pytest.approx(217.0) if covered else None)
+    add = {**first, "price": 150, "contracts": 8, "executed_at": when.replace(hour=11)}
+    assert fill_interrupts.size_by_adding(add, [first], 500.0) is covered
+
+
+def test_a_holiday_weekend_buy_still_gets_its_cut_line_on_the_morning_it_expires(engine, sent, monkeypatch):
+    # Bought Thursday December 24, its email read Monday the 28th before the open: four calendar days later.
+    monkeypatch.setenv("FILL_INTERRUPTS_ENABLED", "true")
+    monkeypatch.setenv("CUT_LINE_PINGS", "true")
+    thursday, monday = date(2026, 12, 24), date(2026, 12, 28)
+    fill(engine, ny("12:40", thursday), "AMD", option_type="call", strike=210, qty=2, price=150, expiration=monday)
+    clock = Clock(datetime.combine(monday, datetime.min.time(), tzinfo=ET).replace(hour=9, minute=35).timestamp())
+    interrupts = FillInterrupts(engine, Calendar(), clock=clock)
+    interrupts.run()
+    [row] = rows(engine)
+    assert (row.ticker, row.kinds) == ("AMD", "cut_line")
+
+
 def test_the_cut_line_needs_its_own_switch_and_the_interrupts(engine, world, sent, monkeypatch):
     clock, interrupts = world
     monkeypatch.setenv("CUT_LINE_PINGS", "true")  # without FILL_INTERRUPTS_ENABLED nothing runs it

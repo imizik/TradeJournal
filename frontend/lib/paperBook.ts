@@ -24,6 +24,8 @@ export type PaperPosition = {
   per_share: number; cash: number; basis: number; stock: number | null; note: string | null; stop: number | null; target: number | null;
   opened_at: number; status: "open" | "closed" | "expired"; closed_at: number | null; realized: number; legs: PaperLeg[];
   awaiting_close: boolean; mark?: PaperMark; verdict?: PaperVerdict;
+  /** Open positions: the cut line per share of a call or put bought short-dated (``paper_cut_line.cut_of``), else null. */
+  cut?: number | null;
   /** Whose idea it was (``mine`` for one recorded before sources) and the idea's id, if any. */
   source?: PaperSource; idea_id?: string | null;
   /** His own rules at the entry (null: entered before they were checked) and the outcome: followed, broken or unclear. */

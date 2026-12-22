@@ -270,6 +270,7 @@ def position(symbol: str, book: dict, today: date, adds: list[dict] | None = Non
     (``add_history``) and ``now``, a long option under its cost carries ``add_check``."""
     if not _ok(book):
         return None
+    from app.engine.fill_interrupts import short_dated
     out = []
     for p in book.get("positions") or []:
         if p.get("symbol") != symbol:
@@ -279,9 +280,11 @@ def position(symbol: str, book: dict, today: date, adds: list[dict] | None = Non
         if opt:
             row["option"] = opt
             try:
-                dte = (date.fromisoformat(str(opt.get("expiry"))) - today).days
+                expiry = date.fromisoformat(str(opt.get("expiry")))
+                dte = (expiry - today).days
+                short = dte <= SHORT_DATED_DAYS or short_dated(today, expiry)
             except ValueError:
-                dte = None
+                dte, short = None, False
             row["days_to_expiry"] = dte
             cut = p.get("_cut")
             if cut is not None:
@@ -297,7 +300,7 @@ def position(symbol: str, book: dict, today: date, adds: list[dict] | None = Non
             added = add_answer(symbol, p, dte, adds, now)
             if added is not None:
                 row["add_check"] = added
-            if (dte is not None and dte <= SHORT_DATED_DAYS and p.get("direction") == "long"
+            if (short and p.get("direction") == "long"
                     and isinstance(p.get("unrealized_pct"), (int, float)) and p["unrealized_pct"] < 0):
                 row["short_dated_red"] = True  # the leak the edge audit measured: never answered with "hold"
         out.append({k: v for k, v in row.items() if v is not None})

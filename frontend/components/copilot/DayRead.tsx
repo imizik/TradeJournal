@@ -8,7 +8,7 @@ import { afterClose, getDayRead, type DayRead as Read } from "@/lib/desk";
  * the owner's day, written once a day on the server from the day report's facts (realised and open P&L by account, what
  * had a plan, the one thing that cost or saved the most and why, one thing to do differently tomorrow), and Ask more to
  * carry the read and its facts into the conversation. Cost and noise are the point:
- * - nothing is asked before 16:00 New York on a weekday; after it, one ask on the first open, and the server keeps the
+ * - nothing is asked before the close (``afterClose``); after it, one ask on the first open, and the server keeps the
  *   read for the day, so a reload or a second tab gets the same read and no call;
  * - a second read only on his Refresh;
  * - a day with no fills and no plans is one grey line, a spent day's budget one grey line, and nothing asks for a rating.

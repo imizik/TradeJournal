@@ -1,7 +1,7 @@
 """His cut-line ping on his own paper options (docs/copilot-lab.md § Paper), so practice trades get the same nudge as
 real ones (``position_alerts``' deep-red alert, the one cut ping switched on in production since Dec 8, 2026).
 
-A paper call or put he bought with at most ``fill_interrupts.BUILT_DAYS`` calendar days to expiry has a cut line,
+A paper call or put he bought short-dated (``fill_interrupts.short_dated``) has a cut line,
 ``fill_interrupts.CUT_PCT`` under its own entry price (each paper buy is its own position, so its entry is its first
 buy). Once it has been held ``position_alerts.HOLD_MINUTES`` of the regular session (one from an earlier day always
 has) and its price is at or under that line, one PAPER ping, then another every
@@ -43,7 +43,7 @@ def cut_of(position: dict) -> float | None:
     if position["legs"][0]["action"] != "buy":
         return None
     opened = datetime.fromtimestamp(position["opened_at"], ET).date()
-    if not 0 <= (date.fromisoformat(position["expiry"]) - opened).days <= fill_interrupts.BUILT_DAYS:
+    if not fill_interrupts.short_dated(opened, date.fromisoformat(position["expiry"])):
         return None
     entry = abs(float(position["per_share"]))
     if entry <= 0:

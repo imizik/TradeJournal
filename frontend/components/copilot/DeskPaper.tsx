@@ -767,17 +767,6 @@ export default function DeskPaper({ book, failed, symbol, top = null, onPick }: 
   );
 }
 
-/** The cut line of a paper call or put bought with at most 3 calendar days to expiry: 30% under its own entry, rounded
- *  to the cent as the server's cut-line ping rounds it (``paper_cut_line.cut_of``); null for anything else. */
-export function paperCut(p: PaperPosition): number | null {
-  if (p.instrument !== "option" || !p.expiry || p.legs[0]?.action !== "buy") return null;
-  const opened = new Date(p.opened_at * 1000).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-  const days = (Date.parse(`${p.expiry}T00:00:00Z`) - Date.parse(`${opened}T00:00:00Z`)) / 86_400_000;
-  if (!(days >= 0 && days <= 3)) return null;
-  const entry = Math.abs(p.per_share);
-  return entry > 0 ? Math.floor(entry * 100 * 0.7 + 0.5 + 1e-9) / 100 : null;
-}
-
 /**
  * His open paper positions in the book, under the real ones (the phone's Positions and the laptop's Desk seat): one
  * line each with its PAPER mark, P&L from the desk's live ticks and, for a short-dated option, its cut line (amber once
@@ -793,7 +782,7 @@ export function PaperBookRows({ positions, selected, onSelect }: { positions: Pa
       <ul>
         {open.map(p => {
           const pnl = paperPnl(p, ticks);
-          const cut = paperCut(p);
+          const cut = p.cut ?? null;
           const now = tickFor(ticks, p.legs[0]?.quote)?.last ?? p.mark?.per_share ?? null;
           const under = cut != null && now != null && now <= cut + 1e-9;
           const contract = p.label.startsWith(`${p.symbol} `) ? p.label.slice(p.symbol.length + 1) : p.label;
@@ -829,7 +818,7 @@ export function PaperStripChips({ positions, selected, onSelect }: { positions: 
   const ticks = useDeskTicks(paperSymbols(open));
   return <>{open.map(p => {
     const pnl = paperPnl(p, ticks);
-    const cut = paperCut(p);
+    const cut = p.cut ?? null;
     const now = tickFor(ticks, p.legs[0]?.quote)?.last ?? p.mark?.per_share ?? null;
     const under = cut != null && now != null && now <= cut + 1e-9;
     const contract = p.label.startsWith(`${p.symbol} `) ? p.label.slice(p.symbol.length + 1) : p.label;

@@ -313,9 +313,11 @@ DEFAULT_HORIZON = "swing"
 
 
 def _after_close(now: float) -> bool:
-    """After 16:00 New York on a weekday; holidays and early closes are not known here, as in the decision bar."""
+    """After the regular close on a weekday: 16:00 New York, 13:00 on a published early close. Full holidays are not known
+    here. The page's own test (``frontend/lib/desk.ts`` ``afterClose``) turns at the same minute."""
+    from app.engine.factory_data import NYSE_EARLY_CLOSES
     local = datetime.fromtimestamp(now, ET)
-    return local.weekday() < 5 and local.hour >= 16
+    return local.weekday() < 5 and local.hour * 60 + local.minute >= NYSE_EARLY_CLOSES.get(local.date(), 16 * 60)
 
 
 def _horizons(rows: list[dict], horizons: dict[str, str]) -> None:

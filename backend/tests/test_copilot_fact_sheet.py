@@ -74,6 +74,15 @@ def test_a_short_dated_red_option_carries_its_cut_line():
     assert pos["days_to_expiry"] == 1 and pos["short_dated_red"] is True
 
 
+def test_a_holiday_weekend_s_next_session_is_flagged_like_any_short_dated_option():
+    from datetime import date
+    book = {"state": "ok", "positions": [{**BOOK["positions"][0], "option": {"side": "call", "strike": 95.0, "expiry": expiry}}
+                                         for expiry in ("2026-12-28", "2026-12-29")]}
+    monday, tuesday = fs.position("NBIS", book, date(2026, 12, 24))
+    assert (monday["days_to_expiry"], monday.get("short_dated_red")) == (4, True)
+    assert (tuesday["days_to_expiry"], tuesday.get("short_dated_red")) == (5, None)
+
+
 def test_a_longer_dated_or_green_option_is_not_flagged():
     book = {"state": "ok", "positions": [{**BOOK["positions"][0], "option": {"side": "call", "strike": 95.0, "expiry": "2026-12-18"},
                                           "_cut": None}, {**BOOK["positions"][0], "unrealized_pct": 4.0, "_cut": None}]}

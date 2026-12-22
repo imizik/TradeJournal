@@ -63,6 +63,10 @@ test("hour guard: waiting until the hour mark, then up, amber under the cut line
   expect(guardsFor(BOOK({ opened_at: "2026-12-04T10:00:00-05:00" }), "x", ny("2026-12-07T09:45:00"), true).hour).toEqual({ state: "under", at: "9:30" });
   // 4+ days to expiry: no hour guard.
   expect(guardsFor(BOOK({ expiry: "2026-12-18" }), "x", ny("2026-12-07T11:13:00"), false).hour).toBeNull();
+  // Four days away but the next session (Thursday December 24 to Monday the 28th): it has the cut line, so the hour too.
+  const holiday = BOOK({ opened_at: "2026-12-24T10:12:00-05:00", expiry: "2026-12-28", next_session: "2026-12-28", session_close: 780 });
+  expect(guardsFor(holiday, "x", ny("2026-12-24T11:13:00"), true).hour).toEqual({ state: "under", at: "11:12" });
+  expect(guardsFor({ ...holiday, expiry: "2026-12-29" }, "x", ny("2026-12-24T11:13:00"), true).hour).toBeNull();
   // After the close there is no hour left to watch.
   expect(guardsFor(book, "x", ny("2026-12-07T16:05:00"), true).hour).toBeNull();
   // A half day ends at the server's close: 13:05 is after it. A row still held from that day says nothing about the next.

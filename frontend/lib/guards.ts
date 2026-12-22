@@ -4,9 +4,9 @@
  * the book row, so the strip and the book say what the ping says, before and after it fires. Facts only: no advice.
  *
  * - Size: more than the server's cap (``SIZE_GUARD_CAP``, else ``SIZE_CAP``) dollars of open cost in a long option that expires the next trading day,
- *   or in one with 3 calendar days or less to expiry that was added to below cost (a lot bought under the average of the
- *   lots before it: "cut, don't add").
- * - Hour: a long option with 3 calendar days or less to expiry, bought today, one regular-session hour after the first
+ *   or in a short-dated one (3 calendar days or less to expiry, or expiring the next session) that was added to below cost
+ *   (a lot bought under the average of the lots before it: "cut, don't add").
+ * - Hour: a short-dated long option, bought today, one regular-session hour after the first
  *   buy (counted from 9:30 for a buy before the open), until the close; amber once the hour is up and it trades under its
  *   cut line. A position from an earlier session is past its hour: amber whenever it trades under its cut line (the
  *   phone's deep-red alert repeats then). The next trading day comes from the server's market calendar (``book.next_session``), so a holiday
@@ -99,10 +99,11 @@ export function guardsFor(book: DeskBook | undefined, instrument: string | null,
   const nextDay = book.next_session ? book.expiry === book.next_session : tradingDaysTo(book.expiry, now.day) === 1;
   if (book.size_cap != null && cap === SIZE_CAP) cap = book.size_cap;
   const days = daysTo(book.expiry, now.day);
+  const short = days >= 0 && (days <= SHORT_DATED_DAYS || nextDay);  // ``fill_interrupts.short_dated``
   // First in, first out, as a sale closes them and the phone ping counts: the journal's lots when they still add up
   // to what is held (Robinhood may hold a size the journal has not seen yet), else one lot at the average cost.
   const whole = !!book.lots && !!terms && Math.abs(book.lots.reduce((n, [q]) => n + q, 0) - terms.quantity) < 1e-6;
-  const added = whole && days >= 0 && days <= SHORT_DATED_DAYS && addedBelowCost(book.lots!);
+  const added = whole && short && addedBelowCost(book.lots!);
   if (terms && terms.scale === 100 && (nextDay || added)) {
     const lots = whole ? book.lots! : [[terms.quantity, terms.cost] as [number, number]];
     const cost = lots.reduce((n, [q, p]) => n + q * p, 0);
@@ -114,7 +115,7 @@ export function guardsFor(book: DeskBook | undefined, instrument: string | null,
   }
   let hour: Guards["hour"] = null;
   const opened = book.opened_at ? Date.parse(book.opened_at) : NaN;
-  if (Number.isFinite(opened) && days >= 0 && days <= SHORT_DATED_DAYS) {
+  if (Number.isFinite(opened) && short) {
     const first = nyParts(opened);
     if (first.day === now.day && now.minute < closeOn(book, now.day)) {  // after the close there is no hour left to watch
       const due = Math.max(first.minute, OPEN_MINUTE) + HOUR;
