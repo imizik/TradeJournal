@@ -1,5 +1,8 @@
 # Dots integration: delivery status and direction
 
+**Superseded.** The owner stopped using Jo on November 27, 2026; see the
+[current priority](../../CLAUDE.md#current-product-priority). What follows is the record.
+
 **Owner priority: Dots functionality first, selected October 11, 2026.**
 TradeJournal should be the place Isaac requests help, controls what Jo sees,
 and reviews her saved work. The [product priorities](../product-roadmap.md#selected-priorities--october-11-2026)

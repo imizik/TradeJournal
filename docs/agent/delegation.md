@@ -23,7 +23,8 @@ Use the cheapest worker whose output a check can verify, on whichever of the
 user's plans (Claude, Codex, Gemini) has usage to spare.
 
 - **Gemini** through Antigravity on the Mac: always sandboxed with no approval
-  bypass. A builder edits only its own throwaway worktree; the owner reads the
+  bypass. A builder edits only its own throwaway worktree with shell
+  commands refused; the owner reads the
   full patch and reruns the checks before opening a PR. A reader runs in plan
   mode for surveys and second opinions, checked against the code before use and
   never counted as a required review.

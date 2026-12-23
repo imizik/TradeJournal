@@ -10,7 +10,7 @@ source of truth; fix relevant documentation when behavior changes.
 Make the desk and exit pings earn their place: `/proof` and the Sunday leak bill
 should show whether the cut-line pings get followed and save money. Contract Lab
 and Market Lens are active work too (owner's choice, December 19, 2026). Jo and
-Dots are stopped; their documents only describe code that still exists. The
+Dots are stopped, so leave them off; their documents only describe code that still exists. The
 [end goal](docs/product-roadmap.md#end-goal--october-22-2026) sits above all of
 this. Add no new pages unless asked.
 
@@ -79,11 +79,14 @@ required checks land it; the Land workflow keeps armed branches current with
 `main`.
 Deploying `main`, restarts, upgrades and switching finished features on or off
 in production are pre-approved: do them without asking, and tell the user the
-switch's name. New features ship on by default.
-[Production steps](docs/agent/pr-review.md#production-steps) lists the exceptions.
+switch's name, even where an older document asks for separate approval. New
+features ship on by default.
+[Production steps](docs/agent/pr-review.md#production-steps) lists the
+exceptions, including anything during market hours.
 [User-gated changes](docs/agent/pr-review.md#user-gated-changes) (agent rules,
 CI and verification tooling, destructive data changes, auth/security, new
-spending, and weaker deployment safeguards) still require the user's approval
+spending, real broker orders, sending real data out, and weaker deployment
+safeguards) still require the user's approval
 and merge; never merge or arm auto-merge for them. Changes to this policy are
 user-gated.
 CI remains enabled for every PR; call work armed until the PR shows as merged,
