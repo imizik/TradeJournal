@@ -75,7 +75,8 @@ to loopback; Neon remains a pre-cutover recovery source. The cutover and
 recovery checks are recorded in [the deployment guide](../../deploy/README.md).
 The package also enables a daily verified application backup, an encrypted
 offsite backup timer when R2 credentials are configured, a Gmail-import
-timer (every five minutes in market hours, hourly otherwise), an 08:00/17:00 New York Sync Everything timer, and a
+timer (every five minutes from 09:00 to 16:55 New York on weekdays, hourly
+otherwise), an 08:00/17:00 New York Sync Everything timer, and a
 two-minute check that sends phone alerts through ntfy when any of them, the API
 or real-time Gmail stops working. The
 Gmail timer rebuilds trades only when it imported new fills and never starts
@@ -222,6 +223,13 @@ minute-bars call per 60-day window of fill dates; every indicator is derived
 locally from those bars. Adding a per-fill or per-indicator call reintroduces
 the hours-long backfills this replaced: on a free key every extra call per
 ticker costs about eight minutes across a 38-ticker week.
+
+Database-backed GET routes use synchronous handlers so a pooled connection wait
+does not block the API event loop (including `/health`). The research workspace GET
+is the exception because it may create a row. `tests/test_routes_off_event_loop.py`
+checks the route definitions. Postgres uses `max_overflow=40` so the default five
+pooled connections plus overflow allow up to 45 simultaneous connections per
+engine. Overflow connections close when returned.
 
 Frontend polling follows the same instinct: status/summary polls skip hidden
 tabs and idle at 30–60s. Keep new polling loops on that pattern, and avoid N+1

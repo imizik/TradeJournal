@@ -118,8 +118,8 @@ schema work. Preserve its backup, migration and market-hours safeguards.
   test suite writes to whatever `DATABASE_URL` resolves to, including the
   production VPS database.
 - A `DATABASE_URL` pointing at a hosted Postgres is a real database.
-  `resync-all` deletes fills; against any hosted database it refuses unless
-  the request names the target. Check `GET /health` to see which database you
+  `resync-all` rewrites changed imported fills and rematches rolls. Against any
+  hosted database it refuses unless the request names the target. Check `GET /health` to see which database you
   are on. (`rebuild-all` only recreates derived trades and is not destructive.)
 - Keep `docs/agent/` true when scope changes materially.
   `backend/tests/test_docs_links.py` fails when a document names a file or a

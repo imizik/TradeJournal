@@ -2149,6 +2149,12 @@ the remaining minutes and the signed relationship to the original ±0.5% levels 
 to or past each one. It preserves fractional cents at those boundaries. A new trade moves
 the marker only. It cannot reveal any earlier touch, reset the hour or refresh the odds.
 
+The frozen fit for Q1 2027 uses data through December 21, 2026.
+`backend/app/engine/lens_model.py` records the fit and its last eligible session
+(March 31, 2027). Subsequent sessions show the expiration instead of odds, including
+in Contract Lab. `backend/scripts/lens_refit.py` evaluates earlier quarters using only
+preceding data and writes the next quarter's coefficients.
+
 The marker requires a current active panel, a desk read within 20 seconds on the latest
 successful response, and a stock trade within 45 seconds during the same forecast hour.
 Missing or stale times, failed reads, review windows and expired forecasts suppress the marker.
@@ -3123,7 +3129,7 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
   entry (the stock's price at the fill), stop, target, break-even at expiry for a call or put (the strike plus the
   premium paid a share, less it for a put), days left, whether Close automatically is on and any working paper order;
   then **Stop / target**, **Trim**, **Close** (the Paper section's own close row) and **Note**. No Roll on paper.
-- **PAPER pings.** One Telegram message per paper event: a limit filled, an automatic exit, a stop or target touched
+- **PAPER pings.** One phone ping through `phone.send` per paper event: a limit filled, an automatic exit, a stop or target touched
   with the switch off (a touch noticed more than 10 minutes after its bar is recorded without one), or a cut-line ping
   (`backend/app/engine/paper_cut_line.py`, switch `PAPER_CUT_PINGS`, on unless `false`): the real book's deep-red rule
   on his own paper options, a short-dated call or put (`fill_interrupts.short_dated`), held an hour of the regular
@@ -5171,7 +5177,8 @@ all hit one position within minutes. Jo's senders (Codex) are not gated.
   entry or invalidation (one the owner set by hand on Charts, or confirmed in the
   lab without a plan role), the S1 setup scanner's push (`setup_scanner.py`), the
   Practice paper-trade pings (`paper.py`), and Jo's senders (Codex: stock watch,
-  conditional plans, market-watch wakes).
+  conditional plans, market-watch wakes). The setup scanner, Practice paper pings
+  and those Jo senders use `phone.ntfy_style`, so Web Push can carry them too.
 - **Budgets:** each kind from interrupt down has its own budget a New York day, so
   one kind spending its pings never takes another's (on October 29, 2026 the old
   shared pool was spent by 09:50 on prep, thesis watch, research and nudges, and
@@ -5182,7 +5189,7 @@ all hit one position within minutes. Jo's senders (Codex) are not gated.
   with Watch your day), `week_review` 1 (the automatic week review), `radar_setup` 4 (Radar
   single pings that carry a [setup card](radar.md#setup-cards-off-by-default),
   ranked just above `radar_event`), `radar_event` 4 (Radar's other single
-  pings), `radar_digest` 2, `thesis_watch` 2, `research` 1, `paper` 6 (his
+  pings), `radar_digest` 2, `thesis_watch` 2, `research` 1, `paper` 12 (his
   [paper book](#paper)'s PAPER pings), `paper_review` 1 (the Friday [paper review](#paper)), `self_check` 1 (the
   [open self-check](#open-self-check)'s line) `note_digest` 1 (the [Sunday digest](#notes-on-telegram)) `leak_bill` 1 (the Sunday leak bill, same section) and `close_note` 12 (the [voice journal](#notes-on-a-trade)'s ask for a note on each closed trade), ranked last. Before 09:30
   New York these kinds together also have `PING_PREOPEN_ALLOWANCE` (default 2)
