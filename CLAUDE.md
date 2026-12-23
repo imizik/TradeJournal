@@ -82,7 +82,7 @@ in production are pre-approved: do them without asking, and tell the user the
 switch's name, even where an older document asks for separate approval. New
 features ship on by default.
 [Production steps](docs/agent/pr-review.md#production-steps) lists the
-exceptions, including anything during market hours.
+exceptions, including skipping the market-hours hold.
 [User-gated changes](docs/agent/pr-review.md#user-gated-changes) (agent rules,
 CI and verification tooling, destructive data changes, auth/security, new
 spending, real broker orders, sending real data out, and weaker deployment
