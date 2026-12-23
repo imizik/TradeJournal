@@ -58,12 +58,9 @@ These recur. Grep for them across `docs/`, `README.md`, `AGENTS.md` and
 - **Module and symbol names** in prose, where a rename would not break a link.
 - **Dated status boards and headers.** `Checkpoint:`, "as of", "Plan only",
   "Design only", "built, not activated", "not yet observed live". Grep for
-  them; every one older than the range is suspect. The
-  [Dots delivery board](../../../docs/agent/dots-integration.md#current-delivery-board)
-  is the single status answer for Dots: bring its rows and checkpoint up to
-  date, and make a contract's header agree with its own later evidence
-  sections (activation notes are usually appended below a header that still
-  says "nothing is built").
+  them; every one older than the range is suspect. Make
+  a contract's header agree with its own later evidence sections: activation
+  notes are usually appended below a header that still says "nothing is built".
 
 ### 3. Read the code behind each claim, not the previous text
 

@@ -5,10 +5,7 @@ repository. This is an on-demand lookup, not a required reading list.
 `CLAUDE.md` is the working agreement for every coding agent and
 points here rather than restating this; `AGENTS.md` points at `CLAUDE.md`.
 
-**Current selection:** the desk plus exit pings, with the cut-line and leak-bill proof first (see `CLAUDE.md`). The October 11 [Dots functionality first](../product-roadmap.md#selected-priorities--october-11-2026) selection no longer directs work: Jo was stopped on November 27, 2026.
-The [Dots delivery board](dots-integration.md#current-delivery-board) owns what
-is built, activated, observed and accepted, and the next-work sequence. Check it
-before starting another roadmap slice.
+The current priority is in [CLAUDE.md](../../CLAUDE.md#current-product-priority).
 
 ## Core reference
 
@@ -21,14 +18,16 @@ before starting another roadmap slice.
 | [background-jobs.md](background-jobs.md) | You are touching queued work: the worker lanes, job ownership, or restart recovery |
 | [verification.md](verification.md) | Focused-check selection and on-demand coverage reference |
 | [pr-review.md](pr-review.md) | Risk classification: ordinary work needs no reviewer; broad/consequential review and CI readiness |
-| [codex-workflow.md](codex-workflow.md) | Optional bounded delegation in Codex; direct work with the selected model is the default |
-| [delegation.md](delegation.md) | Optional bounded delegation in Claude Code to the `engineer` worker |
+| [delegation.md](delegation.md) | Optional bounded delegation in Codex or Claude Code; direct work with the selected model is the default |
 | [roadmap.md](roadmap.md) | You want to know where the foundation stands, what it still lacks, and what is deliberately not being built |
 
-## Current Dots work
+## Dots and Jo (stopped)
 
-Rows on the delivery board with open gates. Each contract owns its scope,
-permissions and acceptance.
+The owner stopped using Jo on November 27, 2026, so nothing here is next work.
+Read these only when changing the code or services that remain; each contract
+still owns their permissions and isolation. The
+[delivery board](dots-integration.md#current-delivery-board) records what was
+built, activated and observed.
 
 | Document | Read it when |
 |---|---|
@@ -83,7 +82,7 @@ isolation. They are not new Dots work; each contract states its own open gate.
 | Document | Read it when |
 |---|---|
 | [../workflow-consolidation-roadmap.md](../workflow-consolidation-roadmap.md) | October 21 owner workflow: post-VWAP Dashboard simplification, Radar peer context in Charts, Macro implementation and optional position/review work; merged Dashboard/VWAP, later releases remain planning |
-| [../product-roadmap.md](../product-roadmap.md) | You need the current Dots-first cross-roadmap priorities or the future journal learning workflow |
+| [../product-roadmap.md](../product-roadmap.md) | You need the end goal, the dated record of past priorities, or the future journal learning workflow |
 | [../agentic-trading-roadmap.md](../agentic-trading-roadmap.md) | You want the proposed frozen-decision, alert and paper-review loop, grounded factory/thesis design and 30-day evidence goals; planning only |
 | [../radar.md](../radar.md) | You are working on Radar: the five-PR sequence, the quote recorder and its activation boundary |
 | [../radar-social-buzz-feasibility.md](../radar-social-buzz-feasibility.md) | You are considering a social-media or buzz signal for Radar: sources, costs, evidence, and the pre-registered test |

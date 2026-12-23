@@ -1,6 +1,6 @@
 ---
 name: risk-reviewer
-description: Review tier-2 changes before PR publication. Use separate invocations for general and focused risk review.
+description: Review tier-2 changes before merge. Use separate invocations for general and focused risk review.
 model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
