@@ -439,7 +439,7 @@ on ([operator note](../robinhood-order-fills.md)).
   reports these rows as `*_incomplete`.
 - Daily review is intentionally **not** part of "Sync Everything" or the Gmail
   push pipeline. Do not re-add it. It runs on request (the Daily Review button)
-  and from its own opt-in nightly timer (`app/jobs/plan_reviews.py`), both through the Anthropic API (`app/ai/api_runner.py`). The nightly run reviews only the latest trading day (when
+  and from its own opt-in nightly timer (`app/jobs/plan_reviews.py`), both through the [selected AI API](../copilot-lab.md#choosing-the-ai-provider) (`app/ai/api_runner.py`). The nightly run reviews only the latest trading day (when
   it has no review, gained trades since, or went stale) and never backfills:
   a past day gets a review from its own button. It stops when no API key is
   set. One trade's review (`app/ai/reviewer.py`, the trade

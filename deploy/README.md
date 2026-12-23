@@ -844,9 +844,10 @@ and [rewrite proxy documentation](https://nextjs.org/docs/app/api-reference/conf
 
 `tradejournal-plan-reviews.timer` writes the Daily Review for the latest
 trading day at 20:10 New York (after Sync Everything, enrichment, the options
-catch-up and the day's final minute bars), through the Anthropic API with
-`ANTHROPIC_API_KEY` from `backend.env`. It reviews that day when it has no review,
-gained trades since its review, or went stale; it never backfills older days,
+catch-up and the day's final minute bars), through the [selected AI API](../docs/copilot-lab.md#choosing-the-ai-provider) with
+the corresponding key (`OPENAI_API_KEY` or `ANTHROPIC_API_KEY`) from
+`backend.env`. It reviews that day when it has no review, gained trades since
+its review, or went stale; it never backfills older days,
 which get a review from their own Daily Review button. On its first run of a new
 month it also writes last month's monthly review. The buttons use the same API
 path. The last run's status is in `/var/lib/tradejournal/plan-reviews/status.json`,
@@ -866,7 +867,8 @@ a release from before this feature removes the units, so after rolling forward
 again, enable the timer once more. To stop the
 nightly reviews, `sudo systemctl disable --now tradejournal-plan-reviews.timer`.
 A failed call is recorded and the next run tries again. `TJ_PLAN_REVIEW_MODEL`
-(`claude-sonnet-5-5`) and `TJ_PLAN_REVIEW_TIMEOUT` (300 seconds) are optional.
+(Claude default `claude-sonnet-5-5`), and `TJ_PLAN_REVIEW_TIMEOUT` (300 seconds)
+are optional. OpenAI uses Sol for nightly reviews.
 Rolling back to a release before the API move needs `/etc/tradejournal/claude-plan.env`,
 so keep that file for a while.
 

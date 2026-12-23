@@ -1,5 +1,5 @@
 {
-  "commit": "658bb111c8a701d203675c396ef5192a81c36887",
-  "date": "2026-12-09",
-  "note": "Reconciled 4b31daf3..658bb111 (21 code commits, #962-#986). Fixed: copilot-lab's menu paragraph now lists More pages as Theses and Company Research (eight unused pages left on Dec 5, #968) and the folded menu carries phone notifications, not the plan streak (#968, #979); feature-map's Proof row adds the ping scorecard's cut-line coverage and the Exit habits and other evidence fold (#972, #974); proof columns add test_cut_ping_audit, test_leak_scoring, test_crowd, test_desk_notifications and the desk crowd and guards e2e specs. Left alone: the rework sandbox (#977, deploy/sandbox/README.md, outside this pass), the quick-entry study (#970, research notes); live switch states."
+  "commit": "35c3a50ad79e4206e34fdb15b1bb74b3c6625336",
+  "date": "2026-12-23",
+  "note": "Reconciled 658bb111..35c3a50ad (50 code commits, #985, #988-#1036). Corrected fill-resync and rebuild descriptions, selected AI provider paths and nightly review instructions, Codex strategy factory and drift automation, phone delivery and cut/paper rules, retired paper source and late-close scoring, thesis watch scope, Market Lens refit/expiration, and feature-map and verification evidence. Existing feature contracts already cover the Contract Lab, stock choices, replay, journal and chart redesigns. Live settings, private evidence and historical Dots delivery status were not checked."
 }

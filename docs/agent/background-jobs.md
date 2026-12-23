@@ -80,8 +80,9 @@ minute, stops after ten minutes and the next run continues.
 
 The full sync pipeline (Sync Everything, and the `tradejournal-sync-pipeline`
 timer at 08:00 and 17:00 New York) runs seven steps: Gmail import, the fill check, the trade
-rebuild (only when the import saved new fills), Polygon enrichment (queued, not
-waited on), Alpaca enrichment, path metrics, then `compute_outcomes`
+rebuild (when the import saved new fills, an expired option is still open or
+fills or newly matchable rolls remain unmatched), Polygon enrichment (queued,
+not waited on), Alpaca enrichment, path metrics, then `compute_outcomes`
 (`app/engine/outcomes.py`, [definitions](../analytics.md#outcomes)). The last
 step reads only the journal, the Radar file, stored minute sessions and the
 cached market calendar: no price provider or model call, nothing sent. It computes at most 400 new or incomplete
@@ -94,7 +95,7 @@ On worker startup and each idle poll:
   API crash. Gmail push notifications are queued even while another sync runs.
 - A running request whose local owner has died becomes **failed**, with an
   explanation that partial work may already be committed. It is never replayed
-  automatically. This also applies to destructive resyncs and paid reviews.
+  automatically. This also applies to confirmed resyncs and paid reviews.
 - Live owners are left alone. API restarts in external mode do not recover or
   execute jobs at all. Embedded mode uses the same ownership locks.
 - Legacy running rows without ownership require the explicit migration step
@@ -103,12 +104,12 @@ On worker startup and each idle poll:
 After an interrupted import or pipeline, inspect the failed run. Import again
 if needed, then explicitly **Rebuild trades / FIFO matching** before enrichment:
 fills may have committed before the interrupted pipeline reached its rebuild.
-An ordinary pipeline skips rebuilding when its own import saves no new fills
-and no open option is past its expiration.
-The API's level alert monitor also queues a `trade_rebuild` by itself, at most
-one at a time, when an open option is past its expiration (from 16:30 New York
-on its last day).
-Existing fill dedupe keys and FIFO rules are unchanged. A destructive resync
+An ordinary pipeline skips rebuilding when its own import saves no new fills,
+no open option is past its expiration and there are no unmatched fills or
+newly matchable rolls. The API's level alert monitor also queues a
+`trade_rebuild` by itself, at most one at a time, for those expired options
+(from 16:30 New York on its last day) or unmatched fills/rolls.
+Existing fill dedupe keys and FIFO rules are unchanged. A resync
 requires a new confirmed request; it is not a generic retry operation. Daily
 reviews may already have incurred provider charges before an interruption.
 

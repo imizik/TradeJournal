@@ -63,6 +63,7 @@ coverage reference below only to identify a relevant gap, not to expand the task
 | Deployment lint | `cd backend && ruff check --config pyproject.toml ../deploy` | Defects in release building and server-operation scripts |
 | Docs | `cd backend && pytest tests/test_docs_links.py -q` | A navigation document naming a file or a heading that no longer exists. It cannot see a claim that is merely untrue — for that, `.claude/skills/docs-drift/SKILL.md` |
 | Docs | `cd backend && pytest tests/test_docs_freshness.py -q` | That the drift pass above is overdue: it counts code commits since `docs/agent/last-reconciled.json` and warns past 30; it never fails CI, because the daily drift routine opens the pass as its own pull request. A marker naming no real commit still fails. It cannot check that the pass happened, only that someone was asked |
+| Database read routes | `cd backend && pytest tests/test_routes_off_event_loop.py -q` | Blocking database reads running on the API event loop (research workspace creation is the explicit exception) |
 | Import boundaries | `cd backend && pytest tests/test_import_boundaries.py -q` | A pure engine module reaching the network or database engine |
 | Backend tests | `cd backend && pytest -q` | FIFO reconstruction, email parsing, routes, Strategy Lab, historical TradingView parser/persistence/analysis and read-only route coverage, Webull, schema drift, independent metric validation, the Market Map port, the strategy factory on synthetic bars, the Charts routes, session calendar, history cache, stream and split-adjusted price basis on fixtures, and the import boundaries again |
 | Frontend typecheck | `cd frontend && npm run typecheck` | Type errors across app/, components/, lib/ |
@@ -81,7 +82,9 @@ disposable application environment. Pushes to `main` and
 manual runs always run the complete suite. The Land workflow
 (`.github/workflows/land.yml`) starts such manual runs itself after it merges
 `main` into an armed branch, because a push made with the workflow token starts
-no workflow. Browser pictures are posted on
+no workflow. `backend/tests/test_land.py` checks the narrow automated conflict
+ordering rule, including that replacements are refused before the model call.
+Browser pictures are posted on
 pull requests that change the frontend (see [browser tests](#browser-tests)).
 Postgres parity, migration-path and role checks are additional to the local
 script. `.github/workflows/deployment.yml` also
@@ -509,11 +512,11 @@ Be honest about this when reporting work:
   desktop and the phone, the five-second walkthrough, and Whisper on the
   VPS (model download, speed on two cores) are checked only by hand.
   The strategy factory's weekly run is tested with a stub idea model, stub
-  bars and a throwaway git repository with a bare remote; the Claude call, the
-  Alpaca fetch, the push to GitHub, the ntfy message and launchd itself are
-  proved only by a real weekly run. The documentation drift routine runs in
-  Anthropic's cloud and has no test here; whether its pass is any good is
-  judged in review of the pull request it opens.
+  bars and a throwaway git repository with a bare remote; the Codex call (or
+  selected API with `--use-api`), the Alpaca fetch, the push to GitHub, the ntfy
+  message and launchd itself are proved only by a real weekly run. The daily
+  documentation drift automation runs in Codex on the Mac; prose accuracy is
+  judged in review of the draft pull request it opens.
   `scripts/review_carry.sh`, which lets a clean review survive integrating
   main, is tested against a throwaway repository
   (`test_review_carry_script.py`). It proves only that the feature's own patch
