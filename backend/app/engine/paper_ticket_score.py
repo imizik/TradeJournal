@@ -103,7 +103,8 @@ def _sold_first_when_due(position: dict) -> bool:
     last = position["exits"][-1]
     if position["status"] == "expired" or position.get("exit_price") is None:
         return False
-    if position.get("exit_after_hour") and last["at"] - position["opened_at"] < 3600:
+    last_hour = last["at"] >= pb._close_moment(date.fromisoformat(position["expiry"])) - 3600  # the hold is off then
+    if position.get("exit_after_hour") and not last_hour and last["at"] - position["opened_at"] < 3600:
         return False
     leg = next(iter(last["legs_filled"].values()))
     return pb._price_exit_due(leg["bid"], leg["ask"], position["exit_price"])

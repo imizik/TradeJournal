@@ -209,3 +209,12 @@ def test_an_expired_trade_waiting_to_settle_is_said_not_called_open(db, market):
     buy_call(db, qty=1, exit_price=2.38)
     found = score.summary(db, EXPIRED)
     assert (found["closed"], found["open"], found["unsettled"]) == (0, 0, 1)
+
+
+def test_the_first_hour_hold_is_off_in_expiration_days_last_hour(db, market):  # noqa: F811
+    today, late = "NBIS261113C00100000", CLOSE - 3000
+    quote(market, 3.30, 3.40, now=late, name=today)
+    held = buy_call(db, qty=1, now=late, expiry="2026-11-13", exit_price=2.38, exit_after_hour=True)["filled"]["position_id"]
+    quote(market, 2.00, 2.10, now=late + 1200, name=today)
+    close(db, held, late + 1200)
+    assert score.summary(db, late + 1201)["timing"]["unmeasured"] == 1
