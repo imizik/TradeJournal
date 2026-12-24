@@ -81,6 +81,26 @@ def test_the_cap_counts_what_he_already_has_in_the_contract_open_and_working(db,
         buy_call(db, qty=1, exit_price=2.4)
 
 
+def test_a_spread_holding_the_same_contract_never_makes_room_under_the_cap(db, market):  # noqa: F811
+    c105 = "NBIS261120C00105000"
+    market.quotes = {CALL: q(CALL, 3.30, 3.40), c105: q(c105, 1.00, 1.10), "NBIS": q("NBIS", 98.0, 98.1, last=98.05)}
+    spread = {"symbol": "NBIS", "instrument": "spread", "option_type": "call", "expiry": "2026-11-20", "quantity": 2}
+    paper_book.open_order(db, {**spread, "long_strike": 100, "short_strike": 105, "order_key": key()}, NOW)
+    paper_book.place_limit(db, {**spread, "action": "open", "long_strike": 100, "short_strike": 105, "limit_price": 1.0, "order_key": key()}, NOW)
+    c95 = "NBIS261120C00095000"
+    market.quotes[c95] = q(c95, 6.00, 6.10)
+    paper_book.open_order(db, {**spread, "long_strike": 100, "short_strike": 95, "order_key": key()}, NOW)  # a credit
+    assert buy_call(db, qty=2, exit_price=2.4, now=NOW)["filled"]["ticket"] == {"cap": 1000.0, "held": 0}
+    with pytest.raises(paper_book.PaperError, match="Not even one fits"):
+        buy_call(db, qty=1, exit_price=2.4)
+
+
+def test_an_exit_that_rounds_to_nothing_is_no_exit(db, market):  # noqa: F811
+    for order in (lambda: buy_call(db, exit_price=0.00001), lambda: buy_call(db, stop=0.00001), lambda: limit(db, 3.2, exit_price=0.00001)):
+        with pytest.raises(paper_book.PaperError, match="at least"):
+            order()
+
+
 def test_the_exit_sells_all_that_is_left_at_the_bid_once_the_midpoint_reaches_it(db, market):  # noqa: F811
     position = buy_call(db, exit_price=2.38)["filled"]["position_id"]
     paper_book.close_order(db, {"position_id": position, "quantity": 1, "order_key": key()}, NOW + 10)

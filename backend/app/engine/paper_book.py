@@ -450,8 +450,9 @@ def ticket_info(spec: dict, positions: list[dict], working: list[dict]) -> dict 
     if spec["instrument"] != "option" or not ticket_rules_on():
         return None
     name = spec["legs"][0]["quote"]
-    held = sum(-p["basis_left"] for p in positions if p["status"] == "open" and p["legs"][0]["quote"] == name)
-    held += sum(o["reserve"] for o in working if o["status"] == "working" and o["side"] == "open" and o["legs"][0]["quote"] == name)
+    held = sum(-p["basis_left"] for p in positions if p["status"] == "open" and p["instrument"] == "option" and p["legs"][0]["quote"] == name)
+    held += sum(o["reserve"] for o in working if o["status"] == "working" and o["side"] == "open"
+                and o["instrument"] == "option" and o["legs"][0]["quote"] == name)
     return {"cap": fill_interrupts.size_cap(), "held": round(held, 2)}
 
 
@@ -469,6 +470,8 @@ def _ticket_exit(body: dict, spec: dict, ticket: dict | None, need: float, qty: 
                              + (f"The most you can buy is {most:,}." if most else "Not even one fits: pick a cheaper contract."), 409)
         if exit_price is None and stop is None:
             raise PaperError("Set your exit first: the option price or the stock price that gets you out.", 409)
+    if any(level is not None and level < 0.01 for level in ((exit_price, stop) if ticket is not None else (exit_price,))):
+        raise PaperError("An exit is at least $0.01.")
     if exit_price is not None and exit_price >= now_price - EPS:
         raise PaperError(f"The exit is a price under what the option is worth now ({_px(now_price)}).")
     return {"exit_price": exit_price, "exit_after_hour": exit_price is not None and body.get("exit_after_hour") is True,
