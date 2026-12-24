@@ -3054,7 +3054,7 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
   only when its ask is under the exit too, and with no bid it keeps waiting. "Not in the first hour" (`exit_after_hour`)
   holds it until an hour of the session has been held (the cut-line ping's clock), except in the last hour of
   expiration day. A stock-price exit is the close-at-stop/target switch, on from the fill (its target too). It cannot be
-  loosened: an option-price exit stays as set, and a stock-price one can move closer but not away, be cleared or be switched off; he can always sell sooner. The
+  loosened: an option-price exit stays as set, and a stock-price one can move closer but not away, be cleared or be switched off, and once the minute check has seen it hit, no edit to the stop or target calls the sale off; he can always sell sooner. The
   cut-line ping stays quiet for a position whose option-price exit is at or above the cut line. Shares, spreads, replay
   practice and positions bought before this are not covered. It says nothing about which exit is best: on his own past
   trades an instant 30% cut was about a coin flip after costs. Proof: `backend/tests/test_paper_ticket.py`,

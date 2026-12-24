@@ -89,9 +89,9 @@ test("phone positions show the account and the quantity left in the journal", as
   await expect(page.getByTestId("trade-size")).toContainText("6 contracts left");
   await expect(page.getByTestId("trade-size")).toContainText("10 opened · 4 trimmed");
   const trade = page.getByRole("region", { name: "Trade Summary" });
-  await expect(trade.getByText("$200", { exact: true })).toBeVisible();
-  await expect(trade.getByText("$300", { exact: true })).toBeVisible();
-  await expect(trade.getByText("$2000", { exact: true })).toBeVisible();
+  await expect(trade.getByText("$200.00", { exact: true })).toBeVisible();
+  await expect(trade.getByText("$300.00", { exact: true })).toBeVisible();
+  await expect(trade.getByText("$2,000.00", { exact: true })).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("trade-size-phone.png") });
   await trade.getByRole("link", { name: "Fill timeline" }).click();
   await expect(page.locator("#fills").getByRole("heading", { name: "Fill Timeline" })).toBeInViewport();

@@ -223,3 +223,14 @@ def test_a_zero_two_sided_market_has_no_mid(monkeypatch):
     }}}))
 
     assert tradier.get_quotes(["DEAD260710C00250000"])["DEAD260710C00250000"].mid is None
+
+
+def test_a_share_class_is_asked_with_tradiers_slash_and_answered_under_its_own_name(monkeypatch):
+    record = []
+    _serve(monkeypatch, _Response(payload={"quotes": {"quote": [
+        {"symbol": "AAPL", "last": 250.0}, {"symbol": "BRK/B", "last": 500.0}]}}), record=record)
+
+    quotes = tradier.get_quotes_once(["AAPL", "BRK.B"])
+
+    assert record[0]["data"]["symbols"] == "AAPL,BRK/B"  # Tradier knows no BRK.B
+    assert set(quotes) == {"AAPL", "BRK.B"} and quotes["BRK.B"].symbol == "BRK.B" and quotes["BRK.B"].last == 500.0

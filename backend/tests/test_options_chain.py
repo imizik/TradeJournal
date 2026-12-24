@@ -363,3 +363,9 @@ def test_tradier_option_field_names_appear_only_in_tradier_adapters():
 
     assert "engine/options_chain.py" in readers  # the scan sees the adapter, so it can see a leak
     assert readers <= TRADIER_ADAPTERS, f"read Tradier option fields outside an adapter: {sorted(readers - TRADIER_ADAPTERS)}"
+
+
+def test_a_share_class_is_asked_with_tradiers_slash(monkeypatch, client):
+    calls = _serve(monkeypatch, _Response(payload={"expirations": None}))
+    assert client.expirations("BRK.B") == []
+    assert "BRK/B" in str(calls[0]) and "BRK.B" not in str(calls[0])
