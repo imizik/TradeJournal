@@ -39,6 +39,7 @@ def q(symbol, bid, ask, now, last=None):
 
 @pytest.fixture
 def db(monkeypatch):
+    monkeypatch.setenv("PAPER_TICKET_RULES", "false")  # an exit first and a size cap: test_paper_ticket.py
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
     state = SimpleNamespace(quotes={}, marks={}, closes={})

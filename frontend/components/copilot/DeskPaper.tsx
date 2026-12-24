@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { deskGet, everyDeskMinute } from "@/lib/deskMinute";
 import { tickFor, useDeskTicks, type DeskTicks } from "@/lib/deskTicks";
 import {
-  PAPER_EVENT, PAPER_SOURCES, PaperRefused, SOURCE_WORD, cancelPaperOrder, orderWords, fillClose, fillOpen, isCredit, orderKey, paperPnl, paperSymbols, paperValue, placeLimitClose,
+  PAPER_EVENT, PAPER_SOURCES, PaperRefused, SOURCE_WORD, cancelPaperOrder, orderWords, fillClose, fillOpen, isCredit, orderKey, overCap, paperPnl, paperSymbols, paperValue, placeLimitClose,
   placeLimitOpen, previewClose, previewOpen, setPaperAuto, startPaper,
   type ChallengeRecord, type EquityRange, type PaperBook, type PaperChallenge, type PaperFill, type PaperOrder, type PaperPosition, type PaperSource, type PaperStats, type PaperWorkingOrder,
 } from "@/lib/paperBook";
@@ -94,6 +94,41 @@ function limitWords(limit: number, spread: boolean, pays: boolean, closing: bool
   return closing ? `Sells at the bid once the bid is ${n} or more` : `Buys at the ask once the ask is ${n} or less`;
 }
 
+/** The exit he sets before buying a call or put: the option's own price or the stock's. It sells by itself from the fill. */
+function ExitPicker({ kind, onKind, exitText, onExit, afterHour, onAfterHour, stopText, onStop, now, words }: {
+  kind: "option" | "stock"; onKind(kind: "option" | "stock"): void; exitText: string; onExit(text: string): void;
+  afterHour: boolean; onAfterHour(on: boolean): void; stopText: string; onStop(text: string): void;
+  /** What a contract costs a share now (the ask, or his limit), for the percent buttons. */
+  now: number | null; words: React.ReactNode;
+}) {
+  return (
+    <div data-testid="paper-exit" className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-medium">Get out if</span>
+        <div role="radiogroup" aria-label="Exit on" className="inline-flex rounded-md border text-xs">
+          {(["option", "stock"] as const).map(k => (
+            <button key={k} type="button" role="radio" aria-checked={kind === k} data-testid={`paper-exit-${k}`} onClick={() => onKind(k)}
+              className={cn("min-h-11 px-3 first:rounded-l-md last:rounded-r-md sm:min-h-8", kind === k ? "bg-violet-400/15 text-violet-100" : "text-muted-foreground hover:bg-secondary")}>{k === "option" ? "Option falls to" : "Stock hits"}</button>
+          ))}
+        </div>
+        {kind === "option" ? <>
+          <input aria-label="Paper exit (option price)" inputMode="decimal" placeholder="option $" value={exitText} onChange={e => onExit(e.target.value.replace(/[^\d.]/g, ""))} className={cn(INPUT, "w-20")} />
+          {now != null && [30, 50].map(p => (
+            <button key={p} type="button" data-testid={`paper-exit-${p}`} onClick={() => onExit((now * (1 - p / 100)).toFixed(2))} className={cn(BUTTON, "px-2")}>−{p}%</button>
+          ))}
+        </> : <input aria-label="Paper stop (stock price)" inputMode="decimal" placeholder="stock $" value={stopText} onChange={e => onStop(e.target.value)} className={cn(INPUT, "w-20")} />}
+      </div>
+      {kind === "option" && (
+        <label className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground sm:min-h-0">
+          <input type="checkbox" data-testid="paper-exit-hour" checked={afterHour} onChange={e => onAfterHour(e.target.checked)} className="h-4 w-4 accent-violet-400" />
+          Not in the first hour
+        </label>
+      )}
+      <p data-testid="paper-exit-words" className="text-[11px] text-muted-foreground">{words}</p>
+    </div>
+  );
+}
+
 /**
  * The Paper button: one tap reads a live quote and shows what the order would fill at. Market fills on paper at the
  * quote read then (the ask to buy, the bid to sell); Limit places a day order that fills once a fresh quote reaches its
@@ -102,6 +137,9 @@ function limitWords(limit: number, spread: boolean, pays: boolean, closing: bool
  * On an idea (Paper it on a copilot plan, a Radar setup or a scanner pick) ``source`` and ``ideaId`` record whose idea it
  * was, and the confirm opens prefilled from it; an idea without enough to place an order (``order`` null) shows the
  * button disabled with ``why``. ``strong``: the main action where it stands (a ticket in the desk's Paper mode).
+ *
+ * Buying a call or put asks for the exit first (``ExitPicker``: the option's own price, or the stock's) and keeps to his
+ * size cap; the fill button stays off until both hold, and the server refuses the same (``PAPER_TICKET_RULES``).
  *
  * The confirm is short: what it fills at, the quantity, Market or Limit and the button. His stop, target, note and rules
  * checklist fold behind one More line, which opens on its own when an idea prefilled any of them or when he has a
@@ -119,6 +157,9 @@ export function PaperButton({ order, quantity = 1, note = null, stop = null, tar
   const [words, setWords] = useState((note ?? "").slice(0, 280));
   const [stopText, setStopText] = useState(stop != null ? String(stop) : "");
   const [targetText, setTargetText] = useState(target != null ? String(target) : "");
+  const [exitKind, setExitKind] = useState<"option" | "stock">(stop != null ? "stock" : "option");
+  const [exitText, setExitText] = useState("");
+  const [afterHour, setAfterHour] = useState(false);
   const [preview, setPreview] = useState<PaperFill | null>(null);
   const [type, setType] = useState<"market" | "limit">("market");
   const [limitText, setLimitText] = useState("");
@@ -136,6 +177,8 @@ export function PaperButton({ order, quantity = 1, note = null, stop = null, tar
   const limitN = Number(limitText);
   const limitValid = limitText.trim() !== "" && limitN > 0;
   const spread = order?.instrument === "spread";
+  const isOption = order?.instrument === "option";
+  const exitN = exitText.trim() && Number(exitText) > 0 ? Number(exitText) : null;
   const credit = !!order && isCredit(order);
   const refuse = (e: unknown) => setError({ text: e instanceof Error ? e.message : "Not filled.", start: e instanceof PaperRefused && /Start a paper account/.test(e.message) });
 
@@ -153,7 +196,9 @@ export function PaperButton({ order, quantity = 1, note = null, stop = null, tar
   };
   const levels = () => {
     const level = (text: string) => text.trim() ? Number(text) : null;
-    return { note: words.trim() || null, stop: level(stopText), target: level(targetText), rule_answers: ticked,
+    const atOption = isOption && exitKind === "option";
+    return { note: words.trim() || null, stop: atOption ? null : level(stopText), target: level(targetText), rule_answers: ticked,
+      ...(atOption && exitN != null ? { exit_price: exitN, exit_after_hour: afterHour } : {}),
       // The idea's id as the book keeps it (letters, digits and _ . : -, at most 64), or none.
       ...(source !== "mine" ? { source, idea_id: ideaId?.replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 64) || null } : {}) };
   };
@@ -215,7 +260,18 @@ export function PaperButton({ order, quantity = 1, note = null, stop = null, tar
   // What his rules check: the most it can lose at entry (a market fill's need at the quote read, a limit's hold).
   const size = type === "market" ? (preview?.need_each != null && valid ? Math.round(preview.need_each * qtyN * 100) / 100 : null) : hold;
   const stopN = stopText.trim() && Number(stopText) > 0 ? Number(stopText) : null;
-  const entry = order && form ? { side: "paper" as const, instrument: order.instrument, expiry: order.instrument === "stock" ? null : order.expiry, size, stop: stopN } : null;
+  const entry = order && form ? { side: "paper" as const, instrument: order.instrument, expiry: order.instrument === "stock" ? null : order.expiry, size,
+    stop: isOption && exitKind === "option" ? exitN : stopN } : null;
+  // The ticket's rules on a call or put: an exit first, and no more than his cap in one contract.
+  const paying = type === "limit" ? (limitValid ? limitN : null) : preview ? Math.abs(preview.per_share) : null;
+  const exitSet = exitKind === "option" ? exitN != null && (paying == null || exitN < paying) : stopN != null;
+  const cap = overCap(preview?.ticket, paying != null ? paying * multiplier : null, valid ? qtyN : 1);
+  const blocked = isOption && !!preview?.ticket && (!exitSet || cap.over);
+  const exitWords = exitKind === "stock"
+    ? stopN != null ? <>Sells all of it by itself after {order?.symbol} touches {stopN}. You can move it closer later, not further away.</> : "Set it before you buy: the stock price that says you're wrong."
+    : exitN == null ? "Set it before you buy: the option price that gets you out."
+    : paying != null && exitN >= paying ? `That is not under the ${price(paying)} you'd pay.`
+    : <>Sells all of it by itself at the bid once the option is worth {price(exitN)} or less{paying != null && valid && <>, about −{usd((paying - exitN) * multiplier * qtyN)}</>}{afterHour && ". It waits until you've held an hour (on expiration day it also works in the last hour)"}. Checked once a minute, so a fast drop can fill lower.</>;
   return (
     <div data-testid="paper-confirm" className="w-full space-y-2 rounded-md border border-dashed border-violet-400/50 p-2.5">
       <p className="flex flex-wrap items-center gap-x-1 text-[11px]"><ModeMark mode="paper" />{source !== "mine" && <span data-testid="paper-idea" className="text-muted-foreground">· {SOURCE_WORD[source]}&apos;s idea{order ? `: ${orderWords(order)}` : ""}</span>}</p>
@@ -236,6 +292,14 @@ export function PaperButton({ order, quantity = 1, note = null, stop = null, tar
               </label>
             )}
           </div>
+          {cap.over && preview?.ticket && (
+            <p role="alert" data-testid="paper-cap" className="flex flex-wrap items-center gap-2 text-xs text-amber-300">
+              <span>Over your {usd(preview.ticket.cap)} cap on one contract{preview.ticket.held > 0 && <> (you already have {usd(preview.ticket.held)} in it)</>}. {cap.most > 0 ? `The most you can buy is ${cap.most}.` : "Not even one fits: pick a cheaper contract."}</span>
+              {cap.most > 0 && <button type="button" data-testid="paper-cap-use" onClick={() => setQty(String(cap.most))} className={BUTTON}>Use {cap.most}</button>}
+            </p>
+          )}
+          {isOption && <ExitPicker kind={exitKind} onKind={setExitKind} exitText={exitText} onExit={setExitText} afterHour={afterHour} onAfterHour={setAfterHour}
+            stopText={stopText} onStop={setStopText} now={paying} words={exitWords} />}
           {type === "market" && preview ? (
             <p className="text-[11px] text-muted-foreground">Fill on paper re-reads the quote and fills at that moment&apos;s {Object.values(preview.legs).length > 1 ? "natural price" : "ask"}. {preview.buying_power != null && preview.need_each != null && valid && <>Paper buying power after: {preview.buying_power - preview.need_each * qtyN < 0 ? "−" : ""}{usd(preview.buying_power - preview.need_each * qtyN)}{preview.buying_power - preview.need_each * qtyN < 0 ? " (not enough)" : ""}.</>}</p>
           ) : (
@@ -243,17 +307,17 @@ export function PaperButton({ order, quantity = 1, note = null, stop = null, tar
           )}
           <div className="flex flex-wrap items-center gap-2">
             {type === "market"
-              ? <SwipeToSubmit testId="paper-fill" label="Fill on paper" onSubmit={fill} disabled={!valid || !preview} busy={busy} />
-              : <SwipeToSubmit testId="paper-place-limit" label="Place limit on paper" onSubmit={place} disabled={!valid || !limitValid} busy={busy} />}
+              ? <SwipeToSubmit testId="paper-fill" label="Fill on paper" onSubmit={fill} disabled={!valid || !preview || blocked} busy={busy} />
+              : <SwipeToSubmit testId="paper-place-limit" label="Place limit on paper" onSubmit={place} disabled={!valid || !limitValid || blocked} busy={busy} />}
             <button type="button" onClick={close} className={QUIET}>Cancel</button>
             <button type="button" data-testid="paper-more" aria-expanded={more} onClick={() => setMore(m => !m)}
-              className={cn(QUIET, "ml-auto")}>{more ? "Less" : "More"}: stop, target, note, your rules{!more && broken > 0 && <span className="ml-1 text-amber-300">· breaks {broken}</span>}</button>
+              className={cn(QUIET, "ml-auto")}>{more ? "Less" : "More"}: {isOption ? "" : "stop, "}target, note, your rules{!more && broken > 0 && <span className="ml-1 text-amber-300">· breaks {broken}</span>}</button>
           </div>
           <div data-testid="paper-more-fields" hidden={!more} className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">Stop
+              {!isOption && <label className="flex items-center gap-1.5 text-xs text-muted-foreground">Stop
                 <input aria-label="Paper stop (stock price)" inputMode="decimal" placeholder="stock $" value={stopText} onChange={e => setStopText(e.target.value)} className={cn(INPUT, "w-20")} />
-              </label>
+              </label>}
               <label className="flex items-center gap-1.5 text-xs text-muted-foreground">Target
                 <input aria-label="Paper target (stock price)" inputMode="decimal" placeholder="stock $" value={targetText} onChange={e => setTargetText(e.target.value)} className={cn(INPUT, "w-20")} />
               </label>
@@ -410,13 +474,17 @@ function WorkingOrders({ orders }: { orders: PaperWorkingOrder[] }) {
   );
 }
 
+/** An option's own exit in words: "Sells at 2.38 or less, after the first hour". */
+export const exitWords = (p: Pick<PaperPosition, "exit_price" | "exit_after_hour">) =>
+  p.exit_price == null ? null : `Sells by itself at ${price(p.exit_price)} or less${p.exit_after_hour ? ", after the first hour" : ""}`;
+
 /** The position's stop and target, the "Close automatically at stop/target" switch (off by default, so whether he kept
  *  his stop still means something), and what touched. */
 function Levels({ p }: { p: PaperPosition }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const has = p.stop != null || p.target != null;
-  if (!has && !p.note) return null;
+  if (!has && !p.note && p.exit_price == null) return null;
   const flip = async (on: boolean) => {
     setBusy(true); setError(null);
     try { await setPaperAuto(p.id, on); } catch (e) { setError(e instanceof Error ? e.message : "Not changed."); } finally { setBusy(false); }
@@ -424,6 +492,7 @@ function Levels({ p }: { p: PaperPosition }) {
   const touched = Object.entries(p.touched ?? {}).map(([level, when]) => `${level} touched ${at(when!)}`);
   return (
     <div className="space-y-1 px-3 pb-1.5 text-[11px] text-muted-foreground">
+      {p.exit_price != null && <p data-testid="paper-exit-line" className="text-violet-100">{exitWords(p)} (option price)</p>}
       {(has || p.note) && <p className="truncate">{p.stop != null && <>Stop {p.stop} </>}{p.target != null && <>· Target {p.target} </>}{p.note && <>· {p.note}</>}</p>}
       {has && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
@@ -795,6 +864,7 @@ export function PaperBookRows({ positions, selected, onSelect }: { positions: Pa
                     <span className="text-sm font-semibold">{p.symbol}</span>
                     <span className="min-w-0 truncate text-xs tabular-nums text-muted-foreground">{contract} ×{p.remaining}</span>
                   </span>
+                  {p.exit_price != null && <span data-testid="book-paper-exit" className="block text-[11px] tabular-nums text-violet-200">{exitWords(p)}</span>}
                   {cut != null && <span data-testid="book-paper-cut" className={cn("block text-[11px] tabular-nums", under ? "font-semibold text-amber-300" : "text-muted-foreground")}>
                     {under ? `Under your cut line ${cut.toFixed(2)}` : `Cut line ${cut.toFixed(2)}`}{now != null ? ` · now ${price(now)}` : ""}</span>}
                 </span>

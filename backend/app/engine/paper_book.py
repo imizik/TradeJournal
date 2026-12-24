@@ -28,6 +28,14 @@ whether he is right.
   closes anything by itself: touches of the new levels are looked for only from the change on (a ``touch`` or
   ``trigger`` is keyed to the change, ``_level_key``), and a trigger found before the change no longer acts. Whether a
   touch sells is still the switch's to decide.
+- **The ticket's rules** (``ticket_rules_on``, switch ``PAPER_TICKET_RULES``, on unless ``false``). Buying a single call or
+  put is refused without an exit, and refused when it takes what he has in that contract (open and working paper buys)
+  over his size cap (``fill_interrupts.size_cap``, $1,000 unless ``SIZE_GUARD_CAP`` says otherwise). The exit is a price
+  of the option itself (``exit_price``) or a stock-price stop, and it is in place from the fill: the position's switch
+  starts on. An ``exit_price`` sells all that is left at the bid on the first fresh quote whose midpoint is at or under it
+  (``_try_priced_exit``, once a minute); with ``exit_after_hour`` not in the first hour held, except in the last hour of its
+  expiration day. A stock-price exit can be moved closer but not further away, removed or switched off. Shares and
+  spreads are not covered.
 - **Expiry.** An option or spread still open after its expiration's close settles at intrinsic value from the
   underlying's regular-session close (``_close_for``: the stored close, else one daily-history read through the feed).
 - **Append-only.** Every fill is a ``PaperEvent``; a position is their fold, so nothing is ever edited. An order's life
@@ -50,6 +58,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
@@ -57,7 +66,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
-from app.engine import desk_ticket, trading_rules
+from app.engine import desk_ticket, fill_interrupts, trading_rules
 from app.engine import scanner_rules as rules
 from app.engine.chart_math import ET
 from app.engine.level_alerts import LATENESS
@@ -385,6 +394,9 @@ def switches(events: list[PaperEvent]) -> dict[str, dict]:
     """Each position's "Close automatically at stop/target" switch: its newest setting (off when never set), the event
     that set it and when."""
     out: dict[str, dict] = {}
+    for event in events:
+        if event.kind == "open" and json.loads(event.data_json).get("auto"):  # on from the fill (the ticket's rules)
+            out[str(event.position_id)] = {"on": True, "id": str(event.id), "at": _epoch(event.effective_at)}
     for event in sorted((e for e in events if e.kind == "auto"), key=lambda e: (e.effective_at, e.recorded_at, str(e.id))):
         out[str(event.position_id)] = {"on": bool(json.loads(event.data_json).get("on")), "id": str(event.id),
                                        "at": _epoch(event.effective_at)}
@@ -424,6 +436,53 @@ def _levels(body: dict, bias: str, stock: float | None) -> tuple[float | None, f
             if level is not None and (level >= stock if below else level <= stock):
                 raise PaperError(f"For this trade the {name} is a stock price {'below' if below else 'above'} {stock:g}.")
     return stop, target
+
+
+# --- the ticket's rules: a size cap and an exit before the buy ---------------------------------------------------------
+
+def ticket_rules_on() -> bool:
+    return os.environ.get("PAPER_TICKET_RULES", "true").strip().lower() != "false"
+
+
+def ticket_info(spec: dict, positions: list[dict], working: list[dict]) -> dict | None:
+    """The size cap on one contract and what he already has in it (open paper positions at cost plus working buys), for
+    a single call or put while the ticket's rules are on; None for anything else."""
+    if spec["instrument"] != "option" or not ticket_rules_on():
+        return None
+    name = spec["legs"][0]["quote"]
+    held = sum(-p["basis_left"] for p in positions if p["status"] == "open" and p["legs"][0]["quote"] == name)
+    held += sum(o["reserve"] for o in working if o["status"] == "working" and o["side"] == "open" and o["legs"][0]["quote"] == name)
+    return {"cap": fill_interrupts.size_cap(), "held": round(held, 2)}
+
+
+def _ticket_exit(body: dict, spec: dict, ticket: dict | None, need: float, qty: int, stop, target, now_price: float) -> dict:
+    """The order's own exit fields, after the ticket's rules: refused over the size cap or with no exit. ``now_price`` is
+    what the option is worth now (its midpoint; a limit order's own price), which its exit price must be under."""
+    exit_price = _money(body.get("exit_price"))
+    if exit_price is not None and spec["instrument"] != "option":
+        raise PaperError("Only a single call or put takes an exit at the option's own price.")
+    if ticket is not None:
+        if ticket["held"] + need > ticket["cap"] + 0.005:
+            most = max(0, int((ticket["cap"] - ticket["held"]) / (need / qty) + EPS))
+            already = f" on top of the {usd(ticket['held'])} you already have in it" if ticket["held"] > 0 else ""
+            raise PaperError(f"Over your {usd(ticket['cap'])} cap on one contract: this is {usd(need)}{already}. "
+                             + (f"The most you can buy is {most:,}." if most else "Not even one fits: pick a cheaper contract."), 409)
+        if exit_price is None and stop is None:
+            raise PaperError("Set your exit first: the option price or the stock price that gets you out.", 409)
+    if exit_price is not None and exit_price >= now_price - EPS:
+        raise PaperError(f"The exit is a price under what the option is worth now ({_px(now_price)}).")
+    return {"exit_price": exit_price, "exit_after_hour": exit_price is not None and body.get("exit_after_hour") is True,
+            "auto": ticket is not None and (stop is not None or target is not None), "ticket": ticket is not None}
+
+
+def _exit_level(order: dict) -> float | None:
+    """The exit his "a stop set before entry" rule looks for: the stock-price stop, else the option's own exit price."""
+    return order.get("stop") if order.get("stop") is not None else order.get("exit_price")
+
+
+def _stop_is_the_exit(position: dict) -> bool:
+    """A position bought under the ticket's rules whose exit is its stock-price stop: it can only be moved closer."""
+    return bool(position.get("ticket")) and position.get("exit_price") is None and position.get("stop") is not None
 
 
 def _source(body: dict) -> dict:
@@ -513,22 +572,27 @@ def open_order(db: Session, body: dict, now: float, preview: bool = False, phone
     stop, target = _levels(body, spec["bias"], stock)
     cash = round(per * spec["multiplier"] * qty, 2)
     events = _events(db, run)
-    book = account(run, fold(events), orders(events))
+    positions, placed = fold(events), orders(events)
+    book = account(run, positions, placed)
+    ticket = ticket_info(spec, positions, placed)
     held = round(spec["width"] * spec["multiplier"] * qty, 2) if spec["credit"] else 0.0
     need = round(held - cash, 2)  # a debit: what it costs; a credit spread: the width held less the credit taken in
     if need > book["buying_power"] + 0.005:
         raise PaperError(f"Not enough paper buying power: this needs {usd(need)} and you have {usd(book['buying_power'])}.", 409)
     data = {**spec, "quantity": qty, "per_share": per, "cash": cash, "legs_filled": fill["legs"], "stock": stock,
             "note": note, "stop": stop, "target": target, **origin}
-    if not preview:  # his rules at the fill: a broken one is recorded, never a refusal
+    if not preview:
+        leg = next(iter(fill["legs"].values()))
+        data.update(_ticket_exit(body, spec, ticket, need, qty, stop, target, round((leg["bid"] + leg["ask"]) / 2, 4)))
+        # his rules at the fill: a broken one is recorded, never a refusal
         answers = None if phone else trading_rules.answers_of(body.get("rule_answers"))
-        data["rules"] = _rules_at(db, trading_rules.current(db), answers, spec, need, stop, fill["quoted_at"], events, run)
+        data["rules"] = _rules_at(db, trading_rules.current(db), answers, spec, need, _exit_level(data), fill["quoted_at"], events, run)
         for rule in data["rules"]:
             if phone and rule["status"] == "ask":
                 rule["reason"] = PHONE_UNANSWERED
     result = {"label": spec["label"], "quantity": qty, "per_share": per, "cash": cash, "quoted_at": fill["quoted_at"],
               "legs": fill["legs"], "stock": stock, "buying_power_after": round(book["buying_power"] - need, 2),
-              "buying_power": book["buying_power"], "need_each": round(need / qty, 4)}
+              "buying_power": book["buying_power"], "need_each": round(need / qty, 4), "ticket": ticket}
     if preview:
         return {"preview": result}
     position_id = uuid.uuid4()
@@ -645,10 +709,13 @@ def place_limit(db: Session, body: dict, now: float, preview: bool = False) -> d
     reserve = 0.0 if closing else round((limit if pays else spec["width"] - limit) * spec["multiplier"] * qty, 2)
     if reserve > book["buying_power"] + 0.005:
         raise PaperError(f"Not enough paper buying power: this limit holds {usd(reserve)} and you have {usd(book['buying_power'])}.", 409)
+    ticket = None if closing else ticket_info(spec, positions, working)
+    if not closing and not preview:
+        extra.update(_ticket_exit(body, spec, ticket, reserve, qty, stop, target, limit))
     data = {**spec, **extra, "side": "close" if closing else "open", "pays": pays, "limit": limit, "quantity": qty,
             "reserve": reserve, "expires_at": expires}
     shown = {"label": spec["label"], "quantity": qty, "limit": limit, "pays": pays, "reserve": reserve, "expires_at": expires,
-             "buying_power": book["buying_power"], "buying_power_after": round(book["buying_power"] - reserve, 2)}
+             "buying_power": book["buying_power"], "buying_power_after": round(book["buying_power"] - reserve, 2), "ticket": ticket}
     if preview:
         return {"preview": shown}
     key = _key(body)
@@ -698,6 +765,9 @@ def set_auto(db: Session, body: dict, now: float) -> dict:
     if bool(current and current["on"]) == on:
         db.rollback()
         return {"auto": on}
+    if not on and _stop_is_the_exit(position):
+        db.rollback()
+        raise PaperError("This stop is the exit you set before buying, so it stays on. You can sell sooner.", 409)
     _store(db, run, uuid.UUID(position_id), "auto", f"auto:{_key(body)}", now, {"on": on})
     return {"auto": on}
 
@@ -730,6 +800,8 @@ def set_levels(db: Session, body: dict, now: float) -> dict:
         long = position["bias"] == "long"
         if stop is not None and target is not None and (target <= stop if long else target >= stop):
             raise PaperError(f"For this trade the target is a stock price {'above' if long else 'below'} the stop.")
+        if _stop_is_the_exit(position) and (stop is None or (stop < position["stop"] if long else stop > position["stop"])):
+            raise PaperError(f"Your exit at {_px(position['stop'])} was set before buying: it can move closer, not further away.", 409)
     except PaperError:
         db.rollback()
         raise
@@ -831,10 +903,11 @@ def _try_limit(db: Session, order: dict, quotes: dict, now: float, floor: float 
         data = {**{k: order[k] for k in SPEC_KEYS}, "quantity": qty, "per_share": per, "cash": cash, "legs_filled": fill["legs"],
                 "stock": stock, "note": order.get("note"), "stop": order.get("stop"), "target": order.get("target"),
                 "source": order.get("source") or "mine", "idea_id": order.get("idea_id"),
-                "order_id": order["id"], "limit": order["limit"]}
+                "order_id": order["id"], "limit": order["limit"],
+                **{k: order.get(k) for k in ("exit_price", "exit_after_hour", "auto", "ticket")}}
         if order.get("rules_set") is not None:
             need = round((order["width"] * order["multiplier"] * qty if order["credit"] else 0.0) - cash, 2)
-            data["rules"] = _rules_at(db, order["rules_set"], order.get("rule_answers") or {}, order, need, order.get("stop"),
+            data["rules"] = _rules_at(db, order["rules_set"], order.get("rule_answers") or {}, order, need, _exit_level(order),
                                       fill["quoted_at"], events, run, skip=order["id"])
         kind, position_id = "open", uuid.UUID(order["id"])
     key = f"fill:{order['id']}"
@@ -902,8 +975,60 @@ def _try_exit(db: Session, position: dict, trigger: dict, quotes: dict, now: flo
             "filled": {"label": current["label"], "quantity": qty, "per_share": per, "cash": cash, "pnl": pnl, "auto": level}}
 
 
+def _priced_exits(positions: dict[str, dict], now: float, regular: tuple[int, int] | None) -> list[dict]:
+    """The open options whose own exit price is to be judged now: past the first hour held when he asked for that,
+    except in the last hour of the contract's expiration day."""
+    from app.engine import paper_cut_line
+    today = _ny_day(now).isoformat()
+    out = []
+    for p in positions.values():
+        if p["status"] != "open" or p.get("exit_price") is None or regular is None or p["expiry"] < today:
+            continue
+        last_hour = p["expiry"] == today and now >= regular[1] - 3600
+        if p.get("exit_after_hour") and not last_hour and not paper_cut_line._held_enough(p, now, regular[0]):
+            continue
+        out.append(p)
+    return out
+
+
+def _try_priced_exit(db: Session, position: dict, quotes: dict, now: float, floor: float | None = None) -> dict | None:
+    """Sell all that is left at the bid once the option's midpoint is at or under his exit price, on a quote from after
+    the buy. A quote too wide to judge (``position_alerts.MAX_SPREAD`` of its midpoint) counts only when its ask is under
+    the exit too, and with nobody bidding there is no sale: it is looked at again the next minute."""
+    from app.engine import position_alerts
+    exit_price = position["exit_price"]
+    try:
+        fill = price(position, quotes, now, closing=True, since=max(position["opened_at"], floor or 0.0))
+    except PaperError:
+        return None
+    leg = next(iter(fill["legs"].values()))
+    bid, ask = leg["bid"], leg["ask"]
+    mid = (bid + ask) / 2
+    if bid <= 0 or mid > exit_price + EPS or ((ask - bid) / mid > position_alerts.MAX_SPREAD and ask > exit_price + EPS):
+        return None
+    run = current_run(db, lock=True)
+    current = next((p for p in fold(_events(db, run)) if p["id"] == position["id"]), None)
+    if current is None or current["status"] != "open":
+        db.rollback()
+        return None
+    qty = current["remaining"]
+    cash = round(bid * current["multiplier"] * qty, 2)
+    pnl = round(cash + current["basis_left"], 2)
+    key = f"pricedexit:{current['id']}"
+    data = {"quantity": qty, "per_share": bid, "cash": cash, "legs_filled": fill["legs"], "stock": _stock_price(current, quotes),
+            "auto": "exit", "reference": exit_price, "condition_at": fill["quoted_at"], "mid": round(mid, 4)}
+    if not _store(db, run, uuid.UUID(current["id"]), "close", key, fill["quoted_at"], data):
+        return None
+    _tidy(db, run, now)
+    return {"source": key, "symbol": current["symbol"], "title": f"PAPER · {current['symbol']} sold at your exit",
+            "body": (f"Paper, not real money. {current['label']} fell to {_px(round(mid, 4))}; your exit was {_px(exit_price)}. "
+                     f"{_did(current, qty, bid, fill['legs'], fill['quoted_at'], True)}: {'made' if pnl >= 0 else 'lost'} {usd(abs(pnl))}."),
+            "filled": {"label": current["label"], "quantity": qty, "per_share": bid, "cash": cash, "pnl": pnl, "auto": "exit"}}
+
+
 def _execute(db: Session, now: float, only: str | None = None) -> list[dict]:
-    """Check each working limit (or ``only`` that one) and each triggered automatic exit against one quote read."""
+    """Check each working limit (or ``only`` that one), each triggered automatic exit and each option's own exit price
+    against one quote read."""
     run = current_run(db)
     if run is None or not _market_open(now):
         return []
@@ -911,20 +1036,22 @@ def _execute(db: Session, now: float, only: str | None = None) -> list[dict]:
     positions = {p["id"]: p for p in fold(events)}
     working = [o for o in orders(events) if o["status"] == "working" and (only is None or o["id"] == only)]
     exits = [] if only else _pending_exits(events, positions)
-    if not working and not exits:
+    _phase, regular = _window(now)
+    priced = [] if only else _priced_exits(positions, now, regular)
+    if not working and not exits and not priced:
         return []
-    symbols = {leg["quote"] for spec in [*working, *(p for p, _ in exits)] for leg in spec["legs"]}
-    symbols |= {spec["symbol"] for spec in [*working, *(p for p, _ in exits)]}
+    specs = [*working, *(p for p, _ in exits), *priced]
+    symbols = {leg["quote"] for spec in specs for leg in spec["legs"]} | {spec["symbol"] for spec in specs}
     try:
         quotes = _live_quotes(sorted(symbols))
     except PaperError as exc:
         for o in working:
             _checks[o["id"]] = {"at": now, "quoted_at": None, "natural": None, "issue": str(exc)}
         return []
-    _phase, regular = _window(now)
     floor = float(regular[0]) if regular else None  # a quote from before the open never fills an order working at it
     out = [found for o in working if (found := _try_limit(db, o, quotes, now, floor))]
     out += [found for position, trigger in exits if (found := _try_exit(db, position, trigger, quotes, now, floor))]
+    out += [found for position in priced if (found := _try_priced_exit(db, position, quotes, now, floor))]
     return out
 
 
@@ -1154,6 +1281,10 @@ def verdict(position: dict) -> dict:
     stop, target = position.get("stop"), position.get("target")
     stock = position["exits"][-1].get("stock") if position["exits"] else None
     auto = position["exits"][-1].get("auto") if position["exits"] else None
+    if auto == "exit":
+        last = position["exits"][-1]
+        return {"kind": "stop", "auto": True,
+                "text": f"Auto exit: the option fell to your {_px(last['reference'])}; sold at {_px(last['per_share'])}"}
     if auto in ("stop", "target"):
         level = stop if auto == "stop" else target
         sold = f"; out with the stock at {stock:g}" if stock is not None else ""
@@ -1225,13 +1356,13 @@ def week_score(db: Session, closed: list[dict], now: float) -> dict:
 
 def _order_view(o: dict) -> dict:
     keep = ("id", "side", "symbol", "instrument", "label", "multiplier", "quantity", "limit", "pays", "reserve", "placed_at",
-            "expires_at", "position", "note", "stop", "target", "idea_id")
+            "expires_at", "position", "note", "stop", "target", "exit_price", "exit_after_hour", "idea_id")
     return {**{k: o.get(k) for k in keep}, "source": o.get("source") or "mine", "check": _checks.get(o["id"])}
 
 
 def _position_view(p: dict, marks: dict | None, extra: dict | None = None) -> dict:
     keep = ("id", "symbol", "instrument", "option_type", "expiry", "label", "bias", "credit", "width", "multiplier",
-            "quantity", "remaining", "per_share", "cash", "stock", "note", "stop", "target", "opened_at", "status",
+            "quantity", "remaining", "per_share", "cash", "stock", "note", "stop", "target", "exit_price", "exit_after_hour", "opened_at", "status",
             "closed_at", "realized", "idea_id")
     out = {k: p.get(k) for k in keep}
     out["source"] = p.get("source") or "mine"  # recorded before sources: his own ticket

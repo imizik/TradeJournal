@@ -3028,7 +3028,7 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
 - **Paper from the chart** (Dec 11, 2026: "how to easily do that for me"). The chart head's dashed **Paper** button (phone
   and laptop; on the laptop's Chart seat it moves to the Desk seat) opens the Chain on that ticker in paper-first form:
   a line says "Paper: tap a contract to buy it on paper", and a tapped contract opens its paper confirm at once, above
-  the real actions, scrolled into view. So a paper trade is Paper, a contract, Fill on paper. Paper mode does the same
+  the real actions, scrolled into view. So a paper trade is Paper, a contract, an exit, Fill on paper. Paper mode does the same
   whenever the Chain is open. Proof: `frontend/e2e/copilot-desk-paper-quick.spec.ts`.
 - **Paper in the book.** His open paper positions sit in the book under the real ones (the phone's Positions and the
   Desk seat; `PaperBookRows`), behind a dashed PAPER divider, and as dashed violet chips after the real ones on the
@@ -3042,7 +3042,23 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
   The confirm is short (since 2026-11-16): what it fills at, the quantity, Market or Limit and the button. Stop, target,
   note and his rules checklist fold behind one **More** line, which opens on its own when an idea prefilled any of them
   or when he has a tick-box rule to answer (unticked counts as not followed); folded, it still says "· breaks N" when an
-  automatic rule breaks. With nothing to answer, one tap after Paper fills.
+  automatic rule breaks. A call or put also asks for its exit, outside the fold (next).
+- **The ticket's rules: a size cap and an exit first** (Dec 24, 2026; `paper_book.ticket_rules_on`, switch
+  `PAPER_TICKET_RULES`, on unless `false`). Buying a single call or put, from any paper button, card or ping, is refused
+  (not warned) in two cases. **Size:** when the order takes what he has in that one contract, open paper positions at
+  cost plus working paper buys, over his size cap (`SIZE_GUARD_CAP`, $1,000, the size guard's own); the confirm says the
+  most that fits. **No exit:** when it names neither a price of the option itself (`exit_price`) nor a stock-price stop.
+  Nothing is prefilled except an idea's own stop; −30% and −50% are one tap. The exit works from the fill with no switch to
+  turn on. An option-price exit sells all that is left at the bid on the first fresh quote, checked once a minute, whose
+  midpoint is at or under it, so a fast drop fills lower than the exit; a quote wider than 30% of its midpoint counts
+  only when its ask is under the exit too, and with no bid it keeps waiting. "Not in the first hour" (`exit_after_hour`)
+  holds it until an hour of the session has been held (the cut-line ping's clock), except in the last hour of
+  expiration day. A stock-price exit is the close-at-stop/target switch, on from the fill (its target too). It cannot be
+  loosened: an option-price exit stays as set, and a stock-price one can move closer but not away, be cleared or be switched off; he can always sell sooner. The
+  cut-line ping stays quiet for a position whose option-price exit is at or above the cut line. Shares, spreads, replay
+  practice and positions bought before this are not covered. It says nothing about which exit is best: on his own past
+  trades an instant 30% cut was about a coin flip after costs. Proof: `backend/tests/test_paper_ticket.py`,
+  `frontend/e2e/copilot-desk-paper-quick.spec.ts`.
 - **Tell the copilot** (`draft_paper_order`, `backend/app/ai/copilot_paper_draft.py`,
   `frontend/components/copilot/PaperOrderCard.tsx`; Isaac's yes on 2026-11-16). He types "paper 2 NBIS 100c Friday,
   stop 96", "paper 50 shares of PLTR", "close my paper NBIS" or "sell half"; the copilot answers with one card: the
@@ -3103,8 +3119,8 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
   paper runner checks working orders once a minute in the regular session (`backend/app/engine/paper_runner.py`, in the
   API process while the lab is on with live evidence), all of them in one quote read through the chart feed. Working
   orders sit under the account line with their last check and Cancel (`POST /copilot/paper/orders/cancel`).
-- **Close automatically at stop/target** (`POST /copilot/paper/auto`): a per-position switch, off by default so whether
-  he kept his stop still means something. On, the first completed regular-session 1-minute bar of the underlying after
+- **Close automatically at stop/target** (`POST /copilot/paper/auto`): a per-position switch, off by default on shares and
+  spreads so whether he kept his stop still means something (a call or put starts with it on: the ticket's rules). On, the first completed regular-session 1-minute bar of the underlying after
   the switch that touches the stop or the target (both in one bar: the stop; the setup scanner's rule) triggers a sell
   of all that is left at the next bid both of whose sides moved after that bar; its grade says "auto". Off, a touch
   closes nothing: each level's first touch is recorded once and pinged. Bars are the desk chart's own cached minute read
@@ -6179,6 +6195,7 @@ time) is at or before the frozen moment. Fixture mode returns none.
 | `SIZE_GUARD_ENABLED` | unset (off) | `true` sends the size guard (`fill_interrupts.next_day_size`): a long option buy that leaves more than the cap in a contract expiring the next trading day pings within 30 minutes of the fill with how many to sell, oldest lots first. An add below cost to an option with 3 calendar days or less to expiry that leaves more than the cap fires too, whatever the expiry, titled "Cut, don't add". It runs even with the pattern lines off. |
 | `POSITION_DEEP_RED_ALERTS` | unset (off) | `true` (with `POSITION_ALERTS_ENABLED`) sends the deep-red alert (`position_alerts._deep_red`): a long option bought short-dated (3 days or less to expiry, or the next session over a holiday weekend), held a regular-session hour or more (a position from an earlier session always is), at or under its cut line (30% under the first buy, never the average). It repeats every 15 minutes while that holds, at most 6 a session, until a sale or an I cut it tap, and starts again the next session. A last trade from the past 5 minutes stands in for a quote too wide to judge; with neither, today's ask does, whatever its age, while there is still a bid (since 2026-12-21: a contract at $0.02 x $0.05 nobody trades pinged nothing on its way to zero). While on, the one-hour alert is not written. |
 | `SIZE_GUARD_CAP` | `1000` | The size guard's cap in dollars of open cost. |
+| `PAPER_TICKET_RULES` | `true` | Buying a paper call or put needs an exit first and stays under `SIZE_GUARD_CAP` in one contract (§ Paper). |
 | `SIZE_GUARD_SAME_DAY` | unset (off) | `true` also covers an option bought on its expiration day. |
 | `MORNING_GLANCE_PINGS` | unset (off) | `true` sends the 09:25 [morning glance](#phone-ping-policy) on a trading day with a long option open: each one's expiry and cut line. |
 | `POSITION_COMPANION_ENABLED` | unset (off) | `true` runs the [position companion](#position-companion): unplanned long options are adopted with a drafted plan, updated and closed in one Telegram thread (needs `COPILOT_ENABLED` and Telegram). `COMPANION_MODEL` (default: `COPILOT_MODEL`), `COMPANION_MOVE_PCT` (3), `COMPANION_MAX_UPDATES` (4 a position a day), `COMPANION_MAX_POSITIONS` (6 watched at once). |

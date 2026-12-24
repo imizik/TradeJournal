@@ -26,6 +26,8 @@ export type PaperPosition = {
   awaiting_close: boolean; mark?: PaperMark; verdict?: PaperVerdict;
   /** Open positions: the cut line per share of a call or put bought short-dated (``paper_cut_line.cut_of``), else null. */
   cut?: number | null;
+  /** The option's own price at which it sells by itself (set before the buy), and whether it waits out the first hour. */
+  exit_price?: number | null; exit_after_hour?: boolean | null;
   /** Whose idea it was (``mine`` for one recorded before sources) and the idea's id, if any. */
   source?: PaperSource; idea_id?: string | null;
   /** His own rules at the entry (null: entered before they were checked) and the outcome: followed, broken or unclear. */
@@ -107,14 +109,23 @@ export type PaperFill = {
   label: string; quantity: number; per_share: number; cash: number; quoted_at: number; stock: number | null;
   legs: Record<string, { action: "buy" | "sell"; bid: number; ask: number; price: number }>;
   buying_power_after?: number; buying_power?: number; need_each?: number; pnl?: number; all?: boolean; position_id?: string;
+  /** Buying a call or put under the ticket's rules: his cap on one contract and what he already has in it. */
+  ticket?: PaperTicket | null;
 };
+export type PaperTicket = { cap: number; held: number };
+
+/** The size cap on a buy costing ``each`` a contract: whether ``quantity`` goes over it, and the most that fits. */
+export function overCap(ticket: PaperTicket | null | undefined, each: number | null | undefined, quantity: number): { over: boolean; most: number } {
+  if (!ticket || !each || !(each > 0)) return { over: false, most: Infinity };
+  return { over: ticket.held + each * quantity > ticket.cap + 0.005, most: Math.max(0, Math.floor((ticket.cap - ticket.held) / each + 1e-9)) };
+}
 
 /** The copilot's paper order card (backend ``app/ai/copilot_paper_draft.py``): drafted from his words, never filled until
  *  his tap. ``preview`` is the paper book's own preview at the draft (null with ``issue`` when there was no live price);
  *  ``picked`` says each part of the contract that was matched to a nearer listed one. */
 export type PaperDraftPreview = {
   per_share: number; cash: number; quoted_at: number; stock: number | null; price?: number; side?: "ask" | "bid";
-  buying_power?: number; buying_power_after?: number; pnl?: number;
+  buying_power?: number; buying_power_after?: number; pnl?: number; ticket?: PaperTicket | null;
 };
 export type PaperDraft = { symbol: string; label: string; multiplier: number; picked: string[]; preview: PaperDraftPreview | null; issue: string | null; made_at: number } & (
   | { action: "open"; instrument: "stock" | "option"; quantity: number; option_type?: "call" | "put"; expiry?: string; strike?: number;
@@ -134,7 +145,7 @@ export function draftPreview(fill: PaperFill, closing: boolean): PaperDraftPrevi
   const legs = Object.values(fill.legs);
   return { per_share: fill.per_share, cash: fill.cash, quoted_at: fill.quoted_at, stock: fill.stock,
     ...(legs.length === 1 ? { price: legs[0].price, side: legs[0].action === "buy" ? "ask" as const : "bid" as const } : {}),
-    ...(closing ? { pnl: fill.pnl } : { buying_power: fill.buying_power, buying_power_after: fill.buying_power_after }) };
+    ...(closing ? { pnl: fill.pnl } : { buying_power: fill.buying_power, buying_power_after: fill.buying_power_after, ticket: fill.ticket }) };
 }
 
 export class PaperRefused extends Error {
@@ -158,7 +169,7 @@ export async function startPaper(startingCash: number, reset = false, challenge 
   return book;
 }
 
-type Levels = { note?: string | null; stop?: number | null; target?: number | null; source?: PaperSource; idea_id?: string | null;
+type Levels = { note?: string | null; stop?: number | null; target?: number | null; exit_price?: number | null; exit_after_hour?: boolean; source?: PaperSource; idea_id?: string | null;
   rule_answers?: Record<string, boolean> };
 export function previewOpen(order: PaperOrder, quantity: number) {
   return post<{ preview: PaperFill }>("/copilot/paper/orders", { action: "open", preview: true, ...order, quantity }).then(r => r.preview);
