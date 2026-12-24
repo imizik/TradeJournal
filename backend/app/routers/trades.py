@@ -7,12 +7,12 @@ from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from app.database import get_session
-from app.models import FILL_LIGHT, Fill, FillOut, Tag, Trade, TradeFill, TradeTag
+from app.models import FILL_LIGHT, TRADE_LIGHT, Fill, FillOut, Tag, Trade, TradeFill, TradeOut, TradeTag
 
 router = APIRouter()
 
 
-@router.get("", response_model=list[Trade])
+@router.get("", response_model=list[TradeOut])
 def get_trades(
     status: str | None = None,
     ticker: str | None = None,
@@ -20,7 +20,8 @@ def get_trades(
     end_date: date | None = None,
     session: Session = Depends(get_session),
 ):
-    query = select(Trade)
+    """The matching trades, newest first, without their saved AI reviews (``GET /trades/{id}`` has the review)."""
+    query = select(Trade).options(*TRADE_LIGHT)
     if status and status != "all":
         query = query.where(Trade.status == status)
     if ticker:

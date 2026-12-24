@@ -203,6 +203,34 @@ class Trade(SQLModel, table=True):
     trade_tags: list["TradeTag"] = Relationship(back_populates="trade")
 
 
+class TradeOut(SQLModel):
+    """API shape for a trade in a list: every ``Trade`` column but the saved AI review, which only the trade's own page
+    reads (``GET /trades/{id}``). Pair it with ``TRADE_LIGHT``."""
+
+    model_config = {"from_attributes": True}
+
+    id: uuid.UUID
+    account_id: uuid.UUID
+    ticker: str
+    instrument_type: str
+    contracts: float
+    option_type: Optional[str] = None
+    strike: Optional[float] = None
+    expiration: Optional[date] = None
+    avg_entry_premium: float
+    avg_exit_premium: Optional[float] = None
+    total_premium_paid: float
+    realized_pnl: Optional[float] = None
+    pnl_pct: Optional[float] = None
+    hold_duration_mins: Optional[int] = None
+    entry_time_bucket: Optional[str] = None
+    expired_worthless: bool = False
+    roll_group_id: Optional[uuid.UUID] = None
+    opened_at: datetime
+    closed_at: Optional[datetime] = None
+    status: str = "open"
+
+
 class JoMemoryRevision(SQLModel, table=True):
     """Owner-managed memory history, separate from trades and Shadow inputs."""
 
@@ -2002,6 +2030,7 @@ class AccessAudit(SQLModel, table=True):
 # Defined last: touching Fill's instrumented attributes configures the mappers,
 # which requires every related model above to exist already.
 FILL_LIGHT = (defer(Fill.email_subject), defer(Fill.email_body_text))
+TRADE_LIGHT = (defer(Trade.ai_review),)
 STRATEGY_VERSION_LIGHT = (defer(StrategyVersion.pine_source),)
 STRATEGY_RUN_LIGHT = (
     defer(StrategyRun.source_csv_text),
