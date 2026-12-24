@@ -1,5 +1,8 @@
 # Dots integration: delivery status and direction
 
+**Superseded.** The owner stopped using Jo on November 27, 2026; see the
+[current priority](../../CLAUDE.md#current-product-priority). What follows is the record.
+
 **Owner priority: Dots functionality first, selected October 11, 2026.**
 TradeJournal should be the place Isaac requests help, controls what Jo sees,
 and reviews her saved work. The [product priorities](../product-roadmap.md#selected-priorities--october-11-2026)
@@ -251,9 +254,7 @@ are neither trades nor saved thoughts/captures.
 The isolated browser test uses the real owner routes, context builder and
 review persistence with labeled synthetic market and inference boundaries.
 It verifies UI integration, not model accuracy, a naturally elapsed trading
-day, natural Jo delivery or production activation. The UX journey lives in
-`.claude/skills/trade-chart-ux/references/day-review-journey.md`; its recurring
-follow-up preserves pass/fail/blocked evidence and revisits findings after fixes.
+day, natural Jo delivery or production activation.
 
 ### Shadow separation decision — accepted limitation
 

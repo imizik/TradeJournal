@@ -1,67 +1,40 @@
 # Delegation
 
-Follow [CLAUDE.md](../../CLAUDE.md). Work directly by default in Claude Code as
-in Codex. Use the optional `engineer` only for independent work whose benefit
-exceeds briefing and integration cost; do not delegate because a task is large
-or a worker is available. Do not duplicate the worker's exploration.
+Optional notes for Codex and Claude Code. Work directly by default, with the
+user's selected model. Delegate only independent, bounded work whose benefit
+exceeds the cost of briefing and integrating it, not because a task is large or
+a worker is available.
 
 ## The brief
 
-State the outcome, owned files, constraints and focused checks in a few sentences.
-Use one writer per file/module and at most one migration author at a time.
-Workers preserve others' edits and do not spawn more workers. The owner retains
-product decisions, integration, pushes and PRs. The owner follows the shared
-[PR completion rules](pr-review.md#automatic-repair-and-merge): automatic repair
-and merge once required review is clean, user approval and merge for
-[user-gated changes](pr-review.md#user-gated-changes).
+State the outcome, owned files, constraints and focused checks in a few
+sentences. Use one writer per file or module and at most one migration author at
+a time. Workers preserve others' edits, do not spawn more workers, and do not
+push. Do not duplicate a worker's exploration. The owner keeps product
+decisions, integration, pushes and PRs.
 
-## Escalation
+A worker that hits a decision it cannot make, or fails twice on the same issue,
+reports the evidence and a recommendation and continues unblocked work. The
+owner handles small follow-up fixes directly.
 
-A worker reports the specific decision or repeated failure with evidence and a
-recommendation, then continues unblocked work. No fixed-format packet is needed.
-The owner handles small follow-up fixes directly and resumes the worker only
-when substantive work remains.
+## Choosing a worker
 
-## Cheaper hands
+Use the cheapest worker whose output a check can verify, on whichever of the
+user's plans (Claude, Codex, Gemini) has usage to spare.
 
-Before starting a worker, use the cheapest one whose output a check can verify.
-The owner chose (2026-11-17) to let Google-plan Hydrogen work in this repo on
-the same footing as Codex; briefs still never paste secrets or real data.
-Both builder and reader always run with the Antigravity sandbox on and no
-approval bypass: the builder edits only its own throwaway worktree with shell
-commands refused, and the reader runs in plan mode.
+- **Gemini** through Antigravity on the Mac: always sandboxed with no approval
+  bypass. A builder edits only its own throwaway worktree with shell
+  commands refused; the owner reads the
+  full patch and reruns the checks before opening a PR. A reader runs in plan
+  mode for surveys and second opinions, checked against the code before use and
+  never counted as a required review.
+- **Sonnet or Sol** for bounded features and UI work.
+- **Opus or Astra** for design, integration and consequential work.
 
-- **Hydrogen builder** (Google plan, its own throwaway worktree): it runs its
-  own lint/typecheck/test loop, then the owner reads the full patch, reruns the
-  checks and opens a normal PR. It moves up one level after three clean patches
-  at the current one (merged without the owner rewriting them), and drops back
-  a level after one that had to be rewritten or reverted:
-  1. tests, copy, renames, docs fixes;
-  2. small features and multi-file refactors that existing tests cover;
-  3. first drafts of larger features that the owner finishes.
-
-  Every level stays within the never-delegate list below. A new session starts
-  at level 1 unless the PR records show otherwise.
-- **Hydrogen reader:** read-only surveys and second opinions, checked against
-  the code before use; never a required review.
-- **Sonnet worker:** bounded UI work. Opus is for design, integration and
-  consequential work. Codex Luna or Sol are backups when the Google quota is
-  spent, on the Codex allowance.
-
-Never hand to Hydrogen or a cheap worker: money/FIFO/fills, Robinhood access,
+Never hand these to Gemini or a cheap worker: money/FIFO/fills, Robinhood access,
 auth, secrets, deployment, migrations, CI or verification tooling, agent rules
 or settings, test safeguards such as the database pin, copilot tool lists,
-destructive data changes, or real data. Delegation does not lower the review
-tier; worker PRs get the review their tier needs, and delegation adds no extra
-review.
+destructive data changes, or real data. Never paste secrets or real data into a
+brief.
 
-## Review tiers
-
-[pr-review.md](pr-review.md) is the only review policy. Ordinary changes need no
-independent reviewer. Broad work gets one; consequential work retains the
-stronger general and focused review. Delegation itself does not increase risk.
-
-## Recording it
-
-Report the result, focused checks and any unresolved blocker briefly. No separate
-delegation log, transcript or file-by-file completion form is required.
+Delegation does not change the [review tier](pr-review.md) or add a review.

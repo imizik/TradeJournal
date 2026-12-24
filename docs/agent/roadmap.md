@@ -49,8 +49,7 @@ place. What each of them proves is documented where it is enforced, not here.
   them, and `test_schema_migrations.py` fails on two Alembic heads, which is
   the main way parallel branches collide here.
 - **Bounded ownership.** One owner works directly with the selected model;
-  [Codex](codex-workflow.md) and [Claude](delegation.md) delegate only
-  independent bounded tasks. Shared surfaces have one writer; separate
+  [delegation](delegation.md) is only for independent bounded tasks. Shared surfaces have one writer; separate
   branches alone do not prevent conflicting changes.
 
 ## Still open

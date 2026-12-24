@@ -5,7 +5,8 @@ Start from the job, not the page's looks. Routes and their files are in
 
 | Page | The job to test |
 |---|---|
-| `/` Today | What needs attention now, how fresh is it, what do I do next? |
+| `/copilot-lab` The desk (the owner's home) | What needs attention now, how fresh is it, what do I do next? |
+| `/dashboard` | How am I doing over a period, and what is open? |
 | `/analytics` | What am I doing well or badly, and is the sample big enough to believe? Filters, summary → trade drill-down, period and account scope. |
 | `/trades`, `/fills` | Find, understand and correct one execution: search, sort, timezone, shares vs contracts, edit safeguards. |
 | `/daily` | Review a day: what closed, P&L, what I noted, quick move to the next day. |
