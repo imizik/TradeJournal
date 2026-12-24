@@ -168,7 +168,7 @@ function Outcome({r,minutes}:{r:RecordView;minutes:number}){
   </p>;
 }
 
-export function Journal({latest,done,blind}:{latest:RecordView|null;done:(r:RecordView)=>void;blind:boolean}) {
+export function Journal({latest,done,blind,settling}:{latest:RecordView|null;done:(r:RecordView)=>void;blind:boolean;settling:boolean}) {
   const [open,setOpen]=useState(false);
   const [rows,setRows]=useState<RecordView[]|null>(null);
   const [error,setError]=useState(false);
@@ -196,7 +196,8 @@ export function Journal({latest,done,blind}:{latest:RecordView|null;done:(r:Reco
   },[open,latest,revision]);
   return <section aria-label="Tracked decisions" className="rounded-xl border bg-card px-4 py-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <button className="min-h-9 font-medium text-primary" aria-expanded={open} onClick={()=>setOpen(!open)}>
+      {/* The arriving chain pushes this button down the page; a press it interrupts is lost, so it waits for the chain. */}
+      <button className="min-h-9 font-medium text-primary disabled:opacity-50" disabled={settling} aria-expanded={open} onClick={()=>setOpen(!open)}>
         {open?"Hide tracked decisions":"Tracked decisions"}</button>
       {latest && <span role="status" className={muted}>Saved {latest.symbol} ${latest.legs[0].strike} {latest.side} · {stamp(latest.saved)} ET</span>}
     </div>

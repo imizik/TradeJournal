@@ -41,6 +41,12 @@ def _overlap(spans, a, b) -> bool:
     return start_a < end_b and start_b < end_a
 
 
+def _expect_together(desk, calls: int) -> None:
+    """Holds each quote and news call until ``calls`` of them are in flight, so a stalled runner cannot finish one before
+    the next starts. Calls made one after another give up waiting and do not overlap."""
+    desk.providers.meet = threading.Barrier(calls, timeout=5)
+
+
 def _settle(feed):
     """Waits for a background Robinhood refresh the reads kicked (so it cannot leak into the next test)."""
     for _ in range(200):
@@ -99,6 +105,7 @@ def test_a_slow_read_logs_one_line_naming_its_slowest_sections(desk, monkeypatch
 # --------------------------------------------------------------------------- the waits overlap, no call is added
 
 def test_the_book_read_waits_on_its_quote_and_its_marks_side_by_side_with_one_call_each(desk):
+    _expect_together(desk, 2)
     desk.client.get("/copilot/desk/threads")
     tradier = [s for s in desk.providers.spans if s[0] == "tradier" and s[1] == "/v1/markets/quotes"]
     assert len(tradier) == 2  # the plans' underlying quote and the positions' option marks, each once
@@ -110,12 +117,14 @@ def test_the_book_read_waits_on_its_quote_and_its_marks_side_by_side_with_one_ca
 
 
 def test_the_feed_reads_its_two_headline_sources_side_by_side(desk):
+    _expect_together(desk, 2)
     desk.client.get("/copilot/desk/feed")
     news = [s for s in desk.providers.spans if s[0] == "news"]
     assert len(news) == 2 and _overlap(desk.providers.spans, *news)
 
 
 def test_opening_a_position_waits_on_its_marks_quote_and_headlines_at_once_with_one_call_each(desk):
+    _expect_together(desk, 3)
     body = desk.client.get("/charts/journal/positions/NBIS/context").json()
     assert body["positions"] and body["positions"][0]["symbol"] == "NBIS"
     lines = {line["key"]: line for line in body["positions"][0]["since_entry"]["lines"]}
