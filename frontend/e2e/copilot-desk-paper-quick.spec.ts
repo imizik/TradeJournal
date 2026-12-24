@@ -27,7 +27,7 @@ const OPEN = {
   cash: -680, basis: -680, stock: 98.05, note: null, stop: null, target: null, opened_at: at("2026-11-13T14:40:00Z"),
   status: "open", closed_at: null, realized: 0, legs: [{ quote: OCC, action: "buy", strike: 100 }], awaiting_close: false,
   mark: { per_share: 2.1, value: 420, pnl: -260, pct: -38.2, at: at("2026-11-13T15:59:00Z") }, auto: false, touched: {}, exiting: false, held: 0,
-  cut: 2.38,
+  cut: 2.38, exit_price: 1.7, exit_after_hour: true,
 };
 const BOOK = {
   run: { id: "r1", number: 1, starting_cash: 10000, started_at: at("2026-11-10T15:00:00Z") },
@@ -51,7 +51,7 @@ const CHAIN = {
   rows: [95, 97.5, 100, 102.5].map(strike => ({ strike, atm: strike === 97.5, levels: [], call: cell(strike, "call"), put: cell(strike, "put") })),
 };
 const PREVIEW = { label: "NBIS $100 Call 11/13/26", quantity: 1, per_share: -2.6, cash: -260, quoted_at: now - 2, stock: 98.05,
-  legs: { NBIS261113C00100000: { action: "buy", bid: 2.4, ask: 2.6, price: 2.6 } }, buying_power: 9320, need_each: 260 };
+  legs: { NBIS261113C00100000: { action: "buy", bid: 2.4, ask: 2.6, price: 2.6 } }, buying_power: 9320, need_each: 260, ticket: { cap: 1000, held: 0 } };
 
 async function open(page: Page, width: number) {
   const posts: Request[] = [];
@@ -74,7 +74,7 @@ async function open(page: Page, width: number) {
 }
 
 for (const width of [1440, 390]) {
-  test(`Paper on the chart, a contract, then Fill: a paper trade in three taps at ${width}px`, async ({ page }) => {
+  test(`Paper on the chart, a contract, an exit, then Fill: a paper trade at ${width}px`, async ({ page }) => {
     const { posts } = await open(page, width);
     if (width < 768) await page.getByTestId("desk-view-ticker").click();
     await page.getByTestId("chart-paper").click();
@@ -84,10 +84,29 @@ for (const width of [1440, 390]) {
     const confirm = page.getByTestId("paper-confirm");
     await expect(confirm.getByTestId("paper-preview")).toContainText("Buy 1 × NBIS $100 Call 11/13/26 at 2.60 (the ask");
     expect(posts).toHaveLength(0); // the quote alone fills nothing
+    // The exit comes first: until it is set, and while the size is over his cap, there is no fill.
+    const fill = confirm.getByTestId("paper-fill");
+    await expect(fill).toBeDisabled();
+    await confirm.getByLabel("Paper exit (option price)").fill("2.70");
+    await expect(confirm.getByTestId("paper-exit-words")).toHaveText("That is not under the 2.60 you'd pay.");
+    await expect(fill).toBeDisabled();
+    await confirm.getByTestId("paper-exit-30").click();
+    await expect(confirm.getByLabel("Paper exit (option price)")).toHaveValue("1.82");
+    await expect(confirm.getByTestId("paper-exit-words")).toContainText("Sells all of it by itself at the bid once the option is worth 1.82 or less, about −$78.00.");
+    await confirm.getByLabel("Paper quantity").fill("5");
+    await expect(confirm.getByTestId("paper-cap")).toContainText("Over your $1,000.00 cap on one contract. The most you can buy is 3.");
+    await expect(fill).toBeDisabled();
+    await page.screenshot({ path: test.info().outputPath(`paper-ticket-over-cap-${width}.png`) });
+    await confirm.getByTestId("paper-cap-use").click();
+    await expect(confirm.getByLabel("Paper quantity")).toHaveValue("3");
+    await confirm.getByLabel("Paper quantity").fill("1");
+    await expect(confirm.getByTestId("paper-cap")).toHaveCount(0);
+    await confirm.getByTestId("paper-exit-hour").check();
     await page.screenshot({ path: test.info().outputPath(`paper-quick-${width}.png`) });
-    await confirm.getByTestId("paper-fill").click();
+    await fill.click();
     await expect.poll(() => posts.length).toBe(1);
-    expect(posts[0].postDataJSON()).toMatchObject({ action: "open", instrument: "option", symbol: "NBIS", option_type: "call", expiry: "2026-11-13", strike: 100, quantity: 1 });
+    expect(posts[0].postDataJSON()).toMatchObject({ action: "open", instrument: "option", symbol: "NBIS", option_type: "call", expiry: "2026-11-13", strike: 100, quantity: 1,
+      stop: null, exit_price: 1.82, exit_after_hour: true });
   });
 }
 
@@ -98,6 +117,7 @@ for (const width of [1440, 390]) {
     const row = page.getByTestId("book-paper-row");
     await expect(row).toContainText("NBIS");
     await expect(row).toContainText("$100 Call 11/16/26 ×2");
+    await expect(row.getByTestId("book-paper-exit")).toHaveText("Sells by itself at 1.70 or less, after the first hour");
     await expect(row.getByTestId("book-paper-cut")).toHaveText("Under your cut line 2.38 · now 2.10");
     await expect(row.getByTestId("book-paper-pnl")).toContainText("−$260.00");
     await page.screenshot({ path: test.info().outputPath(`paper-book-${width}.png`) });

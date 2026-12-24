@@ -428,6 +428,7 @@ export function DeskPaperPosition({ position: p, orders = [] }: { position: Pape
       </div>
       <div data-testid="paper-position-plan" className="flex flex-wrap items-baseline gap-x-3 gap-y-1 tabular-nums">
         <Fig label="Entry">{p.stock != null ? priceText(p.stock) : "—"}</Fig>
+        {p.exit_price != null && <Fig label="Exit" testId="paper-position-exit">option at {priceText(p.exit_price)}{p.exit_after_hour && " after 1h"}</Fig>}
         <Fig label="Stop" testId="paper-position-stop">{level(p.stop)}</Fig>
         <Fig label="Target" testId="paper-position-target">{level(p.target)}</Fig>
         {breakEven != null && <Fig label="Break-even">{priceText(breakEven)}</Fig>}

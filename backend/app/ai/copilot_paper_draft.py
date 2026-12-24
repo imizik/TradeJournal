@@ -189,7 +189,7 @@ def _preview(fill: dict, closing: bool) -> dict:
     if closing:
         out["pnl"] = fill["pnl"]
     else:
-        out.update(buying_power=fill["buying_power"], buying_power_after=fill["buying_power_after"])
+        out.update(buying_power=fill["buying_power"], buying_power_after=fill["buying_power_after"], ticket=fill.get("ticket"))
     return out
 
 

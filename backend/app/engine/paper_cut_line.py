@@ -4,7 +4,7 @@ real ones (``position_alerts``' deep-red alert, the one cut ping switched on in 
 A paper call or put he bought short-dated (``fill_interrupts.short_dated``) has a cut line,
 ``fill_interrupts.CUT_PCT`` under its own entry price (each paper buy is its own position, so its entry is its first
 buy). Once it has been held ``position_alerts.HOLD_MINUTES`` of the regular session (one from an earlier day always
-has) and its price is at or under that line, one PAPER ping, then another every
+has) and its price is at or under that line, one PAPER ping (none when its own exit price sells it there or higher), then another every
 ``position_alerts.DEEP_RED_REPEAT_MINUTES`` while it stays there, at most ``position_alerts.DEEP_RED_MAX_PER_DAY`` a
 session. A sale of any of it stops them for the day. The price is the desk's kept midpoint when it is under two minutes
 old, else one quote read through the chart feed for those legs only, and only once a position is due to be judged.
@@ -74,6 +74,7 @@ def watch(db: Session, run: PaperRun, events: list[PaperEvent], now: float, open
         return []
     today = datetime.fromtimestamp(now, ET).date()
     due = [(p, cut) for p in pb.fold(events) if (cut := cut_of(p)) is not None
+           and (p.get("exit_price") or 0.0) < cut  # an exit at or above the line sells it: nothing to nudge
            and p["expiry"] >= today.isoformat() and _held_enough(p, now, opens_at)]
     if not due:
         return []
