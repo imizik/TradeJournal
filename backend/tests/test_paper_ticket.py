@@ -191,3 +191,26 @@ def test_the_cut_line_ping_is_quiet_when_his_exit_sells_there_first(db, market, 
     quote(market, 2.00, 2.10, now=NOW + 3660, name=MON)
     told = [t["title"] for t in passes(db, NOW + 3660)]
     assert told == ["PAPER · NBIS $100 Call 11/16/26 under your cut line", "PAPER · NBIS sold at your exit"]
+
+
+def test_a_stop_that_was_hit_cannot_be_undone_by_an_edit_before_it_sells(db, market):  # noqa: F811
+    position = buy_call(db, stop=95, target=105)["filled"]["position_id"]
+    hit = bar(NOW + 60, 94.8, 97)
+    quote(market, 2.60, 2.70, now=NOW + 150, age=600)  # no live quote to sell at yet
+    assert passes(db, NOW + 150, [hit]) == []
+    for change in ({"target": 110}, {"stop": 96}):
+        with pytest.raises(paper_book.PaperError, match="already hit your exit at 95.00"):
+            paper_book.set_levels(db, {"position_id": position, "order_key": key(), **change}, NOW + 155)
+    paper_book.set_levels(db, {"position_id": position, "order_key": key(), "note": "oops"}, NOW + 156)
+    quote(market, 2.60, 2.70, now=NOW + 190)
+    [told] = passes(db, NOW + 190, [hit])
+    assert told["title"] == "PAPER · NBIS auto exit at the stop"
+
+
+def test_moving_the_target_keeps_a_stop_touch_no_pass_had_seen(db, market):  # noqa: F811
+    position = buy_call(db, stop=95, target=105)["filled"]["position_id"]
+    hit = bar(NOW + 60, 94.8, 97)
+    paper_book.set_levels(db, {"position_id": position, "order_key": key(), "target": 110}, NOW + 122)  # before the pass
+    quote(market, 2.60, 2.70, now=NOW + 190)
+    [told] = passes(db, NOW + 190, [hit, bar(NOW + 120, 96, 98)])
+    assert told["title"] == "PAPER · NBIS auto exit at the stop" and closes(db)[0]["cash"] == 520.0

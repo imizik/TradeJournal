@@ -10,7 +10,7 @@ import Link from "next/link";
 import { ArrowLeft, ArrowDown, ChartCandlestick, Wallet } from "lucide-react";
 import { chartLink, newYorkSeconds } from "@/lib/chartJournal";
 import { formatHoldDuration, isEntryFill, recordedSize } from "@/lib/dashboard";
-import { fmtDate, newYorkToday, wallClockET } from "@/lib/format";
+import { fmtDate, money, newYorkToday, wallClockET } from "@/lib/format";
 import { OpenTradeChart, OpenTradeFigures, useOpenTrade } from "@/components/OpenTradeNow";
 import { accountLabel } from "@/lib/tradeFilters";
 import { fetchTradePlans, type Capture } from "@/lib/captures";
@@ -191,9 +191,9 @@ export default function TradeDetailPage({ params, searchParams }: { params: Prom
         </div>
         <dl className="grid grid-cols-3 gap-x-3 gap-y-4 pt-4">
           {[
-            ["Avg Entry", `$${trade.avg_entry_premium}`],
-            ["Avg Exit", trade.avg_exit_premium != null ? `$${trade.avg_exit_premium}` : "—"],
-            [stock ? "Entry cost" : "Entry premium", `$${trade.total_premium_paid}`],
+            ["Avg Entry", money(trade.avg_entry_premium)],
+            ["Avg Exit", money(trade.avg_exit_premium)],
+            [stock ? "Entry cost" : "Entry premium", money(trade.total_premium_paid)],
           ].map(([label, value]) =>
             <div key={label} className="min-w-0"><dt className="journal-caption">{label}</dt><dd className="mt-1 break-words text-sm font-medium tabular-nums sm:text-base">{value}</dd></div>)}
         </dl>

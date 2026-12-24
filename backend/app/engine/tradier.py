@@ -90,6 +90,20 @@ def tradier_configured() -> bool:
     return bool(TRADIER_API_KEY)
 
 
+def class_share(symbol: str) -> str:
+    """``symbol`` as Tradier writes it: a share class takes a slash (BRK.B is BRK/B there, and BRK.B is unknown)."""
+    return symbol.replace(".", "/")
+
+
+def rows_as_asked(rows: list[dict], symbols: list[str]) -> list[dict]:
+    """Tradier's quote rows, each under the name it was asked by (BRK.B again, not BRK/B)."""
+    asked: dict[str, list[str]] = {}
+    for symbol in symbols:
+        asked.setdefault(class_share(symbol), []).append(symbol)
+    return [{**row, "symbol": name} for row in rows
+            for name in asked.get(str(row.get("symbol") or "").upper(), [row.get("symbol")])]
+
+
 def get_quotes(symbols: list[str], greeks: bool = False) -> dict[str, TradierQuote]:
     """Quote every symbol in one request. Returns {symbol: TradierQuote}.
 
@@ -116,12 +130,12 @@ def _get_quotes(symbols: list[str], greeks: bool, attempts: int) -> dict[str, Tr
     if not tradier_configured():
         raise TradierError("TRADIER_API_KEY is not set")
 
-    payload = {"symbols": ",".join(wanted)}
+    payload = {"symbols": ",".join(class_share(s) for s in wanted)}
     if greeks:
         payload["greeks"] = "true"
 
     data = _post("/v1/markets/quotes", payload, attempts=attempts)
-    rows = _quote_rows(data)
+    rows = rows_as_asked(_quote_rows(data), wanted)
 
     result: dict[str, TradierQuote] = {}
     for row in rows:

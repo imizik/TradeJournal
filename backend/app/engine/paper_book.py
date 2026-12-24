@@ -324,6 +324,8 @@ def fold(events: list[PaperEvent]) -> list[dict]:
                 data = json.loads(event.data_json)
                 # Only a new stop or target starts the touches afresh; a note alone leaves them (and a waiting exit) be.
                 moved = any(k in data and data[k] != position.get(k) for k in ("stop", "target"))
+                if "stop" in data and data["stop"] != position.get("stop"):
+                    position["stop_at"] = _epoch(event.effective_at)
                 position.update(data)
                 if moved:
                     position["levels_id"], position["levels_at"] = str(event.id), _epoch(event.effective_at)
@@ -789,7 +791,8 @@ def set_levels(db: Session, body: dict, now: float) -> dict:
     if run is None:
         raise PaperError("Start a paper account first.", 409)
     position_id = str(body.get("position_id") or "")
-    position = next((p for p in fold(_events(db, run)) if p["id"] == position_id), None)
+    events = _events(db, run)
+    position = next((p for p in fold(events) if p["id"] == position_id), None)
     try:
         if position is None or position["status"] != "open":
             raise PaperError("That paper position is not open.", 409)
@@ -805,6 +808,9 @@ def set_levels(db: Session, body: dict, now: float) -> dict:
             raise PaperError(f"For this trade the target is a stock price {'above' if long else 'below'} the stop.")
         if _stop_is_the_exit(position) and (stop is None or (stop < position["stop"] if long else stop > position["stop"])):
             raise PaperError(f"Your exit at {_px(position['stop'])} was set before buying: it can move closer, not further away.", 409)
+        if (_stop_is_the_exit(position) and (stop, target) != (position["stop"], position.get("target"))
+                and any(t["level"] == "stop" for _, t in _pending_exits(events, {position_id: position}))):
+            raise PaperError(f"{position['symbol']} already hit your exit at {_px(position['stop'])}: it sells at the next live quote.", 409)
     except PaperError:
         db.rollback()
         raise
@@ -1115,6 +1121,12 @@ def _watch(db: Session, run: PaperRun, events: list[PaperEvent], now: float, min
         if switch and switch["on"]:
             key = _level_key(f"trigger:{position['id']}:{switch['id']}", position)
             found = None if key in keys else _touch(position, bars, max(since, switch["at"]), now)
+            if key not in keys and _stop_is_the_exit(position):
+                # Moving only the target must not forget a touch of his exit that no pass had seen yet.
+                kept = max(position["opened_at"], position.get("stop_at") or 0.0, switch["at"])
+                early = _touch(position, bars, kept, now, only="stop") if kept < since else None
+                if early is not None and (found is None or early["bar_start"] <= found["bar_start"]):
+                    found = early
             if found is not None:
                 _store(db, run, uuid.UUID(position["id"]), "trigger", key, found["condition_at"],
                        {**found, "auto_id": switch["id"], "levels_id": position.get("levels_id"), "noticed_at": now})
