@@ -488,7 +488,7 @@ for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844
   test(`paper ticket trades show costs, exit timing, landing and holding on ${size}`, async ({ page }) => {
     const row = (label: string, net: number, ending: string, timing: string | null, past: number | null) => ({ label, closed_at: 1798214400, net, ending, timing, past_pct: past });
     await page.route("**/analytics/paper-ticket", route => route.fulfill({ json: { enabled: true, target: 30, commission: 0.65, late_seconds: 180,
-      closed: 12, open: 1, left_open: 0, verdict: "too_few", net: -141.6, average: -11.8, error: 21.4, wins: 5,
+      closed: 12, open: 1, left_open: 0, unsettled: 1, verdict: "too_few", net: -141.6, average: -11.8, error: 21.4, wins: 5,
       endings: { exit: { trades: 5, net: -310 }, stop: { trades: 2, net: -120 }, target: { trades: 1, net: 140 }, you: { trades: 3, net: 210 }, expired: { trades: 1, net: -61.6 } },
       timing: { on_time: 7, late: 1, unmeasured: 0, missed: 1, slowest_seconds: 420 },
       price_exits: { n: 5, median_pct: 4.2, worst_pct: 16, usd: -88 }, stock_stops: { n: 2, median_pct: 0.3, worst_pct: 0.5 },
@@ -503,6 +503,7 @@ for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844
     await expect(card.getByTestId("paper-ticket-holding")).toContainText("Exits saved $265 over 4 trades (better on 3); 3 not expired yet");
     await expect(card.getByTestId("paper-ticket-recent")).toContainText("sold at your option price (late)");
     await expect(card.getByTestId("paper-ticket-recent")).toContainText("expired (exit missed)");
+    await expect(card.getByTestId("paper-ticket-unsettled")).toHaveText("1 trade expired but not settled, so not in these numbers. Opening your paper account settles it.");
     expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await card.screenshot({ path: test.info().outputPath(`proof-paper-ticket-${size}.png`) });
   });
@@ -510,7 +511,7 @@ for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844
 
 test("a paper ticket that finished thirty trades still says when it could be luck", async ({ page }) => {
   await page.route("**/analytics/paper-ticket", route => route.fulfill({ json: { enabled: true, target: 30, commission: 0.65, late_seconds: 180,
-    closed: 31, open: 0, left_open: 2, verdict: "not_clear", net: 310, average: 10, error: 14, wins: 15, endings: { ...ticketEndings, you: { trades: 31, net: 310 } },
+    closed: 31, open: 0, left_open: 2, unsettled: 0, verdict: "not_clear", net: 310, average: 10, error: 14, wins: 15, endings: { ...ticketEndings, you: { trades: 31, net: 310 } },
     timing: { on_time: 0, late: 0, unmeasured: 0, missed: 0, slowest_seconds: null }, price_exits: { n: 0, median_pct: null, worst_pct: null, usd: null },
     stock_stops: { n: 0, median_pct: null, worst_pct: null }, holding: { compared: 0, better: 0, worse: 0, usd: null, not_expired: 0, no_close: 0 }, recent: [] } }));
   await page.goto("/proof");

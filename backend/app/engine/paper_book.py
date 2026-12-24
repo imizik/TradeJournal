@@ -996,11 +996,17 @@ def _priced_exits(positions: dict[str, dict], now: float, regular: tuple[int, in
     return out
 
 
+def _price_exit_due(bid: float, ask: float, exit_price: float) -> bool:
+    """Whether this quote sells an option at its own exit price (``_try_priced_exit``)."""
+    from app.engine import position_alerts
+    mid = (bid + ask) / 2
+    return bid > 0 and mid <= exit_price + EPS and not ((ask - bid) / mid > position_alerts.MAX_SPREAD and ask > exit_price + EPS)
+
+
 def _try_priced_exit(db: Session, position: dict, quotes: dict, now: float, floor: float | None = None) -> dict | None:
     """Sell all that is left at the bid once the option's midpoint is at or under his exit price, on a quote from after
     the buy. A quote too wide to judge (``position_alerts.MAX_SPREAD`` of its midpoint) counts only when its ask is under
     the exit too, and with nobody bidding there is no sale: it is looked at again the next minute."""
-    from app.engine import position_alerts
     exit_price = position["exit_price"]
     try:
         fill = price(position, quotes, now, closing=True, since=max(position["opened_at"], floor or 0.0))
@@ -1009,9 +1015,8 @@ def _try_priced_exit(db: Session, position: dict, quotes: dict, now: float, floo
     leg = next(iter(fill["legs"].values()))
     bid, ask = leg["bid"], leg["ask"]
     mid = (bid + ask) / 2
-    if mid > exit_price + EPS:
+    if not _price_exit_due(bid, ask, exit_price):
         _not_due[position["id"]] = fill["quoted_at"]
-    if bid <= 0 or mid > exit_price + EPS or ((ask - bid) / mid > position_alerts.MAX_SPREAD and ask > exit_price + EPS):
         return None
     run = current_run(db, lock=True)
     current = next((p for p in fold(_events(db, run)) if p["id"] == position["id"]), None)

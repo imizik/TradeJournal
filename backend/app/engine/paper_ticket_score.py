@@ -6,15 +6,17 @@ expiration day; it writes nothing.
 
 - **Which trades.** Every live paper position bought under the ticket's rules (``ticket`` in its fill), across every
   run, so a reset never hides or restarts the count. Shares, spreads, replay and buys made while the rules were off are
-  out. A position counts once it is fully closed; one still open when its run was reset is counted apart.
+  out. A position counts once it is fully closed; one still open when its run was reset is counted apart, and so is one
+  past its expiration that the paper desk has not settled yet (only opening it settles).
 - **After costs.** Fills already buy at the ask and sell at the bid. ``scanner_rules.COMMISSION_PER_SIDE`` a contract
   comes off each buy and each sale (none at expiry), as the other paper records charge it.
 - **Luck.** From ``TARGET`` trades on, the average is called up or down only when it is ``Z`` standard errors from zero,
   clustered by entry day over at least ``MIN_DAYS`` of them; otherwise it is not clear yet.
-- **Did the exit fire when due.** An option-price exit is due after the last quote seen above it (or the last minute the
-  first-hour hold still applied), the session's open or the buy, whichever is latest; a stock-price one once the bar that
+- **Did the exit fire when due.** An option-price exit is due after the last live quote that did not sell it (above it,
+  or too wide or bidless to sell on; or the last minute the first-hour hold still applied), the session's open or the buy, whichever is latest; a stock-price one once the bar that
   touched it completed. Sold within ``LATE_SECONDS`` is on time. When a restart lost the last quote seen, a sale not
-  otherwise shown to be on time is unmeasured. Missed: the option settled at or under an exit that never sold, or he sold
+  otherwise shown to be on time is unmeasured, and so is his own sale on a quote the exit would have sold on: how long it
+  had been due is not recorded. Waiting for a live quote counts as late. Missed: the option settled at or under an exit that never sold, or he sold
   it himself more than ``LATE_SECONDS`` after a touch.
 - **How far the fill landed.** An option-price exit: the bid it sold at against the exit price. A stock-price stop: the
   stock at the sale against the stop (what that cost in the option is not known).
@@ -96,6 +98,17 @@ def _missed(position: dict, trigger: dict | None) -> bool:
     return pb._stop_is_the_exit(position) and (close <= stop if position["bias"] == "long" else close >= stop)
 
 
+def _sold_first_when_due(position: dict) -> bool:
+    """He sold it himself on a quote its option-price exit would have sold on, outside the first-hour hold."""
+    last = position["exits"][-1]
+    if position["status"] == "expired" or position.get("exit_price") is None:
+        return False
+    if position.get("exit_after_hour") and last["at"] - position["opened_at"] < 3600:
+        return False
+    leg = next(iter(last["legs_filled"].values()))
+    return pb._price_exit_due(leg["bid"], leg["ask"], position["exit_price"])
+
+
 def _ending(position: dict) -> str:
     if position["status"] == "expired":
         return "expired"
@@ -157,7 +170,7 @@ def summary(db: Session, now: float) -> dict:
     runs = db.exec(select(PaperRun).where(PaperRun.kind == "live").order_by(col(PaperRun.started_at), col(PaperRun.id))).all()
     current = pb.current_run(db)
     closed: list[tuple[dict, dict | None]] = []  # a finished position and the touch that should have sold it, if any
-    still_open = left_open = 0
+    still_open = left_open = unsettled = 0
     for run in runs:
         events = pb._events(db, run)
         switches = pb.switches(events)
@@ -165,8 +178,12 @@ def summary(db: Session, now: float) -> dict:
             if not position.get("ticket"):
                 continue
             if position["status"] == "open":
-                still_open += run.id == current.id
-                left_open += run.id != current.id
+                if run.id != current.id:
+                    left_open += 1
+                elif now >= pb._close_moment(date.fromisoformat(position["expiry"])) + pb.SETTLE_AFTER_SECONDS:
+                    unsettled += 1
+                else:
+                    still_open += 1
                 continue
             closed.append((position, _waiting_trigger(events, position, switches.get(position["id"]))))
     closed.sort(key=lambda found: found[0]["closed_at"])
@@ -204,13 +221,15 @@ def summary(db: Session, now: float) -> dict:
                 price_usd += (sale["per_share"] - sale["reference"]) * position["multiplier"] * sale["quantity"]
         elif _missed(position, trigger):
             state = "missed"
+        elif _sold_first_when_due(position):
+            state = "unmeasured"
         if state is not None:
             timing[state] += 1
         rows.append({"label": position["label"], "closed_at": position["closed_at"], "net": net, "ending": ending, "timing": state,
                      "past_pct": None if past is None else round(past, 1)})
     return {
         "enabled": pb.ticket_rules_on(), "target": TARGET, "commission": rules.COMMISSION_PER_SIDE, "late_seconds": LATE_SECONDS,
-        "closed": len(nets), "open": still_open, "left_open": left_open, "verdict": verdict,
+        "closed": len(nets), "open": still_open, "left_open": left_open, "unsettled": unsettled, "verdict": verdict,
         "net": round(sum(nets), 2) if nets else None, "average": None if average is None else round(average, 2),
         "error": None if error is None else round(error, 2), "wins": sum(1 for n in nets if n > 0),
         "endings": endings, "timing": timing,

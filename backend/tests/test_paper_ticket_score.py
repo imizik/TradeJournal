@@ -171,11 +171,41 @@ def test_the_verdict_waits_for_thirty_then_needs_a_clear_average(db, monkeypatch
     assert book([100.0 if i % 2 else -95.0 for i in range(30)]) == "not_clear"
 
 
-def test_the_proof_route_answers_the_score(db, market):  # noqa: F811
+def test_the_proof_route_answers_the_score(db, market, monkeypatch):  # noqa: F811
     buy_call(db, qty=1, exit_price=2.38)
+    monkeypatch.setattr(exit_habits.time, "time", lambda: NOW + 1)
     app = FastAPI()
     app.include_router(exit_habits.router, prefix="/analytics")
     app.dependency_overrides[get_session] = lambda: db
     body = TestClient(app).get("/analytics/paper-ticket").json()
     assert (body["open"], body["closed"], body["target"]) == (1, 0, 30)
     assert "GET /analytics/paper-ticket" in DOMAIN_ROUTES
+
+
+def test_a_wait_the_exit_rule_asks_for_is_not_late(db, market):  # noqa: F811
+    buy_call(db, qty=1, exit_price=2.38)
+    for minute in range(1, 11):
+        quote(market, 1.80, 2.70, now=NOW + 60 * minute)  # too wide to sell on
+        assert passes(db, NOW + 60 * minute) == []
+    quote(market, 2.00, 2.10, now=NOW + 660)
+    passes(db, NOW + 660)
+    timing = score.summary(db, NOW + 661)["timing"]
+    assert (timing["on_time"], timing["late"], timing["slowest_seconds"]) == (1, 0, 60)
+
+
+def test_his_own_sale_already_under_his_option_price_is_unmeasured_not_silent(db, market):  # noqa: F811
+    above = buy_call(db, qty=1, exit_price=2.38)["filled"]["position_id"]
+    close(db, above, NOW + 10)
+    under = buy_call(db, qty=1, exit_price=2.38)["filled"]["position_id"]
+    held = buy_call(db, qty=1, exit_price=2.38, exit_after_hour=True)["filled"]["position_id"]
+    quote(market, 0.50, 0.55, now=NOW + 1800)
+    close(db, under, NOW + 1800)
+    close(db, held, NOW + 1800)  # still in its first hour: not due
+    found = score.summary(db, NOW + 1801)
+    assert (found["timing"]["unmeasured"], found["timing"]["missed"], found["endings"]["you"]["trades"]) == (1, 0, 3)
+
+
+def test_an_expired_trade_waiting_to_settle_is_said_not_called_open(db, market):  # noqa: F811
+    buy_call(db, qty=1, exit_price=2.38)
+    found = score.summary(db, EXPIRED)
+    assert (found["closed"], found["open"], found["unsettled"]) == (0, 0, 1)

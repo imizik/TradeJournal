@@ -3061,12 +3061,14 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
   `frontend/e2e/copilot-desk-paper-quick.spec.ts`.
 - **The ticket's scorecard** (`paper_ticket_score.summary`, `GET /analytics/paper-ticket`; the "Paper ticket trades" card
   on `/proof`, above the folded evidence). Only positions bought under the ticket's rules, over every live run, so a
-  reset neither hides trades nor restarts the count toward 30; one left open by a reset is counted apart. It shows P&L after costs (ask
+  reset neither hides trades nor restarts the count toward 30; one left open by a reset, and one past its expiration that the
+  paper desk has not settled, are counted apart. It shows P&L after costs (ask
   in, bid out, $0.65 a contract each way, none at expiry), and from 30 trades on whether the average is two standard
   errors from zero, clustered by entry day over at least 5 of them. **When due:** an automatic sale within 3 minutes of
   the exit coming due is on time. A stock-price exit is due when the bar that touched it completed; an option-price
-  exit after the last quote seen above it, which each sale has recorded (`not_due_at`) since this shipped. That moment
-  is kept in memory, so a sale after a restart can be unmeasured. Missed: it settled at or under an exit that never
+  exit after the last live quote that did not sell it (above it, or too wide or bidless), which each sale has recorded
+  (`not_due_at`) since this shipped; waiting for a live quote counts as late. That moment is kept in memory, so a sale
+  after a restart can be unmeasured, as is his own sale on a quote the exit would have sold on. Missed: it settled at or under an exit that never
   sold, or he sold it himself more than 3 minutes after a touch. **Where it landed:** the bid against the option-price
   exit, or the stock at the sale against a stock-price stop. **Against holding:** what each exit or stop fetched less the
   contract's value at its expiration, once that has passed; a fixed yardstick, not what he would have done. Read-only;

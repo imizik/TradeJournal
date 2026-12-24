@@ -563,7 +563,7 @@ function ExpressionsCard() {
 type TicketEnding = "exit" | "stop" | "target" | "you" | "expired";
 type TicketTiming = "on_time" | "late" | "unmeasured" | "missed";
 type TicketLanding = { n: number; median_pct: number | null; worst_pct: number | null };
-export type PaperTicket = { enabled: boolean; target: number; commission: number; late_seconds: number; closed: number; open: number; left_open: number;
+export type PaperTicket = { enabled: boolean; target: number; commission: number; late_seconds: number; closed: number; open: number; left_open: number; unsettled: number;
   verdict: "too_few" | "not_clear" | "up" | "down"; net: number | null; average: number | null; error: number | null; wins: number;
   endings: Record<TicketEnding, { trades: number; net: number }>;
   timing: Record<TicketTiming, number> & { slowest_seconds: number | null };
@@ -576,7 +576,7 @@ const TICKET_TIMING: Record<TicketTiming, string> = { on_time: "on time", late: 
 
 /** "Up $140 after costs over 12 trades. Too few to judge yet." */
 export function ticketLine(t: PaperTicket): string {
-  if (!t.closed) return t.open ? `${plural(t.open, "trade")} open, none finished yet.`
+  if (!t.closed) return t.open || t.unsettled ? `${plural(t.open + t.unsettled, "trade")} bought, none finished yet.`
     : t.enabled ? "No ticket trades yet. Buy a call or put on paper and it counts here once it closes." : "Off. Switch: PAPER_TICKET_RULES.";
   const net = t.net ?? 0;
   const head = `${net > 0 ? `Up ${dollars(net)}` : net < 0 ? `Down ${dollars(net)}` : "Even"} after costs over ${plural(t.closed, "trade")}.`;
@@ -590,7 +590,7 @@ const wait = (seconds: number) => seconds < 90 ? `${seconds} sec` : `${Math.roun
 function ticketTiming(t: PaperTicket): string {
   const { on_time, late, missed, unmeasured, slowest_seconds } = t.timing;
   const known = on_time + late + missed;
-  if (!known) return unmeasured ? `${unmeasured} sold, timing unknown` : "None has come due yet";
+  if (!known) return unmeasured ? `${unmeasured} with timing unknown` : "None has come due yet";
   const rest = [late ? `${late} late` : "", missed ? `${missed} missed` : "", unmeasured ? `${unmeasured} unknown` : "",
     slowest_seconds != null ? `slowest ${wait(slowest_seconds)}` : ""].filter(Boolean).join(", ");
   return `${on_time} of ${known} on time${rest ? ` (${rest})` : ""}`;
@@ -626,10 +626,12 @@ function PaperTicketCard() {
           {TICKET_ENDING.filter(([key]) => t.endings[key].trades > 0).map(([key, label]) => <li key={key} className="flex justify-between gap-3">
             <span className="text-muted-foreground">{label}: {t.endings[key].trades}</span>
             <span className={pnlTone(t.endings[key].net)}>{money(t.endings[key].net, { signed: true, cents: false })}</span></li>)}</ul>
-        <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="paper-ticket-recent">{t.recent.map(r =>
-          <li key={`${r.label}-${r.closed_at}`}>{new Date(r.closed_at * 1000).toLocaleDateString("en-US", { month: "numeric", day: "numeric", timeZone: "America/New_York" })} {r.label}: {money(r.net, { signed: true, cents: false })}, {TICKET_ENDING.find(([key]) => key === r.ending)?.[1].toLowerCase()}{r.timing && r.timing !== "on_time" ? ` (${TICKET_TIMING[r.timing]})` : ""}</li>)}</ul>
-        <p className="text-xs text-muted-foreground">{`Calls and puts bought through the ticket only. Buys at the ask, sells at the bid, less $${t.commission.toFixed(2)} a contract each way.${t.average != null ? ` Average ${money(t.average, { signed: true })} a trade${t.error != null ? `, give or take ${money(2 * t.error)}` : ""}; ${t.wins} of ${t.closed} green.` : ""} On time means within ${Math.round(t.late_seconds / 60)} minutes of the exit coming due. Missed means it expired past your exit, or you sold it yourself after the exit was overdue. Holding means keeping the contract until it expired.${t.left_open ? ` ${plural(t.left_open, "trade")} left open by a paper account reset, not counted.` : ""}`}</p>
+        <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="paper-ticket-recent">{t.recent.map((r, i) =>
+          <li key={i}>{new Date(r.closed_at * 1000).toLocaleDateString("en-US", { month: "numeric", day: "numeric", timeZone: "America/New_York" })} {r.label}: {money(r.net, { signed: true, cents: false })}, {TICKET_ENDING.find(([key]) => key === r.ending)?.[1].toLowerCase()}{r.timing && r.timing !== "on_time" ? ` (${TICKET_TIMING[r.timing]})` : ""}</li>)}</ul>
+        <p className="text-xs text-muted-foreground">{`Calls and puts bought through the ticket only. Buys at the ask, sells at the bid, less $${t.commission.toFixed(2)} a contract each way.${t.average != null ? ` Average ${money(t.average, { signed: true })} a trade${t.error != null ? `, give or take ${money(2 * t.error)}` : ""}; ${t.wins} of ${t.closed} green.` : ""} On time means within ${Math.round(t.late_seconds / 60)} minutes of the exit coming due; waiting for a live quote counts as late. Missed means it expired past your exit, or you sold it yourself after a stock exit was overdue. Unknown includes trades you sold yourself already at or under your option price. Holding means keeping the contract until it expired.`}</p>
       </>}
+      {t.unsettled > 0 && <p className="text-xs text-muted-foreground" data-testid="paper-ticket-unsettled">{`${plural(t.unsettled, "trade")} expired but not settled, so not in these numbers. Opening your paper account settles ${t.unsettled === 1 ? "it" : "them"}.`}</p>}
+      {t.left_open > 0 && <p className="text-xs text-muted-foreground">{`${plural(t.left_open, "trade")} left open by a paper account reset, not counted.`}</p>}
     </div> : <Status error={error} what="Paper ticket score" />}
   </DashboardCard>;
 }
