@@ -161,7 +161,8 @@ export type Trade = {
   opened_at: string;
   closed_at: string | null;
   status: "open" | "closed" | "expired";
-  ai_review: string | null;
+  /** Only on a single trade (`GET /trades/{id}`); the list leaves it out. */
+  ai_review?: string | null;
 };
 
 export type Stats = {
