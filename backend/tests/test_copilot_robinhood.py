@@ -8,6 +8,8 @@ import re
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import DateTime, func, update
+from sqlmodel import SQLModel
 
 from app.ai import copilot_book, copilot_context, copilot_review
 from app.engine import quotes
@@ -15,7 +17,7 @@ from app.engine import robinhood_book as rb
 from app.engine import robinhood_read as rh
 from tests.robinhood_fake import GUIDE, SECRETS, FakeRobinhood, instrument, option_position, option_quote, token_file
 from tests import test_copilot_context
-from tests.test_copilot_context import EXPIRY, NOW, _open_call, _secret_free, _seed_world
+from tests.test_copilot_context import EXPIRY, NOW, _open_call, _secret_free
 
 db = test_copilot_context.db  # the seeded journal fixture
 
@@ -50,6 +52,17 @@ def live(tmp_path, fake, monkeypatch):
         return len(fake.calls)
 
     return {"feed": feed, "clock": clock, "state": state, "read": read}
+
+
+def _seed_world(db):
+    """The seeded world saved on whole seconds: a save time's microseconds can hold a masked account's four digits by
+    chance (".588886")."""
+    test_copilot_context._seed_world(db)
+    for table in SQLModel.metadata.tables.values():
+        for column in table.columns:
+            if isinstance(column.type, DateTime):
+                db.exec(update(table).where(column.is_not(None)).values({column: func.strftime("%Y-%m-%d %H:%M:%S.000000", column)}))
+    db.commit()
 
 
 def _pack(db, symbol="NBIS"):

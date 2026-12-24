@@ -33,8 +33,8 @@ def market(tmp_path, monkeypatch):
     monkeypatch.setenv("RADAR_ENABLED", "true")
     monkeypatch.setenv("RADAR_STORE", str(store.path))
     monkeypatch.setattr(context, "load_universe", lambda: deepcopy(UNIVERSE))
-    # Room for a busy CI runner: the 0.1 s budget's fail-fast is tested with explicit deadlines below.
-    monkeypatch.setattr(context, "READ_BUDGET_SECONDS", 1.0)
+    # Never the runner's speed: a stalled CI runner has outlasted a 1 s budget. Running out of time is tested on its own below.
+    monkeypatch.setattr(context, "READ_BUDGET_SECONDS", 60.0)
     return store
 
 
@@ -108,6 +108,7 @@ def test_context_problems_never_suppress_notification(engine, world, market, mon
         with sqlite3.connect(market.path) as db:
             db.execute("create table unrelated (x)")
     elif issue == "locked":
+        monkeypatch.setattr(context, "READ_BUDGET_SECONDS", 0.1)  # the real budget: the lock outlasts it
         lock = sqlite3.connect(market.path)
         lock.execute("BEGIN EXCLUSIVE")
     elif issue == "read_failure":

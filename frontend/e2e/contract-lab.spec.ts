@@ -489,6 +489,25 @@ test("save the chosen thesis exactly once, then compare the observed bid and mis
   expect(writes).toHaveLength(2);
 });
 
+test("tracked decisions waits for the first chain, which moves it, and still opens when the feed is down",async({page})=>{
+  await page.route("**/copilot/contract-decisions",r=>r.fulfill({json:{decisions:[]}}));
+  const lab=await setup(page);
+  let arrive!:()=>void;
+  const held=new Promise<void>(done=>{arrive=done;});
+  await page.route("**/copilot/chain?*",async r=>{await held;await r.fallback();});
+  await page.reload();
+  const button=page.getByRole("button",{name:"Tracked decisions",exact:true});
+  await expect(button).toBeDisabled();
+  arrive();
+  await button.click();
+  await expect(page.getByText("No tracked decisions yet.")).toBeVisible();
+  lab.fail();
+  await page.reload();
+  await expect(page.getByText("Price feed interrupted")).toBeVisible();
+  await button.click();
+  await expect(page.getByText("No tracked decisions yet.")).toBeVisible();
+});
+
 test("first pick stays blind until saved, then a switch uses the one-minute ask, with missing quotes explicit",async({page},info)=>{
   const requests:Record<string,unknown>[]=[];
   let history:Record<string,unknown>[]=[];
