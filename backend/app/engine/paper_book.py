@@ -88,6 +88,7 @@ POSITION_KINDS = ("open", "close", "expire")  # the events a position folds; ord
 SPEC_KEYS = ("symbol", "instrument", "option_type", "expiry", "multiplier", "label", "bias", "credit", "width", "legs")
 LATE_PING_SECONDS = 10 * 60  # a touch noticed later than this after its bar is recorded without a ping
 EPS = 1e-9
+_not_due: dict[str, float] = {}  # position id -> when its own exit price was last seen not due (its quote's time)
 _checks: dict[str, dict] = {}  # order id -> the last check: when, the quote's time, the natural price or what stopped it
 _TICKER = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 _KEY = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
@@ -995,16 +996,23 @@ def _priced_exits(positions: dict[str, dict], now: float, regular: tuple[int, in
             continue
         last_hour = p["expiry"] == today and now >= regular[1] - 3600
         if p.get("exit_after_hour") and not last_hour and not paper_cut_line._held_enough(p, now, regular[0]):
+            _not_due[p["id"]] = now
             continue
         out.append(p)
     return out
+
+
+def _price_exit_due(bid: float, ask: float, exit_price: float) -> bool:
+    """Whether this quote sells an option at its own exit price (``_try_priced_exit``)."""
+    from app.engine import position_alerts
+    mid = (bid + ask) / 2
+    return bid > 0 and mid <= exit_price + EPS and not ((ask - bid) / mid > position_alerts.MAX_SPREAD and ask > exit_price + EPS)
 
 
 def _try_priced_exit(db: Session, position: dict, quotes: dict, now: float, floor: float | None = None) -> dict | None:
     """Sell all that is left at the bid once the option's midpoint is at or under his exit price, on a quote from after
     the buy. A quote too wide to judge (``position_alerts.MAX_SPREAD`` of its midpoint) counts only when its ask is under
     the exit too, and with nobody bidding there is no sale: it is looked at again the next minute."""
-    from app.engine import position_alerts
     exit_price = position["exit_price"]
     try:
         fill = price(position, quotes, now, closing=True, since=max(position["opened_at"], floor or 0.0))
@@ -1013,7 +1021,8 @@ def _try_priced_exit(db: Session, position: dict, quotes: dict, now: float, floo
     leg = next(iter(fill["legs"].values()))
     bid, ask = leg["bid"], leg["ask"]
     mid = (bid + ask) / 2
-    if bid <= 0 or mid > exit_price + EPS or ((ask - bid) / mid > position_alerts.MAX_SPREAD and ask > exit_price + EPS):
+    if not _price_exit_due(bid, ask, exit_price):
+        _not_due[position["id"]] = fill["quoted_at"]
         return None
     run = current_run(db, lock=True)
     current = next((p for p in fold(_events(db, run)) if p["id"] == position["id"]), None)
@@ -1025,9 +1034,12 @@ def _try_priced_exit(db: Session, position: dict, quotes: dict, now: float, floo
     pnl = round(cash + current["basis_left"], 2)
     key = f"pricedexit:{current['id']}"
     data = {"quantity": qty, "per_share": bid, "cash": cash, "legs_filled": fill["legs"], "stock": _stock_price(current, quotes),
-            "auto": "exit", "reference": exit_price, "condition_at": fill["quoted_at"], "mid": round(mid, 4)}
+            "auto": "exit", "reference": exit_price, "condition_at": fill["quoted_at"], "mid": round(mid, 4),
+            # for its scorecard (``paper_ticket_score``): the last time it was seen not due (None after a restart)
+            "not_due_at": _not_due.get(current["id"]), "session_open": floor}
     if not _store(db, run, uuid.UUID(current["id"]), "close", key, fill["quoted_at"], data):
         return None
+    _not_due.pop(current["id"], None)
     _tidy(db, run, now)
     return {"source": key, "symbol": current["symbol"], "title": f"PAPER · {current['symbol']} sold at your exit",
             "body": (f"Paper, not real money. {current['label']} fell to {_px(round(mid, 4))}; your exit was {_px(exit_price)}. "

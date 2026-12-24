@@ -192,6 +192,18 @@ test("browser Back restores the selected attempt and then the catalog", async ({
   await expect(page.getByRole("button", { name: "Start replay", exact: true })).toBeVisible();
 });
 
+test("Back the instant a replay opens still returns to the catalog", async ({ page }) => {
+  await page.goto("/practice/replay");
+  // From inside the page: a click-then-goBack from the test usually arrives after Next has taken up the new address.
+  await page.evaluate(() => new MutationObserver((_, watch) => {
+    if (document.body.innerText.includes("Checkpoint 1 of 2")) { watch.disconnect(); history.back(); }
+  }).observe(document.body, { subtree: true, childList: true, characterData: true }));
+  await page.getByRole("button", { name: "Start replay", exact: true }).click();
+  await expect(page.getByText("Checkpoint 1 of 2", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Start replay", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/practice\/replay$/);
+});
+
 test("resuming an uncertain start clears only its matching retry operation", async ({ page }) => {
   await page.route("**/practice/replay/attempts", async route => {
     await route.fetch();

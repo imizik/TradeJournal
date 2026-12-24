@@ -560,6 +560,82 @@ function ExpressionsCard() {
   </DashboardCard>;
 }
 
+type TicketEnding = "exit" | "stop" | "target" | "you" | "expired";
+type TicketTiming = "on_time" | "late" | "unmeasured" | "missed";
+type TicketLanding = { n: number; median_pct: number | null; worst_pct: number | null };
+export type PaperTicket = { enabled: boolean; target: number; commission: number; late_seconds: number; closed: number; open: number; left_open: number; unsettled: number;
+  verdict: "too_few" | "not_clear" | "up" | "down"; net: number | null; average: number | null; error: number | null; wins: number;
+  endings: Record<TicketEnding, { trades: number; net: number }>;
+  timing: Record<TicketTiming, number> & { slowest_seconds: number | null };
+  price_exits: TicketLanding & { usd: number | null }; stock_stops: TicketLanding;
+  holding: { compared: number; better: number; worse: number; usd: number | null; not_expired: number; no_close: number };
+  recent: { label: string; closed_at: number; net: number; ending: TicketEnding; timing: TicketTiming | null; past_pct: number | null }[] };
+const TICKET_ENDING: [TicketEnding, string][] = [["exit", "Sold at your option price"], ["stop", "Sold at your stock stop"],
+  ["target", "Sold at your target"], ["you", "You sold first"], ["expired", "Expired"]];
+const TICKET_TIMING: Record<TicketTiming, string> = { on_time: "on time", late: "late", unmeasured: "timing unknown", missed: "exit missed" };
+
+/** "Up $140 after costs over 12 trades. Too few to judge yet." */
+export function ticketLine(t: PaperTicket): string {
+  if (!t.closed) return t.open || t.unsettled ? `${plural(t.open + t.unsettled, "trade")} bought, none finished yet.`
+    : t.enabled ? "No ticket trades yet. Buy a call or put on paper and it counts here once it closes." : "Off. Switch: PAPER_TICKET_RULES.";
+  const net = t.net ?? 0;
+  const head = `${net > 0 ? `Up ${dollars(net)}` : net < 0 ? `Down ${dollars(net)}` : "Even"} after costs over ${plural(t.closed, "trade")}.`;
+  if (t.verdict === "too_few") return `${head} Too few to judge yet.`;
+  if (t.verdict === "not_clear") return `${head} That could still be luck.`;
+  return `${head} ${t.verdict === "up" ? "More than luck would explain so far." : "Worse than bad luck would explain so far."}`;
+}
+
+const wait = (seconds: number) => seconds < 90 ? `${seconds} sec` : `${Math.round(seconds / 60).toLocaleString("en-US")} min`;
+
+function ticketTiming(t: PaperTicket): string {
+  const { on_time, late, missed, unmeasured, slowest_seconds } = t.timing;
+  const known = on_time + late + missed;
+  if (!known) return unmeasured ? `${unmeasured} with timing unknown` : "None has come due yet";
+  const rest = [late ? `${late} late` : "", missed ? `${missed} missed` : "", unmeasured ? `${unmeasured} unknown` : "",
+    slowest_seconds != null ? `slowest ${wait(slowest_seconds)}` : ""].filter(Boolean).join(", ");
+  return `${on_time} of ${known} on time${rest ? ` (${rest})` : ""}`;
+}
+
+const pastExit = (pct: number) => Math.abs(pct) < 0.05 ? "right at it" : `${Math.abs(pct).toFixed(1)}% ${pct > 0 ? "worse" : "better"}`;
+const landed = (l: TicketLanding) => `typically ${pastExit(l.median_pct ?? 0)}${l.n > 1 ? `, at worst ${pastExit(l.worst_pct ?? 0)}` : ""}`;
+
+function ticketHolding(h: PaperTicket["holding"]): string {
+  const rest = [h.not_expired ? `${h.not_expired} not expired yet` : "", h.no_close ? `${h.no_close} with no closing price` : ""].filter(Boolean).join(", ");
+  if (!h.compared || h.usd == null) return rest || "Nothing to compare yet";
+  const head = h.usd > 0 ? `Exits saved ${dollars(h.usd)}` : h.usd < 0 ? `Exits cost ${dollars(h.usd)}` : "Came out even";
+  return `${head} over ${plural(h.compared, "trade")} (better on ${h.better})${rest ? `; ${rest}` : ""}`;
+}
+
+// The paper order ticket's scorecard (app/engine/paper_ticket_score.py): only trades bought under its rules.
+function PaperTicketCard() {
+  const { body: t, error } = useJson<PaperTicket>("/analytics/paper-ticket");
+  const landings = t ? [t.price_exits.n ? `Option price: ${landed(t.price_exits)} (${money(t.price_exits.usd, { signed: true, cents: false })} in all)` : "",
+    t.stock_stops.n ? `Stock stop: stock ${landed(t.stock_stops)}` : ""].filter(Boolean) : [];
+  const facts: [string, string, string][] = t ? [["timing", "Exits sold when due", ticketTiming(t)],
+    ["landing", "Fill against your exit", landings.join(". ") || "None yet"], ["holding", "Against holding to expiry", ticketHolding(t.holding)]] : [];
+  return <DashboardCard title="Paper ticket trades">
+    {t ? <div className="space-y-3" data-testid="paper-ticket">
+      <p className="text-base font-semibold leading-snug" data-testid="paper-ticket-line">{ticketLine(t)}</p>
+      <ProgressBar label="Finished trades" name="Finished paper ticket trades" value={t.closed} max={t.target}
+        detail={t.closed && t.open ? `(${t.open} open)` : undefined} />
+      {t.closed > 0 && <>
+        <dl className="divide-y divide-border/50 text-sm">{facts.map(([key, label, value]) =>
+          <div key={key} className="grid gap-x-4 py-1.5 sm:grid-cols-[12rem_1fr]" data-testid={`paper-ticket-${key}`}>
+            <dt className="text-muted-foreground">{label}</dt><dd>{value}</dd></div>)}</dl>
+        <ul className="grid grid-cols-1 gap-x-8 gap-y-0.5 text-xs tabular-nums sm:grid-cols-2" data-testid="paper-ticket-endings">
+          {TICKET_ENDING.filter(([key]) => t.endings[key].trades > 0).map(([key, label]) => <li key={key} className="flex justify-between gap-3">
+            <span className="text-muted-foreground">{label}: {t.endings[key].trades}</span>
+            <span className={pnlTone(t.endings[key].net)}>{money(t.endings[key].net, { signed: true, cents: false })}</span></li>)}</ul>
+        <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="paper-ticket-recent">{t.recent.map((r, i) =>
+          <li key={i}>{new Date(r.closed_at * 1000).toLocaleDateString("en-US", { month: "numeric", day: "numeric", timeZone: "America/New_York" })} {r.label}: {money(r.net, { signed: true, cents: false })}, {TICKET_ENDING.find(([key]) => key === r.ending)?.[1].toLowerCase()}{r.timing && r.timing !== "on_time" ? ` (${TICKET_TIMING[r.timing]})` : ""}</li>)}</ul>
+        <p className="text-xs text-muted-foreground">{`Calls and puts bought through the ticket only. Buys at the ask, sells at the bid, less $${t.commission.toFixed(2)} a contract each way.${t.average != null ? ` Average ${money(t.average, { signed: true })} a trade${t.error != null ? `, give or take ${money(2 * t.error)}` : ""}; ${t.wins} of ${t.closed} green.` : ""} On time means within ${Math.round(t.late_seconds / 60)} minutes of the exit coming due; waiting for a live quote counts as late. Missed means it expired past your exit, or you sold it yourself after a stock exit was overdue. Unknown includes trades you sold yourself already at or under your option price. Holding means keeping the contract until it expired.`}</p>
+      </>}
+      {t.unsettled > 0 && <p className="text-xs text-muted-foreground" data-testid="paper-ticket-unsettled">{`${plural(t.unsettled, "trade")} expired but not settled, so not in these numbers. Opening your paper account settles ${t.unsettled === 1 ? "it" : "them"}.`}</p>}
+      {t.left_open > 0 && <p className="text-xs text-muted-foreground">{`${plural(t.left_open, "trade")} left open by a paper account reset, not counted.`}</p>}
+    </div> : <Status error={error} what="Paper ticket score" />}
+  </DashboardCard>;
+}
+
 // The Sunday leak bill's tap opens /proof?week=<Monday>: that week's bill first, as the ping read it.
 function LeakBillWeekCard({ week }: { week: string }) {
   const { body, error } = useJson<LeakBillWeekBody>(`/analytics/leak-bill?week=${week}`);
@@ -573,6 +649,7 @@ export default function ProofView({ week }: { week?: string | null }) {
   return <div className="space-y-4">{week && /^\d{4}-\d{2}-\d{2}$/.test(week) && <LeakBillWeekCard week={week} />}
     <PingWeekCard body={pings.body} error={pings.error} />
     {habits.body?.leak && <LeakHeadline leak={habits.body.leak} />}
+    <PaperTicketCard />
     <details>
       <summary className="cursor-pointer rounded-lg border bg-card p-4 text-sm font-semibold">Exit habits and other evidence</summary>
       <div className="mt-3 space-y-4">
