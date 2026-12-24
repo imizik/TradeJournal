@@ -470,3 +470,52 @@ test("the spread line says when counted positions had no spread to build", async
   await expect(page.getByTestId("expressions-line")).toHaveText("2 closed positions counted; no spread could be built for any of them yet.");
   await expect(page.getByTestId("expressions-deeper")).toContainText("+$30");
 });
+
+const ticketEndings = { exit: { trades: 0, net: 0 }, stop: { trades: 0, net: 0 }, target: { trades: 0, net: 0 }, you: { trades: 0, net: 0 }, expired: { trades: 0, net: 0 } };
+
+test("paper ticket trades start at 0 of 30 and say how to add one", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/proof"); // the real route: no ticket trade in the seed
+  const card = page.getByRole("region", { name: "Paper ticket trades" });
+  await expect(card.getByTestId("paper-ticket-line")).toHaveText("No ticket trades yet. Buy a call or put on paper and it counts here once it closes.");
+  await expect(card.getByRole("progressbar", { name: "Finished paper ticket trades" })).toHaveAttribute("aria-valuenow", "0");
+  await expect(card).toContainText("0 / 30");
+  await expect(card.getByTestId("paper-ticket-timing")).toHaveCount(0);
+  await card.screenshot({ path: test.info().outputPath("proof-paper-ticket-empty.png") });
+});
+
+for (const [size, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844]] as const) {
+  test(`paper ticket trades show costs, exit timing, landing and holding on ${size}`, async ({ page }) => {
+    const row = (label: string, net: number, ending: string, timing: string | null, past: number | null) => ({ label, closed_at: 1798214400, net, ending, timing, past_pct: past });
+    await page.route("**/analytics/paper-ticket", route => route.fulfill({ json: { enabled: true, target: 30, commission: 0.65, late_seconds: 180,
+      closed: 12, open: 1, left_open: 0, verdict: "too_few", net: -141.6, average: -11.8, error: 21.4, wins: 5,
+      endings: { exit: { trades: 5, net: -310 }, stop: { trades: 2, net: -120 }, target: { trades: 1, net: 140 }, you: { trades: 3, net: 210 }, expired: { trades: 1, net: -61.6 } },
+      timing: { on_time: 7, late: 1, unmeasured: 0, missed: 1, slowest_seconds: 420 },
+      price_exits: { n: 5, median_pct: 4.2, worst_pct: 16, usd: -88 }, stock_stops: { n: 2, median_pct: 0.3, worst_pct: 0.5 },
+      holding: { compared: 4, better: 3, worse: 1, usd: 265, not_expired: 3, no_close: 0 },
+      recent: [row("NBIS $100 Call 1/8/27", -84.6, "exit", "late", 16), row("MU $110 Put 12/31/26", 72, "you", null, null), row("SPY $590 Call 12/28/26", -61.6, "expired", "missed", null)] } }));
+    await page.setViewportSize({ width, height });
+    await page.goto("/proof");
+    const card = page.getByRole("region", { name: "Paper ticket trades" });
+    await expect(card.getByTestId("paper-ticket-line")).toHaveText("Down $142 after costs over 12 trades. Too few to judge yet.");
+    await expect(card.getByTestId("paper-ticket-timing")).toContainText("7 of 9 on time (1 late, 1 missed, slowest 7 min)");
+    await expect(card.getByTestId("paper-ticket-landing")).toContainText("Option price: typically 4.2% worse, at worst 16.0% worse (-$88 in all). Stock stop: stock typically 0.3% worse, at worst 0.5% worse");
+    await expect(card.getByTestId("paper-ticket-holding")).toContainText("Exits saved $265 over 4 trades (better on 3); 3 not expired yet");
+    await expect(card.getByTestId("paper-ticket-recent")).toContainText("sold at your option price (late)");
+    await expect(card.getByTestId("paper-ticket-recent")).toContainText("expired (exit missed)");
+    expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await card.screenshot({ path: test.info().outputPath(`proof-paper-ticket-${size}.png`) });
+  });
+}
+
+test("a paper ticket that finished thirty trades still says when it could be luck", async ({ page }) => {
+  await page.route("**/analytics/paper-ticket", route => route.fulfill({ json: { enabled: true, target: 30, commission: 0.65, late_seconds: 180,
+    closed: 31, open: 0, left_open: 2, verdict: "not_clear", net: 310, average: 10, error: 14, wins: 15, endings: { ...ticketEndings, you: { trades: 31, net: 310 } },
+    timing: { on_time: 0, late: 0, unmeasured: 0, missed: 0, slowest_seconds: null }, price_exits: { n: 0, median_pct: null, worst_pct: null, usd: null },
+    stock_stops: { n: 0, median_pct: null, worst_pct: null }, holding: { compared: 0, better: 0, worse: 0, usd: null, not_expired: 0, no_close: 0 }, recent: [] } }));
+  await page.goto("/proof");
+  const card = page.getByRole("region", { name: "Paper ticket trades" });
+  await expect(card.getByTestId("paper-ticket-line")).toHaveText("Up $310 after costs over 31 trades. That could still be luck.");
+  await expect(card.getByTestId("paper-ticket-timing")).toContainText("None has come due yet");
+  await expect(card).toContainText("2 trades left open by a paper account reset, not counted.");
+});
