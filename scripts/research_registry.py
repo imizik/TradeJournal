@@ -151,13 +151,18 @@ def handle(db, request):
         if "fingerprint" in request:
             current = snapshot(db)
             if current != (request["fingerprint"],):
-                return {"need_sync": True}
+                return {"need_sync": True, "previous": current[0] if current else None}
             if action == "probe":
                 return {
                     "count": db.execute("SELECT count(*) FROM catalog").fetchone()[0],
                     "fingerprint": current[0],
                 }
         if action == "sync":
+            current = snapshot(db)
+            if "previous" in request and request["previous"] != (
+                current[0] if current else None
+            ):
+                raise ValueError("Concurrent sync. Run check again")
             rows = request["rows"]
             if not rows or not all(
                 len(row) == 6 and all(isinstance(x, str) for x in row) for row in rows
@@ -285,7 +290,7 @@ def remote(request):
     return json.loads(reply.stdout)
 
 
-def sync(index, request=None):
+def catalog_rows(index):
     with sqlite3.connect(
         index.resolve(strict=True).as_uri() + "?mode=ro", uri=True
     ) as db:
@@ -299,15 +304,24 @@ def sync(index, request=None):
         [a, b, c, d, "/".join(e.split("/")[-2:]) if a == "Workspace" else e, f]
         for a, b, c, d, e, f in rows
     ]
+    return rows
+
+
+def sync(index, request=None):
+    rows = catalog_rows(index)
     expected = {"count": len(rows), "fingerprint": digest(rows)}
     query = dict(request or {"action": "probe"}, fingerprint=expected["fingerprint"])
     reply = remote(query)
-    if reply == {"need_sync": True}:
-        uploaded = remote({"action": "sync", "rows": rows})
+    if isinstance(reply, dict) and reply.get("need_sync"):
+        if query["action"] not in ("probe", "check") or catalog_rows(index) != rows:
+            raise ValueError("Catalog changed. Run check again")
+        uploaded = remote(
+            {"action": "sync", "rows": rows, "previous": reply["previous"]}
+        )
         if uploaded != expected:
             raise ValueError("Remote snapshot mismatch")
         reply = remote(query) if request else uploaded
-        if reply == {"need_sync": True}:
+        if isinstance(reply, dict) and reply.get("need_sync"):
             raise ValueError("Catalog changed during request")
     if not request and reply != expected:
         raise ValueError("Remote snapshot mismatch")

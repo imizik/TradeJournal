@@ -134,6 +134,24 @@ class Registry(unittest.TestCase):
             reg.sync(path, q)
             self.assertEqual(sum("rows" in c.args[0] for c in send.call_args_list), 1)
 
+    def test_stale_clients_cannot_restore_an_old_receipt(self):
+        older = self.seed["rows"]
+        start = self.begin()
+        self.request(dict(self.seed, rows=older * 2))
+        newer = reg.snapshot(self.db)
+        with (
+            patch.object(reg, "catalog_rows", return_value=older),
+            patch.object(reg, "remote", side_effect=self.request) as send,
+        ):
+            for action in ("begin", "detail"):
+                with self.assertRaisesRegex(ValueError, "again"):
+                    reg.sync(None, dict(start, action=action, number=1))
+            self.assertFalse(any("rows" in c.args[0] for c in send.call_args_list))
+        with self.assertRaisesRegex(ValueError, "Concurrent"):
+            self.request(dict(self.seed, previous=reg.digest(older)))
+        self.assertEqual(reg.snapshot(self.db), newer)
+        self.assertFalse(self.check()["runs"])
+
     def test_transport(self):
         with patch.dict(os.environ, HOME=str(self.root), TJ_RESEARCH_SSH="example"):
             original = subprocess.run
