@@ -62,6 +62,20 @@ class Registry(unittest.TestCase):
             self.request({"action": "check", "question": "fixture"})["runs"][0][0], run
         )
 
+    def test_distinctive_terms_beat_recent_noise(self):
+        for q in ["ORB reversal"] + [f"exit fixture {i}" for i in range(12)]:
+            receipt = self.request({"action": "check", "question": q})["receipt"]
+            self.request(
+                {
+                    "action": "begin",
+                    "question": q,
+                    "receipt": receipt,
+                    "difference": "synthetic comparison",
+                }
+            )
+        hits = self.request({"action": "check", "question": "ORB reversal exit"})
+        self.assertEqual(hits["runs"][0][1], "ORB reversal")
+
     def test_fresh_catalog_required(self):
         with self.assertRaises(sqlite3.OperationalError):
             reg.handle(

@@ -30,7 +30,7 @@ def clean(value, limit=500):
 
 def terms(question):
     words = re.findall(r"[^\W_]+", clean(question).casefold())
-    stop = [
+    stop = {
         "a",
         "an",
         "and",
@@ -63,7 +63,7 @@ def terms(question):
         "with",
         "yet",
         "already",
-    ]
+    }
     keys = list(dict.fromkeys(w for w in words if w not in stop))
     if not keys:
         raise ValueError("Specify the research subject")
@@ -81,8 +81,9 @@ def prior(db, question):
     key = " ".join(terms(question))
     runs = db.execute(
         "SELECT r.id,r.question,r.state,r.result,r.source FROM runs r JOIN history h ON h.rowid=r.rowid "
-        "WHERE history MATCH ? ORDER BY (r.key=?) DESC,r.rowid DESC LIMIT 12",
-        (" OR ".join(tokens), key),
+        "WHERE history MATCH ? ORDER BY (r.key=?) DESC, "
+        "CASE WHEN r.key=? THEN 0 ELSE bm25(history) END,r.rowid DESC LIMIT 12",
+        (" OR ".join(tokens), key, key),
     ).fetchall()
     version = db.execute("SELECT fingerprint FROM seed").fetchone()
     if not version:
