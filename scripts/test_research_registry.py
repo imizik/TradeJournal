@@ -27,7 +27,7 @@ class Registry(unittest.TestCase):
         return reg.handle(self.db, request)
 
     def check(self):
-        return self.request({"action": "check", "question": "ORB"})
+        return reg.prior(self.db, "ORB")
 
     def begin(self):
         return {
@@ -58,13 +58,11 @@ class Registry(unittest.TestCase):
             self.request(dict(finish, result="different"))
         self.request(dict(self.seed, rows=self.seed["rows"] * 2))
         self.assertEqual(self.check()["runs"][0][3], "fixture only")
-        self.assertEqual(
-            self.request({"action": "check", "question": "fixture"})["runs"][0][0], run
-        )
+        self.assertEqual(reg.prior(self.db, "fixture")["runs"][0][0], run)
 
     def test_distinctive_terms_beat_recent_noise(self):
         for q in ["ORB reversal"] + [f"exit fixture {i}" for i in range(12)]:
-            receipt = self.request({"action": "check", "question": q})["receipt"]
+            receipt = reg.prior(self.db, q)["receipt"]
             self.request(
                 {
                     "action": "begin",
@@ -73,7 +71,7 @@ class Registry(unittest.TestCase):
                     "difference": "synthetic comparison",
                 }
             )
-        hits = self.request({"action": "check", "question": "ORB reversal exit"})
+        hits = reg.prior(self.db, "ORB reversal exit")
         self.assertEqual(hits["runs"][0][1], "ORB reversal")
 
     def test_fresh_catalog_required(self):
@@ -86,6 +84,56 @@ class Registry(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.request(start)
 
+    def test_alias_beats_partial_hits(self):
+        rows = [["Family", "P25", "calendar", "insider selling", "evidence", "safe"]]
+        rows.extend(["Workspace", str(i), "selling", "", "", ""] for i in range(5))
+        self.request(dict(self.seed, rows=rows))
+        output = self.request({"action": "check", "question": "insider selling"})
+        self.assertIn("1. P25", output)
+
+    def test_preview_and_detail(self):
+        self.request(
+            dict(
+                self.seed,
+                rows=[
+                    ["Family", str(n), "orb " + "한" * 100, "", "evidence", "safe"]
+                    for n in range(6)
+                ],
+            )
+        )
+        q = {"action": "check", "question": "ORB"}
+        preview = self.request(q)
+        self.assertLess(len((preview + "\n").encode()), 200)
+        self.assertEqual(len(preview.splitlines()), 4)
+        detail = dict(q, action="detail", receipt=preview.split()[1], number=1)
+        self.assertEqual(self.request(detail)["evidence"], "evidence")
+        self.request(self.begin())
+        with self.assertRaisesRegex(ValueError, "again"):
+            self.request(detail)
+        self.assertIn("1. open | ORB", self.request(q))
+        self.assertIn("Manual review", self.request(dict(q, question="zzzzz")))
+
+    def test_unchanged_snapshot_never_uploads_rows(self):
+        path = self.root / "lookup.db"
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE studies(kind,title,idea,aliases,evidence,note)")
+            for kind in ["Factory", "Workspace", "Family", "Archive"]:
+                db.execute(
+                    "INSERT INTO studies VALUES(?, 'orb', '', '', '', '')", (kind,)
+                )
+        q = {"action": "check", "question": "ORB"}
+        with patch.object(reg, "remote", side_effect=self.request) as send:
+            reg.sync(path, q)
+            self.assertEqual(sum("rows" in c.args[0] for c in send.call_args_list), 1)
+            send.reset_mock()
+            reg.sync(path, q)
+            self.assertEqual(send.call_count, 1)
+            self.assertNotIn("rows", send.call_args.args[0])
+            with sqlite3.connect(path) as db:
+                db.execute("UPDATE studies SET idea='new'")
+            reg.sync(path, q)
+            self.assertEqual(sum("rows" in c.args[0] for c in send.call_args_list), 1)
+
     def test_transport(self):
         with patch.dict(os.environ, HOME=str(self.root), TJ_RESEARCH_SSH="example"):
             original = subprocess.run
@@ -97,9 +145,9 @@ class Registry(unittest.TestCase):
                 ),
             ):
                 self.assertEqual(reg.remote(self.seed)["count"], 1)
-                self.assertEqual(
-                    reg.remote({"action": "check", "question": "orb"})["catalog"][0][1],
+                self.assertIn(
                     "P04",
+                    reg.remote({"action": "check", "question": "orb"}),
                 )
 
     def test_command_and_delivery(self):

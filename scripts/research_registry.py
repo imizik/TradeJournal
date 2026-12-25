@@ -73,7 +73,7 @@ def terms(question):
 def prior(db, question):
     tokens = ['"' + w + '"' for w in terms(question)[:40]]
     sql = (
-        "SELECT kind,title,idea,evidence,note FROM catalog WHERE catalog MATCH ? "
+        "SELECT kind,title,idea,evidence,note,aliases FROM catalog WHERE catalog MATCH ? "
         "ORDER BY bm25(catalog,0,8,6,9,1,1),title LIMIT 12"
     )
     matches = db.execute(sql, (" OR ".join(tokens),)).fetchall()
@@ -91,14 +91,72 @@ def prior(db, question):
     return {
         "catalog": matches,
         "runs": runs,
-        "receipt": digest([question, version, matches, runs]),
+        "receipt": digest([question, version, matches, runs])[:32],
     }
+
+
+def ranked(hits, question):
+    # FTS scores from separate tables have different scales. Preserve each
+    # table's relevance order and use term coverage to merge their candidates.
+    keys = set(terms(question))
+
+    def score(item):
+        kind, row = item
+        title = row[1]
+        fields = (*row[1:3], row[5]) if kind == "catalog" else (title, row[3] or "")
+        words = re.findall(r"[^\W_]+", " ".join(fields).casefold())
+        exact = title.casefold() == question.casefold()
+        if kind == "runs":
+            exact = exact or terms(title) == terms(question)
+        elif question.casefold() in (a.strip().casefold() for a in row[5].split(",")):
+            exact = True
+        return (exact, len(keys.intersection(words)))
+
+    items = [(k, row) for k in ("runs", "catalog") for row in hits[k]]
+    return sorted(items, key=score, reverse=True)
+
+
+def preview(items, receipt):
+    lines = ["receipt " + receipt]
+    for n, (kind, row) in enumerate(items[:3], 1):
+        if kind == "runs":
+            label = f"{row[2]} | {row[1]}"
+        elif row[0] == "Family":
+            label = f"{row[1]} | {row[2]}"
+        elif row[0] == "Factory":
+            label = f"{row[4]} | {row[2]}"
+        else:
+            label = f"{row[0]} | {row[1]}"
+        label = " ".join(label.split())
+        data = label.encode()
+        short = data[:44].decode(errors="ignore") + "..." if len(data) > 47 else label
+        lines.append(f"{n}. {short}")
+    if not items:
+        lines.append("No match. Manual review required.")
+    return "\n".join(lines)
+
+
+def snapshot(db):
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='seed'"
+    ).fetchone():
+        return None
+    return db.execute("SELECT fingerprint FROM seed").fetchone()
 
 
 def handle(db, request):
     action = request["action"]
     with db:
         db.execute("BEGIN IMMEDIATE")
+        if "fingerprint" in request:
+            current = snapshot(db)
+            if current != (request["fingerprint"],):
+                return {"need_sync": True}
+            if action == "probe":
+                return {
+                    "count": db.execute("SELECT count(*) FROM catalog").fetchone()[0],
+                    "fingerprint": current[0],
+                }
         if action == "sync":
             rows = request["rows"]
             if not rows or not all(
@@ -128,13 +186,25 @@ def handle(db, request):
             if digest(stored) != fingerprint:
                 raise ValueError("Catalog verification failed")
             return {"count": len(stored), "fingerprint": fingerprint}
-        if action in ("check", "begin"):
+        if action in ("check", "detail", "begin"):
             question = clean(request["question"])
             hits = prior(db, question)
             if action == "check":
-                return hits
+                return preview(ranked(hits, question), hits["receipt"])
             if hits["receipt"] != request["receipt"]:
                 raise ValueError("Run check again and review changed evidence")
+            if action == "detail":
+                items = ranked(hits, question)
+                pos = request["number"]
+                if not 1 <= pos <= len(items):
+                    raise ValueError("No match at that position")
+                kind, row = items[pos - 1]
+                fields = (
+                    ("kind", "title", "idea", "evidence", "note")
+                    if kind == "catalog"
+                    else ("id", "question", "state", "result", "source")
+                )
+                return {name: row[i] for i, name in enumerate(fields)}
             key = " ".join(terms(question))
             if db.execute(
                 "SELECT 1 FROM runs WHERE key=? AND state='open'", (key,)
@@ -215,7 +285,7 @@ def remote(request):
     return json.loads(reply.stdout)
 
 
-def sync(index):
+def sync(index, request=None):
     with sqlite3.connect(
         index.resolve(strict=True).as_uri() + "?mode=ro", uri=True
     ) as db:
@@ -229,14 +299,30 @@ def sync(index):
         [a, b, c, d, "/".join(e.split("/")[-2:]) if a == "Workspace" else e, f]
         for a, b, c, d, e, f in rows
     ]
-    reply = remote({"action": "sync", "rows": rows})
-    if reply != {"count": len(rows), "fingerprint": digest(rows)}:
+    expected = {"count": len(rows), "fingerprint": digest(rows)}
+    query = dict(request or {"action": "probe"}, fingerprint=expected["fingerprint"])
+    reply = remote(query)
+    if reply == {"need_sync": True}:
+        uploaded = remote({"action": "sync", "rows": rows})
+        if uploaded != expected:
+            raise ValueError("Remote snapshot mismatch")
+        reply = remote(query) if request else uploaded
+        if reply == {"need_sync": True}:
+            raise ValueError("Catalog changed during request")
+    if not request and reply != expected:
         raise ValueError("Remote snapshot mismatch")
     return reply
 
 
+def dispatch(request):
+    index = os.environ.get("TJ_RESEARCH_INDEX")
+    if index and request["action"] in ("begin", "check", "detail"):
+        return sync(Path(index), request)
+    return remote(request)
+
+
 def launch(args):
-    run = remote(
+    run = dispatch(
         {
             "action": "begin",
             "question": args.question,
@@ -296,6 +382,10 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("sync").add_argument("index", type=Path)
     sub.add_parser("check").add_argument("question")
+    p = sub.add_parser("detail")
+    p.add_argument("question")
+    p.add_argument("receipt")
+    p.add_argument("number", type=int)
     for action in ("begin", "run"):
         p = sub.add_parser(action)
         for name in ("question", "receipt", "difference"):
@@ -307,8 +397,6 @@ def main():
         p.add_argument(name)
     sub.add_parser("retry").add_argument("id")
     args = parser.parse_args()
-    if args.action in ("check", "begin", "run") and "TJ_RESEARCH_INDEX" in os.environ:
-        sync(Path(os.environ["TJ_RESEARCH_INDEX"]))
     if args.action == "sync":
         reply = sync(args.index)
     elif args.action == "run":
@@ -324,8 +412,12 @@ def main():
         reply = remote(payload)
         path.rename(path.with_name("sent.json"))
     else:
-        reply = remote(vars(args))
-    print(json.dumps(reply, indent=2, ensure_ascii=False))
+        reply = dispatch(vars(args))
+    print(
+        reply
+        if isinstance(reply, str)
+        else json.dumps(reply, indent=2, ensure_ascii=False)
+    )
 
 
 if __name__ == "__main__":

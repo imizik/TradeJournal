@@ -16,7 +16,8 @@ path of its index.sqlite. From the checkout run
 The SSH client requires a pinned host key, existing login and Python 3 with
 SQLite FTS5 on the host. No daemon, new port, sudo or app database.
 The remote owner account stores ~/.tradejournal-research/registry.sqlite.
-The sync compares fingerprints after readback. Refresh from the same Mac
+An unchanged catalog sends only its fingerprint with the request. A changed
+catalog is uploaded and verified by readback. Refresh from the same Mac
 before a new study. Only the authoritative Mac should set TJ_RESEARCH_INDEX.
 Other clients set just TJ_RESEARCH_SSH and use the last synchronized snapshot.
 Sync replaces derived catalog rows only, preserving run history. Back up the
@@ -24,8 +25,11 @@ private registry separately before moving hosts.
 
 ## For each new study
 
-1. Run `python3 scripts/research_registry.py check "question"`. Read nearby
-   evidence and compare data, clocks, decision and baseline. Empty matches
+1. Run `python3 scripts/research_registry.py check "question"`. The preview shows
+   up to three matches in fewer than 200 UTF-8 bytes. Fetch one record with
+   `python3 scripts/research_registry.py detail "question" RECEIPT 1` using
+   the printed receipt and match number. Check again if the receipt is stale.
+   Read nearby evidence and compare data, clocks, decision and baseline. Empty matches
    require manual review. Check the private plan for current restrictions.
    Reuse existing work where possible. A receipt proves a query, never approval.
 2. For an authorized, distinct command-line study use
