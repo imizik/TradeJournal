@@ -1,0 +1,19 @@
+{
+  "name": "Daily EMA reclaim with room above last week\u2019s low",
+  "family": "recovery_swing",
+  "params": {
+    "breakout_bars": 1,
+    "reclaim_level": "daily_ema"
+  },
+  "window": [
+    1000,
+    1600
+  ],
+  "filters": [
+    {
+      "feature": "prior_week_low",
+      "min": 0.5
+    }
+  ],
+  "notes": "A reclaim of the daily EMA may be more durable when the stock has also recovered at least half a daily ATR above last week\u2019s low. In discovery, the fifth of the parent\u2019s trades closest to or below that low averaged +0.015R, while each of the other four fifths averaged +0.133R or more. That split was also visible in the three-bar reclaim. The discovery slices measure trade returns, so confirmation must establish whether the filter improves the margin over random entries in both halves. Builds on re-1dc0025c19, the two-session daily EMA reclaim that clears the prior bar\u2019s high. It made +0.216R per trade in the first confirmation half and lost 0.039R per trade in the second.: Add one entry filter requiring the signal close to be at least 0.5 prior daily ATR above the prior week\u2019s low. Drawn from the discovery evidence, so the screen is not an independent test of it."
+}
