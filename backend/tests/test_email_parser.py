@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -145,3 +146,45 @@ def test_a_rounded_average_on_several_fills_still_parses_from_its_total() -> Non
 def test_a_two_leg_email_in_unknown_wording_is_logged_not_dropped() -> None:
     with pytest.raises(EmailParseError):
         parse_option_email(ROLL_SUBJECT, "Your order for 2 BRK.B 2-Option Strategies filled at a net debit of $1.32", "uid-new")
+
+
+def _option_body(contract: str, executed: str = "October 5, 2026") -> str:
+    return (f"Your limit order to buy {contract} in your Roth IRA (...8267) account executed on {executed} "
+            "at 10:15 AM ET at an average price of $3.30 per contract.")
+
+
+@pytest.mark.parametrize("contract, ticker, contracts, expiration", [
+    ("1 contract of BRK.B $500.00 Call 10/16", "BRK.B", "1", date(2026, 10, 16)),
+    ("1,000 contracts of SPY $600.00 Put 10/16", "SPY", "1000", date(2026, 10, 16)),
+    ("1 contract of NBIS $100.00 Call 1/21/2028", "NBIS", "1", date(2028, 1, 21)),  # the year it gives, never 2027
+    ("1 contract of NBIS $100.00 Call 1/21/28", "NBIS", "1", date(2028, 1, 21)),
+    ("1 contract of NBIS $100.00 Call 1/15", "NBIS", "1", date(2027, 1, 15)),  # no year: the next one
+])
+def test_an_option_email_keeps_the_whole_ticker_quantity_and_expiration(contract, ticker, contracts, expiration) -> None:
+    parsed = parse_option_email(OPTION_SUBJECT, _option_body(contract), "uid-1")
+    assert (parsed.ticker, parsed.contracts, parsed.expiration) == (ticker, Decimal(contracts), expiration)
+
+
+def test_a_leap_day_expiration_without_a_year_reads_as_the_next_leap_day() -> None:
+    parsed = parse_option_email(OPTION_SUBJECT, _option_body("1 contract of SPY $600.00 Call 2/29", "December 1, 2027"), "uid-1")
+    assert parsed.expiration == date(2028, 2, 29)
+
+
+@pytest.mark.parametrize("order", ["10 shares of BRK.B", "$80.00 of BRK.B"])
+def test_a_stock_email_keeps_a_share_class_ticker(order) -> None:
+    body = (f"Your order to buy {order} through your Roth IRA (...8267) account was executed at an average price of "
+            "$8.00 on March 25, 2026 at 9:47 AM ET. You paid $80.00 for 10 shares.")
+    assert parse_option_email("Your order has been executed", body, "uid-brk").ticker == "BRK.B"
+
+
+def test_a_dollar_order_that_fills_one_share_counts_it() -> None:
+    body = ("Your order to buy $80.00 of RCAT through your Roth IRA (...8267) account was executed at an average price of "
+            "$80.00 on March 25, 2026 at 9:47 AM ET. You paid $80.00 for 1 share.")
+    assert parse_option_email("Your order has been executed", body, "uid-one").contracts == Decimal("1")
+
+
+def test_a_dollar_order_that_names_no_share_count_is_refused_not_saved_as_zero_shares() -> None:
+    body = ("Your order to buy $80.00 of RCAT through your Roth IRA (...8267) account was executed at an average price of "
+            "$8.17 on March 25, 2026 at 9:47 AM ET.")
+    with pytest.raises(EmailParseError):
+        parse_option_email("Your order has been executed", body, "uid-rcat")

@@ -14,11 +14,11 @@
  * "hour up" to a position past its cut line.
  */
 
-import { needRank, overCut, pastCut, positionRows, rowNow, useNowMs } from "@/components/copilot/Cockpit";
+import { needRank, overCut, pastCut, positionRows, useNowMs } from "@/components/copilot/Cockpit";
 import { guardsFor, sizeWords } from "@/lib/guards";
 import { useState } from "react";
 import { daysTo, saveCutDecision, type DeskThread } from "@/lib/desk";
-import { useDeskTicks } from "@/lib/deskTicks";
+import { rowNow, useDeskTicks } from "@/lib/deskTicks";
 import { cn } from "@/lib/utils";
 
 const SMALL = "inline-flex min-h-11 shrink-0 items-center rounded-md border px-2.5 text-xs font-medium text-foreground hover:bg-secondary sm:min-h-8";
@@ -60,7 +60,7 @@ export function rightNowItem(row: DeskThread, day: string, ticks: ReturnType<typ
   if (past) {
     risk = cut = true;
     parts.push(`past cut ${premium(book.cut_line! / 100)}${now != null ? ` · now ${premium(now)}` : ""}`);
-    if (guard.hour?.state === "under") parts.push(`hour up at ${guard.hour.at}`);
+    if (guard.hour?.state === "under") parts.push(guard.hour.at ? `hour up at ${guard.hour.at}` : "held past the hour");
     ask = `Past cut line ${premium(book.cut_line! / 100)}${now != null ? ` at ${premium(now)}` : ""} on the desk`;
   } else if (book.state === "past_stop") {
     risk = cut = true;

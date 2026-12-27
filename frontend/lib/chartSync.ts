@@ -195,6 +195,8 @@ export function useChartSettings(initialSymbol?: string, { borrowed = false }: {
   const latest = useRef(settings);
   const revision = useRef(0);
   const confirmed = useRef(shared(DEFAULT_SETTINGS)); // the server's copy at `revision`
+  // Copies sent whose answer never came: the server may hold one of them, and then its newer revision is this device's own.
+  const unanswered = useRef<SharedSettings[]>([]);
   const saving = useRef(false);
   const edits = useRef(0);
   const pending = useRef<number | undefined>(undefined);
@@ -216,17 +218,24 @@ export function useChartSettings(initialSymbol?: string, { borrowed = false }: {
       const saved = await saveSettings(revision.current, sending);
       revision.current = saved.revision;
       confirmed.current = sending;
+      unanswered.current = [];
       acknowledged = true;
     } catch (err) {
       if (err instanceof Conflict) {
-        // Another device saved first: keep its changes and put this device's on top.
+        // Another device saved first: keep its changes and put this device's on top. An unanswered save of this
+        // device's own is the base itself, so what was changed or undone since then stands.
         const theirs = fromServer(err.current.data);
-        const merged = rebase(confirmed.current, shared(latest.current), theirs);
+        const mine = unanswered.current.some((sent) => same(sent, theirs));
+        const merged = rebase(mine ? theirs : confirmed.current, shared(latest.current), theirs);
+        unanswered.current = [];
         revision.current = err.current.revision;
         confirmed.current = theirs;
         setSettings((prior) => ({ ...merged, symbol: prior.symbol, recent: prior.recent })); // saved again next
-        setMerged(true);
-      } else saved = "offline";
+        setMerged(!mine);
+      } else {
+        if (!unanswered.current.some((sent) => same(sent, sending))) unanswered.current.push(sending);
+        saved = "offline";
+      }
     }
     saving.current = false;
     setStored(writeLocal(own(latest.current), { revision: revision.current, base: confirmed.current }));
@@ -307,8 +316,11 @@ export function useChartSettings(initialSymbol?: string, { borrowed = false }: {
         // A change made during the request is newer than this copy; its save will merge.
         if (edits.current !== before || saving.current || server.revision === revision.current) return;
         const theirs = server.data ? fromServer(server.data) : shared(DEFAULT_SETTINGS);
+        const mine = unanswered.current.some((sent) => same(sent, theirs));
+        unanswered.current = [];
         revision.current = server.revision;
         confirmed.current = theirs;
+        if (mine) { void push(); return; } // this device's own save, then changed back: what is on screen is newer
         setSettings((prior) => ({ ...theirs, symbol: prior.symbol, recent: prior.recent }));
       } catch { setSync("offline"); }
     };

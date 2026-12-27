@@ -310,6 +310,40 @@ for (const width of [1280, 375]) {
   });
 }
 
+test("J pressed again before the first conversation has loaded moves on to the one after it", async ({ page }) => {
+  await lab(page);
+  let answer = () => {};
+  const held = new Promise<void>(resolve => { answer = resolve; });
+  await page.route(`**/copilot/investigations/${NBIS}`, async route => { await held; return route.fallback(); });
+  await expect(page.getByRole("navigation", { name: "Thread list" }).getByRole("button", { name: /^NBIS, / })).toBeVisible();
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await expect(conversation(page).getByText("CRWV answer: short under 99.00.")).toBeVisible();
+  answer();
+  await expect(conversation(page)).not.toContainText("NBIS answer");
+});
+
+test("J pressed while an answer is still coming opens nothing, and keeps its place for after", async ({ page }) => {
+  await lab(page);
+  let answer = () => {};
+  const held = new Promise<void>(resolve => { answer = resolve; });
+  await page.route("**/copilot/chat", async route => { await held; return route.abort(); });
+  const thread = conversation(page), message = page.getByRole("textbox", { name: "Message" });
+  await page.keyboard.press("j");
+  await expect(thread.getByText("NBIS answer: hold above 92.30.")).toBeVisible();
+  await message.fill("Still good?");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(thread.getByRole("button", { name: "Stop" })).toBeVisible();
+  await message.blur();
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  answer();
+  await expect(thread.getByText("Copilot Lab could not be reached.")).toBeVisible();
+  await expect(thread.getByText("NBIS answer: hold above 92.30.")).toBeVisible();
+  await page.keyboard.press("j");
+  await expect(thread.getByText("CRWV answer: short under 99.00.")).toBeVisible();
+});
+
 test("the thread list is a drawer: [ and the top bar open it, Escape closes it, and the cockpit stays under it", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await lab(page, { showThreads: false });
@@ -631,6 +665,14 @@ test("Arm today's plans is one tap from Jump to on a phone", async ({ page }) =>
   await command(page, "Arm today's plans");
   await expect(page.getByRole("region", { name: "Arm today's plans" })).toBeVisible();
 });
+
+for (const [clock, label] of [["17:59", "Day"], ["18:05", "Close the day"]] as const)
+  test(`on Christmas Eve's 13:00 close the Day button reads "${label}" at ${clock} UTC`, async ({ page }) => {
+    const time = new Date(`2026-12-24T${clock}:00Z`); // 12:59 and 13:05 New York
+    await lab(page, { time, session: { ...SESSION, now: time.getTime() / 1000, phase: label === "Day" ? "regular" : "post", time_stops: [] } });
+    await expect(page.getByTestId("desk-day-button")).toHaveAttribute("data-phase", label === "Day" ? "session" : "close");
+    await expect(page.getByTestId("desk-day-button")).toContainText(label);
+  });
 
 test("Close the day is one tap from Jump to on a phone", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });

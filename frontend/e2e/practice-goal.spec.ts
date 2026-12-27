@@ -74,7 +74,7 @@ async function reviewToCard(page: Page) {
   const home = page.getByRole("navigation", { name: "Thread list" });
   await expect(home.getByTestId("desk-day")).toBeVisible();
   await expect(home).not.toContainText("Practicing:");
-  const saved = page.waitForRequest((request) => request.url().endsWith("/copilot/investigations") && request.method() === "POST");
+  const saved = page.waitForResponse((response) => response.url().endsWith("/copilot/investigations") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Jump to a thread or command" }).click();
   await page.getByRole("dialog", { name: "Jump to" }).getByRole("option", { name: /^Review my week/ }).click();
   const card = page.getByRole("region", { name: "Proposed practice" });
@@ -132,7 +132,7 @@ test("the session line shows what is at risk now, and fits a phone", async ({ pa
   await page.route("**/copilot/exposure", (route) => route.fulfill({ json: EXPOSURE }));
   await page.goto("/copilot-lab?view=briefing");
   // In the book's heading since the calm pass: the figure, its full line on hover.
-  await expect(page.getByTestId("exposure-line")).toHaveText("· at risk $6,400");
+  await expect(page.getByTestId("exposure-line")).toHaveText("· options at risk $6,400");
   await expect(page.getByTestId("exposure-line")).toHaveAttribute("title", "At risk now: $6,400 in 3 options · usual day $2,100");
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/copilot-lab?view=briefing");

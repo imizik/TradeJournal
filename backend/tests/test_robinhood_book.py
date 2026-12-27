@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 from app.engine import robinhood_book as rb
 from app.engine import robinhood_read as rh
 from app.models import Fill, Trade
+from app.routers import copilot_desk
 from tests.robinhood_fake import GUIDE, SECRETS, FakeRobinhood, instrument, option_position, option_quote, token_file
 from tests.test_copilot_desk import desk, read  # noqa: F401  (fixtures)
 from tests.test_copilot_plans import NBIS, T0, alert, engine, quotes  # noqa: F401  (fixtures)
@@ -159,6 +160,12 @@ def test_a_weekend_read_belongs_to_fridays_session():
     from app.engine.chart_math import ET
     at = lambda *a: datetime(*a, tzinfo=ET).timestamp()  # noqa: E731
     assert [rb.session_day(at(2026, 11, d, 12)) for d in (13, 14, 15, 16)] == ["2026-11-13", "2026-11-13", "2026-11-13", "2026-11-16"]
+
+
+def test_a_read_over_the_christmas_weekend_belongs_to_thursdays_session():
+    from app.engine.chart_math import ET
+    at = lambda *a: datetime(*a, tzinfo=ET).timestamp()  # noqa: E731
+    assert [rb.session_day(at(2026, 12, d, 12)) for d in (24, 25, 26, 27, 28)] == ["2026-12-24"] * 4 + ["2026-12-28"]
 
 
 def test_an_opening_fill_today_on_a_position_held_from_before_leaves_todays_change_unknown(tmp_path, fake):
@@ -396,7 +403,7 @@ def test_robinhood_only_positions_are_new_and_journal_only_ones_not_on_robinhood
                                  "account": {"label": "MCP", "masked": "••7884"}, "live": "new",
                                  "option": {"side": "put", "strike": 30.0, "expiry": "2026-11-27", "direction": "long", "quantity": 1.0,
                                             "multiplier": 100.0, "cost": 120.0,
-                                            "greeks": apld["book"]["option"]["greeks"]}}
+                                            "greeks": apld["book"]["option"]["greeks"]}, **copilot_desk._guard_terms()}
     assert apld["book"]["option"]["greeks"]["source"] == "robinhood" and apld["book"]["option"]["greeks"]["theta"] == -0.12
     assert apld["path"] == "/copilot-lab?symbol=APLD" and apld["close"] is None and apld["horizon"] is None
 
@@ -527,7 +534,7 @@ def test_the_book_tag_follows_robinhoods_pnl_a_give_back_under_water_is_not_givi
     trade = planned_nbis(engine)
     alert(engine, NBIS, "NBIS", "entry", 95.9, state="fired", fired=T0 + timedelta(minutes=10))
     # The give-back alert fired with no new high since; the journal's P&L is a gain (+$180): Giving back.
-    monkeypatch.setattr(plan_positions, "_watch", lambda db, trade: ("fired", None, True))
+    monkeypatch.setattr(plan_positions, "_watch", lambda found: ("fired", None, True))
     [row] = [r for r in read(desk)["threads"] if r["key"] == f"trade:{trade}"]
     assert row["book"]["state"] == "giving_back"
     # Robinhood shows it under its entry (0.40 a share against 3.10): the tag says how it stands against its plan instead.

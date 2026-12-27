@@ -94,7 +94,7 @@ test("when the email matches the mark goes; Robinhood not live shows no orders a
   await expect(shelf.getByTestId("book-order-mark")).toHaveCount(0);
   await expect(shelf.getByTestId("book-orders")).toHaveCount(0); // no leftovers: no heading at all
   for (const robinhood of [{ state: "stale", as_of: AS_OF, orders: GROUP }, { state: "signed_out" }, { state: "off" }]) {
-    await page.unrouteAll();
+    await page.unrouteAll({ behavior: "wait" }); // a read still being answered finishes first
     await open(page, desk(robinhood, [NBIS_ROW([WORKING])]));
     await expect(page.getByTestId("book-order")).toHaveCount(0);
     await expect(page.getByTestId("book-orders")).toHaveCount(0);

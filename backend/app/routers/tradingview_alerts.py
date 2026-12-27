@@ -145,7 +145,7 @@ def _detail_out(row: TradingViewAlert) -> TradingViewAlertDetailOut:
     "/alerts",
     response_model=list[TradingViewAlertListOut],
 )
-async def read_tradingview_alerts(
+def read_tradingview_alerts(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     symbol: str | None = Query(default=None),
@@ -174,7 +174,7 @@ async def read_tradingview_alerts(
     "/alerts/{alert_id}",
     response_model=TradingViewAlertDetailOut,
 )
-async def read_tradingview_alert_detail(
+def read_tradingview_alert_detail(
     alert_id: str,
     session: Session = Depends(get_session),
 ) -> TradingViewAlertDetailOut:

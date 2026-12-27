@@ -4,6 +4,10 @@ DOMAIN_ROUTES = frozenset({
     "GET /market-context/level-replay",
     "POST /market-context/level-replay",
     "GET /market-context/level-replay/results",
+    "GET /market-context/level-replay/step",
+    "POST /market-context/level-replay/step",
+    "POST /market-context/level-replay/step/wait",
+    "GET /market-context/level-replay/step/results",
     "GET /premarket/archive/{date}",
     "GET /scalp-shortlist",
     "POST /scalp-shortlist/{day}/decisions",
@@ -108,6 +112,9 @@ DOMAIN_ROUTES = frozenset({
     'GET /copilot/desk/threads',
     'GET /copilot/desk/session',
     'GET /copilot/desk/sparks',
+    'GET /copilot/desk/pnl',
+    'GET /copilot/desk/tax',
+    'PUT /copilot/desk/tax',  # owner-only: saves one number, his set-aside rate
     'GET /copilot/desk/moving',  # day changes from Radar's file and one batched quote read; no Robinhood, no write
     'GET /copilot/desk/events',  # earnings tags from the 12-hour earnings cache (one batched background read); no Robinhood, no write
     'GET /copilot/desk/grid',  # the centre's Grid: up to nine names' cached minutes, one batched Alpaca read, budgeted chart-feed reads; no Robinhood, no write
@@ -176,6 +183,9 @@ DOMAIN_ROUTES = frozenset({
     'GET /copilot/tickets/{investigation_id}',
     'GET /copilot/roll',  # the desk's roll ticket: the held contract's terms from the book row in, two contracts' quotes (one paced options-feed pass) and arithmetic out; never Robinhood, never an order
     'GET /copilot/chain',  # the desk's Chain tab: one expiry's option chain (Tradier via the options feed) and journal marks
+    'GET /copilot/stock-choices',  # owner only, separate from First Pick
+    'POST /copilot/stock-choices',
+    'POST /copilot/stock-choices/{operation}/review',
     'GET /copilot/contract-decisions',  # owner's saved comparisons and observed quotes
     'POST /copilot/contract-decisions',  # save a comparison and request bounded quote checks, never an order
     'GET /copilot/scanner',  # today's setup-scanner candidates and the scanner's freshness: database reads only; no Robinhood, no write
@@ -275,6 +285,7 @@ DOMAIN_ROUTES = frozenset({
     'GET /analytics/plan-proof',
     'GET /analytics/outcomes',
     'GET /analytics/expressions',
+    'GET /analytics/paper-ticket',
     'GET /strategy-lab/runs',
     'GET /strategy-lab/runs/{run_id}',
     'GET /strategy-lab/runs/{run_id}/metrics',

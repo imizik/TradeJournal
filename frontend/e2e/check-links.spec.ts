@@ -53,7 +53,8 @@ test("switched off: review and trade pages say saved advice isn't connected", as
   await expect(page.getByTestId("pretrade-checks-dormant")).toContainText("Saved advice isn't connected to the journal yet");
   await fitsPhone(page, "off-review");
   await page.goto(`/trades/${(await nvda(page)).id}`);
-  await expect(page.getByTestId("trade-advice")).toContainText("Saved advice isn't connected to the journal yet");
+  await expect(page.getByRole("heading", { name: "Trade Summary" })).toBeVisible();
+  await expect(page.getByTestId("trade-advice")).toHaveCount(0); // nothing linked: no card about it
   await fitsPhone(page, "off-trade");
   expect(errors).toEqual([]);
 });

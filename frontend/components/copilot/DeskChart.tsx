@@ -722,8 +722,8 @@ export function linePrice(item: PriceLevel | Drawing, timeline: Timeline, last: 
 
 /** The chart for ``id`` (a thread, ``symbol:X`` or ``market``) on ``timeframe``. ``refreshKey`` reads it again. ``onRead``
  * hears each read shown (the reading line); ``actions`` lets the level menu's Plan and Ask reach the desk. */
-export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, actions, live: now = null, guides = NO_GUIDES, head, reading, under, onTimeframe, split, side = false, sharedChoices, nudge = 0, onChanged }: {
-  id: string; timeframe: DeskTimeframe; refreshKey?: number; label: string; onRead?(data: DeskChartData | null): void; actions?: DeskChartActions;
+export function DeskChart({ id, symbol, timeframe, refreshKey = 0, label, onRead, actions, live: now = null, guides = NO_GUIDES, head, reading, under, onTimeframe, split, side = false, sharedChoices, nudge = 0, onChanged }: {
+  id: string; symbol: string; timeframe: DeskTimeframe; refreshKey?: number; label: string; onRead?(data: DeskChartData | null): void; actions?: DeskChartActions;
   /** The side chart beside this one on a wide screen: the same ticker on another timeframe (``null``: closed). The header's
    * Split menu opens, changes and closes it. */
   split?: { timeframe: DeskTimeframe | null; onPick(next: DeskTimeframe | null): void };
@@ -1289,6 +1289,8 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
     return () => observer.disconnect();
   }, []);
   const switching = !!read && read.key !== key;
+  // Another timeframe of the same ticker stays on show, dimmed, while the new one is read; another ticker's candles never do.
+  const other = switching && "data" in read && read.data.symbol !== symbol;
   // The side chart: on a wide screen, another timeframe than this one's.
   const sideShown = split && wide && !side && split.timeframe && split.timeframe !== timeframe ? split.timeframe : null;
   const unavailable = read && read.key === key ? ("error" in read ? read.error : read.data.state !== "ok" || !read.data.bars.length ? (read.data.reason ?? "No bars came back.") : null) : null;
@@ -1297,6 +1299,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
   const allMarks = useMemo(() => [...byCandle.values()].flat(), [byCandle]);
   const index = useMemo(() => new Map((data?.bars ?? []).map((bar, i) => [bar.time, i])), [data]);
   const lastBar = data ? data.bars[data.bars.length - 1] : null;
+  const rsiValues = useMemo(() => rsi((data?.bars ?? []).map(b => b.close)), [data]);  // as its pane draws it
   const readout = hover?.bar ?? lastBar;
   const at_i = readout ? index.get(readout.time) ?? null : null;
   const offScale = useMemo(() => {
@@ -1321,7 +1324,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
       const vol = compact.format(data.bars[at_i].volume);
       return rvol == null ? vol : `${vol} · ${rvol.toFixed(1)}×${daily ? " 30d" : ""}`;
     }
-    const found = data.studies?.[study as DeskStudySeries]?.[at_i];
+    const found = study === "rsi" ? rsiValues[at_i] : data.studies?.[study as DeskStudySeries]?.[at_i];
     return found == null ? "—" : price(found);
   };
   const drawn = data ? LINES.filter(k => STUDIES[data.timeframe].includes(k) && isOn(choices, data.timeframe, k) && data.studies?.[k]?.some(v => v != null)) : [];
@@ -1525,7 +1528,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
             className="pointer-events-none absolute left-2 top-1 z-10 rounded bg-background/80 px-1.5 text-[11px] text-muted-foreground">Alpaca backup · about 15 min delayed</p>
         )}
         {(!read || switching) && !unavailable && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center rounded bg-background/60 text-sm text-muted-foreground">Reading the chart…</div>
+          <div data-testid="desk-chart-reading" className={cn("absolute inset-0 z-10 flex items-center justify-center rounded text-sm text-muted-foreground", other ? "bg-background" : "bg-background/60")}>Reading the chart…</div>
         )}
         {unavailable && (
           // Above the library's canvases (they stack at z-index 2), so an empty timeframe is never a blank box.
@@ -1543,7 +1546,7 @@ export function DeskChart({ id, timeframe, refreshKey = 0, label, onRead, action
       </div>
       {sideShown && (
         <div data-testid="desk-side-chart" className="min-w-0 flex-[2]">
-          <DeskChart id={id} timeframe={sideShown} refreshKey={refreshKey} label={`${label} · side chart, ${sideShown}`} actions={actions} live={now} guides={guides}
+          <DeskChart id={id} symbol={symbol} timeframe={sideShown} refreshKey={refreshKey} label={`${label} · side chart, ${sideShown}`} actions={actions} live={now} guides={guides}
             side sharedChoices={choices} nudge={sideNudge} onChanged={() => setTick(n => n + 1)} />
         </div>
       )}

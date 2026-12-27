@@ -16,7 +16,7 @@ import time
 from app.engine import alpaca
 from app.engine.chart_calendar import chart_calendar
 from app.engine.chart_math import ET
-from app.engine.lens_model import FITS, STOCKS
+from app.engine.lens_model import FITS, LAST_SESSION, PERIOD, STOCKS
 
 logbook = logging.getLogger(__name__)
 SYMBOLS = (*STOCKS, "SPY", "QQQ")
@@ -78,31 +78,37 @@ def baseline(tape):
     }
 
 
-def predict(tape, history, k):
+def features(tape, history, k):
+    """The model's inputs per stock. Refits train on this same function."""
     if len(history) != 20:
         raise Unavailable("The 20-session baseline is incomplete.")
     stocks, spy_range = _panel(tape, k)
     market = median(v[0] for v in stocks.values())
-    results = {}
-    fit = FITS[k]
+    rows = {}
     for symbol, (rv, vol, cv, pace, price) in stocks.items():
         prior = [d[k][symbol] for d in history if symbol in d[k]]
         if len(prior) < 15 or not 20 <= price <= 1000:
             continue
         typical = median(row[0] for row in prior)
         relative = vol / median(row[1] for row in prior)
-        move, raw = _predict(
-            fit["main"],
-            [
-                _log(cv),
-                _log(rv),
-                _log(typical),
-                _log(relative),
-                _log(market),
-                _log(spy_range),
-                pace,
-            ],
-        )
+        inputs = [
+            _log(cv),
+            _log(rv),
+            _log(typical),
+            _log(relative),
+            _log(market),
+            _log(spy_range),
+            pace,
+        ]
+        rows[symbol] = (inputs, relative, price)
+    return rows
+
+
+def predict(tape, history, k):
+    results = {}
+    fit = FITS[k]
+    for symbol, (inputs, relative, _) in features(tape, history, k).items():
+        move, raw = _predict(fit["main"], inputs)
         raw = max(1e-6, min(1 - 1e-6, raw))
         z = log(raw / (1 - raw))
         (both,) = _predict(fit["cal"], [z, z * z, z**3])
@@ -192,6 +198,11 @@ class Lens:
     def _update(self, now, minute):
         days = _sessions(now.date())
         day = days[0]
+        if day > LAST_SESSION:
+            raise Unavailable(
+                f"Odds expired. The {PERIOD} model stopped after "
+                f"{LAST_SESSION:%B} {LAST_SESSION.day}, {LAST_SESSION.year} and needs a refit."
+            )
         review = day != now.date()
         if self.session != day:
             self.session = day
@@ -251,7 +262,7 @@ class Lens:
 
     def read(self, now: datetime):
         minute = now.hour * 60 + now.minute
-        meta = {"now": now.isoformat(), "symbols": STOCKS}
+        meta = {"now": now.isoformat(), "symbols": STOCKS, "period": PERIOD}
         if not alpaca.alpaca_configured():
             return {
                 **meta,

@@ -179,6 +179,7 @@ def get_trades(start_date: str | None = None, end_date: str | None = None,
     """Fetch the user's trades from the journal (read-only).
 
     Dates are YYYY-MM-DD. status: "open", "closed", or "expired".
+    A trade's saved AI review is in get_trade_detail, not here.
     """
     params = {k: v for k, v in {
         "start_date": start_date, "end_date": end_date,

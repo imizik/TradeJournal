@@ -28,8 +28,8 @@ import {
   DESK_MARKET, DESK_TIMEFRAMES, daysTo, deskSymbolThread, getDeskSparks, liveOn, money, nyDay, readLook, saveLook, signedPct, sinceLines,
   type DeskBookState, type DeskChartData, type DeskEvents, type DeskLive, type DeskLook, type DeskTimeframe, type DeskNeed, type DeskSession, type DeskSparks, type DeskThread, type DeskThreadRef,
 } from "@/lib/desk";
-import { guardsFor, heldClock, sizeWords, tradingDaysTo } from "@/lib/guards";
-import { staleSince, tickFor, tickedBook, useDeskTicks } from "@/lib/deskTicks";
+import { closeOn, guardsFor, heldClock, sizeWords, tradingDaysTo } from "@/lib/guards";
+import { rowNow, staleSince, tickFor, tickedBook, useDeskTicks } from "@/lib/deskTicks";
 import { Flash, PricesAsOf } from "@/components/copilot/Ticks";
 import { DeskPaperPosition, DeskPosition } from "@/components/copilot/DeskPosition";
 import type { PanelPlan } from "@/lib/deskPosition";
@@ -347,7 +347,7 @@ export function RowFacts({ row, day, ticks, nowMs, nowS, mixed = false, ownCut =
     {guard.held ? <span data-testid="row-held" className="tabular-nums">held {guard.held}</span>
       : book.days_held != null && row.instrument !== "stock" && <span data-testid="row-held" className="tabular-nums">held {book.days_held === 0 ? "today" : `${book.days_held}d`}</span>}
     {stop && <span data-testid="book-state" className={cn("rounded border px-1", stop.className)}>{stop.label}</span>}
-    {zeroDte(row, day) && <ZeroDte now={nowS} />}
+    {zeroDte(row, day) && <ZeroDte now={nowS} close={closeOn(book, day)} />}
     {left != null && left >= 1 && left <= 2 && <span data-testid="book-left" className="tabular-nums text-amber-300">{left}d left</span>}
     {mixed && book.account && <span data-testid="book-account" title={`${book.account.label} ${book.account.masked}`}>{book.account.label}</span>}
     {book.live === "new" && <span data-testid="book-new" aria-label="New · not in the journal yet" title="New · not in the journal yet" className="text-sky-300">New</span>}
@@ -403,40 +403,19 @@ const sparkPrice = (sparks: DeskSparks | null, symbol: string | null) => {
 
 const premium = (value: number) => `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-/** A held contract's (or share's) price now and its move today, for the phone's row line: the live tick of the
- * contract, else Robinhood's mark at its read; today is Robinhood's move at the read (``book.day_change``) carried to
- * the live price, or, with the feed not live, a share held since before today: its move since yesterday's close from its tick. Null when unknown:
- * shown as a dash, never zero. */
-export function rowNow(book: DeskThread["book"], ticks: ReturnType<typeof useDeskTicks>): { price: number | null; today: number | null; stale: boolean } {
-  if (!book) return { price: null, today: null, stale: false };
-  const terms = book.tick;
-  const tick = terms ? tickFor(ticks, terms.quote) : null;
-  const scale = terms?.scale ?? (book.option || book.expiry ? 100 : 1); // an option's mark is a contract's
-  const price = tick ? tick.last : book.live && book.live !== "not_on_robinhood" && book.mark ? book.mark / scale : null;
-  let today: number | null = null;
-  if (book.day_change != null) {
-    const moved = tickedBook(book, ticks);
-    today = Math.round((book.day_change + (moved.usd != null && book.usd != null ? moved.usd - book.usd : 0)) * 100) / 100;
-  } else if (!book.live && terms && tick && scale === 1 && tick.prev_close && book.days_held != null && book.days_held > 0) {
-    today = Math.round(terms.sign * (tick.last - tick.prev_close) * terms.quantity * 100) / 100;
-  }
-  return { price, today, stale: !!tick?.stale };
-}
-
-
 /** An option that expires today (the book's ``day``, New York). */
 export const zeroDte = (row: DeskThread, day: string) => !!row.book?.expiry && row.instrument !== "stock" && daysTo(row.book.expiry, day) === 0;
 
-/** Minutes to the 16:00 New York close at ``now`` (epoch seconds); negative after it. Early closes are not known here. */
-export function minutesToClose(now: number) {
+/** Minutes to today's New York ``close`` (a minute of the day, ``closeOn``) at ``now`` (epoch seconds); negative after it. */
+export function minutesToClose(now: number, close = 16 * 60) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     .formatToParts(new Date(now * 1000)).map(p => [p.type, p.value]));
-  return 16 * 60 - (Number(parts.hour) * 60 + Number(parts.minute));
+  return close - (Number(parts.hour) * 60 + Number(parts.minute));
 }
 
 /** "0DTE · 1h 05m left": amber, red in the last hour. */
-function ZeroDte({ now }: { now: number }) {
-  const left = minutesToClose(now);
+function ZeroDte({ now, close }: { now: number; close: number }) {
+  const left = minutesToClose(now, close);
   const words = left <= 0 ? "closed" : left >= 60 ? `${Math.floor(left / 60)}h ${String(left % 60).padStart(2, "0")}m left` : `${left}m left`;
   return <span data-testid="book-0dte" data-urgent={left < 60 || undefined}
     className={cn("rounded border px-1 font-semibold tabular-nums", left < 60 ? "border-rose-400/70 text-rose-300" : "border-amber-400/60 text-amber-300")}>0DTE · {words}</span>;
@@ -511,7 +490,7 @@ export function Book({ rows, selected, selectedKey = null, pingRowKey, day, read
   const phonePnl = live?.state === "off" && openShown.length ? Math.round(openShown.reduce((a, b) => a + b, 0) * 100) / 100 : null;
   return (
     <section aria-label="Your book" data-testid="desk-book" data-desk-book className="rounded-lg border bg-card">
-      {/* One line: "Your book · 8 · at risk $1,969" and its REAL mark; the open P&L and today's realized on hover; where
+      {/* One line: "Your book · 8 · options at risk $1,969" and its REAL mark; the open P&L and today's realized on hover; where
           the numbers come from only when Robinhood is behind. */}
       <div data-testid="book-head" className="flex min-w-0 flex-wrap items-baseline gap-x-2 px-3 pb-1.5 pt-2.5 max-sm:items-center max-sm:py-0">
         <h2 data-use="pnl" className={cn(LABEL, "shrink-0")} title={moneyWords ? `${moneyWords} · ${shown.length} followed` : undefined}>
@@ -776,7 +755,7 @@ function useExposure(asOf: string | undefined): Exposure | null {
   return exposure;
 }
 
-/** The book's safety figure, in its heading: "· at risk $6,400", the full line on hover (in how many options, against a
+/** The book's safety figure, in its heading: "· options at risk $6,400", the full line on hover (in how many options, against a
  * usual day). Never folded (``dayfacts``). Nothing when the read fails or no long option is open. */
 export function RiskWord({ session }: { session: DeskSession | null }) {
   const exposure = useExposure(session?.as_of);
@@ -785,7 +764,7 @@ export function RiskWord({ session }: { session: DeskSession | null }) {
   return (
     <span data-testid="exposure-line" data-use="dayfacts" title={exposure.line} aria-label={exposure.line}
       className={cn(LABEL, "shrink-0 normal-case tracking-normal")}>
-      {figure ? <>· at risk <span className="tabular-nums text-foreground/90">{figure}</span></> : exposure.line}
+      {figure ? <>· options at risk <span className="tabular-nums text-foreground/90">{figure}</span></> : exposure.line}
     </span>
   );
 }
@@ -974,7 +953,7 @@ export function CentreChart({ symbol, thread, row, hideCut = false, sparks, acti
         {tapePanel}
       </>}
       {chartLater ? <div data-testid="desk-chart-later" className="min-h-64 flex-1" /> : onContract ? <ContractChart held={held} data={contract.data!} /> : (
-        <DeskChart id={ref?.id ?? DESK_MARKET} timeframe={timeframe} refreshKey={ref?.refreshKey ?? 0} onRead={setShown} actions={actions} live={live} guides={guides}
+        <DeskChart id={ref?.id ?? DESK_MARKET} symbol={name} timeframe={timeframe} refreshKey={ref?.refreshKey ?? 0} onRead={setShown} actions={actions} live={live} guides={guides}
           head={head} under={tapePanel} reading={<ReadingLine part="facts" symbol={name} data={reading} fallback={fallback} live={live} />} onTimeframe={pickTimeframe}
           split={{ timeframe: layout.side, onPick: layout.pickSide }}
           label={`${name} ${SPAN[timeframe]}${ref ? " with the plan's entry and invalidation lines, your fills, and today's pings and Radar hits" : " with your fills and the phone pings sent today"}`} />

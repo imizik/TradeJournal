@@ -266,6 +266,24 @@ def test_timer_job_must_have_succeeded_since_its_slot(engine, tmp_path, monkeypa
     assert job_health.run_checks(c, "evening") == []
 
 
+def test_fill_email_check_is_held_to_its_five_minute_pace_only_in_market_hours(engine, tmp_path):
+    verify = BY_NAME["gmail_sync"].verify
+
+    def ran(day, hhmm):
+        with Session(engine) as db:
+            db.add(JobRun(job_type="gmail_sync", status="succeeded", created_at=ctx(engine, day, "10:45", tmp_path).utc_since(hhmm)))
+            db.commit()
+
+    assert "30 minutes" in verify(ctx(engine, WED, "10:45", tmp_path))  # never ran
+    ran(WED, dtime(9, 35))
+    assert "30 minutes" in verify(ctx(engine, WED, "10:45", tmp_path))
+    ran(WED, dtime(10, 40))
+    assert verify(ctx(engine, WED, "10:45", tmp_path)) is None
+    ran(SUN, dtime(8, 35))
+    assert verify(ctx(engine, SUN, "10:45", tmp_path)) is None  # hourly on a weekend, one slot skipped
+    assert "130 minutes" in verify(ctx(engine, SUN, "10:46", tmp_path))
+
+
 # --------------------------------------------------------------------------- sweeps and the one ping
 
 

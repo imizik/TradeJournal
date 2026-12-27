@@ -104,7 +104,7 @@ for (const width of [1440, 375]) {
     await open(page, width);
     const book = page.getByTestId("desk-book");
     // What is at risk, in the book's heading line; the full line (in how many options, against a usual day) on hover.
-    await expect(book.getByTestId("exposure-line")).toHaveText("· at risk $680");
+    await expect(book.getByTestId("exposure-line")).toHaveText("· options at risk $680");
     await expect(book.getByTestId("exposure-line")).toBeVisible();
     await expect(book.getByTestId("exposure-line")).toHaveAttribute("title", "At risk now: $680 in 1 option · usual day $2,100");
     await expect(page.getByTestId("since-you-looked")).toBeHidden(); // the bell's since Dec 8, 2026

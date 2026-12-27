@@ -879,3 +879,23 @@ def test_workspace_uses_delayed_sip_and_pages_same_daily_feed_when_tradier_denie
     page = route_client.get(f"/charts/history?symbol=SPY&interval=1D&session=extended&before={before}&provider=alpaca_sip")
     assert page.status_code == 200
     assert page.json()["bars"] == data["panels"]["1D"]["bars"]
+
+
+def test_a_share_class_is_read_under_tradiers_slash_and_quoted_under_its_own_name(provider, monkeypatch):
+    feed, _, _, _ = provider
+    sent = []
+
+    def get(url, params, headers, timeout):
+        sent.append(params)
+        body = {"quotes": {"quote": [{"symbol": "BRK/B", "type": "stock", "last": 500}, {"symbol": "SPY", "type": "etf", "last": 100}]}}
+        return httpx.Response(200, json=body if "quotes" in url else {"series": None}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(feed_module.market_http, "get", get)
+    rows, _, _ = feed.quote_rows(["SPY", "BRK.B"])
+    assert sent[0]["symbols"] == "BRK/B,SPY" and {r["symbol"]: r["last"] for r in rows} == {"BRK.B": 500, "SPY": 100}
+    feed.quote_rows(["SPY", "BRK.B"])
+    assert len(sent) == 1  # one cached read
+    assert [r["symbol"] for r in feed.quote_rows(["BRK/B"])[0]][:1] == ["BRK/B"]  # Charts' own spelling stays
+    day = datetime.now(ET).date()
+    feed.read("/v1/markets/timesales", feed._minutes_params("BRK.B", day), 15)
+    assert sent[-1]["symbol"] == "BRK/B" and feed.peek_minutes("BRK.B", day) is not None

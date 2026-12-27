@@ -1,6 +1,6 @@
 name = "reviewer"
 description = "General pre-PR review or a narrowly scoped second review."
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 sandbox_mode = "read-only"
 developer_instructions = """

@@ -76,6 +76,7 @@ test("the list sends nothing on open, and What matters right now? asks across ev
   expect(chats).toEqual([]); // opening costs nothing
   expect(reads()).toBe(1);
 
+  await expect(page.getByLabel("Message")).toBeEnabled(); // while the chat still opens, the question would wait in the box
   await (await jump(page)).getByRole("option", { name: /^What matters right now\?/ }).click();
   await expect(page.getByText(ANSWER)).toBeVisible();
   expect(chats).toEqual([{ messages: [{ role: "user", content: PROMPT }], symbol: null, source: "desk" }]);
@@ -197,6 +198,7 @@ test("daily Main reopens across devices in the copilot, keeps drafts in their ta
   await page.getByText("Previous days", { exact: true }).click();
   await page.getByRole("button", { name: "Main chat · Thu, Oct 22" }).click();
   await expect(page.getByRole("heading", { name: "Main chat · Thu, Oct 22" })).toBeVisible();
+  await expect(page).toHaveURL(`/copilot-lab?thread=${prior.id}`); // its own step, added just after it shows
   await page.goBack();
   await expect(page.getByRole("heading", { name: "Main chat · Fri, Oct 23" })).toBeVisible();
   await page.reload();
@@ -299,6 +301,7 @@ test("before the open the book's lower block is the morning brief, cut short wit
   await page.getByText("Previous days", { exact: true }).click();
   await page.getByRole("button", { name: "Main chat · Thu, Oct 22" }).click();
   await expect(page.getByRole("heading", { name: "Main chat · Thu, Oct 22" })).toBeVisible();
+  await expect(page).toHaveURL(`/copilot-lab?thread=${prior.id}`); // its own step, added just after it shows
   await page.goBack();
   await expect(page.getByRole("heading", { name: "Main chat · Fri, Oct 23" })).toBeVisible();
   // Ask about it stays in today's Main chat: the brief goes in the message box as context, unsent, for the question after it.

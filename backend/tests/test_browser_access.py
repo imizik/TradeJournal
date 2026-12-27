@@ -102,6 +102,27 @@ def test_contract_decisions_are_owner_only(boundary, monkeypatch):
     assert boundary.owner.get(URL).json() == {"decisions": ["NBIS"]}
 
 
+def test_stock_choices_stay_private(boundary, monkeypatch):
+    from app.engine import contract_decisions, stock_choices
+    from tests.test_stock_choices import URL, idea
+
+    monkeypatch.setattr(contract_decisions, "allowed", lambda: True)
+    monkeypatch.setattr(stock_choices, "history", lambda: [])
+    monkeypatch.setattr(stock_choices, "lock", lambda p: {"choice": p.choice})
+    monkeypatch.setattr(stock_choices, "review", lambda op: {"operation": str(op)})
+    data = idea()
+    review = f"{URL}/{data['operation']}/review"
+    assert boundary.public.get(URL).status_code == 401
+    assert signin(boundary).status_code == 200
+    assert boundary.public.get(URL).status_code == 403
+    for path in (URL, review):
+        assert boundary.public.post(path, json=data).status_code == 403
+        assert boundary.owner.post(path, json=data, headers={"x-tj-csrf": "invalid"}).status_code == 403
+    assert boundary.owner.get(URL).json() == []
+    assert boundary.owner.post(URL, json=data).json() == {"choice": data["choice"]}
+    assert boundary.owner.post(review).json() == {"operation": data["operation"]}
+
+
 def test_fake_headers_and_anonymous_requests_never_query_fills(boundary):
     queried = []
     event.listen(boundary.engine, "before_cursor_execute", lambda _, __, statement, *rest: queried.append(statement.lower()))

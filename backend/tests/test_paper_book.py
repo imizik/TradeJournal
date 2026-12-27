@@ -35,7 +35,9 @@ def q(symbol, bid, ask, age=5.0, last=None, now=NOW):
 
 
 @pytest.fixture
-def db():
+def db(monkeypatch):
+    # The book's own mechanics: the ticket's rules on top (an exit first, a size cap) have test_paper_ticket.py.
+    monkeypatch.setenv("PAPER_TICKET_RULES", "false")
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:

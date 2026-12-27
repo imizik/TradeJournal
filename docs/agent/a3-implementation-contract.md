@@ -146,7 +146,7 @@ No A3 implementation grants authority to start another roadmap slice.
 ## Completion and approvals
 
 Keep one accountable owner; delegate bounded work only when useful and
-follow [the repository workflow](codex-workflow.md). The owner keeps consequential
+follow [the delegation notes](delegation.md). The owner keeps consequential
 semantics, integration, security and final/live verification. One writer per
 shared subsystem; avoid gratuitous delegation or nested workers.
 

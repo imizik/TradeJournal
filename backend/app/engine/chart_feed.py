@@ -89,6 +89,9 @@ class ChartFeed:
         else:
             raise ChartFeedError("Connect your Tradier account to load charts. Set TRADIER_API_KEY on the private backend.", "not_configured")
         key = (base_url, path, tuple(sorted(params.items())))
+        # Asked and cached under the app's own name for a share class (BRK.B), sent and answered under Tradier's (BRK/B).
+        sent = params if self.use_alpaca else {
+            k: tradier.class_share(v) if k in ("symbol", "symbols") else v for k, v in params.items()}
         # The lock guards the cache, the budget and the backoffs, never a provider call: different requests (a copilot
         # turn's reads, the alert monitors, the Charts tab) go out side by side. A request already in flight is joined,
         # not sent twice, so several tabs, panels or reads asking for the same thing still make one call.
@@ -131,7 +134,7 @@ class ChartFeed:
                 try:
                     with measured("history_provider" if self.use_alpaca else "tradier_provider"):
                         response = market_http.get(
-                            f"{base_url}{path}", params=params, headers=headers,
+                            f"{base_url}{path}", params=sent, headers=headers,
                             timeout=alpaca.FAST_TIMEOUT_SECONDS if self.use_alpaca else 10,
                         )
                 finally:
@@ -149,6 +152,9 @@ class ChartFeed:
                 payload = response.json()
                 if not isinstance(payload, dict) or payload.get("fault") or payload.get("errors"):
                     raise ChartFeedError(f"{provider} returned an unexpected market-data response.")
+                if sent != params and "symbols" in params and isinstance(payload.get("quotes"), dict):
+                    rows = tradier.rows_as_asked(_rows(payload, "quotes", "quote"), params["symbols"].split(","))
+                    payload = {**payload, "quotes": {**payload["quotes"], "quote": rows}}
             except (httpx.HTTPError, ValueError, ChartFeedError) as exc:
                 with self._lock:
                     return self._failure(key, saved, now, exc)

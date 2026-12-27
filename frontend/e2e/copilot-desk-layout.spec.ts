@@ -145,6 +145,23 @@ test("the centre is the ticker's tools; the Feed sits beside the copilot, keeps 
   await expect(feedPane(page)).toBeHidden();
 });
 
+test("while another ticker's chart is read, the last ticker's candles are covered, not dimmed under its name", async ({ page }) => {
+  await open(page);
+  const canvas = centre(page).getByTestId("desk-chart-canvas"), cover = centre(page).getByTestId("desk-chart-reading");
+  await expect(canvas).toHaveAttribute("data-bars", "60");
+  await expect(cover).toHaveCount(0);
+  let answer = () => {};
+  const held = new Promise<void>(resolve => { answer = resolve; });
+  await page.route("**/copilot/desk/*NVDA/chart*", async route => { await held; return route.fulfill({ json: chart("NVDA") }); });
+  await page.getByRole("tablist", { name: "Side" }).getByRole("tab").nth(1).click();
+  await page.getByTestId("desk-feed").getByTestId("feed-item").getByRole("button", { name: "Show on chart" }).click();
+  await expect(centre(page).getByTestId("desk-chart").getByText("NVDA", { exact: true }).first()).toBeVisible();
+  await expect(cover).toHaveText("Reading the chart…");
+  expect(await cover.evaluate(el => getComputedStyle(el).backgroundColor)).toBe(await page.evaluate(() => getComputedStyle(document.body).backgroundColor));
+  answer();
+  await expect(cover).toHaveCount(0);
+});
+
 test("every place has a key and a ⌘K command; keys typed in the message box are ignored", async ({ page }) => {
   await open(page);
   const tab = (name: string) => centre(page).getByRole("tab", { name, exact: true });
@@ -216,6 +233,14 @@ test("a phone: one view at a time from the desk's tab bar, the strip on Position
   await expect(views.nth(0)).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("desk-view-needs")).toHaveText("1 need you"); // counted on the Alerts tab
   await expect(page.getByTestId("desk-book")).toBeVisible();
+  // Alerts covers the screen: while it is open no other tab is marked, and tapping one leaves it.
+  await page.getByTestId("desk-view-alerts").click();
+  await expect(page.getByTestId("desk-view-alerts")).toHaveAttribute("aria-pressed", "true");
+  await expect(views.nth(0)).toHaveAttribute("aria-pressed", "false");
+  await views.nth(0).click();
+  await expect(views.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("desk-view-alerts")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("bell-panel")).toBeHidden();
   await expect(centre(page)).toBeHidden();
   await expect(feedPane(page)).toBeHidden();
 

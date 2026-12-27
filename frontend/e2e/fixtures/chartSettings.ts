@@ -9,6 +9,8 @@ import type { BrowserContext } from "@playwright/test";
  */
 export type SettingsStore = {
   revision: number; data: Record<string, unknown> | null; offline: boolean;
+  /** The next save is kept, but its answer is lost on the way back. */
+  loseAnswer?: boolean;
   saves: { base: number; data: Record<string, unknown>; status: number }[];
 };
 
@@ -29,6 +31,7 @@ export async function fakeChartSettings(context: BrowserContext, store: Partial<
     state.data = { ...Object.fromEntries(Object.entries(state.data ?? {}).filter(([key]) => !(key in body.data))), ...body.data };
     const saved = copy();
     await afterSave?.(); // The server committed; its acknowledgement may still be in flight.
+    if (state.loseAnswer) { state.loseAnswer = false; return route.abort("connectionreset"); } // saved, but this device never hears
     return route.fulfill({ json: saved });
   });
   return state;

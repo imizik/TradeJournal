@@ -260,6 +260,28 @@ def test_full_migration_chain_applies_to_postgres(migrated):
     assert expected <= tables, f"missing after migration: {sorted(expected - tables)}"
 
 
+def test_a_resync_of_enriched_fills_works_on_postgres(migrated, monkeypatch):
+    """Postgres enforces the market-context foreign key that SQLite ignores by default: it used to refuse every resync."""
+    from app.engine import gmail_poller
+    from app.models import FillMarketContext, TradeFill
+    from tests import test_trades_match_fills as book
+
+    with Session(migrated) as db:
+        db.add(Account(id=book.ACCOUNT, name="Roth", type="roth_ira", last4="0001"))
+        db.commit()
+    ids = book.resync_book(migrated)
+    monkeypatch.setattr(gmail_poller, "poll_new_fills", lambda **_kw: list(book.RESYNC_EMAILS))
+    with Session(migrated) as db:
+        result = book.fills_router.resync_from_gmail(db, "test")
+        db.commit()
+    book.check_resynced(migrated, ids, result)
+    with Session(migrated) as db:  # leave the shared schema as it was
+        for table in (TradeFill, Trade, FillMarketContext, Fill):
+            db.execute(table.__table__.delete())
+        db.delete(db.get(Account, book.ACCOUNT))
+        db.commit()
+
+
 def test_jo_memory_retries_and_revision_races_on_postgres(migrated):
     from tests.test_jo_briefing import exercise_concurrency
 

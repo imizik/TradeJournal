@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: General pre-PR review for normal changes. Return verified findings directly to the owner.
+description: General review for tier-1 changes before merge. Return verified findings directly to the owner.
 model: sonnet
 effort: medium
 tools: Read, Grep, Glob, Bash

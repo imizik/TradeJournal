@@ -5,13 +5,13 @@ The one section worth never deleting is "Verified".
 
 ## What changed, and why
 
+<!-- Include the review tier and whether it is user-gated (docs/agent/pr-review.md). -->
+
 ## Verified
 
 <!--
-`bash scripts/verify.sh` (or `--fast`, and say which). Then the part that
-matters: what did you do that would have FAILED if the change were wrong?
-Planting the defect and watching the check catch it is the standard here --
-see docs/agent/verification.md, "Two rules every check must satisfy".
+The checks you ran, and what would have FAILED if the change were wrong. For a
+new check, see docs/agent/verification.md, "Two rules every check must satisfy".
 -->
 
 ## Not covered

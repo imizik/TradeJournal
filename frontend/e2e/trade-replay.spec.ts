@@ -54,8 +54,10 @@ for (const width of [390, 1280]) {
     await expect(card.getByTestId("trade-replay-tag")).toContainText("Mistake: added below cost");
     await expect(card.getByTestId("trade-replay-tag")).toContainText("Broke the cut rule");
 
-    // It opens on the first buy.
+    // It opens on the whole trade; the first buy is one tap away.
     const readout = card.getByTestId("trade-replay-readout");
+    await expect(readout).toContainText("-$190");
+    await card.getByRole("button", { name: /^\S+ AM Bought 2 @ \$2\.00/ }).click();
     await expect(readout).toContainText("9:40 AM ET");
     await expect(readout).toContainText("2 contracts @ $2.00");
     await expect(card.getByRole("list", { name: "At this bar" })).toContainText("Bought 2 @ $2.00");

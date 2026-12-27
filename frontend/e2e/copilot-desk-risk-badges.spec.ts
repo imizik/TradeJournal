@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
+import { pageSeconds } from "./desk-fixtures";
 import { minutesToClose, noExit, zeroDte } from "../components/copilot/Cockpit";
 import type { DeskThread } from "../lib/desk";
 
@@ -83,7 +84,7 @@ async function open(page: Page, { width = 375, height = 812, threads = THREADS, 
   await page.route("**/copilot/desk/*/{picture,chart}*", route => route.request().url().includes(PLAN) && route.request().url().includes("/chart")
     ? route.fulfill({ json: orclChart() }) : route.fulfill({ status: 503, json: { detail: "No chart in this test." } }));
   await page.route("**/copilot/desk/ticks?*", async route => {
-    const at = Math.floor(await page.evaluate(() => Date.now() / 1000));
+    const at = Math.floor(await pageSeconds(page));
     return route.fulfill({ json: { state: "ok", as_of: "", poll_seconds: 5, closes_at: epoch("2026-11-13T21:00:00Z"), rows: {
       [ORCL_CALL]: { last: 4.1, change_pct: null, prev_close: null, at }, ORCL: { last: 247, change_pct: -1.0, prev_close: 249.5, at },
       [NBIS_CALL]: { last: 3.8, change_pct: null, prev_close: null, at }, NBIS: { last: 98.2, change_pct: 1.1, prev_close: 97.1, at },
@@ -106,6 +107,7 @@ test("the badges' rules: today's expiry, minutes to 16:00 New York, and no exit 
   expect(zeroDte(row({ expiry: "2026-11-13", option: {} }), "2026-11-13")).toBe(true);
   expect(zeroDte(row({ expiry: "2026-11-14", option: {} }), "2026-11-13")).toBe(false);
   expect(minutesToClose(epoch("2026-11-13T19:55:00Z"))).toBe(65); // 14:55 New York
+  expect(minutesToClose(epoch("2026-12-24T17:30:00Z"), 780)).toBe(30); // 12:30 on Christmas Eve, a 13:00 close
   const long = { live: "matched", option: { direction: "long" }, orders: [{ working: true, action: "Buy to open" }] };
   expect(noExit(row(long), true)).toBe(true);
   expect(noExit(row(long), false)).toBe(false); // the order read is off or partial: say nothing
@@ -275,9 +277,10 @@ test.describe("the desk he picked", () => {
 
   test("one red bar, only while the guards are blind", async ({ page }) => {
     const source = (id: string, name: string, state: string, line: string) => ({ id, name, state, line, last_at: null, affects: "", fix: null });
-    let gmail = "live";
+    let gmail = "live", pings = "live";
     await page.route("**/copilot/desk/health", route => route.fulfill({ json: { as_of: "", now: epoch("2026-11-13T16:00:00Z"), phase: "regular", overall: gmail === "live" ? "ok" : "bad",
-      sources: [source("robinhood", "Robinhood", "live", "Live"), source("prices", "Prices", "stale", "Last price 2 min ago"), source("gmail", "Fill emails", gmail, gmail === "live" ? "Live" : "Gmail disconnected · 10:40 AM")] } }));
+      sources: [source("robinhood", "Robinhood", "live", "Live"), source("prices", "Prices", "stale", "Last price 2 min ago"), source("gmail", "Fill emails", gmail, gmail === "live" ? "Live" : "Gmail disconnected · 10:40 AM"),
+        source("pings", "Phone pings", pings, pings === "live" ? "Live · iPhone" : "No phone is signed up for pings")] } }));
     await picked(page, { width: 1440, height: 900, ready: "position-strip" });
     await expect(page.getByTestId("desk-bell")).toBeVisible();
     await expect(page.getByTestId("desk-blind-bar")).toHaveCount(0); // prices only behind: the status line's dot
@@ -286,5 +289,9 @@ test.describe("the desk he picked", () => {
     await expect(page.getByTestId("desk-blind-bar")).toContainText("Fill emails are down");
     await page.getByTestId("desk-blind-bar").getByRole("button", { name: "See it" }).click();
     await expect(page.getByTestId("bell-blind")).toContainText("Gmail disconnected");
+    gmail = "live";
+    pings = "down";
+    await page.reload();
+    await expect(page.getByTestId("desk-blind-bar")).toContainText("No phone is signed up for pings");
   });
 });

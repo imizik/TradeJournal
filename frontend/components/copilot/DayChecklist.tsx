@@ -11,7 +11,7 @@ import { GoalsLine } from "./DeskGoals";
 import { PaperScoreLine } from "./DeskPaper";
 import { RulesSplitLine } from "./DeskRules";
 
-/** Which list the Day button opens: Start the day (before the open and through the session) or Close the day (after 16:00). */
+/** Which list the Day button opens: Start the day (before the open and through the session) or Close the day (after the close). */
 export type DayKind = "start" | "close";
 
 const hhmm = (epoch: number) => new Date(epoch * 1000).toLocaleTimeString("en-GB", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit" });

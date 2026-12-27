@@ -94,8 +94,8 @@ monitor's loop (``level_alert_monitor.py``), at most every ``RUN_SECONDS``:
   or more than ``WRONG_WAY_GRACE`` minutes late, it is skipped.
 
 - **Crossed the cut line.** Also off unless ``POSITION_CUT_LINE_ALERTS=true``. The owner's cut line
-  (``fill_interrupts.cut_line``: 30% under a long option's first buy, for one bought with 3 calendar days or less to
-  expiry; the line the desk shows and the at-entry cut-line ping states) used to show only on the desk once crossed. The
+  (``fill_interrupts.cut_line``: 30% under a long option's first buy, for one bought ``short_dated``: 3 calendar days
+  or less to expiry, or the next session; the line the desk shows and the at-entry cut-line ping states) used to show only on the desk once crossed. The
   first pass with a qualifying quote midpoint, dated last trade or one-minute low at or under the line sends one alert (kind ``cut_cross``, once per
   position: generation 0, so an add does not re-arm it; a position already under its line at switch-on fires on the
   first pass). The message names the line, the mark and what it is down; no Claude call, no "Why?": the November 27, 2026 leak
@@ -109,11 +109,12 @@ monitor's loop (``level_alert_monitor.py``), at most every ``RUN_SECONDS``:
   cost (so an add below cost made the position look less red), and a wide quote silenced it; the cut-cross fired once,
   usually inside the first hour. The leak itself was a handful of short-dated positions held deep red for hours and
   into expiry day. This is a state, not a moment: on every pass, a position with a cut line (a long option bought with
-  ``SHORT_DATED_DAYS`` or fewer days to expiry) that has been held ``HOLD_MINUTES`` of the regular session or more (a
-  position from an earlier day always has) and whose price is at or under the cut line (30% under the FIRST buy, never
+  ``SHORT_DATED_DAYS`` or fewer days to expiry, or expiring the next session: ``fill_interrupts.short_dated``) that has
+  been held ``HOLD_MINUTES`` of the regular session or more (a position from an earlier day always has) and whose price is at or under the cut line (30% under the FIRST buy, never
   the average) gets one alert, then another every ``DEEP_RED_REPEAT_MINUTES`` while it stays there, at most
   ``DEEP_RED_MAX_PER_DAY`` a session. The price is the quote midpoint, else a last trade from the past
-  ``DEEP_RED_LAST_SECONDS`` (a collapsing option's quote is often too wide to judge). It stops for the day when he sells
+  ``DEEP_RED_LAST_SECONDS`` (a collapsing option's quote is often too wide to judge), else today's ask while there is
+  still a bid (``deep_red_price``). It stops for the day when he sells
   any of it (fewer contracts than at the last alert) or taps I cut it, and starts again the next session if still held
   and still under. The generation is the session's date ordinal times 100 plus the repeat number. With it on, the
   one-hour alert is not written (this covers its only sent case).
@@ -182,7 +183,7 @@ from app.engine.chart_journal import OPEN_SIDES, contract_label, open_lots
 from app.engine.chart_math import ET, session_windows
 from app.engine.occ import occ_symbol
 from app.engine.tradier import TradierError, get_quotes_once
-from app.models import Fill, PlanTimeStop, PositionAlert, PositionWatch, Trade, TradeFill
+from app.models import FILL_LIGHT, Fill, PlanTimeStop, PositionAlert, PositionWatch, Trade, TradeFill
 
 log = logging.getLogger(__name__)
 
@@ -229,8 +230,8 @@ CUT_KINDS = frozenset({"cut_cross", "hold_hour", "same_day_1pm", "deep_red"})
 NOT_SENT = {"expiry_first": "Not sent: the 90-minute last-day alert was retired; the 1 PM and 30-minute alerts cover the day.",
             "wrong_way": "Not sent: the wrong-way alert was retired; selling at it would have cost more than holding."}
 NO_STOP_NOT_SENT = "Not sent: by the time it went out a stop was set, or the take-profit was gone (or the orders could not be read)."
-HOUR_NOT_SENT = ("Not sent: the one-hour alert goes out only for an option with 3 days or less to expiry that is down 30% or "
-                 "more. Small red at the hour recovered; that did not.")
+HOUR_NOT_SENT = ("Not sent: the one-hour alert goes out only for a short-dated option (3 days or less to expiry, or "
+                 "the next session) that is down 30% or more. Small red at the hour recovered; that did not.")
 
 
 def enabled() -> bool:
@@ -281,14 +282,23 @@ def held_minutes(opened_at: datetime, today: date, minute: int, regular) -> int:
     return minute - max(opened_at.hour * 60 + opened_at.minute, regular[1])
 
 
-def deep_red_price(mark: dict | None, quote, now: float) -> tuple[str, float] | None:
+def deep_red_price(mark: dict | None, quote, now: float, since: float) -> tuple[str, float] | None:
     """The price (dollars a contract) the deep-red state is judged on, and its source: the quote midpoint when it can be
-    judged, else a last trade from the past ``DEEP_RED_LAST_SECONDS``; None when neither."""
+    judged, else a last trade from the past ``DEEP_RED_LAST_SECONDS``, else the ask while there is still a bid (a dying
+    contract at $0.02 x $0.05 has no midpoint and may not trade for an hour, and it is worth no more than its ask); None
+    when none. A dying contract's quote may stand unchanged for a long time, so the ask counts at any age back to
+    ``since`` (today's open, or the first buy): yesterday's ask beside this morning's bid proves nothing, and neither does
+    an ask a later trade went over. With no bid there is nothing left to sell, so nothing to say."""
     if mark and mark.get("mark") is not None:
         return "quote", float(mark["mark"])
     last, stamp = getattr(quote, "last", None), getattr(quote, "trade_date", None)
     if last and stamp and 0 <= now - stamp / 1000 <= DEEP_RED_LAST_SECONDS:
         return "last_trade", round(float(last) * 100, 6)
+    bid, ask = getattr(quote, "bid", None), getattr(quote, "ask", None)
+    if bid and ask and ask >= bid > 0 and all(at and since <= at / 1000 <= now + MAX_QUOTE_AGE for at in (quote.bid_date, quote.ask_date)):
+        if last and stamp and stamp > quote.ask_date and last > ask:
+            return None
+        return "ask", round(float(ask) * 100, 6)
     return None
 
 
@@ -302,7 +312,7 @@ def cut_cross_enabled() -> bool:
 
 def position_cut(position: dict) -> float | None:
     """The position's cut line (per contract, ``fill_interrupts.cut_line`` on its first buy), or None when the rule does
-    not cover it (more than 3 days to expiry at the first buy, or no first buy)."""
+    not cover it (not ``short_dated`` at the first buy, or no first buy)."""
     from app.engine.fill_interrupts import cut_line  # fill_interrupts reads this module's helpers
     first = position.get("first_entry")
     if not first:
@@ -441,11 +451,16 @@ def same_day_due(opened_at: datetime, expiration: date, today: date, regular) ->
 
 
 def trading_days_after(calendar, day: date, count: int) -> list[date]:
-    """The ``count`` trading days after ``day``, from the market calendar (weekdays when it is unavailable)."""
+    """The ``count`` trading days after ``day``, from the market calendar. A day it does not have (it has no later months,
+    or is unavailable) counts as a weekday, less the published NYSE closures: New Year's Eve looks past New Year's Day."""
+    from app.engine.desk_events import market_closures
+    shut = market_closures()
     found, probe = [], day
     while len(found) < count and probe < day + timedelta(days=4 * count + 10):
         probe += timedelta(days=1)
         hours = calendar.hours(probe) if calendar is not None else None
+        if hours is None and probe.isoformat() in shut:
+            continue
         if any(w[0] == "regular" for w in session_windows(probe, hours)):
             found.append(probe)
     return found
@@ -571,6 +586,7 @@ def not_sent(alert: PositionAlert, facts: dict | None) -> str | None:
 def hold_facts(db: Session, alert: PositionAlert, now: float) -> dict:
     """What a one-hour message says when the position is short-dated and deep red: the calendar days to expiry and the
     owner's record. Empty for any other position, and then the alert is not sent (``not_sent``); a failure reads as empty."""
+    from app.engine.fill_interrupts import short_dated
     facts = {"days": None, "record": None}
     try:
         if alert.gain_pct is None or alert.gain_pct > DEEP_RED_PCT + 1e-9:  # exactly 30% down counts, whatever the float says
@@ -579,8 +595,9 @@ def hold_facts(db: Session, alert: PositionAlert, now: float) -> dict:
         expiration = db.exec(select(Trade.expiration).where(Trade.id.in_(own), Trade.expiration.is_not(None))).first()
         if expiration is None:
             return facts
-        days = (expiration - datetime.fromtimestamp(now, ET).date()).days
-        if 0 <= days <= SHORT_DATED_DAYS:
+        today = datetime.fromtimestamp(now, ET).date()
+        days = (expiration - today).days
+        if short_dated(today, expiration):
             facts["days"] = days
             facts["record"] = short_dated_record(db, own)
     except Exception:  # noqa: BLE001 - the alert matters more than its extras
@@ -897,9 +914,12 @@ def _base_message(alert: PositionAlert, close_label: str | None = None, minutes_
         cut, first, repeat = facts.get("cut"), facts.get("first_price"), facts.get("repeat") or 0
         price = alert.cross_price
         down = f"{(price / first - 1) * 100:+.0f}% from your first buy" if price is not None and first else "past your cut line"
+        if alert.cross_source == "ask" and price is not None and first:
+            down = f"at least {int((1 - price / first) * 100)}% under your first buy"
         held_for = f", held {facts['held']}" if facts.get("held") else ""
         again = f" (reminder {repeat + 1})" if repeat else ""
-        source = "" if alert.cross_source == "quote" else f"Last trade {_premium(price)} (the quote is too wide to judge). "
+        source = ("" if alert.cross_source == "quote" else f"Bid {_premium(alert.bid)}, ask {_premium(price)}, no recent trade. "
+                  if alert.cross_source == "ask" else f"Last trade {_premium(price)} (the quote is too wide to judge). ")
         line = f"Your cut line ${cut / 100:,.2f}" if cut is not None else "Your cut line"
         return (f"{name} {down}{held_for}. Cut it.{again}",
                 _lines(f"{source}{line}: 30% under the first buy, held past the hour, is out. {held}.",
@@ -1211,9 +1231,13 @@ class PositionAlerts:
             return []
         if held_minutes(position["opened_at"], today, minute, regular) < HOLD_MINUTES:
             return []
-        seen = deep_red_price(mark, quote, now)
+        opens = datetime.combine(today, datetime.min.time(), ET).timestamp() + regular[1] * 60
+        bought = position["opened_at"].replace(second=0, microsecond=0, tzinfo=ET).timestamp()
+        seen = deep_red_price(mark, quote, now, max(opens, bought))
         if seen is None or seen[1] > cut + 1e-9:
             return []
+        if seen[0] == "ask":  # the standing bid beside it, which ``judged_quote`` drops once it is two minutes old
+            mark = {"mark": None, "bid": round(quote.bid * 100, 2), "quoted_at": quote.bid_date / 1000}
         low, high = deep_red_generation(today, 0), deep_red_generation(today, 100)
         sent = db.exec(select(PositionAlert).where(
             PositionAlert.account_id == position["account_id"], PositionAlert.source_key.in_(position["entry_keys"]),
@@ -1517,19 +1541,33 @@ def _picture(db: Session, alert: PositionAlert, now: float):
 
 def for_trade(db: Session, trade: Trade) -> dict:
     """The trade page's view: alerts sent for this position and, while it is open, what is being watched."""
-    floor_applies = not floorless_giveback({"account_id": trade.account_id, "trade": trade})
-    entries = db.exec(select(Fill).join(TradeFill, TradeFill.fill_id == Fill.id)
-                      .where(TradeFill.trade_id == trade.id, TradeFill.role == "entry")).all()
-    if not entries or trade.instrument_type != "option":
-        return {"enabled": enabled(), "giveback_dollar_floor_applies": floor_applies, "alerts": [], "watch": None}
-    key = anchor(entries)
-    alerts = db.exec(select(PositionAlert).where(PositionAlert.account_id == trade.account_id, PositionAlert.source_key == key)
-                     .order_by(PositionAlert.detected_at)).all()
-    feedback = alert_feedback.for_alerts(db, [a.id for a in alerts])
-    watch = db.exec(select(PositionWatch).where(PositionWatch.account_id == trade.account_id, PositionWatch.source_key == key)).first()
+    return for_trades(db, [trade])[trade.id]
+
+
+def for_trades(db: Session, trades: list[Trade]) -> dict:
+    """``for_trade`` for each trade, by id, in four queries for any number of trades."""
+    entries: dict = {}
+    options = [t.id for t in trades if t.instrument_type == "option"]
+    for trade_id, fill in db.exec(select(TradeFill.trade_id, Fill).join(Fill, Fill.id == TradeFill.fill_id).options(*FILL_LIGHT)
+                                  .where(TradeFill.trade_id.in_(options), TradeFill.role == "entry")).all() if options else []:
+        entries.setdefault(trade_id, []).append(fill)
+    keys = {trade.id: (trade.account_id, anchor(entries[trade.id])) for trade in trades if trade.id in entries}
+    alerts: dict = {}
+    watches: dict = {}
+    if keys:
+        sources = {key for _account, key in keys.values()}
+        for alert in db.exec(select(PositionAlert).where(PositionAlert.source_key.in_(sources)).order_by(PositionAlert.detected_at)).all():
+            alerts.setdefault((alert.account_id, alert.source_key), []).append(alert)
+        for watch in db.exec(select(PositionWatch).where(PositionWatch.source_key.in_(sources))).all():
+            watches[(watch.account_id, watch.source_key)] = watch
+    feedback = alert_feedback.for_alerts(db, [a.id for key in keys.values() for a in alerts.get(key, [])])
+    return {trade.id: _trade_view(trade, alerts.get(keys.get(trade.id), []), watches.get(keys.get(trade.id)), feedback) for trade in trades}
+
+
+def _trade_view(trade: Trade, alerts: list[PositionAlert], watch: PositionWatch | None, feedback: dict) -> dict:
     return {
         "enabled": enabled(),
-        "giveback_dollar_floor_applies": floor_applies,
+        "giveback_dollar_floor_applies": not floorless_giveback({"account_id": trade.account_id, "trade": trade}),
         "alerts": [{
             "id": str(a.id), "contract": a.contract,
             "feedback": feedback.get(a.id), "ask_context": ask_context(a),

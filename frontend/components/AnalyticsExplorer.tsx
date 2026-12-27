@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import type { Account, Analytics, AnalyticsDimension, AnalyticsSummary } from "@/lib/api";
@@ -85,10 +85,14 @@ export function analyticsTradePage(trades: { id: string }[], selectedId: string 
   return Number.isInteger(requestedPage) ? Math.max(0, Math.min(lastPage, requestedPage)) : 0;
 }
 
+const noSubscribe = () => () => {};
+
 type SortKey = "total_pnl" | "expectancy" | "median_pnl" | "count";
 
 export default function AnalyticsExplorer({ data, accounts, scope }: { data: Analytics; accounts: Account[]; scope: string }) {
   const searchParams = useSearchParams();
+  // The server shows the menus before a pick in them can be handled; such a pick would be silently lost.
+  const hydrated = useSyncExternalStore(noSubscribe, () => true, () => false);
   const requestedDimension = searchParams.get("dimension");
   const dimension = DIMENSIONS.some((item) => item.value === requestedDimension) ? requestedDimension as AnalyticsDimension : "ticker";
   const requestedSort = searchParams.get("sort");
@@ -206,7 +210,7 @@ export default function AnalyticsExplorer({ data, accounts, scope }: { data: Ana
       <div className="space-y-3 p-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <p className="text-xs text-muted-foreground">Compare groups, then inspect their trades below.</p>
-        <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
+        <fieldset disabled={!hydrated} className="flex flex-wrap gap-3 text-xs text-muted-foreground">
           <label>Group by<select aria-label="Group by" value={dimension} onChange={(event) => { const value = event.target.value as AnalyticsDimension; updateUrl({ dimension: value, group: null, winnerLimit: null, page: null, trade: null }); }} className="mt-1 block rounded-md border bg-background p-2 text-sm text-foreground">
             {DIMENSIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
           </select></label>
@@ -216,7 +220,7 @@ export default function AnalyticsExplorer({ data, accounts, scope }: { data: Ana
           <label>Minimum trades<select aria-label="Minimum trades" value={minimum} onChange={(event) => { const value = Number(event.target.value); updateUrl({ minimum: String(value), trade: null }); }} className="mt-1 block rounded-md border bg-background p-2 text-sm text-foreground">
             {[1, 10, 20, 50].map((number) => <option key={number} value={number}>{number === 1 ? "All samples" : `${number}+`}</option>)}
           </select></label>
-        </div>
+        </fieldset>
       </div>
       <p className="text-xs text-muted-foreground">{info.note}</p>
       <p className="text-xs text-muted-foreground">Selected baseline: {money(summary.expectancy)} / trade · {percent(summary.win_rate)} win rate. “Small sample” means fewer than 20 priced trades; larger samples can still be inconclusive.</p>

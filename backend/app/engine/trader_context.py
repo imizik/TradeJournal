@@ -302,11 +302,13 @@ def _no_thesis() -> dict:
             "timing": None, "investigation_id": None, "revisions": []}
 
 
-def thesis_for(db: Session, trade, *, adopted: dict | None = None, horizons: dict | None = None) -> dict:
+def thesis_for(db: Session, trade, *, adopted: dict | None = None, horizons: dict | None = None, linked: list | None = None,
+               notes: dict | None = None) -> dict:
     """The position's thesis object. ``adopted`` (``position_companion.adopted_trades``) and ``horizons``
-    (``day_journal.check_ins``) are read once by a caller building several."""
+    (``day_journal.check_ins``) are read once by a caller building several, as are the trade's ``linked`` captures
+    (``capture_links.for_trades``) and the ``notes`` (``trade_notes.for_trades`` ``with_ids``)."""
     from app.engine import capture_links, day_journal, position_companion
-    linked = capture_links.for_trade(db, trade.id)
+    linked = capture_links.for_trade(db, trade.id) if linked is None else linked
     adopted = position_companion.adopted_trades(db) if adopted is None else adopted
     row = adopted.get(str(trade.id))
     # The companion's record speaks for the plan its own Confirm saved (the capture under the row's id): it keeps the
@@ -319,9 +321,10 @@ def thesis_for(db: Session, trade, *, adopted: dict | None = None, horizons: dic
         out = _no_thesis()
     # His notes from the desk (``trade_notes``) are the owner's words on this trade whatever the plan's source.
     from app.engine import trade_notes
+    notes = trade_notes.for_trades(db, [trade.id], with_ids=True) if notes is None else notes
     extra = [{"at": datetime.fromtimestamp(n["at"], UTC).isoformat(timespec="seconds"), "by": "owner", "kind": "note",
               "text": _trim(n["text"], 160)}
-             for n in trade_notes.for_trades(db, [trade.id], with_ids=True).get(str(trade.id), [])
+             for n in notes.get(str(trade.id), [])
              if n["at"] is not None and n["anchored"]]
     if extra:
         out["revisions"] = sorted([*out["revisions"], *extra], key=lambda r: r.get("at") or "")

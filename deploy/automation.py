@@ -50,8 +50,8 @@ def start_job(job_type: str, *, retry_conflict: bool = False) -> str | None:
 def gmail_sync() -> None:
     job_id = start_job("gmail_sync")
     if job_id is None:
-        print("Gmail sync skipped: another sync or enrichment job is active")
-        return
+        # A non-zero exit has systemd try again in five minutes; the next scheduled slot can be an hour away.
+        raise SystemExit("Gmail sync skipped: another sync or enrichment job is active")
     result = wait_for_job(job_id)
     message = result.get("message") or ""
     match = re.search(r"Imported (\d+) new fill", message)

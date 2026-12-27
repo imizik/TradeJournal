@@ -4,9 +4,9 @@
  * the book row, so the strip and the book say what the ping says, before and after it fires. Facts only: no advice.
  *
  * - Size: more than the server's cap (``SIZE_GUARD_CAP``, else ``SIZE_CAP``) dollars of open cost in a long option that expires the next trading day,
- *   or in one with 3 calendar days or less to expiry that was added to below cost (a lot bought under the average of the
- *   lots before it: "cut, don't add").
- * - Hour: a long option with 3 calendar days or less to expiry, bought today, one regular-session hour after the first
+ *   or in a short-dated one (3 calendar days or less to expiry, or expiring the next session) that was added to below cost
+ *   (a lot bought under the average of the lots before it: "cut, don't add").
+ * - Hour: a short-dated long option, bought today, one regular-session hour after the first
  *   buy (counted from 9:30 for a buy before the open), until the close; amber once the hour is up and it trades under its
  *   cut line. A position from an earlier session is past its hour: amber whenever it trades under its cut line (the
  *   phone's deep-red alert repeats then). The next trading day comes from the server's market calendar (``book.next_session``), so a holiday
@@ -19,6 +19,11 @@ const SHORT_DATED_DAYS = 3;
 const OPEN_MINUTE = 9 * 60 + 30;
 const HOUR = 60;
 const CLOSE_MINUTE = 16 * 60;
+
+/** The regular close on ``day`` (New York) as a minute of the day: the server's (``session_close``, early on a half day)
+ * while the row was read that day, else the usual 16:00. A row from an earlier day has a next session that is here. */
+export const closeOn = (book: DeskBook | undefined, day: string): number =>
+  book?.next_session && book.next_session > day ? book.session_close ?? CLOSE_MINUTE : CLOSE_MINUTE;
 
 /** New York wall-clock parts of an epoch-milliseconds moment. */
 function nyParts(ms: number): { day: string; minute: number } {
@@ -60,9 +65,9 @@ export type Guards = {
   held: string | null;
   /** The size guard, when it is over the cap: open cost, the cap, open contracts and how many to sell to get under. */
   size: { cost: number; cap: number; open: number; sell: number; add?: boolean; when?: string } | null;
-  /** The hour guard on a short-dated option bought today: ``waiting`` until ``at`` (New York, "10:34"), then ``up``;
+  /** The hour guard on a short-dated option bought today: ``waiting`` until ``at`` (New York, "10:34"; null when bought an earlier day), then ``up``;
    * ``under`` once the hour is up and it trades at or under its cut line. Null when the guard does not cover it. */
-  hour: { state: "waiting" | "up" | "under"; at: string } | null;
+  hour: { state: "waiting" | "up" | "under"; at: string | null } | null;
 };
 
 /** Whole contracts to sell, oldest lots first, until what is left costs ``cap`` or less (``fill_interrupts.next_day_size``). */
@@ -94,10 +99,11 @@ export function guardsFor(book: DeskBook | undefined, instrument: string | null,
   const nextDay = book.next_session ? book.expiry === book.next_session : tradingDaysTo(book.expiry, now.day) === 1;
   if (book.size_cap != null && cap === SIZE_CAP) cap = book.size_cap;
   const days = daysTo(book.expiry, now.day);
+  const short = days >= 0 && (days <= SHORT_DATED_DAYS || nextDay);  // ``fill_interrupts.short_dated``
   // First in, first out, as a sale closes them and the phone ping counts: the journal's lots when they still add up
   // to what is held (Robinhood may hold a size the journal has not seen yet), else one lot at the average cost.
   const whole = !!book.lots && !!terms && Math.abs(book.lots.reduce((n, [q]) => n + q, 0) - terms.quantity) < 1e-6;
-  const added = whole && days >= 0 && days <= SHORT_DATED_DAYS && addedBelowCost(book.lots!);
+  const added = whole && short && addedBelowCost(book.lots!);
   if (terms && terms.scale === 100 && (nextDay || added)) {
     const lots = whole ? book.lots! : [[terms.quantity, terms.cost] as [number, number]];
     const cost = lots.reduce((n, [q, p]) => n + q * p, 0);
@@ -109,13 +115,13 @@ export function guardsFor(book: DeskBook | undefined, instrument: string | null,
   }
   let hour: Guards["hour"] = null;
   const opened = book.opened_at ? Date.parse(book.opened_at) : NaN;
-  if (Number.isFinite(opened) && days >= 0 && days <= SHORT_DATED_DAYS) {
+  if (Number.isFinite(opened) && short) {
     const first = nyParts(opened);
-    if (first.day === now.day && now.minute < CLOSE_MINUTE) {  // after the close there is no hour left to watch
+    if (first.day === now.day && now.minute < closeOn(book, now.day)) {  // after the close there is no hour left to watch
       const due = Math.max(first.minute, OPEN_MINUTE) + HOUR;
       hour = { state: now.minute < due ? "waiting" : pastCut ? "under" : "up", at: clock(due) };
     } else if (first.day < now.day && pastCut) {
-      hour = { state: "under", at: clock(OPEN_MINUTE) };  // held from an earlier session: past the hour, under the cut
+      hour = { state: "under", at: null };  // held from an earlier session: long past the hour, under the cut
     }
   }
   return { held, size, hour };

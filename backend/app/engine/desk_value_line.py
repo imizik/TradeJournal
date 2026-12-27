@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.engine.chart_math import ET
+from app.engine.desk_events import last_session_day
 from app.models import DeskAccountValue
 
 log = logging.getLogger(__name__)
@@ -43,10 +44,10 @@ def _round(value) -> float | None:
 
 def record(bind, snapshot: dict) -> int:
     """Stores one healthy feed snapshot's account values (once per snapshot: a second desk read of the same snapshot
-    stores nothing). A weekend reading is not stored. Returns the rows written."""
+    stores nothing). A weekend or holiday reading is not stored. Returns the rows written."""
     at = int(snapshot["at"])
     moment = datetime.fromtimestamp(at, ET)
-    if moment.weekday() >= 5:
+    if last_session_day(moment.date()) != moment.date():
         return 0
     rows = [DeskAccountValue(day=moment.date().isoformat(), at=at, masked=a["masked"], label=str(a.get("label") or "Account")[:40],
                              total_value=_round(a.get("total_value")))
@@ -68,11 +69,8 @@ def record(bind, snapshot: dict) -> int:
 
 
 def session_day(now: float) -> date:
-    """The session a read's line belongs to: a weekend read shows Friday's (holidays are not rolled back)."""
-    day = datetime.fromtimestamp(now, ET).date()
-    while day.weekday() >= 5:
-        day -= timedelta(days=1)
-    return day
+    """The session a read's line belongs to: a weekend or holiday read shows the last session's."""
+    return last_session_day(datetime.fromtimestamp(now, ET).date())
 
 
 def _series(readings: list[tuple[int, dict]], value: Callable[[dict], float | None], gap: Callable[[int, int], bool],

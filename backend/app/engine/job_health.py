@@ -105,9 +105,8 @@ class Ctx:
 
     def week_end(self) -> bool:
         """Today is the week's last trading day (Friday, or the day before a Friday holiday)."""
-        if not self.trading():
-            return False
-        return not any(self.trading(self.day + timedelta(days=k)) for k in range(1, 5 - self.day.weekday()))
+        from app.engine.week_review_auto import last_trading_day
+        return last_trading_day(self.calendar, self.day)
 
     def utc_since(self, hhmm: dtime, day: date | None = None) -> datetime:
         """A New York clock time on ``day`` as naive UTC, the database's convention."""
@@ -341,11 +340,14 @@ def _options_snapshot(ctx: Ctx) -> str | None:
 
 def _gmail_recent(ctx: Ctx) -> str | None:
     from app.models import JobRun
-    since = datetime.utcnow() - timedelta(minutes=30)
+    # The timer checks every five minutes 09:00-16:55 on weekdays and hourly otherwise; off-hours one skipped slot is fine.
+    busy = ctx.day.weekday() < 5 and dtime(9, 30) <= ctx.local.time() < dtime(17, 0)
+    minutes = 30 if busy else 130
+    since = datetime.fromtimestamp(ctx.now, UTC).replace(tzinfo=None) - timedelta(minutes=minutes)
     with Session(ctx.engine) as db:
         newest = db.exec(select(JobRun).where(JobRun.job_type == "gmail_sync").order_by(col(JobRun.created_at).desc())).first()
     if newest is None or newest.created_at < since:
-        return "no fill-email check in the last 30 minutes."
+        return f"no fill-email check in the last {minutes} minutes."
     return None
 
 
@@ -504,7 +506,7 @@ CHECKS: tuple[Check, ...] = (
           _timer_on("tradejournal-rvol-history.timer"), _job_ran("rvol_history", dtime(8, 40))),
     Check("market_context", "Earnings and VIX refresh", "morning", "trading", _timer_on("tradejournal-market-context.timer"),
           _job_ran("market_context", dtime(6, 0))),
-    Check("gmail_sync", "Fill-email check (every 5 min)", "morning", "every", _timer_on("tradejournal-gmail-sync.timer"),
+    Check("gmail_sync", "Fill-email check", "morning", "every", _timer_on("tradejournal-gmail-sync.timer"),
           _gmail_recent),
     Check("depth_recorder", "Level 2 depth recorder", "morning", "trading",
           lambda ctx: _timer_on(DEPTH_UNIT)(ctx), _depth_recorder),

@@ -1,5 +1,5 @@
 {
-  "commit": "4b31daf3242a02cb43b123c957ec5b9164b78d49",
-  "date": "2026-12-03",
-  "note": "Reconciled 1246236e..4b31daf3 (21 code commits, #942-#961). Fixed: feature-map ping budgets give the week review its own budget of one, no longer shared with prep (#956), and the quiet-window priority order now matches the code (cut line, week review, morning glance); copilot-lab's budget list adds close_note 12 (#953); feature-map proof lists tests/test_macro_news.py and the desk macro and futures e2e specs (#942, #958). Left alone: offsite backup retention (#960, described in deploy/README.md, outside this pass), the market-watch CPU fix (#957, no documented claim changed); live switch states."
+  "commit": "658bb111c8a701d203675c396ef5192a81c36887",
+  "date": "2026-12-09",
+  "note": "Reconciled 4b31daf3..658bb111 (21 code commits, #962-#986). Fixed: copilot-lab's menu paragraph now lists More pages as Theses and Company Research (eight unused pages left on Dec 5, #968) and the folded menu carries phone notifications, not the plan streak (#968, #979); feature-map's Proof row adds the ping scorecard's cut-line coverage and the Exit habits and other evidence fold (#972, #974); proof columns add test_cut_ping_audit, test_leak_scoring, test_crowd, test_desk_notifications and the desk crowd and guards e2e specs. Left alone: the rework sandbox (#977, deploy/sandbox/README.md, outside this pass), the quick-entry study (#970, research notes); live switch states."
 }

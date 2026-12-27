@@ -483,7 +483,8 @@ reassessment, any new Jo or assistant access (`position_check` unchanged),
 followed-versus-overrode grading of links, notifications and assumed links.
 
 **Activation (owner decision; nothing is switched on by the merge).** Until
-then both surfaces say "Saved advice isn't connected to the journal yet". The
+then the advice page says "Saved advice isn't connected to the journal yet", and
+the trade page says it only for a trade with links. The
 production private frontend runs the `private_legacy` profile (no
 `/etc/tradejournal/access-owner.env`, read-only check October 20, 2026).
 

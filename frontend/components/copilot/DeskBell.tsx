@@ -16,10 +16,10 @@
 
 import { Bell, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { type StripAction, positionRows, rowNow, useNowMs } from "@/components/copilot/Cockpit";
+import { type StripAction, positionRows, useNowMs } from "@/components/copilot/Cockpit";
 import { DeskRightNow, rightNowItem } from "@/components/copilot/DeskRightNow";
 import { getDeskNotifications, type DeskNeed, type DeskNotification, type DeskNotifications, type DeskThread } from "@/lib/desk";
-import { useDeskTicks } from "@/lib/deskTicks";
+import { rowNow, useDeskTicks } from "@/lib/deskTicks";
 import { useStoredState } from "@/lib/storedState";
 import { cn } from "@/lib/utils";
 

@@ -218,6 +218,7 @@ class TradierOptions:
             raise OptionsChainError(f"Tradier returned an unreadable {symbol} {expiration} option chain.", "malformed") from exc
 
     def _get(self, path: str, params: dict[str, str], wait: bool, timeout: float = TIMEOUT_SECONDS) -> Any:
+        params = {**params, "symbol": tradier.class_share(params["symbol"])}
         if not tradier.tradier_configured():
             raise OptionsChainError("Set TRADIER_API_KEY on the private backend to read option chains.", "not_configured")
         self._take(wait)

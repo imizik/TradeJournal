@@ -6,6 +6,7 @@ import uuid
 
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import defer
 from sqlmodel import Session, select
 
 from app.engine import decisions, paper, practice_agent
@@ -97,7 +98,9 @@ def view(db: Session, run: PracticeRun, *, details=True, recover=True):
         raise decisions.DecisionError("Scanner replay refuses generic projections of sealed storage")
     if recover:
         recover_view(db, run)
-    call = db.exec(select(PracticeAgentCall).where(PracticeAgentCall.run_id == run.id)).first()
+    # The prompt and the raw answer are large and never shown here.
+    call = db.exec(select(PracticeAgentCall).options(defer(PracticeAgentCall.payload_json), defer(PracticeAgentCall.output_json))
+                   .where(PracticeAgentCall.run_id == run.id)).first()
     manual_shadow = bool(call and call.prompt_version == "advisor-shadow-fixture-v1")
     opps = opportunities(db, run.id) if details else []
     contexts = {c.id: c for c in db.exec(select(DecisionContext).where(DecisionContext.id.in_([o.context_id for o in opps if o.context_id]))).all()} if opps else {}

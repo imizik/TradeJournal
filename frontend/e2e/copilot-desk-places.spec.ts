@@ -51,7 +51,7 @@ const sse = (cards: Record<string, unknown>[]) => [
 ].map(e => `data: ${JSON.stringify(e)}\n\n`).join("");
 
 async function open(page: Page, cards: Record<string, unknown>[] = []) {
-  const seen = { chats: 0, asked: [] as string[], chains: [] as string[], writes: [] as string[] };
+  const seen = { chats: 0, saved: 0, save: Promise.resolve(), asked: [] as string[], chains: [] as string[], writes: [] as string[] };
   let current = main();
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.clock.install({ time: NOW });
@@ -73,7 +73,9 @@ async function open(page: Page, cards: Record<string, unknown>[] = []) {
   await page.route(`**/copilot/investigations/${MAIN}`, route => route.fulfill({ json: current }));
   await page.route(`**/copilot/main-chat/${MAIN}/exchange`, async route => {
     current = main([...current.transcript, ...route.request().postDataJSON().transcript]);
+    await seen.save; // a test can hold the save open
     await route.fulfill({ json: current });
+    seen.saved += 1;
   });
   await page.route(`**/copilot/investigations/${MAIN}/proposals/*/outcome`, route => route.fulfill({ json: current }));
   await page.route("**/copilot/chat", route => {
@@ -140,6 +142,7 @@ test("⌘K is Jump to or ask: words that name no place ask the copilot on Enter,
   await expect.poll(() => seen.chats).toBe(1);
   expect(seen.asked).toEqual(["is the semis group bid today"]);
   await expect(page.getByRole("region", { name: "Conversation" }).getByText("is the semis group bid today")).toBeVisible();
+  await expect.poll(() => seen.saved).toBe(1); // answered and saved: until then an ask waits in the message box (the next test)
   // Escape asks nothing; a click on the option asks.
   await jump(page, "what moved after the open");
   await page.keyboard.press("Escape");
@@ -147,6 +150,23 @@ test("⌘K is Jump to or ask: words that name no place ask the copilot on Enter,
   await (await jump(page, "what moved after the open")).getByTestId("palette-ask").click();
   await expect.poll(() => seen.asked).toEqual(["is the semis group bid today", "what moved after the open"]);
   expect(seen.writes.filter(w => !w.includes("/exchange") && !w.includes("/desk/use"))).toEqual([]);
+});
+
+test("a ⌘K question asked while the last answer is still being saved waits in the message box, not lost", async ({ page }) => {
+  const seen = await open(page);
+  let release = () => {};
+  seen.save = new Promise<void>(resolve => { release = resolve; });
+  await jump(page, "is the semis group bid today");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => seen.chats).toBe(1);
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0); // the answer is in; its save is not
+  await jump(page, "what moved after the open");
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Message", { exact: true })).toHaveValue("what moved after the open");
+  release();
+  await expect.poll(() => seen.saved).toBe(1);
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => seen.asked).toEqual(["is the semis group bid today", "what moved after the open"]);
 });
 
 test("\"rules\" in ⌘K opens My rules and its editor", async ({ page }) => {

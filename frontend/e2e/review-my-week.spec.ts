@@ -74,7 +74,7 @@ test("Daily Review offers it on a Friday, naming that week, and not on other day
   await expect(page.getByRole("link", { name: "Review my week" })).toHaveAttribute("href", week("2026-10-19"));
   await page.goto("/daily/2026-10-22");
   await expect(page.getByRole("heading", { name: "Daily Review" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Back to Dashboard" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Daily Review navigation" }).getByRole("link", { name: "Calendar" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Review my week" })).toHaveCount(0);
 });
 

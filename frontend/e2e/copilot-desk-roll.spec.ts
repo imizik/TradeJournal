@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
+import { pageSeconds } from "./desk-fixtures";
 
 // The roll ticket (docs/copilot-lab.md § Ticket, "Roll"): a held single long call or put shows Roll beside its closing
 // buttons; it opens the Ticket in roll mode with the held contract as leg 1 and the Chain under it to pick leg 2; once
@@ -88,7 +89,7 @@ async function open(page: Page, { width = 1440, height = 900, roll = rollReply }
   await page.route("**/copilot/desk/*/{picture,chart}*", route => route.request().url().includes(plans.orcl) && route.request().url().includes("/chart")
     ? route.fulfill({ json: orclChart() }) : route.fulfill({ status: 503, json: { detail: "No chart in this test." } }));
   await page.route("**/copilot/desk/ticks?*", async route => {
-    const at = Math.floor(await page.evaluate(() => Date.now() / 1000));
+    const at = Math.floor(await pageSeconds(page));
     return route.fulfill({ json: { state: "ok", as_of: "", poll_seconds: 5, closes_at: epoch("2026-11-13T21:00:00Z"), rows: {
       [ORCL_CALL]: { last: 4.1, change_pct: null, prev_close: null, at }, ORCL: { last: 247, change_pct: -1.0, prev_close: 249.5, at },
       [APLD_PUT]: { last: 1.48, change_pct: null, prev_close: null, at }, APLD: { last: 28.6, change_pct: -2.0, prev_close: 29.2, at },

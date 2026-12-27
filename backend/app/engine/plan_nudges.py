@@ -52,7 +52,7 @@ from app.engine.captures import epoch
 from app.engine.chart_journal import contract_label, stamp
 from app.engine.chart_math import ET, session_windows
 from app.engine.position_alerts import BACKOFF, CLAIM_SECONDS, _epoch, _surely_unsent, _utc, anchor
-from app.models import Account, Fill, PlanNudge, Trade, TradeCapture, TradeFill
+from app.models import FILL_LIGHT, Account, Fill, PlanNudge, Trade, TradeCapture, TradeFill
 
 log = logging.getLogger(__name__)
 
@@ -338,15 +338,16 @@ def _plan_row(capture: TradeCapture, opened_at: datetime) -> dict:
             "timing": capture_links.timing(capture.received_at, opened_at), "investigation_id": _investigation(capture)}
 
 
-def link_page(db: Session, trade: Trade, now: float) -> dict | None:
+def link_page(db: Session, trade: Trade, now: float, linked: list[TradeCapture] | None = None) -> dict | None:
     """The confirm page's data: the position, the plans suggested for it, and any plan already linked. Only the
-    trade, plan and investigation ids it links with; no account or fill ids."""
-    fills = db.exec(select(Fill).join(TradeFill, TradeFill.fill_id == Fill.id)
+    trade, plan and investigation ids it links with; no account or fill ids. ``linked``: its captures, when the caller
+    has read them (``capture_links.for_trades``)."""
+    fills = db.exec(select(Fill).options(*FILL_LIGHT).join(TradeFill, TradeFill.fill_id == Fill.id)
                     .where(TradeFill.trade_id == trade.id, TradeFill.role == "entry")).all()
     if not fills:
         return None
     row = _draft(trade, fills, anchor(fills), now)
-    linked = capture_links.for_trade(db, trade.id)
+    linked = capture_links.for_trade(db, trade.id) if linked is None else linked
     return {
         "trade": {"id": str(trade.id), "ticker": trade.ticker, "contract": row.contract, "status": trade.status,
                   "opened": "sold to open" if row.side == "sell_to_open" else "opened", "fill": _size(row),

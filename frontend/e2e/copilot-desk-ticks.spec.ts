@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { pageSeconds } from "./desk-fixtures";
 
 // The desk's live prices (docs/copilot-lab.md § Live prices): in the session one shared read every few seconds moves the
 // book's P&L, the Watching rows and the chart's reading line in place (no remount, no other desk read again); a price no
@@ -52,7 +53,7 @@ async function open(page: Page, feed: Feed, { width = 1440, height = 900 } = {})
   await page.route("**/copilot/desk/ticks?*", async route => {
     feed.asked.push(new URL(route.request().url()).searchParams.get("symbols") ?? "");
     // The browser's clock, so a tick's time is the page's "now".
-    const at = Math.floor(await page.evaluate(() => Date.now() / 1000));
+    const at = Math.floor(await pageSeconds(page));
     if (feed.state === "fail") return route.fulfill({ status: 200, json: { state: "unavailable", as_of: "", rows: {}, poll_seconds: 5 } });
     if (feed.state === "closed") return route.fulfill({ json: { state: "closed", as_of: "", rows: {}, opens_at: null, poll_seconds: null } });
     return route.fulfill({ json: { state: "ok", as_of: "", poll_seconds: 5, closes_at: epoch("2026-11-13T21:00:00Z"), rows: {

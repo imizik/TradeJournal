@@ -124,6 +124,10 @@ capabilities or reopen frozen studies.
 
 ## Selected priorities — October 11, 2026
 
+**Superseded.** The owner stopped using Jo on November 27, 2026. The current
+priority is in [CLAUDE.md](../CLAUDE.md#current-product-priority); this section
+is the record of what was selected then.
+
 The owner selected **Dots functionality as the top product priority** after
 reviewing delivered work and remaining acceptance. The outcome is that Isaac
 can request help, understand its evidence, and reopen Jo's saved answer in

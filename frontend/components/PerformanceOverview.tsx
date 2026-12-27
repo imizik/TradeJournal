@@ -3,8 +3,8 @@
 import { useState } from "react";
 import type { Trade } from "@/lib/api";
 import { formatHoldDuration } from "@/lib/dashboard";
-
-type Period = "1D" | "1W" | "1M" | "3M" | "YTD" | "1Y" | "ALL";
+import { periodStart, type Period } from "@/lib/dashboardSummary";
+import { newYorkToday } from "@/lib/format";
 
 const PERIODS: Period[] = ["1D", "1W", "1M", "3M", "YTD", "1Y", "ALL"];
 const PERIOD_LABEL: Record<Period, string> = {
@@ -30,34 +30,6 @@ function formatMoney(value: number | null, signed = true) {
   }).format(Math.abs(value));
   if (!signed || value === 0) return value < 0 ? `-${amount}` : amount;
   return `${value > 0 ? "+" : "-"}${amount}`;
-}
-
-function startOfPeriod(period: Period, now: Date): number | null {
-  const start = new Date(now);
-  switch (period) {
-    case "1D":
-      start.setHours(0, 0, 0, 0);
-      return start.getTime();
-    case "1W":
-      start.setDate(start.getDate() - 7);
-      break;
-    case "1M":
-      start.setMonth(start.getMonth() - 1);
-      break;
-    case "3M":
-      start.setMonth(start.getMonth() - 3);
-      break;
-    case "YTD":
-      start.setMonth(0, 1);
-      start.setHours(0, 0, 0, 0);
-      return start.getTime();
-    case "1Y":
-      start.setFullYear(start.getFullYear() - 1);
-      break;
-    case "ALL":
-      return null;
-  }
-  return start.getTime();
 }
 
 function shortMoney(value: number) {
@@ -168,14 +140,14 @@ function Metric({
 
 export default function PerformanceOverview({ trades, compact = false, analyticsHref = "/analytics" }: { trades: Trade[]; compact?: boolean; analyticsHref?: string }) {
   const [period, setPeriod] = useState<Period>("ALL");
-  const start = startOfPeriod(period, new Date());
+  const start = periodStart(period, newYorkToday());
   const periodTrades = trades.filter(
     (trade): trade is ClosedTrade =>
       trade.status !== "open" &&
       trade.realized_pnl != null &&
       trade.closed_at != null &&
       Number.isFinite(new Date(trade.closed_at).getTime()) &&
-      (start == null || new Date(trade.closed_at).getTime() >= start),
+      (start == null || trade.closed_at.slice(0, 10) >= start),
   );
   const orderedTrades = [...periodTrades].sort(
     (a, b) => new Date(a.closed_at).getTime() - new Date(b.closed_at).getTime(),

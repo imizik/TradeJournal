@@ -62,3 +62,12 @@ def test_each_day_carries_the_realized_pnl_of_what_closed_that_day(client):
     assert days["2026-09-02"]["closed_pnl"] == -275.0
     assert days["2026-09-03"]["closed_pnl"] is None
     assert days["2026-09-04"]["closed_pnl"] is None
+
+
+def test_the_nightly_status_does_not_load_the_ai_sdk():
+    """The first Daily open after a restart waited seconds on this import. A fresh process, as another test may have loaded it."""
+    import subprocess
+    import sys
+    code = ("import sys; from app.routers.daily_review import plan_runner_status as read; read(); "
+            "sys.exit('anthropic' in sys.modules)")
+    assert subprocess.run([sys.executable, "-c", code], timeout=60).returncode == 0

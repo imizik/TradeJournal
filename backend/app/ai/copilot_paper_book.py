@@ -71,7 +71,7 @@ def _open_row(p: dict, now: float, today: date) -> dict:
     from app.engine.paper_book import clock
     row = {"label": p["label"], "symbol": p["symbol"], "quantity": p["remaining"], "opened": clock(p["opened_at"]),
            "cash_at_open": p["basis"], "source": p.get("source") or "mine"}
-    for key in ("stop", "target"):
+    for key in ("stop", "target", "exit_price"):
         if p.get(key) is not None:
             row[key] = p[key]
     if note := _note(p.get("note")):
@@ -98,7 +98,7 @@ def _closed_row(c: dict) -> dict:
            "ended_kind": (c.get("verdict") or {}).get("kind"), "source": c.get("source") or "mine"}
     if (c.get("verdict") or {}).get("auto"):
         row["auto_exit"] = True  # the close-at-stop/target switch sold it, not his own tap
-    for key in ("stop", "target"):
+    for key in ("stop", "target", "exit_price"):
         if c.get(key) is not None:
             row[key] = c[key]
     if note := _note(c.get("note")):
@@ -116,7 +116,7 @@ def _orders(view: dict, now: float, hidden: set[str], symbol: str | None) -> lis
         return NO_ORDERS
     out = []
     for o in found[:MAX_OPEN]:
-        row = {k: o[k] for k in ("side", "label", "symbol", "quantity", "limit", "stop", "target", "source") if o.get(k) is not None}
+        row = {k: o[k] for k in ("side", "label", "symbol", "quantity", "limit", "stop", "target", "exit_price", "source") if o.get(k) is not None}
         row["placed"] = clock(o["placed_at"]) if o.get("placed_at") else None
         if o.get("expires_at"):
             row["ends"] = (f"ended at the close ({clock(o['expires_at'])}); the desk's next read records it"
@@ -137,6 +137,7 @@ def compact(view: dict, hidden: set[str], now: float, symbol: str | None = None)
                    "has its time; a position without a price has no P&L yet. cash_at_open is the open part's cash at "
                    "the fill: negative is what he paid, positive a credit he took in; pnl is value plus cash_at_open. "
                    "source is whose idea it was: mine (his own ticket), copilot, radar or scanner (Paper it on their idea). "
+                   "stop and target are stock prices; exit_price is the option's own price at which it sells by itself. "
                    "Read only: nothing here places or changes a paper order."}
     run = view.get("run")
     if run is None:

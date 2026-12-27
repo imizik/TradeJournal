@@ -241,10 +241,10 @@ test("one amber thing at a time; the book is one heading line; the chart is cand
   await expect(page.getByTestId("desk-bell-count")).toBeVisible();
   await expect(page.getByTestId("desk-day-button")).not.toHaveAttribute("data-amber", "true");
 
-  // The book: "Your book · 8 · at risk $1,969" and REAL; "usual day" and the day's money on hover; no sparkline.
+  // The book: "Your book · 8 · options at risk $1,969" and REAL; "usual day" and the day's money on hover; no sparkline.
   const book = page.getByTestId("desk-book");
   await expect(book.getByTestId("book-head").getByRole("heading")).toHaveText(/^Your book · 8/);
-  await expect(book.getByTestId("exposure-line")).toHaveText("· at risk $1,969");
+  await expect(book.getByTestId("exposure-line")).toHaveText("· options at risk $1,969");
   await expect(book.getByTestId("exposure-line")).toHaveAttribute("title", "At risk now: $1,969 in 5 options · usual day $1,068");
   await expect(book.getByTestId("book-head").getByRole("heading")).toHaveAttribute("title", /Open −\$726 · Realized today \+\$539/);
   await expect(book.getByRole("img", { name: /today$/ })).toHaveCount(0);

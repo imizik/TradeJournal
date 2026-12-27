@@ -787,3 +787,49 @@
     min-height: 36px;
   }
 }
+
+/* The step clock stays with the candles, within reach on a narrow screen. */
+.root.step :global(.toolbar) { margin-bottom: 14px; }
+.root.step :global(.workspace) { align-items: start; }
+.root.step :global(.market) { gap: 7px; }
+.root.step :global(.market .stats),
+.root.step :global(.market .range) { margin: 0; }
+.root.step :global(.market .range) { padding: 7px; }
+.root.step :global(.stepWait) {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  align-items: center;
+  color: var(--blue);
+}
+.root.step :global(.stepWait button) {
+  min-height: 40px;
+  background: #1a2434;
+  border-color: #344a6e;
+}
+.root.step :global(.stepWait span) { grid-column: span 2; text-align: right; }
+.root.step :global(.sheet) { gap: 11px; }
+.root.step :global(.sheet p.small) { margin: 0; }
+.root.step :global(.sheet .tabs button) { flex: 1; }
+.root.step :global(.stepPresets) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.root.step :global(.stepPresets button) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 6px 9px;
+  font-size: 13px;
+}
+.root.step :global(.stepPresets span) { color: var(--weak); font-size: 11px; }
+.root.step :global(.stepPrice) { display: grid; gap: 5px; }
+.root.step :global(.stepPrice input) { width: 100%; font-size: 16px; }
+.root.step :global(.caption) { margin-top: 15px; }
+.root.step :global(.row) { grid-template-columns: 1fr 2fr 1fr 1fr; }
+.root.step :global(.row b:last-child) { text-align: right; }
+@media (max-width: 770px) {
+  .root.step :global(.stepPresets) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .root.step :global(.stepPresets button) { padding: 5px; }
+  .root.step :global(.row) { grid-template-columns: 1fr 1.2fr 1fr 1fr; }
+}

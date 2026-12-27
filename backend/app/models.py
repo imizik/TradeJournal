@@ -203,6 +203,34 @@ class Trade(SQLModel, table=True):
     trade_tags: list["TradeTag"] = Relationship(back_populates="trade")
 
 
+class TradeOut(SQLModel):
+    """API shape for a trade in a list: every ``Trade`` column but the saved AI review, which only the trade's own page
+    reads (``GET /trades/{id}``). Pair it with ``TRADE_LIGHT``."""
+
+    model_config = {"from_attributes": True}
+
+    id: uuid.UUID
+    account_id: uuid.UUID
+    ticker: str
+    instrument_type: str
+    contracts: float
+    option_type: Optional[str] = None
+    strike: Optional[float] = None
+    expiration: Optional[date] = None
+    avg_entry_premium: float
+    avg_exit_premium: Optional[float] = None
+    total_premium_paid: float
+    realized_pnl: Optional[float] = None
+    pnl_pct: Optional[float] = None
+    hold_duration_mins: Optional[int] = None
+    entry_time_bucket: Optional[str] = None
+    expired_worthless: bool = False
+    roll_group_id: Optional[uuid.UUID] = None
+    opened_at: datetime
+    closed_at: Optional[datetime] = None
+    status: str = "open"
+
+
 class JoMemoryRevision(SQLModel, table=True):
     """Owner-managed memory history, separate from trades and Shadow inputs."""
 
@@ -619,7 +647,7 @@ class PositionAlert(SQLModel, table=True):
     peak_gain_pct: Optional[float] = None
     quoted_at: Optional[datetime] = None  # UTC, Tradier's bid time
     detected_at: datetime = Field(default_factory=datetime.utcnow)
-    cross_source: Optional[str] = None  # quote | last_trade | minute_bar
+    cross_source: Optional[str] = None  # quote | last_trade | minute_bar | ask
     crossed_at: Optional[datetime] = None  # UTC, evidence time
     cross_price: Optional[float] = None  # dollars per contract, separate from the quote at detection
     # Frozen optional Radar context at detection; legacy alerts remain null.
@@ -2002,6 +2030,7 @@ class AccessAudit(SQLModel, table=True):
 # Defined last: touching Fill's instrumented attributes configures the mappers,
 # which requires every related model above to exist already.
 FILL_LIGHT = (defer(Fill.email_subject), defer(Fill.email_body_text))
+TRADE_LIGHT = (defer(Trade.ai_review),)
 STRATEGY_VERSION_LIGHT = (defer(StrategyVersion.pine_source),)
 STRATEGY_RUN_LIGHT = (
     defer(StrategyRun.source_csv_text),
@@ -2535,8 +2564,8 @@ class RobinhoodReconciliation(SQLModel, table=True):
     (``engine/robinhood_fills.py``). ``key`` is ``order:<order id>`` or ``fill:<fill id>``. ``outcome``: pending (seen,
     its email not yet due), matched, order_only, email_only or mismatch; ``action``: none, wrote_fill (a fill no email
     will ever bring, written from the order) or would_write_fill (shadow mode's record of the same). Both versions are
-    kept on a mismatch; nothing here changes a fill. ``fill_id`` has no foreign key on purpose: a destructive resync
-    re-imports fills with new ids, and the next pass pairs again."""
+    kept on a mismatch; nothing here changes a fill. ``fill_id`` has no foreign key; a resync that corrects
+    the fill compares the pair again (``recheck_corrected``)."""
 
     __tablename__ = "robinhood_reconciliation"
 

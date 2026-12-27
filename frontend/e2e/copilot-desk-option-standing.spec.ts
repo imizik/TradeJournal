@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { pageSeconds } from "./desk-fixtures";
 
 // Where a held option stands (docs/copilot-lab.md § The desk): selecting a held call or put shows its break-even, days
 // left, value at expiry against now, decay, delta and IV under the centre's header and in one line under its book row;
@@ -68,7 +69,7 @@ async function open(page: Page, feed: Feed, { width = 1440, height = 900, stubs 
   await page.route("**/copilot/investigations?*", route => route.fulfill({ json: { investigations: [] } }));
   await page.route("**/copilot/desk/*/{picture,chart}*", route => route.fulfill({ status: 503, json: { detail: "No chart in this test." } }));
   await page.route("**/copilot/desk/ticks?*", async route => {
-    const at = Math.floor(await page.evaluate(() => Date.now() / 1000));
+    const at = Math.floor(await pageSeconds(page));
     return route.fulfill({ json: { state: "ok", as_of: "", poll_seconds: 5, closes_at: epoch("2026-11-13T21:00:00Z"), rows: {
       [ORCL_CALL]: { last: feed.orclMark, change_pct: null, prev_close: null, at },
       ORCL: { last: feed.orcl, change_pct: -1.0, prev_close: 249.5, at },

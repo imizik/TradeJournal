@@ -856,6 +856,7 @@ export default function Replay() {
             ← Market Lens
           </Link>
           <h1>Blind level replay</h1>
+          <Link href="/market-lens/replay/step">Open step replay →</Link>
         </div>
         <div className="actions">
           <button

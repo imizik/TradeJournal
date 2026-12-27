@@ -68,14 +68,14 @@ export function bookRead(rows: DeskThread[], live: DeskLive | null, ticks: Retur
  * off (``feedOff``) and nothing flagged it would only repeat the book's heading ("REAL · 12 open"), so it shows nothing:
  * the book's heading carries the count and the open P&L then (December 7, 2026).
  */
-export function PhoneValue({ live, rows, booked, active, onPick, day, aside = null, feedOff = false }: {
+export function PhoneValue({ live, rows, booked, active, onPick, day, periods = null, aside = null, feedOff = false }: {
   /** The feed (null until this mount's read) and every row: the accounts' figures move with all their positions. */
   live: DeskLive | null; rows: DeskThread[];
   /** The book as shown (narrowed to the picked account): the one-line read counts these. */
   booked: { rows: DeskThread[]; live: DeskLive | null };
   active: string | null; onPick(masked: string | null): void; day: string;
-  /** Realized today: no longer shown here (the after-close day card has it); kept for the caller. */
-  realized?: number | null;
+  /** Closed P&L by period (``DeskPnl.tsx``), under the one-line read. */
+  periods?: ReactNode;
   aside?: ReactNode;
   /** The Robinhood feed is off (the desk's kept read, so the block does not flash in and out while it reads again). */
   feedOff?: boolean;
@@ -101,7 +101,8 @@ export function PhoneValue({ live, rows, booked, active, onPick, day, aside = nu
   // One line (November 26, 2026): the accounts' total and today's move, then the book's count and P&L; a tap opens each
   // account. The flags under it are the only words in red: what makes a position need him. Positions come right after.
   const risks = read.flags.filter(([, , , risk]) => risk);
-  if (feedOff && !isLive && !risks.length && !aside) return null;
+  // The feed off with nothing flagged: only the periods are left to say, without a head that repeats the book's.
+  if (feedOff && !isLive && !risks.length && !aside) return periods && <section aria-label="Closed P&L" className="rounded-lg border bg-card px-3 empty:hidden [&>div]:border-t-0">{periods}</section>;
   return (
     <section aria-label="Account value" data-testid="desk-value" className="rounded-lg border bg-card px-3 py-1.5">
       <button type="button" aria-expanded={open} onClick={() => isLive && setOpen(o => !o)} data-testid="value-open" disabled={!isLive}
@@ -128,6 +129,7 @@ export function PhoneValue({ live, rows, booked, active, onPick, day, aside = nu
         </p>
       )}
       {aside}
+      {periods}
       {open && isLive && <p data-testid="value-accounts-hint" className="mt-2 text-[11px] text-muted-foreground">
         {active ? "Tap the account again to show every position" : "Tap an account to show only its positions in the book"}</p>}
       {open && isLive && (

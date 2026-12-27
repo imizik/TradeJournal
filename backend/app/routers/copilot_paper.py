@@ -13,7 +13,8 @@ every older run keeps its history. ``challenge`` starts the paper challenge (``e
 ``POST /copilot/paper/orders``: open (``action: open``) or close/trim (``action: close``) a paper position at the live
 quote (an opening order names whose idea it was: ``source`` mine, copilot, radar or scanner, and ``idea_id``), or with ``order_type: limit`` and ``limit_price`` place a day limit order that works until a fresh quote crosses
 it, the close or a cancel; ``preview`` answers what it would fill at (or hold) and stores nothing. A market order is
-refused outside the regular session, on a stale quote, or without the buying power.
+refused outside the regular session, on a stale quote, or without the buying power. Buying a call or put is also refused
+over his size cap and without an exit (``exit_price`` or ``stop``; ``PAPER_TICKET_RULES``), which works from the fill.
 ``POST /copilot/paper/orders/cancel``: cancel a working paper limit order.
 ``POST /copilot/paper/auto``: turn a position's "Close automatically at stop/target" switch on or off.
 ``PATCH /copilot/paper/positions/{position_id}``: change an open position's stop, target or note after entry (the desk's
@@ -76,6 +77,9 @@ class OrderAsk(BaseModel):
     note: str | None = Field(None, max_length=2000)
     stop: float | None = None
     target: float | None = None
+    # an option's own exit price: sell all once it trades there; ``exit_after_hour``: not in the first hour held
+    exit_price: float | None = None
+    exit_after_hour: bool = False
     # whose idea: his own ticket (default), or Paper it on a copilot, Radar or scanner idea, with that idea's id
     source: Literal["mine", "copilot", "radar", "scanner"] | None = None
     idea_id: str | None = Field(None, max_length=64)

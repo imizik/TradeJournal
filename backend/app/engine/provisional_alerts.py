@@ -6,8 +6,8 @@ the journal until its email is. The order history (``robinhood_fills``) already 
 minute and keeps it as a provisional fact that never becomes a fill. This module reads those provisional buys and says
 three of the owner's own rules early, for a long option's **first** buy that the journal does not hold yet:
 
-- ``cut_line``: the at-entry cut-line ping (``fill_interrupts.cut_line`` and ``cut_lines``: 30% under the buy, for an
-  option with 3 calendar days or less to expiry), when ``FILL_INTERRUPTS_ENABLED`` and ``CUT_LINE_PINGS`` are on. With
+- ``cut_line``: the at-entry cut-line ping (``fill_interrupts.cut_line`` and ``cut_lines``: 30% under the buy, for a
+  ``short_dated`` option), when ``FILL_INTERRUPTS_ENABLED`` and ``CUT_LINE_PINGS`` are on. With
   ``SIZE_GUARD_ENABLED`` a buy over the cap on the next trading day's expiry (``fill_interrupts.next_day_size``) leads and
   titles it (``cut_details["size"]``), so the email path records the size guard as said too (Dec 14, 2026).
   A late same-day buy still held in regular hours names its original buy minute.

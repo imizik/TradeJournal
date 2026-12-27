@@ -283,7 +283,8 @@ class LevelAlertMonitor:
         """Every ``EXPIRY_REBUILD_SECONDS``: when an option is still open past its expiration (from 16:30 New York on
         its last day, ``reconstructor.expiry_cutoff``), queue the trade rebuild that writes it off
         (``sync.queue_expiry_rebuild``). Without it the journal shows the position as held, with no loss, until the
-        next fill or scheduled sync, which the Friday week review (16:45) and that evening's reads come before."""
+        next fill or scheduled sync, which the Friday week review (16:45) and that evening's reads come before. The
+        same check catches a saved fill that no rebuild has put in a trade."""
         now = self.clock()
         if now - self._expiry_checked < EXPIRY_REBUILD_SECONDS:
             return
@@ -292,7 +293,7 @@ class LevelAlertMonitor:
             from app.routers import sync  # the job queue lives with the Sync Center's routes
             with Session(self.engine) as db:
                 if sync.queue_expiry_rebuild(db) is not None:
-                    log.info("Queued a trade rebuild to write off expired options")
+                    log.info("Queued a trade rebuild for expired options or unmatched fills")
         except Exception:  # noqa: BLE001 - one bad pass never stops the monitor
             log.exception("Expired-option rebuild check failed")
 

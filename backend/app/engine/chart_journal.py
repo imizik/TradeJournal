@@ -214,12 +214,19 @@ def fill_card(db: Session, fill: Fill) -> dict:
 
 
 def positions(db: Session, symbol: str) -> list[dict]:
-    """Open trades on this underlying, for position lines (C3.2). Three queries
-    for any number of trades: the trades, their fills, and the entries' context."""
+    """Open trades on this underlying, for position lines (C3.2)."""
+    return positions_for(db, [symbol])
+
+
+def positions_for(db: Session, symbols: list[str]) -> list[dict]:
+    """Each underlying's open trades, in ``symbols``' order, oldest first within one. Three queries for any number of
+    symbols and trades: the trades, their fills, and the entries' context."""
+    place = {symbol: n for n, symbol in enumerate(symbols)}
     trades = db.exec(select(Trade, Account.name, Account.last4).join(Account, Account.id == Trade.account_id)
-                     .where(Trade.ticker == symbol, Trade.status == "open").order_by(Trade.opened_at)).all()
+                     .where(Trade.ticker.in_(symbols), Trade.status == "open").order_by(Trade.opened_at)).all() if symbols else []
     if not trades:
         return []
+    trades = sorted(trades, key=lambda row: place[row[0].ticker])  # stable: the opening order holds within a symbol
     ids = [trade.id for trade, _, _ in trades]
     rows = db.exec(select(TradeFill.trade_id, TradeFill.role, Fill.id, Fill.side, Fill.contracts, Fill.price, Fill.executed_at,
                           Fill.underlying_price_at_fill)

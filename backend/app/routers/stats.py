@@ -14,7 +14,7 @@ router = APIRouter()
 
 
 @router.get("/analytics")
-async def get_analytics(
+def get_analytics(
     account_id: UUID | None = None,
     instrument_type: Literal["stock", "option"] | None = None,
     start: date | None = None,
@@ -38,7 +38,7 @@ async def get_analytics(
 
 
 @router.get("")
-async def get_stats(
+def get_stats(
     account: str | None = None,
     type: str | None = None,
     session: Session = Depends(get_session),

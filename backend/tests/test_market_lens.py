@@ -154,6 +154,27 @@ def test_weekend_and_short_day_are_explicit_reviews(book):
     assert short["state"] == "review" and short["session"] == "2026-12-23"
 
 
+def test_odds_stop_after_the_last_session_of_their_quarter(book, monkeypatch):
+    lens, calls = book
+    monkeypatch.setattr(m, "LAST_SESSION", at(9, 0, 14).date())
+    last = warm(lens, at(10, 31))
+    assert last["state"] == "active" and set(last["panels"]) == {3, 6, 12}
+    used = len(calls)
+    for now in (at(9, 0, 15), at(10, 31, 15), at(12, 0, 19)):
+        gone = lens.read(now)
+        assert gone["state"] == "unavailable" and "Odds expired" in gone["note"]
+        assert not {"panels", "bars", "reads"} & set(gone)
+    assert len(calls) == used
+    # A restart after the quarter must not rebuild them either.
+    assert "Odds expired" in m.Lens().read(at(10, 31, 15))["note"]
+
+
+def test_the_shipped_quarter_matches_its_label():
+    end = m.LAST_SESSION
+    assert m.PERIOD == f"Q{(end.month + 2) // 3} {end.year}"
+    assert end.month % 3 == 0 and (end + timedelta(days=1)).day == 1
+
+
 @pytest.mark.parametrize("hour, minute", [(9, 0), (10, 30)])
 def test_review_finishes_previous_delayed_session_immediately(book, hour, minute):
     lens, calls = book

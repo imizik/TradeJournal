@@ -113,6 +113,7 @@ for (const phone of [false, true]) test(`Group movement preserves group on peer 
   await page.goto("/charts");
   const info = panel(page);
   const shortcut = page.getByRole("group", { name: "Chart context shortcuts" }).getByRole("button", { name: "Peers", exact: true });
+  if (phone) await page.getByRole("button", { name: "More chart controls" }).click();
   await expect(shortcut).toBeInViewport();
   await shortcut.click();
   const movement = info.getByRole("group", { name: "Group movement", exact: true });

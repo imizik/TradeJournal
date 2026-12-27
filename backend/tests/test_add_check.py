@@ -79,6 +79,9 @@ def test_small_or_winning_records_never_say_no_and_never_say_go():
     assert shallow["answer"] == "no" and shallow["record"]["decided_by"] == "short_dated"
     assert shallow["leak_pattern"] == {**shallow["leak_pattern"], "down_20_or_more": False, "held_over_an_hour": False,
                                        "all_three": False}
+    # The desk's own word wins: the next session after a holiday weekend is four days away and still short-dated.
+    holiday = add_check.add_view({**position_view(mid=1.5, dte=4), "short_dated": True}, [row(-150.0, -80.0) for _ in range(8)], NOW)
+    assert holiday["answer"] == "no" and holiday["leak_pattern"]["all_three"] is True
     # Longer-dated positions read only longer-dated adds.
     longer = add_check.add_view(position_view(mid=1.5, dte=10), [row(-150.0, -80.0) for _ in range(8)], NOW)
     assert longer["answer"] == "no_clear_record" and longer["record"]["cohorts"][1] == {

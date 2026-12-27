@@ -14,7 +14,7 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import type { Proposal, ProposalOutcome } from "@/lib/copilot";
 import {
-  PaperRefused, draftOrder, draftPreview, fillClose, fillOpen, previewClose, previewOpen,
+  PaperRefused, draftOrder, overCap, draftPreview, fillClose, fillOpen, previewClose, previewOpen,
   type PaperDraft, type PaperDraftPreview, type PaperFill,
 } from "@/lib/paperBook";
 import { cn } from "@/lib/utils";
@@ -82,6 +82,12 @@ export default function PaperOrderCard({ proposal, onOutcome }: { proposal: Pape
   const closing = d.action !== "open";
   const fresh = !!preview && now - preview.quoted_at <= FRESH_SECONDS;
   const open = phase === "open";
+  // The ticket's rules on a call or put (the server refuses the same): a stop as its exit, and no more than his cap.
+  const ticket = d.action === "open" ? preview?.ticket : null;
+  const cap = overCap(ticket, preview ? Math.abs(preview.per_share) * d.multiplier : null, d.quantity);
+  const refused = !ticket || d.action !== "open" ? null
+    : cap.over ? `Over your ${usd(ticket.cap)} cap on one contract${ticket.held > 0 ? ` (you already have ${usd(ticket.held)} in it)` : ""}: ${cap.most > 0 ? `the most you can buy is ${cap.most}` : "not even one fits"}. Tap Edit.`
+    : d.stop == null ? "Set your exit first: tap Edit." : null;
 
   async function refresh() {
     setPhase("working"); setFailed(null);
@@ -93,7 +99,7 @@ export default function PaperOrderCard({ proposal, onOutcome }: { proposal: Pape
   }
 
   async function fill() {
-    if (!fresh || !rulesShown) return;
+    if (!fresh || !rulesShown || refused) return;
     setPhase("working"); setFailed(null);
     try {
       const filled = d.action === "open"
@@ -147,11 +153,12 @@ export default function PaperOrderCard({ proposal, onOutcome }: { proposal: Pape
         <p data-testid="paper-order-price" data-fresh="false" className="text-muted-foreground">No live price: {issue ?? "no quote yet."}</p>
       ))}
       {phase !== "done" && preview && issue && <p className="text-muted-foreground">{issue}</p>}
-      {phase !== "done" && levels && <p data-testid="paper-order-levels" className="text-muted-foreground tabular-nums">{levels} (stock prices)</p>}
+      {phase !== "done" && levels && <p data-testid="paper-order-levels" className="text-muted-foreground tabular-nums">{levels} (stock prices){ticket && d.action === "open" && d.stop != null && ": sells by itself"}</p>}
+      {open && refused && <p data-testid="paper-order-ticket" className="text-amber-300">{refused}</p>}
       {entry && <RulesChecklist entry={entry} ticked={ticked} onTick={(rule, on) => setTicked(t => ({ ...t, [rule]: on }))} onResults={() => setRulesShown(true)} />}
       {(open || phase === "working") && !editing && (
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" data-testid="paper-order-fill" disabled={!fresh || !rulesShown || phase === "working"} onClick={() => void fill()}
+          <button type="button" data-testid="paper-order-fill" disabled={!fresh || !rulesShown || !!refused || phase === "working"} onClick={() => void fill()}
             title={fresh ? "Fills on paper at the live quote when you tap: no money, nothing sent" : "No live price: refresh it first"}
             className={cn(BUTTON, "border-violet-400/70 text-violet-100")}>{phase === "working" ? "Working…" : VERB[d.action]}</button>
           {!fresh && <button type="button" data-testid="paper-order-refresh" disabled={phase === "working"} onClick={() => void refresh()} className={BUTTON}>Refresh price</button>}

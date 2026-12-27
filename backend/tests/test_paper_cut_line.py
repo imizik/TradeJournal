@@ -64,6 +64,7 @@ def test_above_the_line_longer_dated_or_switched_off_is_never_pinged(db, market,
     market.quotes = {SHORT: q(SHORT, 3.30, 3.40), LONG: q(LONG, 3.30, 3.40), "NBIS": q("NBIS", 98.0, 98.1, last=98.05)}
     buy(db)
     buy(db, expiry="2026-11-20")  # 7 days out: no cut line
+    assert {p["expiry"]: p["cut"] for p in paper_book.view(db, NOW)["positions"]} == {"2026-11-16": 2.38, "2026-11-20": None}  # the desk's rows
     later = NOW + 3700
     market.quotes = {SHORT: q(SHORT, 2.50, 2.60, now=later), LONG: q(LONG, 1.00, 1.10, now=later)}
     assert passes(db, later) == []  # the short one is over its line; the long one has none

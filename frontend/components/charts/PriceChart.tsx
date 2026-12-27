@@ -349,10 +349,17 @@ export default function PriceChart({ id, symbol, indexAsOf = null, follows, onPi
   const linking = useRef(linkRange);
   // Programmatic range changes (data resets, applying a linked range) must not
   // be re-broadcast; only user pans and zooms drive the other charts.
+  // The chart paints a new range on its next frame, however late that is, so quiet lasts at least two frames.
   const quietUntil = useRef(0);
+  const quietTurn = useRef(0);
+  const unpainted = useRef(false);
+  const isQuiet = () => unpainted.current || performance.now() < quietUntil.current;
   const rangeTimer = useRef<number | undefined>(undefined);
   const quiet = () => {
     quietUntil.current = performance.now() + 60;
+    unpainted.current = true;
+    const turn = ++quietTurn.current;
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => { if (turn === quietTurn.current) unpainted.current = false; }));
     // A queued prefetch belongs to the old logical range. History arriving or
     // a programmatic move must not let it fetch again after the view resets.
     window.clearTimeout(rangeTimer.current);
@@ -645,13 +652,13 @@ export default function PriceChart({ id, symbol, indexAsOf = null, follows, onPi
       scale.setVisibleLogicalRange({ from: centre - width / 2, to: centre + width / 2 });
     });
     const onRange = (range: { from: Time; to: Time } | null) => {
-      if (!linking.current || !range || performance.now() < quietUntil.current) return;
+      if (!linking.current || !range || isQuiet()) return;
       if (typeof range.from === "number" && typeof range.to === "number") rangeLink.emit({ from: range.from, to: range.to }, id);
     };
     chart.timeScale().subscribeVisibleTimeRangeChange(onRange);
     const onLogical = (range: { from: number; to: number } | null) => {
       // A frame waiting for its next candles never asks for older ones.
-      if (!range || performance.now() < quietUntil.current || !barsRef.current.length || actions.current.pending) return;
+      if (!range || isQuiet() || !barsRef.current.length || actions.current.pending) return;
       window.clearTimeout(rangeTimer.current);
       rangeTimer.current = window.setTimeout(() => {
         rangeTimer.current = undefined;

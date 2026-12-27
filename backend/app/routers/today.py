@@ -129,11 +129,9 @@ def _act_now(db: Session, quotes: SharedQuotes, now: float, today: date, book: d
     from app.engine import plan_positions
     from app.models import Trade
     book = book or plan_positions.positions(db, quotes=quotes)
-    expiring = set()
-    for row in book["positions"]:
-        trade = db.get(Trade, uuid.UUID(row["trade_id"]))
-        if trade is not None and trade.instrument_type == "option" and trade.expiration == today:
-            expiring.add(row["trade_id"])
+    ids = [uuid.UUID(row["trade_id"]) for row in book["positions"]]
+    expiring = {str(trade_id) for trade_id in db.exec(select(Trade.id).where(
+        Trade.id.in_(ids), Trade.instrument_type == "option", Trade.expiration == today)).all()} if ids else set()
     rows = []
     for row in book["positions"]:
         reasons = []

@@ -263,6 +263,27 @@ def test_gmail_automation_does_not_rebuild_without_new_fills(monkeypatch):
     assert starts == ["gmail_sync"]
 
 
+def test_gmail_automation_that_meets_another_job_exits_non_zero_so_systemd_retries(monkeypatch):
+    automation = load("automation")
+    monkeypatch.setattr(automation, "request", lambda *_args, **_kwargs: (409, {"detail": "busy"}))
+    with pytest.raises(SystemExit) as stopped:
+        automation.gmail_sync()
+    assert "skipped" in str(stopped.value.code)
+
+
+def test_gmail_timer_is_quick_in_market_hours_hourly_otherwise_and_retries_a_failure():
+    units = Path(__file__).resolve().parents[2] / "deploy/systemd"
+    timer = (units / "tradejournal-gmail-sync.timer").read_text()
+    assert [line.split("=", 1)[1] for line in timer.splitlines() if line.startswith("OnCalendar=")] == [
+        "Mon..Fri *-*-* 09..16:00/5:00 America/New_York",
+        "Mon..Fri *-*-* 00..08,17..23:35:00 America/New_York",
+        "Sat,Sun *-*-* *:35:00 America/New_York",
+    ]
+    assert "Persistent=true" in timer and "OnUnitInactiveSec" not in timer
+    service = (units / "tradejournal-gmail-sync.service").read_text()
+    assert "Restart=on-failure" in service and "RestartSec=5min" in service
+
+
 def test_archive_link_cannot_target_an_existing_release(control, tmp_path, monkeypatch):
     archive = tmp_path / "release.tar"
     with tarfile.open(archive, "w") as bundle:

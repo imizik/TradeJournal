@@ -637,7 +637,7 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
 - **Top bar.** One row: Menu, Desk, the **mode switch** (Real | Paper | Replay, § Real, paper and replay; a phone has it at the top
   of Positions), in Paper mode the paper book's value, then at the right the health dot only while a money source is
   behind (§ Data health; a phone keeps its dot), the **Day button** (§ The day's checklist: "Start the day" before 9:30 on a weekday, "Close
-  the day · N to review" after 16:00, a quiet "Day" in between; amber only while something is still to do and the
+  the day · N to review" after the close, a quiet "Day" in between; amber only while something is still to do and the
   Needs-you strip is not asking, so one amber thing asks at a time; on a phone
   an icon over one word), **Threads** (the
   thread list's drawer; no count on the button, since the strip counts what needs him) and Jump to or ask… (⌘K). The
@@ -645,11 +645,27 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
   whose hint is the day's money (**Open**, every open position's unrealized P&L at the book's last read, and
   **Realized today**, the trades closed today, New York's day, Webull left out: the session read's `realized_today`;
   absent until it is not $0), and the status line's hover. Today's Main chat is ⌘K's **Now** (and the breadcrumb's).
+  Under his positions, **the tax line** ("2026 tax · set aside ~$3,600"; `components/copilot/TaxLine.tsx`,
+  `GET`/`PUT /copilot/desk/tax`, `app/engine/tax_line.py`): what to set aside from the year's realized P&L, each exit in the calendar year it
+  happened, partial exits of open positions included. A tap opens that P&L, each account's part and the rate, which is his to
+  change (saved for every device; 30% until he does). Only taxed accounts reach the set-aside: IRA trades do not, and
+  Webull's do, unlike the rest of the desk. A losing year sets $0 aside. From January 1 through April 15 last year leads
+  and the new one is in the detail. It is an estimate: no wash sales, carried losses, fees or other income, and a rolled
+  option's result counts when its new leg closes, as the journal books it.
+  **Closed P&L** by period (`components/copilot/DeskPnl.tsx`, `GET /copilot/desk/pnl`): Closed today, Week (from Monday),
+  Month and Year, under the account value on a phone and in the top bar from 1280 px, where the account value and today's
+  change stand beside it on every seat. Each trade counts whole on the New York day it closed, as
+  `realized_today` counts it; Webull is left out (the review calendar keeps it) and the book's account filter applies. Open positions are not in it, and
+  partial exits of open ones wait for the close (the tax line counts those per exit, so its year can differ). A tap opens
+  Journal summary on that period, for the same account. The position card shows **Today** beside its P&L since entry: Robinhood's move today
+  carried to the live price, left out when unknown or when the position was opened today.
+  An open position's trade page (`/trades/<id>`, `components/OpenTradeNow.tsx`) leads with the same row's figures: P&L now,
+  today's move, the price against the cut line, Open in Robinhood, and the Contract view's chart with the fills on it.
   Under the book's heading, **the account line** while the Robinhood feed is live ([the feed](robinhood-read-feed.md)): one tappable group
   per account (Roth IRA, MCP; Individual only while it holds something), its label and number masked to the last four,
   total value, today's change in dollars and percent, options value, cash, buying power and **open** (its positions'
   unrealized P&L). Today's change is not a figure Robinhood's portfolio read gives: it is each open position's move
-  since yesterday's close (an option opened in today's session, since its cost; a weekend read is Friday's session),
+  since yesterday's close (an option opened in today's session, since its cost; a weekend or holiday read is the last session),
   summed, so trades closed today are not in it (they are in Realized today). When Robinhood's order history shows an
   opening fill today on a position held from before, that account's change is left off (the new contracts or shares
   would count from yesterday's close); with the order history switched off it cannot be told. Whenever any position
@@ -756,7 +772,7 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
   Giving back, else On plan; a
   position with no plan shows no tag (its missing bar and the day report's "Open without a plan" line say so).
   **Risk badges** come before the tag: **0DTE · 1h 05m left** for an option on its last day (amber, red in the last
-  hour; to 16:00 New York, early closes not known), **No exit order** for a long option Robinhood holds now (the row
+  hour; to the market calendar's close today, early on a half day), **No exit order** for a long option Robinhood holds now (the row
   matched or new in the live book) with no sell-to-close working (a buy to open is a scale-in, not an exit; only while
   every working order was just read whole: the live view's `orders_read`, from the order-history pass the no-exit alert
   uses; otherwise nothing is said), and **N× usual size** when a long option's premium paid is at least
@@ -1008,7 +1024,7 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
 
 **Time of day.** The day's block (under Watching) follows the New York clock, one block each: before 9:30 on a weekday it is the
 **Morning brief** (`MorningBrief.tsx`, cut to three lines with **Read the whole brief** a tap away; nothing before it
-is written); after 16:00 it is the **day report** (below), with a quiet **Watch today** link under it once Watch your
+is written); after the close it is the **day report** (below), with a quiet **Watch today** link under it once Watch your
 day kept today's replay; otherwise **Since you looked**: what changed since the
 owner last left the desk in this browser (`localStorage` `desk.looked.v2`, by position, saved when the page is hidden
 or left), four lines at most: the biggest open-P&L changes since then ("NBIS 11/14/26 105C −$235": the change, since
@@ -1018,7 +1034,7 @@ Day button's checklist; **Close the day** is ⌘K, the Day button's checklist an
 the day report ("Close the day · 2 to review →"), never the strip. No mode shows
 more than the session mode does.
 
-**Day report** (`DayReport.tsx`), after 16:00 New York on a weekday: one compact card of up to four single lines, each
+**Day report** (`DayReport.tsx`), after the close on a weekday (16:00 New York, 13:00 on an early close): one compact card of up to four single lines, each
 opening its rows on tap, in this order. The app scores everything itself; nothing asks him to rate a ping, a Radar hit
 or a call. Facts and counts only (no line tells him to buy, sell or hold, and none says money was missed); a ticker
 marked **Not following** is left out of every line; realized P&L is the top bar's, so the card does not repeat it; the
@@ -1575,8 +1591,8 @@ thread header's Horizon menu saves a new one. A symbol with none is a swing.
 An invalidation hit still raises the decision bar during the session, whatever
 the horizon.
 
-**Close of day.** After 16:00 New York on a weekday (by `/today`'s `as_of`;
-holidays and early closes are not known here) the thread list's rows its
+**Close of day.** After the close on a weekday, 16:00 New York or 13:00 on a published early close (by `/today`'s `as_of`;
+full holidays are not known here) the thread list's rows its
 horizon asks about today carry `close` (`GET /copilot/desk/threads`): a
 position asks "Review: did you follow the plan?" and an armed plan not yet in
 a position asks "Added or not, and why?". A position with no plan instead asks
@@ -1603,9 +1619,9 @@ through the same routes as everywhere else. The day report's link counts all of 
 ("Close the day · 3 to review", less what was skipped), and the pass itself shows "N of M done": the close questions
 (one per symbol) and the fills to link, a skip not counting as done.
 `/copilot-lab?close=1` (the [evening review ping](#phone-ping-policy)'s link)
-starts the same pass once the list and the session have read, after 16:00
+starts the same pass once the list and the session have read, after the close
 only: the first unreviewed thread by its link, else the fills; with nothing
-left, or read before 16:00, it opens the desk as usual.
+left, or read before the close, it opens the desk as usual.
 Browser proof:
 `frontend/e2e/copilot-decision-bar.spec.ts` and
 `frontend/e2e/copilot-desk-keys.spec.ts`.
@@ -1676,13 +1692,13 @@ calm pass): **Live** with the New York clock in the regular session, **Pre-marke
 (the calendar's close) after it, or **Market closed**; SPY, QQQ and VIX's change. ⌘K's **Today** command says it with
 Open and Realized today as its hint; the status line's hover says it too. The phase actions are ⌘K commands (Jump to or ask… on
 a phone) and steps of the Day button's checklist (below): **Arm today's plans** and **Prep the day** before 9:30 on a
-weekday, and **Close the day** after 16:00 (also one quiet link under the day report), which walks each thread's close
+weekday, and **Close the day** after the close (also one quiet link under the day report), which walks each thread's close
 question (see Close of day).
 
 **The day's checklist** (since 2026-11-16; `DayChecklist.tsx`). The top bar's Day button (⌘K, **D**) follows the New
 York clock and opens one checklist in the copilot column, where Arm today's plans and the close pass open (below 1180 px
 it opens the copilot sheet). Before the open on a weekday it reads **Start the day**, amber until its list is opened
-that day in this browser (`localStorage` `desk.day.started.v1`); after 16:00 **Close the day · N to review**, N being
+that day in this browser (`localStorage` `desk.day.started.v1`); after the close **Close the day · N to review**, N being
 the close pass's count (close questions and fills still to answer), amber while N is above 0; in the session and at
 weekends a quiet **Day** that opens Start the day's list. Each step is one line with its state and opens the piece that
 already does it; every piece also stays where it lives, so this is a second, shorter way to each:
@@ -1734,12 +1750,12 @@ typed, every saved conversation whose title, symbol or conclusion holds the
 words, up to the newest 50 matches, from `GET /copilot/investigations?q=`, so a
 closed or old thread stays reachable) and Commands (Plan a trade, Review
 my week, What matters right now?, the day's phase commands: Arm today's plans
-and Prep the day before 9:30 on a weekday, Close the day after 16:00; the Day button's checklist (**D**: "Start the
-day" before 9:30, "Close-of-day checklist" after 16:00, "Day checklist" otherwise); then every place on the desk with its key:
+and Prep the day before 9:30 on a weekday, Close the day after the close; the Day button's checklist (**D**: "Start the
+day" before 9:30, "Close-of-day checklist" after the close, "Day checklist" otherwise); then every place on the desk with its key:
 Chart, Chain, Ticket, Check a call, Position, Notes, Grid, Feed, Copilot, Book, Threads; then Now, and the book side's places, each of
 which also has its own button where it lives: Paper book, My rules, This week's goals, Watchlist, Note on this position,
 Data health (the health list), Replay a past day and Redo one of my trades; Paper mode and Real mode, the mode
-switch's; How I use the desk; then four pieces of the old pages: **Journal summary** (the Dashboard's closed P&L today / this week / all time, performance chart and five latest closes, a drawer from ⌘K and More → Journal, `DeskJournal`; the Dashboard's other pieces were already on the desk), **Data sync** (the Dashboard's Data Sync Center,
+switch's; How I use the desk; then four pieces of the old pages: **Journal summary** (closed P&L today / this week / month / year / all time, its bars by day or month, win rate, average green and red, profit factor and the trades behind it, a drawer from ⌘K and More → Journal, `DeskJournal`; the Dashboard's other pieces were already on the desk), **Data sync** (the Dashboard's Data Sync Center,
 unchanged, also under the Data health list's "Data sync" line), **Scanner history** (past days, setups, shadow
 decisions, scorecards and scanner tickers, in a desk drawer `DeskLogs`), and **Radar log** (Developments, event detail
 with revisions and ratings, Outside your list, movers and the Shadow book, in `DeskLogs`), and Practice's four lines (**Daily practice**, **Saved decisions**, **9:40 scalp shortlist**, and
@@ -1797,7 +1813,7 @@ a wide screen (1024 px and up) the desk takes the whole screen, as Charts does (
 book, the centre and the copilot each scroll on their own. From 768 px the
 app's navigation folds into one **Menu** button at the left of the top bar
 (`useFoldedNav` / `openNavMenu` in `Nav.tsx`), so the desk gets the full
-width; it opens the labelled menu (every page, sync, the plan streak), whose
+width; it opens the labelled menu (every page, sync, phone notifications), whose
 **Keep the sidebar open** shows the full sidebar instead, remembered in this
 browser with the same key as Charts' expanded rail (its Collapse folds it
 back). A phone keeps its tab bar. Every icon in the Charts rail names itself
@@ -2105,12 +2121,13 @@ that nothing in it places or sends anything.
     set to Not following shows no habits. The after-fill pings are unchanged. Back in within 5 minutes of a losing
     close in the plan's account fires here too (`quick_reentry`, its after-fill line).
   - **Guardrails (since 2026-11-30):** the habits' `guards` carry the open position in this contract (contracts,
-    average cost, premium paid in, first buy), whether the contract is short-dated (3 calendar days or less), the
+    average cost, premium paid in, first buy), whether the contract is short-dated (3 calendar days or less, or the
+    next session over a holiday weekend), the
     size-by-adding median and record, and this morning's day plan (`day_plan`). The browser judges them on the count
     and limit as typed: **Size by adding** (an add below cost taking the position to 2x his median), **Over your day
     plan** (premium in the position over the plan's max), **Past your exit time** from the plan; and the Ticket's
     **At your cut line** row: what the whole position (held plus this order) loses at the cut line, 30% under the
-    first buy (only where that first buy had 3 days or less left, as the cut line itself), or that the limit is
+    first buy (only where that first buy was short-dated, as the cut line itself), or that the limit is
     already under it. The holding is the selected account's own (`by_account`). Facts only; nothing blocks the copy.
   - **Holding overnight:** shown when the time stop (else a swing or long horizon) runs past today's close, else
     folded under "If you held it to the next close". Time decay a day from the chain's theta (with the greeks' as-of)
@@ -2146,6 +2163,31 @@ when a particular screen saw the forecast. A late first visit can populate sever
 once. The cache clears on a new session or process restart. New checkpoints and the current
 chart use the latest validated bars. If an earlier close differs, the table flags the revised
 price without overwriting the original row. This is a display history in memory only.
+
+#### Stock choices
+
+Open **Market Lens → Compare stocks** to record two different stocks you are considering now.
+This separate owner-only page needs the live desk. Nothing is saved until **Lock**. Choose both
+directions, each distance to invalidation, a shared budget and planned risk, one holding period and
+whether you had prior help. Pick one or pass on both. A note is optional. The server validates a fresh
+regular-session trade for each name and locks the pair together. Reusing a receipt cannot change it.
+The same pair in either order cannot overlap its prior hold. The ledger lives in
+`backend/data/stock_choices.sqlite3`, apart from Contract Lab, First Pick, replay and Morning call.
+
+**Check results** reviews due records from oldest to newest. This works after leaving the page
+and returning. There is no timer. Entry is the first whole minute at least 60 seconds after the server
+lock. Exit is the minute 15, 30 or 60 minutes later, strictly before the confirmed close. After the exit
+plus 17 minutes, the first successful review uses raw Alpaca SIP minute opens at exactly those times.
+A provider failure leaves the review due. A missing opening print or a leg that cannot fit one share
+leaves the whole pair unscored. No nearest-minute replacement or order is involved.
+
+Each side costs a hypothetical 3¢ per share. Compare signed price change less 6¢ divided by the raw
+entry open. Dollars use whole shares, limited by both the budget divided by entry plus 3¢ and planned
+risk divided by the entry times the distance fraction plus 6¢. The distance sizes exposure. No stop
+is simulated and actual losses can exceed that amount. Shorts assume availability. Fees, borrow and
+option prices are excluded. A pass keeps cash. Only scored, same-direction picks contribute to the
+head-to-head count. Opposite directions and passes stay visible separately. Repeated dates, assistance,
+discretionary omissions and different holding periods limit inference. These are descriptive comparisons.
 
 ### Contract Lab
 
@@ -2480,6 +2522,11 @@ Within a read, the waits on a provider or the Radar file run beside the journal'
 backend reads the market calendar on its own thread (`copilot_desk.warm_at_start`), the one cache nearly every desk read
 needs that a fresh process lacks; startup and `/health` never wait for it.
 
+The positions section reads each position's captures, notes, alerts and lots once for the whole book (the `for_trades`
+and `positions_for` readers), and the list hands its database connection back while it waits for the position marks.
+Measured 2026-12-22 on a made-up 12-position book with instant quotes: `GET /copilot/desk/threads` 330 ms before, 180 ms
+after. Not yet measured on a trading day; its slow-read log line and `GET /copilot/desk/timings` show it.
+
 ### What an open desk asks
 
 Measured 2026-11-13 in market hours (UX sandbox with live market data, production build, one tab idle on the Chart tab,
@@ -2586,7 +2633,7 @@ left of the desk's buttons shows only while a money source is behind (red, named
 dot always shows, as below. One dot says whether every source behind the desk is live, so a quiet desk on a bad
 morning can be told from a dead feed. A green dot alone when every running source is live ("All live" is its name and
 tooltip); red naming it when a source that leaves positions, fills or prices wrong is stale, down or low (the `MONEY`
-set: Robinhood, Prices, Fill emails; "Robinhood down", or "Robinhood + 1 behind" when others are behind too, the money
+set: Robinhood, Prices, Fill emails, Phone pings; "Robinhood down", or "Robinhood + 1 behind" when others are behind too, the money
 source named first); amber naming any other ("Chatter behind", "2 sources behind"); a grey dot alone when one cannot be
 told ("Prices unknown", or "Health unknown" when the read itself failed): unknown is never green. Its accessible name
 says the same words ("Data health: Robinhood + 1 behind"). Words show only when something is red or amber, so the top
@@ -2598,7 +2645,7 @@ already in the app (Gmail's Reconnect; the Robinhood sign-in steps in docs/robin
 reads again a few seconds after the desk opens or comes back into view, once the desk's own first reads have landed.
 Under the sources a **Data sync** line opens the Dashboard's Data Sync Center (`DeskSyncCenter` in
 `DashboardActions.tsx`, the same drawer and the same actions): run the pipeline or one job, job history, Connect Gmail,
-and Rebuild All / Resync All behind their own confirmations (Resync All deletes imported fills and still asks for the
+and Rebuild All / Resync All behind their own confirmations (Resync All overwrites imported fills and still asks for the
 database's name where the backend requires it). The drawer mounts only while open.
 
 **Retired pages (2026-11-17, drawers added 2026-11-18).** While the desk is home, the bare `/scanner` opens the desk
@@ -2615,13 +2662,13 @@ are not retired yet (bare `/dashboard` opens the desk while the lab is on).
 
 The app's navigation (`Nav.tsx`) leads with the desk (Dashboard while the lab is off) and **Proof**, then Charts and
 Trades, in the sidebar, the menu and the phone's tab bar. Everything else folds into two groups: **Journal** (Fills,
-Daily Review, Analytics; with the desk home, Journal summary and How I use the desk first) and **More pages** (Signals,
-Jo, Experiments, Advisor review, Strategy Lab, Level 2 lab, Research Studio, Company Research, AI Buildout, and Radar,
-Scanner and Daily Practice while the lab is off). No page is removed.
+Daily Review, Analytics; with the desk home, Journal summary and How I use the desk first) and **More pages** (AI provider, Market Lens, Contract Lab, Theses,
+Company Research, and Radar, Scanner and Daily Practice while the lab is off). Signals, Jo, Experiments, Advisor review,
+Strategy Lab, Level 2 lab, Research Studio and AI Buildout left the menu on December 5, 2026 (unused). No page is removed.
 
 From 768 px the **status line** along the desk's bottom (`DeskStatusLine` in `DeskHealth.tsx`) shows the mode's mark
 and whose book, then only what is not fine, in words: a source behind, money first, red when it leaves positions,
-fills or prices wrong (Robinhood, Prices, Fill emails: "Robinhood behind since 10:31"), amber for the rest ("Self-check
+fills or prices wrong or a ping with no phone to reach (Robinhood, Prices, Fill emails, Phone pings: "Robinhood behind since 10:31"), amber for the rest ("Self-check
 down since 09:31"); a source that cannot be told, grey ("Robinhood unknown"); prices that stopped ticking in the
 session ("Prices 10:31:05", amber). With nothing wrong it says so once: "All live", or "Market closed · all fine" when
 the Prices row is closed. Its hover is the market's line; a tap opens the same list above it, every source.
@@ -2640,6 +2687,7 @@ A phone has no status line; its dot stays its health view. Proof: `frontend/e2e/
 | Chatter | ApeWisdom's saved state file | 45 min | closed outside market days 6:00–20:00 |
 | TradingView | the newest stored alert on a followed ticker | live with one today; quiet with none (none may have fired) | — |
 | Fill emails | the Gmail health the nav already shows | its own heartbeat rules | — |
+| Phone pings | the ping transport and, with app notifications alone, the devices signed up for Guards | down when no phone is signed up, or position alerts are on with no way to send (a red bar on the desk: the push service can drop a phone, and no ping could say so); off when he muted Guards himself | — |
 | Radar | today's recorder passes (read-only) | 3 min | closed outside the regular session |
 | Copilot budget | today's API spend against `COPILOT_DAILY_BUDGET_USD` | amber under $0.50 left | resets at midnight New York |
 | Self-check | the newest kept open self-check (§ Open self-check) | amber when today's run had a failure | quiet before today's run, naming the last |
@@ -2726,9 +2774,9 @@ the week's result, "Your week: -$620 on 4 option trades.", the realized P&L of t
 2026 it is the one weekly message and the Friday week review ping, `WEEK_REVIEW_AUTO_ENABLED`, is meant to stay off): what breaking the
 November 24, 2026 edge audit's leak rules cost over the long option trades that closed that New York week (Monday to
 Sunday, Webull left out). Each trade's fills are replayed first in, first out against the contract's minute bars: a buy
-below cost with 3 days or less to expiry is billed what those contracts lost (the rule: do not buy it); the open
-contracts are otherwise cut once, at the first regular-session minute an hour or more after the first entry where an
-option with 3 days or less to expiry is down 30% or more, or from 13:00 for a same-day option bought before noon in a session still open then, and
+below cost of a short-dated option (the cut line's own group, `fill_interrupts.short_dated`) is billed what those contracts lost (the rule: do not buy it); the open
+contracts are otherwise cut once, at the first regular-session minute an hour or more after the first entry where a
+short-dated option is down 30% or more, or from 13:00 for a same-day option bought before noon in a session still open then, and
 billed that minute's last trade against what they later sold for (nothing if they expired). Contracts from an add are
 billed as the add only, so no dollar is counted twice. Each break is priced on the actual position. A rolled quantity is named as unmeasured and excluded from the dollars. The price is a last trade, not a quote; a short-dated trade held
 past the hour with no minute bar where a rule could have fired is counted apart and named, never billed as zero. A week where the breaks paid says
@@ -2804,7 +2852,7 @@ read each half hour. Proof: `backend/tests/test_desk_read.py`, `frontend/e2e/cop
 
 ### The day read
 
-After the close (16:00 New York on a weekday) the desk's copilot panel opens with four to six lines on the owner's day,
+After the close (16:00 New York on a weekday, 13:00 on an early close) the desk's copilot panel opens with four to six lines on the owner's day,
 above the day's conversation (`frontend/components/copilot/DayRead.tsx`, `POST /copilot/desk/day-read`,
 `backend/app/engine/day_read.py`): **P&L** (realised today by account, then open P&L by account), **Plans** (which
 trades had a plan saved before the entry and which did not), **Biggest** (the one trade or decision that cost or saved
@@ -2980,7 +3028,7 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
 - **Paper from the chart** (Dec 11, 2026: "how to easily do that for me"). The chart head's dashed **Paper** button (phone
   and laptop; on the laptop's Chart seat it moves to the Desk seat) opens the Chain on that ticker in paper-first form:
   a line says "Paper: tap a contract to buy it on paper", and a tapped contract opens its paper confirm at once, above
-  the real actions, scrolled into view. So a paper trade is Paper, a contract, Fill on paper. Paper mode does the same
+  the real actions, scrolled into view. So a paper trade is Paper, a contract, an exit, Fill on paper. Paper mode does the same
   whenever the Chain is open. Proof: `frontend/e2e/copilot-desk-paper-quick.spec.ts`.
 - **Paper in the book.** His open paper positions sit in the book under the real ones (the phone's Positions and the
   Desk seat; `PaperBookRows`), behind a dashed PAPER divider, and as dashed violet chips after the real ones on the
@@ -2994,7 +3042,38 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
   The confirm is short (since 2026-11-16): what it fills at, the quantity, Market or Limit and the button. Stop, target,
   note and his rules checklist fold behind one **More** line, which opens on its own when an idea prefilled any of them
   or when he has a tick-box rule to answer (unticked counts as not followed); folded, it still says "· breaks N" when an
-  automatic rule breaks. With nothing to answer, one tap after Paper fills.
+  automatic rule breaks. A call or put also asks for its exit, outside the fold (next).
+- **The ticket's rules: a size cap and an exit first** (Dec 24, 2026; `paper_book.ticket_rules_on`, switch
+  `PAPER_TICKET_RULES`, on unless `false`). Buying a single call or put, from any paper button, card or ping, is refused
+  (not warned) in two cases. **Size:** when the order takes what he has in that one contract, open paper positions at
+  cost plus working paper buys, over his size cap (`SIZE_GUARD_CAP`, $1,000, the size guard's own); the confirm says the
+  most that fits. **No exit:** when it names neither a price of the option itself (`exit_price`) nor a stock-price stop.
+  Nothing is prefilled except an idea's own stop; −30% and −50% are one tap. The exit works from the fill with no switch to
+  turn on. An option-price exit sells all that is left at the bid on the first fresh quote, checked once a minute, whose
+  midpoint is at or under it, so a fast drop fills lower than the exit; a quote wider than 30% of its midpoint counts
+  only when its ask is under the exit too, and with no bid it keeps waiting. "Not in the first hour" (`exit_after_hour`)
+  holds it until an hour of the session has been held (the cut-line ping's clock), except in the last hour of
+  expiration day. A stock-price exit is the close-at-stop/target switch, on from the fill (its target too). It cannot be
+  loosened: an option-price exit stays as set, and a stock-price one can move closer but not away, be cleared or be switched off, and once the minute check has seen it hit, no edit to the stop or target calls the sale off; he can always sell sooner. The
+  cut-line ping stays quiet for a position whose option-price exit is at or above the cut line. Shares, spreads, replay
+  practice and positions bought before this are not covered. It says nothing about which exit is best: on his own past
+  trades an instant 30% cut was about a coin flip after costs. Proof: `backend/tests/test_paper_ticket.py`,
+  `frontend/e2e/copilot-desk-paper-quick.spec.ts`.
+- **The ticket's scorecard** (`paper_ticket_score.summary`, `GET /analytics/paper-ticket`; the "Paper ticket trades" card
+  on `/proof`, above the folded evidence). Only positions bought under the ticket's rules, over every live run, so a
+  reset neither hides trades nor restarts the count toward 30; one left open by a reset, and one past its expiration that the
+  paper desk has not settled, are counted apart. It shows P&L after costs (ask
+  in, bid out, $0.65 a contract each way, none at expiry), and from 30 trades on whether the average is two standard
+  errors from zero, clustered by entry day over at least 5 of them. **When due:** an automatic sale within 3 minutes of
+  the exit coming due is on time. A stock-price exit is due when the bar that touched it completed; an option-price
+  exit after the last live quote that did not sell it (above it, or too wide or bidless), which each sale has recorded
+  (`not_due_at`) since this shipped; waiting for a live quote counts as late. That moment is kept in memory, so a sale
+  after a restart can be unmeasured, as is his own sale on a quote the exit would have sold on. Missed: it settled at or under an exit that never
+  sold, or he sold it himself more than 3 minutes after a touch. **Where it landed:** the bid against the option-price
+  exit, or the stock at the sale against a stock-price stop. **Against holding:** what each exit or stop fetched less the
+  contract's value at its expiration, once that has passed; a fixed yardstick, not what he would have done. Read-only;
+  the only outside read is the stock's daily close on an expiration day. Proof: `backend/tests/test_paper_ticket_score.py`,
+  `frontend/e2e/proof.spec.ts`.
 - **Tell the copilot** (`draft_paper_order`, `backend/app/ai/copilot_paper_draft.py`,
   `frontend/components/copilot/PaperOrderCard.tsx`; Isaac's yes on 2026-11-16). He types "paper 2 NBIS 100c Friday,
   stop 96", "paper 50 shares of PLTR", "close my paper NBIS" or "sell half"; the copilot answers with one card: the
@@ -3055,8 +3134,8 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
   paper runner checks working orders once a minute in the regular session (`backend/app/engine/paper_runner.py`, in the
   API process while the lab is on with live evidence), all of them in one quote read through the chart feed. Working
   orders sit under the account line with their last check and Cancel (`POST /copilot/paper/orders/cancel`).
-- **Close automatically at stop/target** (`POST /copilot/paper/auto`): a per-position switch, off by default so whether
-  he kept his stop still means something. On, the first completed regular-session 1-minute bar of the underlying after
+- **Close automatically at stop/target** (`POST /copilot/paper/auto`): a per-position switch, off by default on shares and
+  spreads so whether he kept his stop still means something (a call or put starts with it on: the ticket's rules). On, the first completed regular-session 1-minute bar of the underlying after
   the switch that touches the stop or the target (both in one bar: the stop; the setup scanner's rule) triggers a sell
   of all that is left at the next bid both of whose sides moved after that bar; its grade says "auto". Off, a touch
   closes nothing: each level's first touch is recorded once and pinged. Bars are the desk chart's own cached minute read
@@ -3078,7 +3157,7 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
 - **PAPER pings.** One Telegram message per paper event: a limit filled, an automatic exit, a stop or target touched
   with the switch off (a touch noticed more than 10 minutes after its bar is recorded without one), or a cut-line ping
   (`backend/app/engine/paper_cut_line.py`, switch `PAPER_CUT_PINGS`, on unless `false`): the real book's deep-red rule
-  on his own paper options, a call or put bought with 3 calendar days or less to expiry, held an hour of the regular
+  on his own paper options, a short-dated call or put (`fill_interrupts.short_dated`), held an hour of the regular
   session and at or under 30% below its entry, pinged then and every 15 minutes while it stays there (6 a day at most),
   quiet for the day once he sells any of it. Its price is the desk's kept midpoint when under two minutes old, else one
   quote read of those legs; each is a `cut` event (`cut:<position>:<day>:<n>`), so never twice. Each title starts
@@ -3140,7 +3219,7 @@ is separate from the copilot's shadow book and the scanner's paper trades, and f
   broken rule says so in one line and never disables the order. Size is the most the entry can lose (a debit's cost, a
   credit spread's width less its credit), against the paper cash on paper and, for a real order, against the account's
   newest value on the desk's account line for the session (`desk_account_value`, the readings the desk already keeps;
-  on a weekend Friday's, dated; else can't check). Each copied checklist keeps that reading with the masked last four. Open positions are paper positions plus working paper buys, or the journal's open trades for a real order (a
+  on a weekend or holiday the last session's, dated; else can't check). Each copied checklist keeps that reading with the masked last four. Open positions are paper positions plus working paper buys, or the journal's open trades for a real order (a
   fill not yet emailed is not counted). Paper keeps the checklist in the open fill's data (`rules`), evaluated at the
   fill (a limit at its fill, with the answers and the rules as they stood when he placed it). A real order keeps it when
   he taps Copy all (`POST /copilot/rules/ticket`, a `ticket` record keyed to the saved plan), and it is matched to a
@@ -5066,7 +5145,7 @@ all hit one position within minutes. Jo's senders (Codex) are not gated.
 - **What no longer reaches the phone (the November 25, 2026 ping review).** Each ping was held against
   the edge audit's replay of its rule and the Radar audit, and these are recorded but never sent, at their
   senders, before the policy (so they start no quiet window and spend no budget):
-  the **one-hour alert** unless the option has 3 days or less to expiry and is down 30% or more (small red
+  the **one-hour alert** unless the option is short-dated and down 30% or more (small red
   at the hour recovered, and it fired the same on both; `position_alerts.not_sent`); the **90-minute
   last-day alert** (positions carried into expiry day had lost nearly all they would by 11:00; the 1 PM
   and 30-minute alerts remain); the **wrong-way alert** (selling at it would have cost more than holding);
@@ -5419,8 +5498,8 @@ eight still judge an order on the desk's play check.
   constants. The audit found a large size taken in one clean entry was the
   owner's best money, so this too is left to the desk's
   play check.
-- **Size by adding:** an add below cost (the first rule) to a long option with
-  at most 3 calendar days to expiry that takes the premium paid into the
+- **Size by adding:** an add below cost (the first rule) to a short-dated
+  long option (the cut line's group, below) that takes the premium paid into the
   position, every entry fill so far, to 2× that same median or more. Positions
   that became large this way lost the most in the audit. Its record is the
   past short-dated positions built the same way. The only interrupt that makes
@@ -5479,7 +5558,9 @@ moment, which the rebuild replaces, so that link no longer opens.
 audit found the money lost holding options with 3 days or less to expiry once
 they were deep red; the one-hour alert already says so at −30%, an hour in.
 This says it at the entry instead. A long option position's first
-`buy_to_open` with at most 3 calendar days to expiry gets, once per position,
+`buy_to_open` with at most 3 calendar days to expiry, or expiring the next
+session when a holiday weekend puts that further away (Thursday December 24 to
+Monday December 28, 2026; `fill_interrupts.short_dated`), gets, once per position,
 the contract price 30% under that entry and the dollars the fill loses there;
 bought on its expiration day before 13:00 New York, also to be flat by 1 PM.
 The line is fixed at the first entry: an add never moves it. It leads the
@@ -5882,7 +5963,7 @@ open, without VWAP. The trades are
 read in one query and kept 30 minutes; and his open positions in it, a long option the cut-line
 rule covers (`fill_interrupts.cut_line`) with its own trade's cut line (joined
 by trade, so the same contract in two accounts keeps two lines), the mark's
-distance from it and `short_dated_red` when it is 3 days or less to expiry
+distance from it and `short_dated_red` when it is short-dated
 and red. The symbol's positions are read ahead of the book's 15-position
 limit; past it, `position_incomplete` says so. At most 6 are shown, those
 past or nearest their cut and short-dated red ones first, with
@@ -5904,8 +5985,9 @@ found the plain rule beat model cut-or-hold calls). Tests:
 long option whose give-back watch has armed, `breakeven_floor` (his cost,
 `position_alerts.breakeven_floors`) and `above_floor`; and for a long option
 under its cost, `add_check`: the answer and headline of `add_check.add_view`
-(the Check service's "should I add?"), with `leak_spot` when it is
-short-dated, down 20% or more and held over an hour. The add record is read
+(the Check service's "should I add?", which keeps 3 calendar days over a
+holiday weekend while the desk also counts the next session), with
+`leak_spot` when it is short-dated, down 20% or more and held over an hour. The add record is read
 from the journal itself (`copilot_fact_sheet.add_history`, the same rows the
 Check service publishes from its read-only view, Webull left out) and kept 30
 minutes. While `DAY_CALL_ENABLED` is on and today has a call, a top-level
@@ -6126,8 +6208,9 @@ time) is at or before the frozen moment. Fixture mode returns none.
 | `EVENING_REVIEW_PING_ENABLED` | unset (off) | `true` sends the [evening review ping](#phone-ping-policy), the day card, on a trading day with something to say (needs `COPILOT_ENABLED` and `NTFY_URL`). `EVENING_REVIEW_PING_AT` (`HH:MM` New York, default `16:30`, not before 16:00) sets its time. |
 | `VOICE_JOURNAL_ENABLED` | unset (off) | `true` runs the [voice journal](#notes-on-a-trade): a silent ping asking for a note on each closed long option, a Telegram reply to it saved on the trade, Haiku tags on trade notes, and the leak bill's "what you said vs what you did". |
 | `SIZE_GUARD_ENABLED` | unset (off) | `true` sends the size guard (`fill_interrupts.next_day_size`): a long option buy that leaves more than the cap in a contract expiring the next trading day pings within 30 minutes of the fill with how many to sell, oldest lots first. An add below cost to an option with 3 calendar days or less to expiry that leaves more than the cap fires too, whatever the expiry, titled "Cut, don't add". It runs even with the pattern lines off. |
-| `POSITION_DEEP_RED_ALERTS` | unset (off) | `true` (with `POSITION_ALERTS_ENABLED`) sends the deep-red alert (`position_alerts._deep_red`): a long option with 3 days or less to expiry, held a regular-session hour or more (a position from an earlier session always is), at or under its cut line (30% under the first buy, never the average). It repeats every 15 minutes while that holds, at most 6 a session, until a sale or an I cut it tap, and starts again the next session. A last trade from the past 5 minutes stands in for a quote too wide to judge. While on, the one-hour alert is not written. |
+| `POSITION_DEEP_RED_ALERTS` | unset (off) | `true` (with `POSITION_ALERTS_ENABLED`) sends the deep-red alert (`position_alerts._deep_red`): a long option bought short-dated (3 days or less to expiry, or the next session over a holiday weekend), held a regular-session hour or more (a position from an earlier session always is), at or under its cut line (30% under the first buy, never the average). It repeats every 15 minutes while that holds, at most 6 a session, until a sale or an I cut it tap, and starts again the next session. A last trade from the past 5 minutes stands in for a quote too wide to judge; with neither, today's ask does, whatever its age, while there is still a bid (since 2026-12-21: a contract at $0.02 x $0.05 nobody trades pinged nothing on its way to zero). While on, the one-hour alert is not written. |
 | `SIZE_GUARD_CAP` | `1000` | The size guard's cap in dollars of open cost. |
+| `PAPER_TICKET_RULES` | `true` | Buying a paper call or put needs an exit first and stays under `SIZE_GUARD_CAP` in one contract (§ Paper). |
 | `SIZE_GUARD_SAME_DAY` | unset (off) | `true` also covers an option bought on its expiration day. |
 | `MORNING_GLANCE_PINGS` | unset (off) | `true` sends the 09:25 [morning glance](#phone-ping-policy) on a trading day with a long option open: each one's expiry and cut line. |
 | `POSITION_COMPANION_ENABLED` | unset (off) | `true` runs the [position companion](#position-companion): unplanned long options are adopted with a drafted plan, updated and closed in one Telegram thread (needs `COPILOT_ENABLED` and Telegram). `COMPANION_MODEL` (default: `COPILOT_MODEL`), `COMPANION_MOVE_PCT` (3), `COMPANION_MAX_UPDATES` (4 a position a day), `COMPANION_MAX_POSITIONS` (6 watched at once). |

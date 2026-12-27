@@ -157,3 +157,19 @@ test("a close card fills all of his paper position at the bid", async ({ page })
   await expect(card.getByTestId("paper-order-done")).toContainText("made $140.00");
   expect(orders).toEqual([expect.objectContaining({ action: "close", position_id: POSITION, quantity: 2 })]);
 });
+
+test("a drafted call with no exit waits for Edit", async ({ page }) => {
+  const { orders } = await desk(page, [{ ...OPEN_CARD, stop: undefined, preview: { ...OPEN_CARD.preview, ticket: { cap: 1000, held: 0 } } }]);
+  const card = cardOf(page, "open");
+  await expect(card.getByTestId("paper-order-ticket")).toHaveText("Set your exit first: tap Edit.");
+  await expect(card.getByTestId("paper-order-fill")).toBeDisabled();
+  expect(orders).toEqual([]);
+});
+
+test("a drafted call over his cap says the most he can buy", async ({ page }) => {
+  await desk(page, [{ ...OPEN_CARD, preview: { ...OPEN_CARD.preview, ticket: { cap: 1000, held: 400 } } }]);
+  const card = cardOf(page, "open");
+  await expect(card.getByTestId("paper-order-levels")).toHaveText("Stop 96 (stock prices): sells by itself");
+  await expect(card.getByTestId("paper-order-ticket")).toHaveText("Over your $1,000.00 cap on one contract (you already have $400.00 in it): the most you can buy is 1. Tap Edit.");
+  await expect(card.getByTestId("paper-order-fill")).toBeDisabled();
+});

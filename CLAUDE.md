@@ -7,20 +7,12 @@ source of truth; fix relevant documentation when behavior changes.
 
 ## Current product priority
 
-On October 22, 2026 the owner set [TradeJournal's end goal](docs/product-roadmap.md#end-goal--october-22-2026):
-first prove that position alerts and Radar help, then connect the loop. Weigh
-new work against it.
-
-The working priority since late November 2026 is **the desk plus exit pings,
-with the cut-line and leak-bill proof first**: show on `/proof` and in the
-Sunday leak bill that the cut-line pings get followed and save money before
-adding surfaces, pings or pages. The owner stopped using Jo on November 27,
-2026, so the October 11 "Dots functionality first" selection no longer directs
-work; [the shared priorities](docs/product-roadmap.md#selected-priorities--october-11-2026)
-and the [Dots delivery board](docs/agent/dots-integration.md#current-delivery-board)
-remain the record of what was built and switched on there. Detailed feature
-contracts still own scope and acceptance; this priority does not activate
-services or broaden grants.
+Make the desk and exit pings earn their place: `/proof` and the Sunday leak bill
+should show whether the cut-line pings get followed and save money. Contract Lab
+and Market Lens are active work too (owner's choice, December 19, 2026). Jo and
+Dots are stopped, so leave them off; their documents only describe code that still exists. The
+[end goal](docs/product-roadmap.md#end-goal--october-22-2026) sits above all of
+this. Add no new pages unless asked.
 
 ## Work directly; look up only what you need
 
@@ -30,10 +22,9 @@ checklist. Read the relevant domain rules before changing financial semantics,
 and environment/deployment guidance before acting on real data or services.
 
 Do the work yourself unless independent pieces clearly justify delegation.
-No automatic Sol/Luna handoff, model escalation, new chat or completion template.
-The current owner remains responsible for scope and completion; use the user's
-selected model. [Codex](docs/agent/codex-workflow.md) and
-[Claude](docs/agent/delegation.md) have short optional delegation notes.
+The session that owns the task stays responsible for scope and completion. Use
+the user's selected model; [delegation](docs/agent/delegation.md) has the notes
+for when a worker helps.
 
 ## Choose the process by consequence
 
@@ -86,10 +77,18 @@ automatic repair and squash merge under the
 the review a PR's tier requires is clean, arm GitHub auto-merge and the
 required checks land it; the Land workflow keeps armed branches current with
 `main`.
+Deploying `main`, restarts, upgrades and switching finished features on or off
+in production are pre-approved: do them without asking, and tell the user the
+switch's name, even where an older document asks for separate approval. New
+features ship on by default.
+[Production steps](docs/agent/pr-review.md#production-steps) lists the
+exceptions, including skipping the market-hours hold.
 [User-gated changes](docs/agent/pr-review.md#user-gated-changes) (agent rules,
-CI and verification tooling, deployment and activation, destructive data
-changes, and auth/security) still require the user's approval and merge; never
-merge or arm auto-merge for them. Changes to this policy are user-gated.
+CI and verification tooling, destructive data changes, auth/security, new
+spending, real broker orders, sending real data out, and weaker deployment
+safeguards) still require the user's approval
+and merge; never merge or arm auto-merge for them. Changes to this policy are
+user-gated.
 CI remains enabled for every PR; call work armed until the PR shows as merged,
 and merge-ready only after required checks pass on its final head and any
 required review is complete. If interrupted or blocked, disarm auto-merge and

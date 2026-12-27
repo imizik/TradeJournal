@@ -32,7 +32,7 @@ RTH_CLOSE = 960
 
 # NYSE sessions that close at 13:00, confirmed in SIP minute volume through
 # 2026-09-24 (the closing cross prints at 12:59-13:00 and 15:59 is nearly
-# empty); the 2026 ones are the published schedule.
+# empty); later ones are the published schedule.
 NYSE_EARLY_CLOSES: dict[date, int] = {
     date(2023, 7, 3): 780,
     date(2023, 11, 24): 780,
@@ -44,6 +44,7 @@ NYSE_EARLY_CLOSES: dict[date, int] = {
     date(2025, 12, 24): 780,
     date(2026, 11, 27): 780,
     date(2026, 12, 24): 780,
+    date(2027, 11, 26): 780,
 }
 
 

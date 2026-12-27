@@ -156,7 +156,7 @@ take it back. Nothing is graded or linked automatically.
 4. Tap the contract name to open the trade. The **Saved advice** card should show that
    check with *you linked this trade* (or *one fill*).
 5. Go back to the check and tap **Unlink**. It should leave **Linked by you**, and the
-   trade page should read *No saved advice linked*. Re-link it if you want to keep the
+   trade page should no longer show the **Saved advice** card. Re-link it if you want to keep the
    link; unlinking keeps the history either way.
 
 **Pass:** steps 1–5 behave as described, and the possible matches make sense: same

@@ -1,5 +1,5 @@
 # Follow the user's model choice in ~/.codex/config.toml or the Desktop picker.
-# Workflow and escalation rules live in docs/agent/codex-workflow.md.
+# Workflow and escalation rules live in docs/agent/delegation.md.
 
 [agents]
 enabled = true

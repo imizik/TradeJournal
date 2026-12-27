@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode
 import type { DeskThread } from "@/lib/desk";
 import { tickFor, useDeskTicks } from "@/lib/deskTicks";
 import { price as priceText, todayNewYork } from "@/lib/charts";
+import { closeOn } from "@/lib/guards";
 import {
   EARNINGS_IV_KEPT, MARK_TOLERANCE, RATE, addDays, dayAfterEarnings, daysLeft, mixedStructure, optionStanding, whatIfAt,
   whatIfCurve, whatIfModel, whatIfRange, worthNow, type ExpiryCurve, type OptionGreeks, type Standing,
@@ -135,7 +136,7 @@ export function OptionStanding({ row, rows, fallback = null, levels = {}, earnin
   const greeks = greeksLine(s.greeks);
   const missing = [s.decayPerDay === null && "decay", s.perDollar === null && "delta", s.ivPct === null && "IV"].filter((part): part is string => !!part);
   const days = s.daysLeft < 0 ? "Expired" : s.expiryNote ? `${s.expiryNote} · ${s.daysLeft}d` : `${s.daysLeft}d left`;
-  const what = whatIfModel(read.terms, { price: stock?.last, worth: s.worth, day: todayNewYork(), nyMinute: nyMinuteNow() });
+  const what = whatIfModel(read.terms, { price: stock?.last, worth: s.worth, day: todayNewYork(), nyMinute: nyMinuteNow(), close: closeOn(row.book, todayNewYork()) });
   return (
     <div className="space-y-2">
     <div data-testid="option-standing" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">

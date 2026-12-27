@@ -42,6 +42,19 @@ def test_a_short_dated_option_down_30_percent_after_an_hour_is_cut_there():
     assert leak_bill.bill_trade(date(2026, 11, 20), False, fills, bars)["cut"]["rule"] == "deep_red"  # 3 days is
 
 
+def test_a_holiday_weekend_s_next_session_is_billed_like_any_short_dated_option():
+    # Bought Thursday December 24 for Monday the 28th: four calendar days, one session.
+    def at(hour, minute=0):
+        return datetime(2026, 12, 24, hour, minute)
+    monday = date(2026, 12, 28)
+    bars = [{"t": "2026-12-24T16:06:00Z", "l": 1.30, "c": 1.30}]  # 11:06 New York, 35% down
+    found = leak_bill.bill_trade(monday, False, [buy(2, 200, at(10)), sell(2, 60, at(12))], bars)
+    assert found["cut"]["rule"] == "deep_red" and dict(found["saved"]) == {"deep_red": 140.0}
+    added = [buy(1, 200, at(10)), buy(1, 100, at(10, 20)), sell(2, 50, at(10, 40))]
+    assert dict(leak_bill.bill_trade(monday, False, added, None)["saved"]) == {"add": 50.0}
+    assert not leak_bill.bill_trade(date(2026, 12, 29), False, added, None)["saved"]  # the session after next is not
+
+
 def test_an_add_below_cost_is_billed_what_it_lost_and_never_twice():
     quick = [buy(1, 200, ny(10)), buy(1, 100, ny(10, 20)), sell(2, 50, ny(10, 40))]
     assert dict(leak_bill.bill_trade(WED, False, quick, None)["saved"]) == {"add": 50.0}  # no bars needed

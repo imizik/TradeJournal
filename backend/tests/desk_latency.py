@@ -79,6 +79,15 @@ class Providers:
         self.calls: list[str] = []
         self.spans: list[tuple[str, str, float, float, str]] = []  # (kind, path, start, end, thread)
         self.robinhood_gate: threading.Event | None = None  # set: a Robinhood post waits for it
+        self.meet: threading.Barrier | None = None  # set: quote and news calls wait here until that many are in flight
+
+    def _wait(self):
+        if self.meet is not None:
+            try:
+                self.meet.wait()
+            except threading.BrokenBarrierError:  # the others never came: the spans show one call after another
+                pass
+        time.sleep(latency.seconds)
 
     def _span(self, kind, path, start):
         self.spans.append((kind, path, start, time.perf_counter(), threading.current_thread().name))
@@ -86,7 +95,10 @@ class Providers:
     def send(self, method, url, **kwargs):
         self.calls.append("tradier")
         start = time.perf_counter()
-        time.sleep(latency.seconds)
+        if url.endswith("/v1/markets/quotes"):
+            self._wait()
+        else:
+            time.sleep(latency.seconds)
         self._span("tradier", httpx.URL(url).path, start)
         body = _tradier_reply(url, kwargs.get("params"), kwargs.get("data"))
         return httpx.Response(200, content=json.dumps(body).encode(), headers={"content-type": "application/json"},
@@ -95,7 +107,7 @@ class Providers:
     def news(self, *args, **kwargs):
         self.calls.append("news")
         start = time.perf_counter()
-        time.sleep(latency.seconds)
+        self._wait()
         self._span("news", "news", start)
         return {"news": []}
 
