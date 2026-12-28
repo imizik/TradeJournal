@@ -773,3 +773,56 @@ def test_radar_scorecard_reads_journal_decisions_on_postgres(migrated, tmp_path)
             for row in db.exec(select(DayJournalEntry).where(DayJournalEntry.symbol == "AAA")).all():
                 db.delete(row)
             db.commit()
+
+
+def test_concurrent_investigation_saves_preserve_bound_citation(migrated, monkeypatch):
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from uuid import uuid4
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.engine import copilot_investigations as inv, copilot_quotes
+    from app.models import CopilotCarry
+    from app.routers import copilot as routes
+
+    monkeypatch.setenv("COPILOT_ENABLED", "true")
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/copilot")
+
+    def connection():
+        with Session(migrated) as db:
+            yield db
+
+    app.dependency_overrides[routes.get_session] = connection
+    turn = uuid4()
+    pin = {"record_id": str(uuid4()), "revision": 1, "fingerprint": "test", "line": 0, "kind": "quoted"}
+    with Session(migrated) as db:
+        thread = inv.create(inv.InvestigationFields(title="Counts", symbol="QMUS"), session=db)
+        receipt = copilot_quotes.make_receipt(thread["id"], "QMUS", "Count?", "Twelve", [pin])
+        db.add(CopilotCarry(carry_id=turn.hex, mode="quotes", items_json=json.dumps([receipt])))
+        db.commit()
+    path = "/copilot/investigations/" + thread["id"]
+    body = {"title": "Counts", "symbol": "QMUS", "revision": 1, "transcript": [
+        {"role": "user", "content": "Count?"}, {"role": "assistant", "content": "Twelve",
+         "metrics": {"turn_id": str(turn), "tools": ["get_saved_research"]}}]}
+    read = inv._row
+    both_read = Barrier(2)
+
+    def together(*args):
+        row = read(*args)
+        both_read.wait(timeout=10)
+        return row
+
+    def save(_):
+        with TestClient(app) as client:
+            return client.put(path, json=body).status_code
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+        patch.setattr(inv, "_row", together)
+        assert sorted(pool.map(save, range(2))) == [200, 409]
+    with TestClient(app) as client:
+        loaded = client.get(path).json()
+    assert loaded["revision"] == 2
+    assert [c["record_id"] for c in loaded["transcript"][1]["claims"]] == [pin["record_id"]]
