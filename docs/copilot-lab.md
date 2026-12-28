@@ -6449,7 +6449,15 @@ The Desk receives whole structured findings or a marked omission within the
 6,000-character result budget. Compact reads mark clipped fields. A scan or
 match overflow, missing evidence, or ambiguous reference can stop a Desk
 turn with a reason and a request for a narrower reference or the source.
-An empty saved search cannot establish absence. When all keyword matches
+An empty saved search cannot establish absence. For an ordinary inquiry
+with a successful positive price for the active symbol, an empty secondary
+lookup can leave the independent answer intact with a scope notice. In Main,
+the priced symbol must match a searched subject. A successful response with
+no price is insufficient. Explicit requests for a record or citation and
+reference rechecks retain the stricter behavior. A single checked support
+passage can accompany a separately labelled mixed-source interpretation.
+That label does not validate the analysis or prove a price move. Saved
+conversation conclusions alone remain prior beliefs. When all keyword matches
 fit but other eligible records were excluded, the Desk reports that scope
 and keeps it across follow-up calls in that turn.
 

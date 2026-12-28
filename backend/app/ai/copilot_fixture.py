@@ -75,6 +75,7 @@ class FixtureEvidence:
 
     def get_saved_research(self, symbol: str, limit: int = 3, *, question: str = "", prior=None) -> dict:
         return {"symbol": symbol, "state": "ok", "as_of": AT, "items": [],
+                "scanned": 0, "matched": 0, "more_exist": False, "scope": "recent",
                 "note": "Fixture mode does not read the owner's saved research (simulated)."}
 
     def desk_state(self, symbol: str, need: frozenset = frozenset()) -> dict:

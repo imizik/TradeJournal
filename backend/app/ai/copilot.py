@@ -1565,6 +1565,13 @@ async def _run_tool(evidence, block: dict, cfg: Settings, turn: dict | None = No
                 data = dict(data, returned=len(data["items"]))
                 data.pop("more_exist", None)
             turn["searches"].append(data)
+        if name == "get_quotes" and turn is not None and "searches" in turn and data.get("state") == "ok":
+            # Missing prices are common even on a successful request. Never count another subject's price.
+            prices = data.get("prices") or {}
+            for ticker in args["symbols"]:
+                price = prices.get(ticker)
+                if type(price) in (float, int) and 0 < price < float("inf"):
+                    turn.setdefault("priced", set()).add(ticker)
         prov = copilot_tools.provenance(name, data, evidence.label)
         if name == "propose_plan":
             event["proposal"] = {"id": block["id"], **data["proposal"]}
@@ -1967,7 +1974,7 @@ def _comparison_lead(fields: dict[str, list[str]]) -> str | None:
 
 
 def _checked_saved_answer(rows: dict, text: str, *, reference: str | None = None,
-                          pins: list | None = None) -> str | None:
+                          pins: list | None = None, mixed: bool = False) -> str | None:
     """Never use prose to assign a claim or URL across records, corrections or clipped passages."""
     body = text.strip()
     cited: list[str] = []
@@ -2066,9 +2073,15 @@ def _checked_saved_answer(rows: dict, text: str, *, reference: str | None = None
         return change + "\n\n" + evidence
     if single and (ratio := _exact_rate(passage, body)):
         return ratio + "\n\n" + evidence
+    if (mixed and roles == {"SUPPORT"} and len(selected) == 1 and not reference
+            and not re.search(r"(?m)^\s*(?:SOURCE|CHECK) |\bNEED_SOURCE\b", body)):
+        return ("**Model analysis · unverified**\n\n" + body.strip()
+                + "\n\n**Saved context** — This passage does not verify current figures or the analysis.\n\n" + evidence)
     if single and _PERCENT_MARK.search(body) and not _PERCENT_MARK.search(passage):
         return ("I couldn’t verify that percentage from the saved passage. "
                 "Check the numerator, denominator and rounding.\n\n" + evidence)
+    if single and rows[selected[0]].get("source") == "copilot":
+        return "Your saved conclusion is a prior belief. It needs independent evidence.\n\n" + evidence
     if not single or _needs_passage(passage, body):
         return "Here’s what the saved records say. I haven’t verified the originals.\n\n" + evidence
 
@@ -2085,7 +2098,7 @@ def _checked_saved_answer(rows: dict, text: str, *, reference: str | None = None
 
 
 def _saved_answer(searches: list[dict], text: str, symbol: str | None, question: str = "",
-                  *, pins: list | None = None) -> str:
+                  *, pins: list | None = None, mixed: bool = False) -> str:
     limited = [s for s in searches if s.get("coverage") == "filtered"]
     reference = next((s["rechecked_reference"] for s in searches
                       if s["symbol"] == symbol and s.get("rechecked_reference")), None)
@@ -2098,7 +2111,7 @@ def _saved_answer(searches: list[dict], text: str, symbol: str | None, question:
     rows = {r["id"]: r for s in (limited or searches) if s["symbol"] == symbol for r in s["items"]}
     if reference:
         notice += (" " if notice else "\n\n") + f"Rechecked {reference} from your previous question. Other chat transcripts were excluded."
-    if answer := _checked_saved_answer(rows, text, reference=reference, pins=pins):
+    if answer := _checked_saved_answer(rows, text, reference=reference, pins=pins, mixed=mixed and not limited):
         if pins:
             # The renderer controls the last evidence block, even if prose repeats the quote.
             start = answer.rindex(pins[0]["_block"])
@@ -2549,6 +2562,8 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     if wants_source and other_records:
         messages[-1]["content"] += "\n" + _CITE_READ
     check_saved = False
+    mixed = False
+    optional_note = ""
     last_seen = 0
 
     def elapsed() -> int:
@@ -2580,7 +2595,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                 pending_text = []
                 async for kind, value in adapter.stream_round(system, messages, tools, allow):
                     if kind == "text":
-                        if recheck or check_saved or (wants_source and other_records) or (verify_saved and allow):
+                        if mixed or recheck or check_saved or (wants_source and other_records) or (verify_saved and allow):
                             pending_text.append(value)
                             continue
                         seen("first_text_ms")
@@ -2629,10 +2644,18 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                 if not tool_uses:
                     if recheck and not any(s.get("symbol") == symbol and s.get("rechecked_reference") for s in turn["searches"]):
                         pending_text = [_SEARCH_GAPS["reference"]]
+                    elif mixed and not check_saved:
+                        body = "".join(pending_text).strip()
+                        if re.search(r"(?m)^\s*SOURCE |\bNEED_SOURCE\b", body):
+                            body = "I couldn’t verify that source."
+                        pending_text = [body + ("\n\n" + optional_note if optional_note else "")] if body else []
                     elif check_saved:
                         pins = []
                         pending_text = ([] if final.stop_reason == "max_tokens" else
-                                        [_saved_answer(turn["searches"], "".join(pending_text), symbol, turn["question"], pins=pins)])
+                                        [_saved_answer(turn["searches"], "".join(pending_text), symbol, turn["question"], pins=pins,
+                                                       mixed=mixed and not optional_note)])
+                        if pending_text and optional_note:
+                            pending_text[0] += "\n\n" + optional_note
                         if receipt_id and pins and symbol and not images:
                             from app.engine.copilot_quotes import make_receipt
                             receipt = make_receipt(investigation_id, symbol, history[-1]["content"], pending_text[0], pins)
@@ -2688,7 +2711,26 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                     incomplete = (any(e["name"] in SAVED_READS and
                                       (e["status"] == "error" or e.get("provenance", {}).get("state") != "ok")
                                       for _, e in ran) or any(b["name"] in SAVED_READS for b in refused))
-                    if warning := _search_stop(turn["searches"], incomplete):
+                    # Optional memory cannot veto a separately observed price. Explicit lookups,
+                    # prior-answer checks and source requests still require complete evidence.
+                    priced = turn.get("priced", set())
+                    independent = (symbol in priced if symbol else any(
+                        s["symbol"] in priced for s in turn["searches"]))
+                    question = turn["question"]
+                    required = recheck or _CITE_REQUEST.search(question) or re.search(
+                        r"\b(?:saved|records?|research|sources?|previous|earlier|verify|confirm|history|reports?|"
+                        r"investigations?|conclud\w*|conclusions?|memory|remember|recall|remind|notes?|"
+                        r"(?:did|do|have)\s+(?:i|we|you)\s+(?:say|think|write|believe|decide|agree|discuss))\b",
+                        question, re.I) or copilot_tools._reference_codes(question)
+                    lookups = turn["searches"]
+                    complete = not incomplete and all(s.get("state") == "ok" and not s.get("issue")
+                                                      and not s.get("more_exist") for s in lookups)
+                    mixed = bool(independent and lookups and complete and not required)
+                    warning = _search_stop(lookups, incomplete)
+                    # Never send a partial result to another model round on the strength of a price.
+                    if warning and mixed and all(s.get("scanned") == 0 and s.get("items") == [] for s in lookups):
+                        optional_note = "No saved results for " + ", ".join(dict.fromkeys(s["symbol"] for s in lookups)) + "."
+                    elif warning:
                         seen("first_text_ms")
                         yield {"type": "text", "delta": warning}
                         break
@@ -2703,6 +2745,11 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                 # The shape reminder rides behind the results: the answer is written right after it. Not while a web
                 # search's code step is still running: text there ends the paused step and the API refuses with a 400.
                 guidance = shape + ("\n" + _saved_guidance(turn["question"]) if check_saved else "")
+                if mixed:
+                    guidance = shape + ("\n[Answer from independent observations. Distinguish your inference from "
+                                        "historical evidence. Never infer missing figures or cite an unavailable record. "
+                                        "For any saved passage used, lead with SOURCE <record id> | SUPPORT | <exact field>. "
+                                        "Keep current observations separate. " + optional_note + "]")
                 if check_saved and any(len(field) > 320 for s in turn["searches"] for row in s["items"]
                                        for field in _saved_fields(row)):
                     guidance += "\n[If a sentence alone exceeds 320 characters, copy its whole field in the header.]"

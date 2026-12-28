@@ -1126,3 +1126,64 @@ def test_overlap_is_computed_without_reusing_the_models_claim():
                                               f"SOURCE r | SUPPORT | {source}\nNorth had 99 overlap.")
         assert ("At least 5 overlap" in reply) == (groups == "12 A and 13 B among 20")
         assert source in reply and "North" not in reply
+
+
+@pytest.mark.parametrize("peer", ["NBIS", "QPEER"])
+def test_independent_price_keeps_answer_when_optional_memory_empty(peer):
+    answer = _desk_search(tools.saved_research, [
+        ("get_quotes", {"symbols": ["NBIS"]}), ("get_saved_research", {"symbol": peer}), "The observed price is 94.35."],
+        "What do today's observations show?", symbol="NBIS")
+    assert "94.35" in answer and f"No saved results for {peer}" in answer
+
+
+def test_empty_price_cannot_bypass_missing_memory_or_required_source():
+    for ticker, question in [("QNOTFOUND", "What changed today?"), ("NBIS", "Check the saved records."),
+                             ("NBIS", "Cite the source."), ("NBIS", "What about Q-998?")]:
+        answer = _desk_search(tools.saved_research, [("get_quotes", {"symbols": [ticker]}),
+                              ("get_saved_research", {"symbol": ticker}), "Unearned confidence."],
+                              question, symbol=ticker)
+        assert "Unearned confidence" not in answer and "couldn’t verify" in answer
+
+
+def test_model_separates_current_price_from_historical_context():
+    record = _report("CRWV", ["One site was closed."], summary="Tuesday was quieter.")
+    text = "The current observation is 131.20. Yesterday does not settle today."
+    response = _desk_search(tools.saved_research, [("get_quotes", {"symbols": ["CRWV"]}),
+                            ("get_saved_research", {"symbol": "CRWV"}),
+                            f"SOURCE {record['id']} | SUPPORT | Tuesday was quieter.\n{text}"],
+                            "How does today compare?", symbol="CRWV")
+    assert text in response and "Model analysis · unverified" in response
+    assert "Tuesday was quieter." in response and "One site was closed." in response
+    assert "SOURCE " not in response
+
+
+@pytest.mark.parametrize(("original", "misread"), [
+    ("Gross margin fell.", "Gross margin rose."),
+    ("The ramp could slip.", "The ramp slipped."),
+    ("The library did not renew.", "The library renewed. There is no risk."),
+    ("North improved.", "South improved."),
+])
+def test_prior_belief_is_not_confirmation(original, misread):
+    response = copilot._checked_saved_answer({"r": {"source": "copilot", "conclusion": original}},
+                                              f"SOURCE r | SUPPORT | {original}\n{misread}")
+    assert original in response and misread not in response and "prior belief" in response
+
+
+@pytest.mark.parametrize("question", ["What do the readings show?", "What did the investigation conclude?"])
+def test_price_does_not_release_a_partial_peer_claim(question):
+    def partial(symbol, *args, **kwargs):
+        return {"symbol": symbol, "state": "partial", "issue": "size", "scanned": 1,
+                "items": [{"id": "peer", "findings": {"summary": "300 widgets shipped."}}]}
+    answer = _desk_search(partial, [("get_quotes", {"symbols": ["NBIS"]}),
+                                    ("get_saved_research", {"symbol": "PEER"}),
+                                    "300 widgets shipped."], question, symbol="NBIS")
+    assert "300 widgets" not in answer and "couldn’t verify" in answer
+
+
+@pytest.mark.parametrize("question", ["What did the investigation conclude?", "What was my conclusion?",
+                                      "Remind me what I thought.", "What did I say yesterday?"])
+def test_a_price_never_answers_a_memory_request(question):
+    answer = _desk_search(tools.saved_research, [("get_quotes", {"symbols": ["NBIS"]}),
+                          ("get_saved_research", {"symbol": "NBIS"}), "Your thesis holds."],
+                          question, symbol="NBIS")
+    assert "Your thesis holds" not in answer and "No records" in answer
