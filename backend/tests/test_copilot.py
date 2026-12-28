@@ -1479,3 +1479,32 @@ def test_daily_main_resolves_once_across_devices_rolls_over_and_keeps_archive(mo
         # Today's and the second segment are empty: only a day with exchanges is listed.
         assert [row["id"] for row in history] == [first["id"]]
         assert client.get(url).json()["transcript"][:4] == kept["transcript"]
+
+
+def test_stale_writer_cannot_erase_the_winning_quote_receipt(monkeypatch):
+    from sqlmodel import Session
+    from app.database import engine
+    from app.engine import copilot_investigations as inv, copilot_quotes
+    from app.models import CopilotCarry, CopilotInvestigation
+
+    monkeypatch.setenv("COPILOT_ENABLED", "true")
+    thread = inv.create(inv.InvestigationFields(title="Counts", symbol="QMUS"))
+    turn = uuid.uuid4()
+    pin = {"record_id": str(uuid.uuid4()), "revision": 1, "fingerprint": "synthetic", "line": 0, "kind": "quoted"}
+    receipt = copilot_quotes.make_receipt(thread["id"], "QMUS", "Count?", "Twelve", [pin])
+    fields = inv.InvestigationFields(title="Counts", symbol="QMUS", transcript=[
+        {"role": "user", "content": "Count?"}, {"role": "assistant", "content": "Twelve",
+         "metrics": {"turn_id": str(turn), "tools": ["get_saved_research"]}}])
+    with Session(engine) as db:
+        db.add(CopilotCarry(carry_id=turn.hex, mode="quotes", items_json=json.dumps([receipt])))
+        db.commit()
+    with Session(engine) as late:
+        # Keep a competing request's earlier read alive while the first save commits.
+        seen = late.get(CopilotInvestigation, uuid.UUID(thread["id"]))
+        assert seen.revision == 1
+        winner = inv.update(thread["id"], fields, 1)
+        assert winner["transcript"][1]["claims"] == [pin]
+        with pytest.raises(inv.InvestigationError) as failure:
+            inv.update(thread["id"], fields, 1, session=late)
+        assert failure.value.code == "stale"
+    assert inv.get(thread["id"])["transcript"][1]["claims"] == [pin]

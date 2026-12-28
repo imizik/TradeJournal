@@ -423,7 +423,7 @@ def update(investigation_id: str | uuid.UUID, fields: InvestigationFields, revis
            session: Session | None = None) -> dict:
     """Replace the record's fields; ``revision`` must be the one it was read at. The source never changes."""
     with _session(session) as db:
-        row = _row(db, investigation_id)
+        row = _locked_row(db, investigation_id)
         if revision != row.revision:
             raise InvestigationError("stale", "This investigation changed in another window. Reload it before saving.")
         if row.main_day is not None:
@@ -440,13 +440,12 @@ def update(investigation_id: str | uuid.UUID, fields: InvestigationFields, revis
         return full(row)
 
 
-def _feedback_row(db: Session, investigation_id: str | uuid.UUID) -> CopilotInvestigation:
+def _locked_row(db: Session, investigation_id: str | uuid.UUID) -> CopilotInvestigation:
     row = _row(db, investigation_id)
-    if row.main_day:
-        # Take the same write lock as a daily save before reading/modifying the saved transcript.
-        db.execute(sql_update(CopilotInvestigation).where(CopilotInvestigation.id == row.id)
-                   .values(revision=CopilotInvestigation.revision).execution_options(synchronize_session=False))
-        db.refresh(row)
+    # Serialize all transcript writers before checking the revision or consuming a one-use receipt.
+    db.execute(sql_update(CopilotInvestigation).where(CopilotInvestigation.id == row.id)
+               .values(revision=CopilotInvestigation.revision).execution_options(synchronize_session=False))
+    db.refresh(row)
     return row
 
 
@@ -454,7 +453,7 @@ def append_main(db: Session, key: str, exchange: InvestigationFields) -> dict:
     """Append to the committed transcript under the feedback/write lock; a device never replaces its peer's turns."""
     if [m.role for m in exchange.transcript] != ["user", "assistant"] or any(e.message not in (0, 1) for e in exchange.evidence):
         raise InvestigationError("invalid", "Expected one question and answer with their evidence.")
-    row = _feedback_row(db, key)
+    row = _locked_row(db, key)
     if not row.main_day:
         raise InvestigationError("not_found", "No such Main chat.")
     receipt = exchange.transcript[1].exchange_id
@@ -470,7 +469,7 @@ def append_main(db: Session, key: str, exchange: InvestigationFields) -> dict:
             if any(m.get("exchange_id") == receipt for m in json.loads(other.transcript_json)):
                 return full(other)
         successor = main_chat(db, row.main_day)
-        row = _feedback_row(db, successor["id"])
+        row = _locked_row(db, successor["id"])
     old = json.loads(row.transcript_json)
     if any(m.get("exchange_id") == receipt for m in old):
         return full(row)
@@ -517,7 +516,7 @@ def set_outcome(investigation_id: str | uuid.UUID, proposal_id: str, outcome: Pr
     the owner wrote, so it needs no revision and does not bump it: an open window's next save still fits, and keeps
     this outcome (``_kept``)."""
     with _session(session) as db:
-        row = _feedback_row(db, investigation_id)
+        row = _locked_row(db, investigation_id)
         transcript = json.loads(row.transcript_json)
         card = next((p for m in transcript for p in m.get("proposals") or () if p.get("id") == proposal_id), None)
         if card is None:
@@ -537,7 +536,7 @@ def set_rating(investigation_id: str | uuid.UUID, index: int, rating: str | None
     """Record (or clear, with None) the owner's rating of the saved answer at ``index``. Like ``set_outcome`` it needs
     no revision and does not bump it; the next save from an open window keeps it."""
     with _session(session) as db:
-        row = _feedback_row(db, investigation_id)
+        row = _locked_row(db, investigation_id)
         transcript = json.loads(row.transcript_json)
         if not 0 <= index < len(transcript) or transcript[index]["role"] != "assistant":
             raise InvestigationError("not_found", "That answer is not saved with this investigation.")
