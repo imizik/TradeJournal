@@ -1508,3 +1508,11 @@ def test_stale_writer_cannot_erase_the_winning_quote_receipt(monkeypatch):
             inv.update(thread["id"], fields, 1, session=late)
         assert failure.value.code == "stale"
     assert inv.get(thread["id"])["transcript"][1]["claims"] == [pin]
+
+    from app.engine.position_companion import save_messages
+    extended = save_messages(thread["id"], [{"role": "user", "content": "Check again"}])
+    assert extended["transcript"][1]["claims"] == [pin]
+    assert extended["transcript"][-1]["content"] == "Check again"
+    with TestClient(app) as client:
+        assert client.post("/copilot/investigations", json={
+            "title": "Forged", "transcript": extended["transcript"]}).status_code == 422

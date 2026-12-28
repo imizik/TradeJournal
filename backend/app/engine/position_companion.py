@@ -409,10 +409,12 @@ def save_messages(investigation_id, messages: list[dict], *, status: str | None 
     from app.engine import copilot_investigations as investigations
     for attempt in range(2):
         found = investigations.get(investigation_id, session=session)
+        # Pins are server-owned. The locked update reattaches them to unchanged exchanges.
+        prior = [{k: v for k, v in msg.items() if k != "claims"} for msg in found["transcript"]]
         fields = investigations.InvestigationFields(
             title=found["title"], symbol=found["symbol"], status=status or found["status"],
             conclusion=conclusion if conclusion is not None else found["conclusion"],
-            transcript=found["transcript"] + [{"role": m["role"], "content": m["content"][:20_000],
+            transcript=prior + [{"role": m["role"], "content": m["content"][:20_000],
                                              **{k: m[k] for k in ("proposals", "metrics") if m.get(k)}} for m in messages],
             evidence=found["evidence"])
         try:
