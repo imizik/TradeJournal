@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from datetime import date, datetime
 from typing import Iterator, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
 from sqlalchemy import or_, update as sql_update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
@@ -171,13 +171,29 @@ class SavedMessage(_Strict):
         return [_saved_proposal(card) for card in cards]
 
 
+class EvidenceLink(_Strict):
+    """A web result reference only. Do not archive query strings, fragments or credentials."""
+    url: str = Field(max_length=500, pattern=r"^https://[A-Za-z0-9.-]+(?:/[^\s?#@\\]*)?$")
+    title: str = Field(min_length=1, max_length=160)
+
+
 class EvidenceRef(_Strict):
     """Which tool a result relied on and how old its data was; never the data."""
     tool: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
     as_of: str | float | None = None
+    source_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
     # "proposal" only so a page saved before proposals were left out of evidence still saves.
     kind: Literal["recorded", "fetched", "cached", "simulated", "replay", "saved", "proposal"] | None = None
     message: int | None = Field(None, ge=0)  # transcript index of the answer that used it
+    state: Literal["ok", "unavailable", "partial", "stale"] | None = None
+    links: list[EvidenceLink] | None = Field(None, max_length=8)
+
+    @field_validator("links")
+    @classmethod
+    def web_references(cls, links: list[EvidenceLink] | None, info: ValidationInfo) -> list[EvidenceLink] | None:
+        if links and info.data.get("tool") != "web_search":
+            raise ValueError("only web searches have result links")
+        return links
 
 
 class Citation(_Strict):
@@ -315,8 +331,32 @@ def _kept(outcome: dict | None, stored: dict | None) -> dict | None:
     return stored
 
 
+def _keep_legacy_references(previous: list[dict], transcript: list[dict], stored: list[dict], refs: list[dict]) -> None:
+    """An old browser rewrites each read as just tool, time, kind and message on rename."""
+    def grouped(items):
+        groups = {}
+        for ref in items:
+            groups.setdefault(ref.get("message"), []).append(ref)
+        return groups
+
+    before, after = grouped(stored), grouped(refs)
+    for i, (old, new) in enumerate(zip(previous, transcript)):
+        if any(old.get(key) != new.get(key) for key in ("role", "content", "exchange_id", "plan_context")):
+            break
+        if new["role"] != "assistant" or i not in before or i not in after:
+            continue
+        # Compare the entire ordered list before restoring anything, including duplicate reads.
+        projected = [{**{k: r[k] for k in ("message", "tool", "as_of") if k in r},
+                      "kind": r.get("kind") or "cached"} for r in before[i]]
+        if projected == after[i]:
+            for incoming, original in zip(after[i], before[i]):
+                incoming.clear()
+                incoming.update(original)
+
+
 def _fill(row: CopilotInvestigation, fields: InvestigationFields, stored: dict[str, dict] | None = None,
-          stored_ratings: dict[int, tuple[str, str]] | None = None) -> None:
+          stored_ratings: dict[int, tuple[str, str]] | None = None, previous: list[dict] | None = None,
+          db: Session | None = None) -> None:
     transcript = [m.model_dump(exclude_none=True) for m in fields.transcript]
     for i, m in enumerate(transcript):  # a rating tapped in another window is not lost to a save that had not seen it
         kept = (stored_ratings or {}).get(i)
@@ -328,10 +368,17 @@ def _fill(row: CopilotInvestigation, fields: InvestigationFields, stored: dict[s
     size = sum(len(m["content"]) + (len(json.dumps(m["proposals"])) if "proposals" in m else 0) for m in transcript)
     if size > MAX_TRANSCRIPT_CHARS:
         raise InvestigationError("too_long", "This investigation is too long to save; start a new one.")
+    same_scope = previous is None or fields.symbol == row.symbol
     row.title, row.symbol, row.status = fields.title.strip() or "Untitled", fields.symbol, fields.status
     row.conclusion = (fields.conclusion or "").strip() or None
+    refs = [e.model_dump(exclude_none=True) for e in fields.evidence]
+    if previous and refs and not any(e.model_fields_set & {"source_id", "links", "state"} for e in fields.evidence):
+        _keep_legacy_references(previous, transcript, json.loads(row.evidence_json), refs)
+    if db is not None and same_scope:
+        from app.engine.copilot_quotes import bind
+        bind(db, row, previous or [], transcript, creating=previous is None)
     row.transcript_json = json.dumps(transcript)
-    row.evidence_json = json.dumps([e.model_dump(exclude_none=True) for e in fields.evidence])
+    row.evidence_json = json.dumps(refs)
     if fields.findings is not None:
         row.findings_json = json.dumps(fields.findings.model_dump(exclude_none=True))
 
@@ -364,7 +411,7 @@ def _row(db: Session, investigation_id: str | uuid.UUID) -> CopilotInvestigation
 def create(fields: InvestigationFields, source: Source = "copilot", session: Session | None = None) -> dict:
     with _session(session) as db:
         row = CopilotInvestigation(source=source, title=fields.title, transcript_json="[]", evidence_json="[]")
-        _fill(row, fields)
+        _fill(row, fields, db=db)
         db.add(row)
         db.commit()
         db.refresh(row)
@@ -382,7 +429,8 @@ def update(investigation_id: str | uuid.UUID, fields: InvestigationFields, revis
         if row.main_day is not None:
             raise InvestigationError("stale", "Main chat saves new exchanges individually.")
         stored = json.loads(row.transcript_json)
-        _fill(row, fields, _outcomes(stored), {i: (m["rating"], m["content"]) for i, m in enumerate(stored) if m.get("rating")})
+        ratings = {i: (m["rating"], m["content"]) for i, m in enumerate(stored) if m.get("rating")}
+        _fill(row, fields, _outcomes(stored), ratings, previous=stored, db=db)
         row.revision = revision + 1
         row.updated_at = datetime.utcnow()
         db.add(row)

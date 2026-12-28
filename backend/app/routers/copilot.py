@@ -23,7 +23,7 @@ from sqlmodel import Session
 
 from app.ai import copilot, copilot_images, copilot_spend, providers
 from app.database import engine, get_session
-from app.engine import captures, spoken_tickers, transcribe
+from app.engine import captures, copilot_quotes, spoken_tickers, transcribe
 from app.engine import copilot_investigations as investigations
 from app.engine.chart_math import ET
 
@@ -375,7 +375,7 @@ def create_investigation(body: investigations.InvestigationFields, session: Sess
     """The lab page saves interactive conversations only; research jobs save in-process."""
     _enabled()
     try:
-        return investigations.create(body, source="copilot", session=session)
+        return copilot_quotes.for_display(session, investigations.create(body, source="copilot", session=session))
     except investigations.InvestigationError as exc:
         raise _http(exc)
 
@@ -384,7 +384,7 @@ def create_investigation(body: investigations.InvestigationFields, session: Sess
 def get_investigation(investigation_id: str, session: Session = Depends(get_session)):
     _enabled()
     try:
-        return investigations.get(investigation_id, session=session)
+        return copilot_quotes.for_display(session, investigations.get(investigation_id, session=session))
     except investigations.InvestigationError as exc:
         raise _http(exc)
 
@@ -396,7 +396,8 @@ def set_proposal_outcome(investigation_id: str, proposal_id: str, body: investig
     page, or a dismiss. It creates nothing itself."""
     _enabled()
     try:
-        return investigations.set_outcome(investigation_id, proposal_id, body, session=session)
+        saved = investigations.set_outcome(investigation_id, proposal_id, body, session=session)
+        return copilot_quotes.for_display(session, saved)
     except investigations.InvestigationError as exc:
         raise _http(exc)
 
@@ -411,7 +412,8 @@ def set_message_rating(investigation_id: str, index: int, body: RatingBody, sess
     """The owner's Helped / Didn't on one saved answer (null clears it)."""
     _enabled()
     try:
-        return investigations.set_rating(investigation_id, index, body.rating, session=session)
+        saved = investigations.set_rating(investigation_id, index, body.rating, session=session)
+        return copilot_quotes.for_display(session, saved)
     except investigations.InvestigationError as exc:
         raise _http(exc)
 
@@ -419,8 +421,10 @@ def set_message_rating(investigation_id: str, index: int, body: RatingBody, sess
 @router.put("/investigations/{investigation_id}")
 def update_investigation(investigation_id: str, body: InvestigationUpdate, session: Session = Depends(get_session)):
     _enabled()
-    fields = investigations.InvestigationFields(**body.model_dump(exclude={"revision"}))
+    # Preserve omitted vs explicitly cleared evidence fields on older clients.
+    fields = investigations.InvestigationFields(**body.model_dump(exclude={"revision"}, exclude_unset=True))
     try:
-        return investigations.update(investigation_id, fields, body.revision, session=session)
+        saved = investigations.update(investigation_id, fields, body.revision, session=session)
+        return copilot_quotes.for_display(session, saved)
     except investigations.InvestigationError as exc:
         raise _http(exc)

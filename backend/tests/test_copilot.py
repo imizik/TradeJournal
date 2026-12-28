@@ -512,6 +512,83 @@ def test_assistant_sessions_cannot_reach_the_lab(boundary):  # noqa: F811
 
 # --------------------------------------------------------------------------- saved investigations
 
+def test_saved_evidence_keeps_read_warnings_and_only_bounded_web_references(monkeypatch):
+    monkeypatch.setenv("COPILOT_ENABLED", "true")
+    link = {"title": "West register A", "url": "https://example.org/west/A"}
+    read = {"tool": "web_search", "message": 1, "kind": "simulated", "as_of": "2026-10-27T14:00:00Z",
+            "state": "stale", "links": [link]}
+    evidence = [read, {**read, "state": "ok"}, {**read, "state": "partial", "links": [{**link, "url": "https://example.org/west/B"}]},
+                {"tool": "web_search", "message": 1, "state": "unavailable"}]
+    fields = {"title": "Depot audit", "evidence": evidence, "transcript": [
+        {"role": "user", "content": "How many?"}, {"role": "assistant", "content": "Unconfirmed."}]}
+    with TestClient(app) as client:
+        route = "/copilot/investigations"
+        made = client.post(route, json=fields)
+        assert made.status_code == 201
+        path = f"{route}/{made.json()['id']}"
+        assert client.get(path).json()["evidence"] == evidence
+        assert client.put(path, json={**fields, "revision": 1}).status_code == 200
+        assert client.get(path).json()["evidence"] == evidence
+        invalid = [{"links": [{**link, "url": url}]} for url in (
+            "javascript:void(0)", "https://user@example.org/", "https://example.org/?key=x", "https://example.org/#x")]
+        for bad in [*invalid, {"tool": "get_quotes"}, {"links": [link] * 9}, {"state": "verified"},
+                    {"links": [{**link, "body": "raw"}]}, {"input": "query"}]:
+            assert client.post(route, json={**fields, "evidence": [{**read, **bad}]}).status_code == 422
+
+
+def test_old_client_rename_keeps_exact_source_lists_and_main_retry(monkeypatch):
+    monkeypatch.setenv("COPILOT_ENABLED", "true")
+    messages = [{"role": "user", "content": "Count?"}, {"role": "assistant", "content": "Unverified."}]
+    same = {"tool": "web_search", "kind": "simulated", "as_of": 42, "message": 1}
+    failed = {"tool": "web_search", "message": 1}
+    refs = [{**same, "source_id": "a", "state": "partial", "links": [{"title": "A", "url": "https://example.org/a"}]},
+            {**same, "source_id": "b", "state": "stale"}, {**failed, "source_id": "c", "state": "unavailable"}]
+    fields = {"title": "Register", "transcript": messages, "evidence": refs}
+    with TestClient(app) as client:
+        saved = client.post("/copilot/investigations", json=fields).json()
+        path = f"/copilot/investigations/{saved['id']}"
+        legacy = {**fields, "revision": 1, "title": "Renamed", "evidence": [same, same, {**failed, "kind": "cached"}]}
+        assert client.put(path, json=legacy).json()["evidence"] == refs
+        assert client.put(path, json=legacy).status_code == 409
+        assert client.get(path).json()["evidence"] == refs
+        main = client.post("/copilot/main-chat").json()
+        endpoint = f"/copilot/main-chat/{main['id']}/exchange"
+        payload = {**fields, "transcript": [messages[0], {**messages[1], "exchange_id": "register-retry"}]}
+        first = client.post(endpoint, json=payload).json()
+        retry = client.post(endpoint, json=payload).json()
+        assert first["revision"] == retry["revision"]
+        assert first["evidence"] == retry["evidence"] and first["evidence"][-3:] == refs
+
+
+@pytest.mark.parametrize("change", ["question", "answer", "id", "order", "dropped", "kind", "timestamp", "explicit"])
+def test_old_client_never_transfers_warnings_to_different_evidence(change):
+    from app.engine import copilot_investigations as inv
+
+    messages = [{"role": "user", "content": "Count?"}, {"role": "assistant", "content": "Unverified."}]
+    a = {"tool": "web_search", "kind": "saved", "as_of": 42, "message": 1}
+    b = dict(a, as_of=43)
+    refs = [dict(a, state="stale", source_id="old"), dict(b, state="partial")]
+    saved = inv.create(inv.InvestigationFields(title="Log", transcript=messages, evidence=refs))
+    incoming = [a, b]
+    if change in ("question", "answer"):
+        messages[int(change == "answer")]["content"] = "Different"
+    elif change == "id":
+        a["source_id"] = "other"
+    elif change == "order":
+        incoming.reverse()
+    elif change == "dropped":
+        incoming.pop()
+    elif change == "kind":
+        a["kind"] = "cached"
+    elif change == "timestamp":
+        a["as_of"] = 44
+    elif change == "explicit":
+        a["state"] = None
+    fields = inv.InvestigationFields(title="Edited", transcript=messages, evidence=incoming)
+    result = inv.update(saved["id"], fields, 1)
+    assert result["evidence"] == [e.model_dump(exclude_none=True) for e in fields.evidence]
+
+
 def test_investigations_save_resume_and_refuse_stale_or_unknown(monkeypatch):
     monkeypatch.delenv("COPILOT_ENABLED", raising=False)
     with TestClient(app) as client:
