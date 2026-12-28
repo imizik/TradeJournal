@@ -173,7 +173,7 @@ async def recorded_turn(history: list[dict], symbol: str | None, cfg, adapter, e
     finished = False
     try:
         async for event in copilot.run_turn(history, symbol, cfg, adapter, evidence, now, images=images, carry_id=carry_id, live=live,
-                                              web=web, investigation_id=investigation_id,
+                                              web=web, investigation_id=investigation_id, receipt_id=turn_id.hex,
                                               job=copilot_prompt.job_for(kind, source)):
             etype = event.get("type")
             if etype == "error" and error is None:

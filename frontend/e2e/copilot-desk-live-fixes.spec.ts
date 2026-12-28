@@ -202,6 +202,24 @@ test("an answer cut off mid-turn ends in a quiet interrupted line with Ask again
   expect(opened.chats[1].messages.at(-1)).toEqual({ role: "user", content: QUESTION });
 });
 
+test("reopening a failed turn keeps its partial answer and a warning, with no raw error", async ({ page }) => {
+  const partial = "Verdict: Wait — The quote changed";
+  await open(page, { main: investigation(MAIN, { message_count: 6, transcript: [
+    { role: "user", content: QUESTION }, { role: "assistant", content: IREN, metrics: { total_ms: 123 } },
+    { role: "user", content: "Check the chart" }, { role: "assistant", content: "Still checking", metrics: { error: "stopped" } },
+    { role: "user", content: "Read again" }, { role: "assistant", content: partial, metrics: { error: "internal" } },
+  ] }) });
+  const talk = conversation(page);
+  await expect(talk.getByText("The quote changed")).toBeVisible();
+  await expect(talk.getByRole("alert")).toHaveText(["Stopped.", "This answer did not finish."]);
+  await expect(talk).not.toContainText("internal");
+  const warning = talk.getByRole("alert").last();
+  await warning.scrollIntoViewIfNeeded();
+  await expect(warning).toBeInViewport();
+  await talk.screenshot({ path: test.info().outputPath("partial-answer.png") });
+  await expect(talk.getByLabel("Progress")).toHaveCount(0);
+});
+
 for (const saved of ["marked interrupted", "an older empty reply"] as const) {
   test(`a reload of a conversation holding a cut-off answer (${saved}) shows it interrupted, never a progress line`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });

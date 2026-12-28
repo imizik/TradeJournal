@@ -218,11 +218,11 @@ Local transcription, external Jo sessions, Claude Code and repository automation
     (an option's from its own mark; two or more open positions on one ticker show their sum) or the exit day, and the status line of
     its most urgent row (Act now's reasons, a plan's nearest level, "N to
     confirm", the close question) on one line, cut with the full text on hover; "Want a plan for this?" is muted, not amber.
-    Its state (Held, Plan armed, Exited, Watching or Closed) is named to a screen reader, not drawn as a chip: the status
+    Its state (Held, Planned, Exited, Watching or Closed) is named to a screen reader, not drawn as a chip: the status
     line says it, and the plan's meter is the plan ladder in its thread. An amber dot means it needs the owner: an
     Act now position, a card waiting on Confirm, a fill to link, or a close
     or exit question not yet answered or skipped today; something new since the last look is a grey dot. The order is
-    **Needs you** (the only heading), then held and armed, then the others (exited,
+    **Needs you** (the only heading), then held and planned, then the others (exited,
     watching, closed), the biggest loss first within each state, then the newest; six of the others show and
     the rest wait behind "+N more".
   - **Subthreads**: pressing a ticker opens its newest saved conversation in
@@ -251,7 +251,7 @@ Local transcription, external Jo sessions, Claude Code and repository automation
   view and back; the choice is remembered in this browser (`localStorage`),
   and on a phone it sits inside the Threads tab. The Plans view lists every plan
   from the same read (`plans` in `GET /copilot/desk/threads`), grouped
-  **Armed**, **In position** (a fill waiting to be linked counts), **Exited
+  **Planned**, **In position** (a fill waiting to be linked counts), **Exited
   this week** (its exit review waiting) and **Done this week** (the
   `plan_done` text: Exit reviewed, Exit review skipped or Marked done), the
   last two over the last seven days. One row each: symbol, instrument
@@ -259,7 +259,7 @@ Local transcription, external Jo sessions, Claude Code and repository automation
   the entry (armed) or where the underlying sits in units of the plan's risk,
   `R`, 0 at the entry and −1 at the invalidation (in position); under it
   the entry, invalidation and time stop, or the distance to the invalidation.
-  The tab's count is the armed and in-position plans. A row opens its thread
+  The tab counts planned and in-position rows. Planned can include a pending time stop alone. A row opens its thread
   in place; a done plan whose alerts and time stop were all deleted has no
   saved thread to find and opens by its symbol.
 
@@ -542,8 +542,9 @@ Local transcription, external Jo sessions, Claude Code and repository automation
   question as a new turn) on the latest answer, never a progress line that
   stays (`lib/copilot.ts` `streamTurn`: a stream that ends without its `done`
   or `error` event). It is saved with `metrics.error` `interrupted`, and any
-  saved reply with no words and no cards (older ones included) reads back the
-  same way on every later visit (`fromSaved`). Only the answer streaming now
+  older reply without words, cards or metrics reads back the same way on later visits (`fromSaved`).
+  Other saved failures keep a warning even when partial text or cards arrived before the error.
+  Only the answer streaming now
   shows a progress line. Proof: `frontend/e2e/copilot-desk-live-fixes.spec.ts`.
 - Prompts and answers are never logged; they are stored only as a saved
   investigation. One metrics line per turn is
@@ -1198,9 +1199,11 @@ The cockpit's panes in detail:
   ("Sources · 4 · 1 unavailable · simulated"); opening it lists each source
   and the turn's model, timings and cost. The panel beside Charts and Radar
   keeps its own header and composer, with the same answers and Sources line.
+  A waiting plan names the price alerts still armed and shows hit levels and a pending time stop separately.
+  With a pending time stop alone the header says “No active price alerts”. The reminder does not guarantee delivery.
   Above the conversation, the
   open thread's header (`ThreadHead.tsx`): a status chip (In position,
-  Armed, Draft · not armed, Not planned), the Horizon menu for a position or
+  active entry or invalidation alerts, Draft · not armed, Not planned), the Horizon menu for a position or
   a plan (see Horizon below), one meta line (an option's strike,
   expiry and days left, or a stock's days held), the symbol, the thesis on
   one truncated line (full text on hover) and the price. An option shows its
@@ -4236,13 +4239,32 @@ re-read replacing the earlier one, for 2 hours. They are kept in the process
 conversation's investigation when it has one (one row per investigation,
 expired rows pruned on write), so a follow-up after a restart, or after a
 reload that lost the id, finds them by the id or by the investigation and
-reads nothing again. Cards (`propose_plan`) and the owner context pack
-(rebuilt every turn) are not kept. The `done` event carries an opaque
+can reuse those reads. Cards, web searches and the owner context pack are excluded.
+Saved research and investigation changes are read afresh because an older summary
+can omit corrections and source warnings. Both cache readers ignore legacy copies. The `done` event carries an opaque
 `carry_id`; the panel holds it on the answer (never saved with the
 investigation) and sends it back as `carry_id` with the next message. The
 next turn gets the reads as an "Earlier evidence" block, each with the time
 it was read and its data's as-of, ahead of the owner context block, and
 keeps them on when it reads nothing new.
+
+**Saved passage revisions.** In a symbol conversation, expand a quoted research
+passage below the answer to see its original words, record ID and revision.
+Insufficient support, conflicting passages, related records and correction notices
+describe the evidence shown. A quote does not establish the interpretation or
+which report controls. On save and reopen, the panel checks those exact IDs in
+the same subject for a changed revision, changed evidence or unavailable source.
+The original quote stays in the transcript. This does not archive full reports,
+follow external links or search for newly published reports.
+
+The server takes the revision from the same snapshot as the displayed fields.
+A separate temporary `quotes` row in `copilot_carry`, keyed by turn, holds
+digests and passage references for up to two hours. No chat association in
+the carry index or reusable tool output. One matching save consumes it in
+the transcript transaction. Unchanged exchanges retain those references
+on later saves. The browser cannot supply them. Older answers, interrupted
+handoffs and unverifiable matches remain unlinked. Main chat and image
+turns are outside this flow.
 
 Each answer in the history the panel sends also ends with one line per card
 it proposed and what the owner did with it (`lib/copilot.ts` `cardLine` /
@@ -4294,6 +4316,189 @@ Haiku failed the rule, so the default is `off`. Tests:
 `backend/tests/test_copilot.py` (settings),
 `backend/tests/test_copilot_turn_record.py` (the chat route and its row).
 
+## Compare saved passages
+
+At the end of a saved symbol conversation with linked passages, choose
+**Compare saved passages**. Select one or more original excerpts, then **Review**.
+You can start from your saved conclusion or type a working claim. Mark which
+passages cover the same subject, period and measure, and write what would
+change your mind. The selection starts empty and each scope starts unclear.
+The panel flags repeated reports, even across answers. It does not decide
+which passage is right.
+
+**Save in browser** creates a local version of the working claim, what would
+change your mind, and the selected passages with scope choices, record IDs,
+revisions and warnings. A claim and an identified passage are required. Choose
+**Revisit review** to read a saved version. **Revise latest** starts a draft.
+**Save new version** appends it and shows changes since the preceding version.
+Earlier versions stay read-only. Each conversation has one sequence of versions.
+
+**When saved** preserves the warning you saw. **Last loaded** compares only
+with the conversation as last loaded or saved. The same turn, record, revision
+and wording must match uniquely. A missing match leaves the original excerpt
+visible. It does not establish that the source was deleted. Search warnings
+apply to the whole answer. The review runs no lookup or AI turn and leaves
+the message draft and conversation conclusion alone.
+
+History lives in IndexedDB in this browser profile, keyed by owner and
+conversation. It is not synced or encrypted by the app. Someone using the
+same profile may be able to read it. Site data clearing, eviction and private
+browsing can lose it. A write checks the latest version and appends in one
+transaction. On a conflict or failed write the draft stays available.
+
+**Download review** exports a draft as plain text. In history, the download
+button exports the selected version with the observations saved at that time.
+Keep a copy for records you need. The app cannot confirm completion after
+your browser starts the download.
+
+## Research library
+
+In a saved review, choose **Track a question**. The check you wrote under
+**What would change my mind?** is a starting point. Edit it, add an optional
+note and choose **Track in library**. Each saved version can have one tracked
+question. Existing reviews stay out until you select them. Tracking leaves
+the separate permission to show the review in other chats unchanged.
+
+Open **Library** in Copilot to revisit questions across subjects. **Unresolved**
+includes **Open** (ready to investigate) and **Pending** (waiting for evidence).
+**Resolved** closes the follow-up and makes no judgment about the claim.
+Choose **Save changes** after editing an open or pending question.
+
+Search matches all words across the subject, question, note, original claim,
+check, record IDs and quoted text. Sort by the last question update (oldest
+first by default) or subject. **Revisit next open** picks the first visible
+Open question in that order. It skips Pending questions and runs no search
+against external sources.
+
+Expand **Original evidence** to see the saved words, source IDs, revisions,
+warnings and scope choices. A later review leaves the question pinned to its
+original version. Warnings reflect the saved snapshot. **Export question**
+downloads that version and the saved question with its status and note.
+Treat the file as private. **Open original chat** opens the conversation
+without adding the review to a prompt. The library sends nothing to AI.
+
+Questions belong to this owner in this browser profile. Clearing site storage
+can lose them. **Stop tracking in library** hides the item and retains its local
+details so you can track it again from that saved version. A conflicting save
+in another tab requires reopening the question. Copy any unsaved edits first.
+
+### Resolve with evidence
+
+1. In the original chat, save a later review that includes the new passage.
+   Choose **Same scope** only if the subject, period and measure match.
+   Return to **Library**. If you came from another chat, use **Open original
+   chat** first. Save any question edits before resolving.
+2. Choose **Resolved**, select a later review and pick a single quoted passage
+   or correction. You can use an intermediate review even if a later one omits
+   the passage. The picker reads only the selected review in this conversation.
+3. State whether you changed or kept your conclusion or still lack support
+   for the claim. Explain what the passage changed or left unsettled. Choose
+   **Save resolution**. This records your interpretation. The app cannot
+   determine whether a quote logically proves your claim.
+
+The passage must be new to the pinned review. A different report or a later
+revision can qualify. An older or identical revision of a cited record,
+a repeated excerpt, a conflicting or merely related passage, and an
+unsupported claim cannot. The original chat must contain a unique matching
+passage with unchanged source identity and revision. Warnings about a partial
+search remain visible. No fresh search runs. A change in the loaded source
+after saving leaves the original decision intact and adds a separate warning.
+
+To revise a decision, filter by **Resolved**, choose **Open** and save.
+**Question history** keeps earlier wording, notes, status and cited evidence
+through reopen and revision. Older resolutions without a citation are labeled
+as such. **Export question** includes this history, the original review and
+selected resolution passages. Other claims and unselected evidence from
+later reviews stay out. The export distinguishes the saved observation from
+the source status available in the loaded chat at export time.
+
+### Compare resolutions
+
+Choose **Library → Compare resolutions**. Pick a prior and a current question
+from different chats. You choose the order. Both questions must be tracked
+and resolved with linked evidence. Nothing is added to a prompt or offered in
+another chat. The comparison shows the original claim and the exact passage,
+report ID, revision, version and explanation each resolution used.
+
+**Repeated claim wording** means the original claims match after ignoring case
+and extra spaces. This can help spot an assumption you keep making. It does
+not establish shared meaning or independent support. A matching report ID
+identifies one report even when revisions differ. A different ID alone says
+nothing about independence.
+
+After you pick the first investigation, **Possible shared assumption**
+marks some differently worded claims under the same symbol. Open the pair
+to see which wording matched. The browser checks a small set of English
+substitutions and sentence forms, including active and passive voice. It can
+miss equivalent claims and suggest misleading matches. It does not infer
+time periods, convert units or determine truth. Both original claims and
+their resolution citations stay visible.
+
+Leave the suggestion **Uncertain**, **Dismiss** it, or check all five
+dimensions and **Confirm** it if the evidence checks allow. If you recognize
+a shared assumption the matcher missed, you can write it in your own words
+for two differently worded claims under the same symbol. Confirm it before
+saving. Changing a scope check clears confirmation. The assumption and any
+possible conflict between the answers are separate judgments.
+
+Choose **Save comparison and question** to keep the decision with this
+pair. A saved dismissal hides its suggestion in the picker in either order.
+You can still compare the two records manually. New question revisions
+and later reviews require a new assessment. Older comparisons retain their
+original labels. The export includes the saved judgment and its wording cue
+or your description. The tool learns no rules from your decisions and
+sends no text to AI.
+
+Check subject, period, measure, unit and scope. Each starts at **Unsure**.
+Different symbols count as different subjects. A mismatch, missing check,
+shared record, repeated quotation, known source issue, later review, incomplete
+search warning or unsupported conclusion prevents a conflict label. When all
+five match, you can flag a possible conflict and explain exactly which statements
+cannot both hold. Only a loaded chat can be checked against its saved passage.
+The other side shows its saved snapshot. No new source lookup runs.
+
+Edit the proposed follow-up if needed and choose **Save comparison and
+question**. Find it again under **Saved comparisons**. The open question
+belongs to that comparison. It leaves the two original decisions and their
+statuses alone. **Export comparison** includes only that pair, your checks,
+assessment and follow-up. Keep the downloaded text private.
+
+If a tracked question changes, reopening shows the earlier snapshot with a
+warning. Make a new comparison to assess the new evidence. Stopping tracking
+on either side hides the pair on reopen and blocks its export. The saved
+snapshot remains in this browser profile.
+
+## Check past reviews
+
+From **Revisit review**, enable **Show v… in other … chats** for the latest
+saved version. Its original excerpts must still match uniquely in that
+conversation. This is off by default, including for existing reviews. A new
+version requires a new opt-in. Uncheck it in the original review to stop
+offering it elsewhere. The version itself remains saved.
+
+Choose **Check past reviews** in a different conversation with that exact
+symbol. The browser compares one selected claim and its open check with
+your latest question and linked passages, or with an unsent draft. If both
+exist, switch between **Latest answer** and **Unsent draft**. **Dismiss**
+leaves both alone. Checking runs no search, sends no chat turn, and inserts
+no review into the prompt, message box or transcript.
+
+A matching symbol alone does not establish that the two questions concern
+the same subject or period. A shared report is identified by record ID.
+The comparison distinguishes a different revision, a different excerpt
+and an exact excerpt in the same revision. Each side retains its own
+observations. No label establishes the truth of the earlier claim or
+whether the open check has been resolved.
+
+The local versions store also holds visibility pointers in a separate key
+range. Each pointer identifies one owner, symbol, conversation and random
+version ID. A read checks the latest version in the same transaction and
+skips the active conversation. An older client saving a newer version
+therefore also invalidates an offer. No review content is broadcast.
+Browser notifications dismiss open comparisons on local changes where
+supported. A hidden tab clears its comparison. Revocation cannot recall
+information already seen. The same browser-profile privacy limits apply.
+
 ## What changed?
 
 A reopened investigation, from the desk's thread list or from an alert's
@@ -4306,6 +4511,12 @@ waits in the message box, unsent. The prompt asks the model to call:
   `saved`). It returns:
   - the saved title, symbol, status, conclusion, summary and last-updated time;
   - each tool's newest evidence as-of time;
+  - on the foreground Desk, the previous answer’s individual source references
+    when the current investigation ID, symbol and unique answer text match.
+    Message index and reference order keep repeated reads distinct. New saves
+    retain safe source IDs. Old rows without IDs use local display identifiers.
+    Web links retain the existing HTTPS restrictions. Untimed failures remain
+    separate from the per-tool time summary. An ambiguous match is incomplete;
   - the level alerts confirmed from the investigation: armed, or fired with
     time and price;
   - its research jobs (questions and revisits), each saying whether it
@@ -4318,8 +4529,8 @@ waits in the message box, unsent. The prompt asks the model to call:
   of the evidence times: they are the owner's book, not market evidence. Linked jobs are found in SQL by the investigation's id. An
   unknown id is refused. Replay leaves out anything after the frozen moment:
   alerts armed or fired later, jobs queued or finished later, and evidence
-  dated later. If the investigation was edited after the moment, its later
-  status, conclusion and messages are hidden. Fixture mode reads nothing.
+  dated later. A version edited after the moment is unavailable in full,
+  including its title and references. Fixture mode reads nothing.
 - Then fresh comparison, peer, news and quote reads, so it can say what moved
   against the saved as-of times and whether the conclusion still holds.
 
@@ -6138,8 +6349,20 @@ row (`backend/app/models.py`, additive migration `a7c1e3f5b9d2`), so it can be
 resumed from any browser. The lab lists the 8 most recent; clicking one
 resumes it. A row holds a title (the first question), symbol, open/closed
 status, an optional one-line conclusion, the transcript, and evidence
-references: tool name, `as_of`, provenance kind and which answer used it, never
-the data. The transcript is each message's text plus, on an answer, its
+references. Each reference identifies its answer, tool, `as_of` time and provenance kind when available.
+New saves keep stale, partial and unavailable warnings, including failed reads without timestamps.
+A successful read with explicitly healthy provenance saves `ok`. That reports the state of the read
+and says nothing about the accuracy of the answer. A successful request alone leaves status unknown.
+On reopen, missing status is unknown. A legacy browser can rewrite the references on a title edit.
+Restore an answer’s original list only for an unchanged conversation prefix and an exact ordered match
+to the older browser’s fields. Update the API before the browser. A server rejecting newer source
+fields leaves the draft unsaved and the browser explains why without stripping metadata to retry.
+If every listed source was unavailable, a warning stays visible even with the drawer folded.
+It describes source availability only. It cannot adjudicate competing claims.
+Web searches keep up to eight short titles and simple HTTPS links per read. Links with credentials,
+queries or fragments are omitted rather than rewritten. These are search results, not proof of a claim.
+No tool inputs, error messages or result bodies are copied into references. Older references cannot
+recover warnings or links that were never saved. The transcript is each message's text plus, on an answer, its
 proposal cards (at most 4; see Confirm a plan), re-validated on save as
 `propose_plan` validated them, and counted toward the transcript's 400,000
 character cap. A record saved before cards were kept has none and reads and
@@ -6176,11 +6399,205 @@ publisher, published time). The lab shows them above the conversation. A save
 from the page without findings keeps the saved ones, and the source never
 changes.
 
-The copilot's `get_saved_research` tool returns up to 5 records for a symbol,
-newest first, with source, created time, conclusion and trimmed findings, never
-transcripts. It is labelled `saved`. In replay a record is visible only if the moment its
-evidence describes (a research job's `evidence_at`, else the record's creation
-time) is at or before the frozen moment. Fixture mode returns none.
+The copilot’s `get_saved_research` returns up to five records (default three)
+for one symbol. The Desk uses the question for the selected symbol to rank up
+to 50 recent records by title and structured text when the results exceed
+the requested limit. The question is internal and cannot be supplied as a
+tool parameter. A standalone letter followed by two to eight digits with no
+leading zero can also match across one optional hyphen (B-17 and B17).
+With a reference, citation instructions like “cite both records” do not
+add search terms. Additional subjects in the question still count.
+That match admits a candidate without changing its score, merging records
+or rewriting evidence.
+
+A bare follow-up such as “Does that still hold?” can reuse a single
+reference from the immediately preceding question. The question and
+uniquely matched answer must be the final saved pair in this thread,
+share the code, and have a successful or stale saved-research reference.
+The previous read only supplies a lookup key. The Desk must re-read the
+reports and cite a structured summary carrying that reference before
+answering. An ambiguous pair or missing report asks for the reference.
+A question naming a new subject or date uses the ordinary search instead.
+This runs within the same eligible symbol, cutoff and 50-record snapshot.
+No other conversation is searched for a code.
+
+When the previous question supplied no code, a bare validity check
+after a saved research answer asks which report or claim to revisit.
+Only the active thread's final exchange and saved tool references are
+checked. A stale or mismatched exchange also asks for clarification.
+No candidate titles, answer-only codes or other threads are used to
+guess a subject. The clarification precedes context loading, search
+and generation. A named subject or an ordinary editing request follows
+the normal path.
+
+When two distinct question terms match a structured research job’s title,
+the Desk also looks for related reports in the same eligible set. Both
+reports must have a single matching code in the title and repeat it in the
+summary. The search follows that code once, in either direction. It never
+expands from or into a chat or an imported transcript. The result marks
+these candidates as reference matches only. A reused code does not establish
+identity, and import order does not establish authority. The same cutoff,
+scan, result and size limits apply. A date in a plain chat question is not
+a frozen replay cutoff.
+
+Matching is lexical and can miss other paraphrases. A lower-ranked
+newer record with a conclusion, counterpoint or revision wording can block a
+verdict. The tool never returns another conversation’s transcript or a raw
+report. A matching unconcluded conversation can require opening that thread.
+
+The Desk receives whole structured findings or a marked omission within the
+6,000-character result budget. Compact reads mark clipped fields. A scan or
+match overflow, missing evidence, or ambiguous reference can stop a Desk
+turn with a reason and a request for a narrower reference or the source.
+An empty saved search cannot establish absence. When all keyword matches
+fit but other eligible records were excluded, the Desk reports that scope
+and keeps it across follow-up calls in that turn.
+
+On the Desk, searches returning substantive saved findings for the selected
+symbol require source headers even when all the records fit. Filtered searches
+and explicit citation requests with results still require them. Each header
+names a returned record, a role (support, correction, gap or conflict) and
+a verbatim passage. Support and corrections must quote the entire summary,
+key finding, counterpoint or conclusion for fields up to 320 characters.
+A complete sentence can locate a longer field. The visible passage always
+includes the full field. A long sentence may be quoted as a whole field too.
+
+An exact reference with no match returns a gap without sending unrelated
+reports. A scan limit is still reported when older records were not checked.
+On reopen, display keys for references missing an ID stay out of saved
+provenance. An unknown kind stays unknown on the next save.
+
+For two distinct single-letter groups with explicit counts among a shared
+total, the server can compute a positive lower bound on their overlap.
+Outside verified calculations, a passage containing figures is shown directly. Repeating a number
+does not establish the subject or the action. This safeguard cannot
+verify arbitrary paraphrases, spelled-out quantities or new arithmetic.
+
+Multiple records, corrections, mixed roles, long passages and records with
+additional fields show the saved text directly. Each bullet groups a record’s
+eligible fields with its own simple HTTPS references. A shared code in another
+returned research finding brings that report alongside the first without
+deciding precedence. No extra lookup runs. Raw reports, chat messages,
+hypothetical changes and titles are excluded. If the complete evidence cannot
+fit safely, the Desk asks for a more precise source. A gap asks for better
+evidence. A conflict requires two distinct passages and leaves the result open.
+
+When two saved reports each contain one explicit observation, the Desk
+can compare the subject, reporting period and measure or unit in citation
+order. For example, quarterly visits and annual unique visitors require
+both dates and counting rules to be checked. **Comparison unresolved**
+keeps both passages with their own record and revision. These references
+are marked **Related only** and cannot close a research question.
+
+The comparison recognizes short English statements such as “North Museum
+reported 120 visits in Q1 2025.” It uses the period in the observation.
+It does not substitute the save date, equate fiscal and calendar periods,
+convert units, choose a winning source or infer a trend. Matching labels
+can hide differences in coverage. When a flagged conflict has unclear
+dates, additional fields or qualifications, the Desk keeps the complete
+evidence and asks for reconciliation. Existing saved answers stay unchanged.
+
+**Revisit review → Check new evidence** compares one saved passage with
+one uncited passage from the loaded chat. The button appears when both
+are available. Select a different pair to reset the checks. A short quote
+such as “Released 2025-04-03. Report M-17. North Museum reported 120 visits
+in Q1 2025.” can be paired with “Released 2025-04-09. North Museum revised
+M-17 from 120 to 95 visits in Q1 2025.” The browser compares subject,
+period and measure. It also recognizes a notice that explicitly supersedes
+a report by code and states its prior count and unit. A bulletin can say
+“Published April 9, 2025 — Correction to report M-17: North Museum
+recorded 95 visits for Q1 2025 instead of 120.” Only a matching report,
+prior value, entity, period and measure with a later explicit release
+date can suggest a revision. Use ISO dates or a full English month, day
+and year. Ambiguous dates and additional qualifications stay unresolved.
+The comparison accepts grouped counts such as 1,200 and preserves both
+original quotes. A URL, publication on the same site, higher saved
+revision or newer chat entry cannot establish authority.
+
+Inspect both citations. Flag different definitions or denominators even
+when the labels match. A possible revision requires a manual check of
+method, coverage and issuer before it is labeled as checked by you.
+The comparison is limited to that pair. It cannot discover omitted
+footnotes or intermediate corrections. Keep or edit the claim, explain
+why and save. This appends a browser-local version with the prior
+passages, the new citation, the assessment and reason. Review history
+and version downloads preserve that decision. The added evidence begins
+with unclear scope relative to the claim. No question is automatically
+resolved, no cross-chat sharing is enabled and nothing is sent to AI.
+
+**Open concerns.** Saving competing figures keeps a concern on the two
+original citations. Other evidence checks can be flagged manually. Compare
+saved evidence lets you check any two distinct passages in the current
+version without adding a third source. Correcting A to B leaves the A/C
+concern intact. A separate B/C check can be saved independently. Closing
+a concern requires a reason and appends a version without changing the
+claim. It records your decision, not verification of the claim.
+
+The browser reads only this notebook's history through the selected version.
+The originating version identifies each concern and holds both immutable
+passage snapshots, including record, revision, turn, quote, scope and warnings.
+Old comparison notes have unknown status. The review download includes
+concerns and closure reasons as of that version. A confirmation previews
+older evidence no longer in the selection. Standalone library exports
+exclude prior review history. No questions or sharing permissions are
+automatically enabled by this workflow.
+
+With one short supporting field the Desk may display a labeled interpretation
+beside the passage. Checks for dropped negatives, missing numbers and reordered
+values can fall back to the passage. They cannot prove semantic equivalence,
+date or entity alignment, or arithmetic. An ordinary unfiltered answer with no
+source header may show a sole matching research report as an unverified lead.
+This requires matching reference codes or at least two shared terms including
+one in the title. It never shows the model’s unsupported prose.
+
+The Desk asks for the decisive passage first. When a premise depends on
+coverage, overlap, cause, completion, timing or scope, the model can return
+one internal `CHECK` line after its source headers. The server supplies the
+explanation and, when needed, one next check. The model selects the issue
+and can pick the wrong one. Duplicate or unrecognized selections and a
+missing companion report keep the evidence without the explanation.
+Conflicting reports call for reconciliation. A correction label alone does
+not establish that one record supersedes another.
+
+For one short supporting field with an explicit part and whole and a
+percentage in the reply, the server can render the exact whole-percent
+conversion in place of prose. It computes from the field and shows the
+fraction. This establishes no wider population claim. The check does not
+combine numbers across records. All these checks use the existing turn,
+retrieval limits and saved transcript.
+
+For a short field reporting a single movement between two percentage
+rates, the Desk can compute percentage points and relative change directly
+from the quoted values. For example, a rise from 20% to 25% is five
+percentage points and 25% growth relative to the starting rate. The calculation
+shows its baseline and labels rounded results. A zero baseline makes relative
+change undefined. It leaves the original passage, links and revision intact.
+
+This check recognizes a narrow set of English statements with nonnegative
+rates up to 100%. It can withhold calculations for incompatible periods,
+mixed units, forecasts, ranges, qualifications and ambiguous inputs. The
+Desk also withholds newly introduced percentages when it cannot establish a
+whole-percent conversion from the original counts. A check on arithmetic
+cannot establish identical populations, accuracy of the underlying records
+or whether a model chose the right passage. Older saved answers stay unchanged.
+
+On explicit citation requests with other saved records in context, the
+Desk prompts for independent evidence and withholds a text-only response
+if the model makes no lookup. This guard does not require a saved lookup
+for questions answered via another tool or supplied image.
+A filtered answer names the fields searched and the transcript exclusion,
+so reopening it keeps the original scope without rerunning a search or
+copying private titles. When evidence is missing, a user can reply in the
+same thread with a bare reference code, an exact title or a source excerpt.
+
+For verification questions or when the context lists other saved records,
+the Desk holds model text until it knows whether the round requested
+evidence. This can delay the first visible words. No model is forced to
+request a tool on every question.
+
+Replay checks creation, latest revision, evidence time and supplied citation
+publication times against the frozen moment. An unknown offset in a supplied
+publication time fails closed. Fixture mode returns no saved records.
 
 ## Settings (private backend environment)
 
@@ -6874,6 +7291,8 @@ off unless the private backend environment sets `RESEARCH_QUEUE_ENABLED=true`.
   - A finished job's row offers "Open result" and
     "Discuss this result". Discuss starts a new conversation on the result's
     symbol, with the result as its opening context. It is not sent.
+    A newer selection, draft edit or send cancels a pending Discuss request’s
+    effect on the editor, including any late error.
   - Browser proof: `frontend/e2e/copilot-research.spec.ts`.
 - **How a job runs:**
   - One job at a time, through the research job above, with live evidence.

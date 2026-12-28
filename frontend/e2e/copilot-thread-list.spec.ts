@@ -85,9 +85,10 @@ test("Main, then one row per ticker, needs-you first; one status line and no met
   await expect(nbis).toContainText("1.0% from invalidation 92.30");
   // The plan's meter lives in its thread (the plan ladder), not in the list; the state is named, not drawn as a chip.
   await expect(tickers(page).getByRole("img")).toHaveCount(0);
-  const apld = tickers(page).getByRole("button", { name: "APLD, Plan armed" });
+  const apld = tickers(page).getByRole("button", { name: "APLD, Planned" });
   await expect(apld).toContainText("Entry 31.00 · 3.3% away");
   await expect(apld).not.toContainText("Plan armed");
+  await expect(apld).not.toContainText("Planned");
   // Only the row that needs the owner carries the amber dot.
   await expect(tickers(page).locator("span.bg-primary")).toHaveCount(1);
   // A number sets in the mono face; a word never does.
@@ -133,7 +134,7 @@ test("a ticker with several conversations lists them as subthreads with their da
   await expect(page.getByText("Hold; the gap filled on volume.")).toBeVisible();
   await expect(crumb(page)).toHaveText("NBIS›Trim into the gap?· Oct 22");
 
-  await tickers(page).getByRole("button", { name: "CRWV, Plan armed" }).click();
+  await tickers(page).getByRole("button", { name: "CRWV, Planned" }).click();
   await expect(list(page).getByRole("list", { name: "CRWV threads" })).toHaveCount(0);
   await expect(children).toBeVisible(); // the ticker left stays as it was
 });
@@ -287,7 +288,7 @@ test("a conversation with cards to confirm puts the needs-you dot on its ticker 
   await page.route(`**/copilot/investigations/${APLD}`, (route) => route.fulfill({ json: waiting }));
   // Needs you first: NBIS (Act now) and APLD (a card waiting), then CRWV's armed plan.
   await expect(tickers(page).getByRole("button")).toHaveText([/^NBIS/, /^APLD/, /^CRWV/]);
-  const apld = tickers(page).getByRole("button", { name: "APLD, Plan armed, needs you" });
+  const apld = tickers(page).getByRole("button", { name: "APLD, Planned, needs you" });
   await expect(apld).toContainText("Alert · APLD crosses 31.20");
   await page.screenshot({ path: test.info().outputPath("thread-list-drafts.png") });
 
@@ -370,6 +371,16 @@ const PLANS = {
   ],
 };
 
+test("a plan with just a time stop promises no price monitoring in either list", async ({ page }) => {
+  await lab(page, { ...DESK, plans: [plan({ stage: "armed", symbol: "APLD", investigation_id: APLD,
+    time_stop: { text: "out by 15:30", due_at: epoch("2026-10-23T19:30:00Z"), state: "pending" } })] });
+  await expect(tickers(page).getByRole("button", { name: "APLD, Planned", exact: true })).toBeVisible();
+  await list(page).getByRole("tab", { name: /^Plans/ }).click();
+  const item = list(page).getByTestId("desk-plans").getByRole("link", { name: "APLD Swing" });
+  await expect(item).toContainText("No active price alerts · time stop 15:30");
+  await expect(item).toHaveAccessibleDescription("No active price alerts · time stop 15:30");
+});
+
 test("the Plans view lists every plan by stage, opens its thread, and is remembered in this browser", async ({ page }) => {
   const { chats } = await lab(page, PLANS);
   const threads = list(page);
@@ -378,7 +389,7 @@ test("the Plans view lists every plan by stage, opens its thread, and is remembe
   await tab.click();
   await expect(tab).toHaveAttribute("aria-selected", "true");
   const plans = threads.getByTestId("desk-plans");
-  await expect(plans.locator("section h3")).toHaveText(["Armed", "In position", "Exited this week", "Done this week"]);
+  await expect(plans.locator("section h3")).toHaveText(["Planned", "In position", "Exited this week", "Done this week"]);
   const apld = plans.getByRole("link", { name: "APLD long Day trade" });
   await expect(apld).toContainText("3.3% to entry");
   await expect(apld).toContainText("Entry 31.00 · invalidation 29.00 · time stop 15:30");
@@ -414,6 +425,42 @@ test("the Plans view fits a 375 px phone inside the Now tab", async ({ page }) =
     expect(box.x + box.width).toBeLessThanOrEqual(375);
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+});
+
+test("J uses the new conversation order at the first DOM update", async ({ page }) => {
+  const ids = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
+  const records = ids.map((id, i) => summary(id, "NBIS", "open", `2026-10-2${i + 1}T15:00:00Z`));
+  await page.route("**/copilot/main-chat", route => route.fulfill({ status: 503, json: { detail: "Unavailable" } }));
+  await lab(page);
+  await expect(tickers(page).getByRole("button", { name: /^NBIS,/ })).toBeVisible();
+  await page.route("**/copilot/investigations?*", route => route.fulfill({ json: { investigations: records } }));
+  for (const record of records) await page.route(`**/copilot/investigations/${record.id}`, route =>
+    route.fulfill({ json: { ...record, findings: null, evidence: [], transcript: [
+      { role: "user", content: "Check the count" }, { role: "assistant", content: "Record " + record.id },
+    ] } }));
+  const opened: string[] = [];
+  page.on("request", request => {
+    const id = new URL(request.url()).pathname.match(/\/copilot\/investigations\/([\da-f-]+)$/)?.[1];
+    if (id) opened.push(id);
+  });
+  // Press once when the refreshed list arrives and again when its subthreads appear.
+  await page.evaluate(() => {
+    let first = true;
+    const observer = new MutationObserver(() => {
+      if (first ? !document.querySelector('[aria-label="Show NBIS threads"]') :
+        document.querySelectorAll('ul[aria-label="NBIS threads"] a').length !== 2) return;
+      if (!first) observer.disconnect();
+      first = false;
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
+    });
+    observer.observe(document.body, { childList: true, attributes: true, subtree: true });
+  });
+  await page.clock.runFor(60_000);
+  await expect.poll(() => opened.length).toBeGreaterThan(0);
+  expect(opened[0]).toBe(ids[1]);
+  await expect.poll(() => opened.length).toBeGreaterThan(1);
+  expect(opened).toEqual([ids[1], ids[0]]);
+  await expect(page.getByText("Record " + ids[0])).toBeVisible();
 });
 
 test("the open thread is in the address: Back returns to the one before, a reload stays, and J / K walk the subthreads", async ({ page }) => {

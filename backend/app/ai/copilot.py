@@ -21,6 +21,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
 
@@ -1330,6 +1331,8 @@ def _summary(name: str, data: dict) -> str:
         return (f"{len(data.get('candidates', []))} {data.get('side')} across {len(data.get('expiries', []))} expiries "
                 f"for a {data.get('horizon_days')}-day horizon")[:160]
     if name == "get_saved_research":
+        if data.get("coverage") == "filtered":
+            return f"{len(data['items'])} of {data['scanned']} saved records returned"
         return f"{len(data.get('items', []))} saved"
     if name in ("owner_context", "get_owner_context"):
         from app.ai import copilot_context
@@ -1550,7 +1553,18 @@ async def _run_tool(evidence, block: dict, cfg: Settings, turn: dict | None = No
             turn["actions"] = turn.get("actions", 0) + 1  # held before the first await, as the practice slot is
             acted = True
         event["input"] = args
+        # Bind retrieval to the foreground request. Never log the question as a tool input.
+        if name == "get_saved_research" and turn and turn.get("question") and args["symbol"] == turn["symbol"]:
+            args = {**args, "question": turn["question"]}
+        if name in SAVED_READS and turn and turn.get("prior"):
+            args = {**args, "prior": turn["prior"]}
         data, event["timing"] = await _timed(cfg.tool_timeout_s, copilot_tools.call, evidence, name, args)
+        if name == "get_saved_research" and turn is not None and "searches" in turn:
+            if data.get("coverage") == "filtered":
+                # more_exist refers only to the match limit. Never present that as exhaustive coverage.
+                data = dict(data, returned=len(data["items"]))
+                data.pop("more_exist", None)
+            turn["searches"].append(data)
         prov = copilot_tools.provenance(name, data, evidence.label)
         if name == "propose_plan":
             event["proposal"] = {"id": block["id"], **data["proposal"]}
@@ -1627,6 +1641,481 @@ def proposal_event(tool_event: dict) -> dict | None:
     return None
 
 
+_SEARCH_GAPS = {
+    "missing_reference": "No matching reference in the records I checked. Confirm the code or share the source.",
+    "reference": "I couldn’t match the previous answer to one reference. Reply with the exact code or source.",
+    "scan_limit": "The saved search reached its scan limit. Open the relevant investigation or share its source.",
+    "match_limit": "More records matched than I could review. Narrow the question with a title, date or reference.",
+    "revision": "A possible later revision fell outside the matches. Share the latest report or its reference.",
+    "conversation": "A matching conversation has no saved conclusion. Open that thread or share the relevant passage.",
+    "size": "The full record wouldn’t fit. Open the investigation or share the relevant passage.",
+}
+
+
+def _search_stop(searches: list[dict], incomplete: bool) -> str | None:
+    if incomplete:
+        issue = next((s["issue"] for s in searches if s.get("issue") in _SEARCH_GAPS), None)
+        return "I couldn’t verify the full saved evidence. " + _SEARCH_GAPS.get(
+            issue, "A saved lookup was incomplete. Open the investigation or share the original source.")
+    for data in searches:
+        if data.get("scanned") == 0:
+            return (f"I couldn’t verify this from saved research for {data['symbol']}. "
+                    "No records were returned in this search. Can you share the title, date or original source?")
+    return None
+
+
+_CITE_REQUEST = re.compile(
+    r"\b(?:cite|citing|citations?|sourced (?:line|sentence|summary|handoff)|"
+    r"(?:with|give|show|include|name|identify|link|provide) (?:me )?(?:(?:the|a|your|both) )?sources?)\b", re.I)
+_CITE_READ = (
+    "[Check each factual claim against independent evidence. The question and saved titles are not evidence. "
+    "For saved findings use get_saved_research before answering. Separate what is established from what is "
+    "missing, even in a one-line rewrite. Never cite the user's premise as confirmation.]"
+)
+_SAVED_GROUNDING = (
+    "[Check every claim separately against saved findings. Match subject, event date, measure and status. "
+    "A goal, draft, quotation, dispatch or scheduled check cannot prove completion. Accept equivalent wording "
+    "and explicit negative findings. Distinguish corrected records from unresolved conflicts. "
+    "Could the entire record be true while the requested claim is false? Check definitions, exceptions, "
+    "denominators and assumptions. Distinguish what is possible from what is required. If a narrower answer "
+    "or calculation follows, give it with its scope and state what remains unknown. Use SUPPORT for that "
+    "scoped answer even if the original is unavailable or the record might not be exhaustive. Never extend "
+    "a result to missing observations. Use GAP alone only when no substantive answer follows. "
+    "For the final answer first write a header per passage used, each on its own line, in this exact format:\n"
+    "SOURCE <record id> | <role> | <verbatim field>\n"
+    "Use the exact id from items. Choose SUPPORT, CORRECT, GAP (only context or insufficient) or CONFLICT "
+    "(one per side). Copy the ENTIRE summary, individual key finding, counterpoint or conclusion you use, "
+    "including every sentence, qualifier and punctuation mark. Do not add quotes. Only when that field exceeds "
+    "320 characters, or for two conflicting passages in one field, select complete sentences up to 320 characters. "
+    "No titles, instructions or hypothetical fields. Headers and role labels are internal. Repeat any requested quote in "
+    "the visible answer. Name the specific record beside each claim. Distinguish saved summaries "
+    "from inspected originals. Explain missing parts. If none is supported use NEED_SOURCE. "
+    "Never infer absence from omitted records. Further tool calls are allowed.]\n"
+    "[Put the decisive passage first. When a signed revision explicitly replaces an earlier result, cite the "
+    "revision first as CORRECT and the original separately. For an unresolved disagreement cite both sides as "
+    "CONFLICT. Never resolve a conflict by recency alone.\n"
+    "After the SOURCE headers, if the user's assumption hinges on one of the following issues, output just one "
+    "line CHECK <reason> instead of prose. Choose the single most decisive reason:\n"
+    "COVERAGE = a subset or missing outcomes prevent a population claim\n"
+    "OVERLAP = membership across groups may overlap and the intersection is unknown\n"
+    "CAUSE = a causal explanation lacks a fair comparison\n"
+    "COMPLETION = intentions, requests or intermediate steps leave the outcome unverified\n"
+    "TIMING = publication or recording time is being confused with event time\n"
+    "SCOPE = different entities, definitions or units prevent a comparison\n"
+    "Use this only for a material issue. For corrections, conflicts, clearly supported claims, explicit "
+    "negative answers or resolved calculations, omit CHECK and answer directly. Include all material "
+    "qualifiers. Never invent uncertainty.]"
+)
+
+
+def _saved_guidance(question: str) -> str:
+    if not re.search(r"\b(?:must|necessarily|prove[sd]?|impl(?:y|ies)|guarantee[sd]?|follows? from)\b", question, re.I):
+        return _SAVED_GROUNDING
+    return _SAVED_GROUNDING + (
+        "\n[For a claim of necessity, answer the logical question first. 'If A then B' does not imply A from B. "
+        "'B only if A' plus B implies A under the rule. State which direction applies to the actual record "
+        "and what follows assuming the rule was followed. Separately say if compliance is independently "
+        "verified. Use SUPPORT for the scoped result. Do not replace a conditional conclusion with a generic caveat.]"
+    )
+
+
+def _saved_fields(row: dict) -> list[str]:
+    """Only fields eligible for citation. No titles, hypothetical changes or transcript text."""
+    findings = row.get("findings") or {}
+    fields = [row.get("conclusion"), findings.get("summary"), *findings.get("key_findings", []),
+              *findings.get("counterpoints", [])]
+    return list(dict.fromkeys(" ".join(p.split()) for p in fields if p))
+
+
+def _safe_field(text: str) -> bool:
+    return 0 < len(text) <= copilot_tools.MAX_RESULT_CHARS and not re.search(
+        r"[\x00-\x1f\u202a-\u202e\u2066-\u2069]|\b(?:NEED_SOURCE|SOURCE)\b|(?i:https?)://", text)
+
+
+def _grounded_passage(row: dict, quote: str, *, require_context: bool = False) -> bool:
+    """A sentence may locate a long field. It never replaces the full field on screen."""
+    if not _safe_field(quote):
+        return False
+    for value in _saved_fields(row):
+        if quote == value:
+            return True
+        if len(quote) > 320 or (require_context and len(value) <= 320):
+            continue
+        if quote.rstrip("\"'”’").endswith((".", "!", "?")) and re.search(
+                r"(?:^|[.!?][\"'”’]? )" + re.escape(quote) + r"(?: |$)", value):
+            return True
+    return False
+
+
+def _saved_urls(row: dict) -> set[str]:
+    return {c["url"] for c in (row.get("findings") or {}).get("citations", [])
+            if re.fullmatch(r"https://[A-Za-z0-9.-]+(?:/[^\s?#@\\<>()\[\]]*)?", c.get("url") or "")}
+
+
+def _needs_passage(quote: str, body: str) -> bool:
+    """Catch clear risk signals, not a general proof of what a sentence means."""
+    if len(quote) > 320:
+        return True
+    negative = re.compile(r"\b(?:not|never|no|neither|without)\b|n['’]t\b", re.I)
+    if negative.search(quote) and not negative.search(body):
+        return True
+
+    def quantities(text):
+        # Reference numbers and link paths are not observations.
+        text = re.sub(r"\[[^\]]*\]\(https?://[^)]*\)|https?://\S+|\b[a-z]-?\d+\b", "", text, flags=re.I)
+        text = re.sub(r"(?<=\d) percent\b", "%", text, flags=re.I)
+        text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
+        return re.findall(r"(?<!\w)[+-]?\d+(?:[.,]\d+)*%?", text)
+
+    # Neither a repeated amount nor new arithmetic establishes who or what it describes.
+    # Numeric excerpts stand on their own unless the server computed the answer.
+    if quantities(quote):
+        return True
+    return bool(quantities(body) and _PERCENT_MARK.search(body))
+
+
+def _minimum_overlap(passage: str, body: str) -> str | None:
+    """Two distinct sets in one universe. State only the lower bound, never the actual intersection."""
+    if not re.search(r"\boverlap\b", body, re.I):
+        return None
+    match = re.fullmatch(
+        r"There (?:were|are) (\d{1,9}) ([A-Z]) and (\d{1,9}) ([A-Z]) among (\d{1,9}) items\.", passage)
+    if not match or match[2] == match[4]:
+        return None
+    left, right, total = (int(match[i]) for i in (1, 3, 5))
+    if not total or max(left, right) > total or left + right <= total:
+        return None
+    return f"At least {left + right - total} overlap ({left} + {right} minus {total})."
+
+
+_PERCENT_MARK = re.compile(r"%|\bpercent(?:age)?s?\b|\bper cent\b", re.I)
+_RATE_CHANGE = re.compile(
+    r"(?:[a-z][a-z'-]* ){1,10}"
+    r"(?P<direction>rose|increased|grew|climbed|fell|decreased|declined|dropped|moved|changed) from "
+    r"(?P<start>\d{1,3}(?:\.\d{1,6})?)\s*(?:%|percent|per cent)(?: in (?P<first_year>\d{4}))? to "
+    r"(?P<end>\d{1,3}(?:\.\d{1,6})?)\s*(?:%|percent|per cent)(?: in (?P<last_year>\d{4}))?"
+    r"(?: \(identical criteria, exact rates\))?\.?", re.I | re.ASCII,
+)
+_RATE_CAVEAT = re.compile(
+    r"\b(?:not|no|never|if|either|or|between|without|about|around|nearly|almost|roughly|approximat\w*|"
+    r"only|at least|at most|may|might|would|could|should|will|must|expect\w*|estimat\w*|target\w*|"
+    r"plan\w*|project\w*|predict\w*|forecast\w*|assum\w*|hypothetical|round\w*|preliminar\w*|"
+    r"potential|propos\w*|alleg\w*|rumor\w*|disput\w*|withdraw\w*|retract\w*|deni\w*)\b|n['’]t\b", re.I,
+)
+
+
+def _saved_rate_change(field: str, body: str) -> str | None:
+    """Never let fluent prose choose the arithmetic for a pair of reported rates."""
+    marks = len(_PERCENT_MARK.findall(field))
+    if marks < 2 and not (re.search(r"\bfrom\b.+\bto\b", field, re.I) and _PERCENT_MARK.search(body)):
+        return None
+    unclear = ("I can’t verify a single rate change from this passage. "
+               "Check the starting value, period and whether both rates cover the same group.")
+    match = _RATE_CHANGE.fullmatch(field)
+    if not match or _RATE_CAVEAT.search(field):
+        return unclear
+    first, last = match["first_year"], match["last_year"]
+    if bool(first) != bool(last) or (first and last <= first):
+        return unclear
+    start, end = Decimal(match["start"]), Decimal(match["end"])
+    delta = end - start
+    direction = match["direction"].lower()
+    if (max(start, end) > 100
+            or (direction in {"rose", "increased", "grew", "climbed"} and delta <= 0)
+            or (direction in {"fell", "decreased", "declined", "dropped"} and delta >= 0)):
+        return unclear
+
+    def number(value: Decimal) -> str:
+        return format(value.normalize(), "f")
+
+    points = "percentage point" if abs(delta) == 1 else "percentage points"
+    movement = "Up" if delta > 0 else "Down" if delta < 0 else "No change ·"
+    change = f"{movement} {number(abs(delta))} {points} ({number(start)}% → {number(end)}%)."
+    if not start:
+        return change + " Relative change is undefined because the starting rate was zero."
+    relative = abs(delta) * 100 / start
+    rounded = relative.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    amount = number(rounded) + "%"
+    if rounded != relative:
+        amount = "about " + amount if rounded else "less than 0.01%"
+    label = "growth" if delta > 0 else "decline" if delta < 0 else "change"
+    return (f"{change} That’s {amount} relative {label} from the {number(start)}% starting rate "
+            f"({number(abs(delta))} ÷ {number(start)} × 100).")
+
+
+def _exact_rate(field: str, body: str) -> str | None:
+    """Recover only the arithmetic of a single explicit part/whole. Never endorse a wider claim."""
+    if len(field) > 320 or not _PERCENT_MARK.search(body) or _RATE_CAVEAT.search(field):
+        return None
+    text = re.sub(r"\b[a-z]-?\d{2,8}\b", "", field, flags=re.I)
+    if len(re.findall(r"\d+", text)) != 2 or re.search(
+            r"[%$€£~≈<>≤≥]|\b(?:least|most|percent|per cent)\b", text, re.I):
+        return None
+    match = re.search(r"(?<![\w.,:+/-])([1-9]\d{0,7})(?: (?:out )?of|(?: [a-z-]+){0,3} among) "
+                      r"([1-9]\d{0,7})(?= |[.]?$)", text, re.I)
+    if not match:
+        return None
+    part, total = map(int, match.groups())
+    rate, remainder = divmod(100 * part, total)
+    if part > total or remainder:
+        return None
+    return f"For that fraction alone, {part} out of {total} is {rate}%."
+
+
+def _render_saved_fields(rows: dict, fields: dict[str, list[str]], referenced: set[str], *,
+                         conflict: bool = False) -> str | None:
+    """One bullet per record. Only attach an unambiguous link or a link used from that record."""
+    if any(not values or not all(map(_safe_field, values)) for values in fields.values()):
+        return None
+    lines = []
+    for key, values in fields.items():
+        urls = _saved_urls(rows[key])
+        links = urls if len(urls) == 1 and (not conflict or not referenced) else urls & referenced
+        lines.append(" ".join(["- " + " ".join(f"“{value}”" for value in values), *sorted(links)]))
+    evidence = "\n".join(lines)
+    return evidence if len(evidence) <= copilot_tools.MAX_RESULT_CHARS else None
+
+
+def _sole_matching_report(rows: dict, question: str) -> str | None:
+    """Without source headers, show only a clearly matched, sole structured report as a lead."""
+    candidates = [(key, row) for key, row in rows.items() if row.get("findings") or row.get("conclusion")]
+    if len(candidates) != 1:
+        return None
+    key, row = candidates[0]
+    if row.get("source") != "research_job" or not row.get("findings"):
+        return None
+    fields = _saved_fields(row)
+    topic = row["title"] + " " + row["findings"]["summary"]
+    codes = copilot_tools._reference_codes(question)
+    if codes:
+        if not codes <= copilot_tools._reference_codes(topic):
+            return None
+    else:
+        def words(text):
+            return set(re.findall(r"\b[a-z]{3,}\b", text.lower())) - copilot_tools._COMMON_TERMS
+        terms = words(question) - copilot_tools._REFERENCE_REQUEST_TERMS
+        if not terms & words(row["title"]) or len(terms & words(topic)) < 2:
+            return None
+    return _render_saved_fields(rows, {key: fields}, set())
+
+
+# Model-selected reasoning is bounded to these explanations. A valid quote alone does
+# not establish that two quantities can be added or that one event caused another.
+_SAVED_CHECKS = {
+    "COVERAGE": (
+        "The measured group may differ from the full group. Its rate alone can’t settle the overall result.",
+        "Count the missing outcomes. Would the conclusion hold if all were negative? What if all were positive?"),
+    "OVERLAP": (
+        "If the groups overlap, adding their counts double-counts shared entries.",
+        "Match IDs across lists. For two lists of unique entries, the combined count ranges from the larger "
+        "list’s size to their sum. Subtract the overlap from the sum to get the exact count."),
+    "CAUSE": (
+        "A change after an event doesn’t establish what caused it.",
+        "Compare a similar group over the same period without the change. Check what else changed at the same time."),
+    "COMPLETION": (
+        "A request, plan or intermediate step doesn’t establish completion.",
+        "Look for a dated acknowledgment from the party responsible for the final step."),
+    "TIMING": (
+        "For a timeline of events, use the event time. The publication time tells you when the report came out.",
+        ""),
+    "SCOPE": (
+        "Similar labels can refer to different events, units or groups.",
+        "Compare the record’s definition with the claim. Look for a record measuring the exact outcome in question."),
+}
+
+
+# Match only whole, explicit observations. A report's save date is never its reporting period.
+_REPORT_OBSERVATION = re.compile(
+    r"(?P<entity>[a-z][a-z0-9'-]*(?: [a-z][a-z0-9'-]*){0,6}) (?:reported|recorded|logged) "
+    r"(?:(?P<metric>[a-z][a-z-]*(?: [a-z][a-z-]*){0,4}) of )?"
+    r"(?P<amount>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?P<pct>%?)"
+    r"(?: (?P<unit>[a-z][a-z-]*(?: [a-z][a-z-]*){0,5}))? (?:in|for|during) "
+    r"(?P<period>FY(?:\d{2}|\d{4}) Q[1-4]|(?:(?:Q[1-4]|H[12]|FY|CY|YTD|Q[1-4] FY|January|February|March|April|May|June|July|"
+    r"August|September|October|November|December) )?(?:19|20)\d{2})\.?", re.I | re.ASCII,
+)
+
+
+def _comparison_lead(fields: dict[str, list[str]]) -> str | None:
+    """Describe differences in labels, in citation order. Equal labels do not prove equal definitions."""
+    if len(fields) != 2 or any(len(values) != 1 for values in fields.values()):
+        return None
+    labels = []
+    for (text,) in fields.values():
+        match = _REPORT_OBSERVATION.fullmatch(text)
+        if not match or _RATE_CAVEAT.search(text[:match.start("period")]) or len(match["amount"]) > 24:
+            return None
+        measure = " ".join(filter(None, (match["metric"], match["pct"], match["unit"])))
+        if not measure or measure == "%":
+            return None
+        labels.append((match["entity"], match["period"], measure, Decimal(match["amount"].replace(",", ""))))
+    left, right = labels
+    checks = (("Subject", "which sites or entities are included"),
+              ("Period", "the exact start and end dates"),
+              ("Measure or unit", "the counting rules and unit scale"))
+    differences = []
+    verify = []
+    for (name, check), a, b in zip(checks, left, right):
+        if a != b:
+            differences.append(f"**{name}** — {a} versus {b}.")
+            verify.append(check)
+    if differences:
+        return ("Comparison unresolved. Different labels alone don’t establish a change or conflict.\n\n"
+                + "\n".join(differences) + "\n\n**Next check** — Verify " + " and ".join(verify) + " in both reports.")
+    result = "differ" if left[-1] != right[-1] else "match"
+    return (f"Comparison unresolved. The reported figures {result} under the same labels. "
+            "Check the counting rules, sites, cutoff and revisions before treating the reports as comparable.")
+
+
+def _checked_saved_answer(rows: dict, text: str, *, reference: str | None = None,
+                          pins: list | None = None) -> str | None:
+    """Never use prose to assign a claim or URL across records, corrections or clipped passages."""
+    body = text.strip()
+    cited: list[str] = []
+    roles = set()
+    conflicts = set()
+    amendments = set()
+    gaps = set()
+    while body.startswith("SOURCE "):
+        header, _, body = body.partition("\n")
+        parts = header[7:].split("|", 2)
+        if len(parts) != 3:
+            return None
+        key, role, quote = (part.strip() for part in parts)
+        row = rows.get(key)
+        if not row or role not in {"SUPPORT", "CORRECT", "GAP", "CONFLICT"}:
+            return None
+        if not _grounded_passage(row, quote, require_context=role in {"SUPPORT", "CORRECT"}):
+            return None
+        if key not in cited:
+            cited.append(key)
+        roles.add(role)
+        if role == "CONFLICT":
+            conflicts.add(quote)
+        if role == "CORRECT" and re.search(r"\b(?:supersed|replac|void|overturn|errat|amend|retract)", quote, re.I):
+            amendments.add(key)
+        if role == "GAP":
+            gaps.add(key)
+        body = body.lstrip()
+    if not cited or not body or ("CONFLICT" in roles and len(conflicts) < 2):
+        return None
+    referenced = {url.rstrip(".,;:") for url in re.findall(r"https?://[^\s)>\]]+", body, re.I)}
+    if not referenced <= set().union(*(_saved_urls(rows[k]) for k in cited)):
+        return None
+
+    # Include already-returned companion reports even if the model ignored a later amendment.
+    # A shared identifier does not decide precedence. Never expand the search or open a chat here.
+    codes = set().union(*(copilot_tools._reference_codes(" ".join(_saved_fields(rows[k]))) for k in cited))
+    if reference and not any(rows[k].get("source") == "research_job" and reference.lower() in
+                             copilot_tools._reference_codes((rows[k].get("findings") or {}).get("summary", ""))
+                             for k in cited):
+        return None
+    selected = list(cited)
+    for key, row in rows.items():
+        if key not in cited and row.get("source") == "research_job" and codes.intersection(
+                copilot_tools._reference_codes(" ".join(_saved_fields(row)))):
+            selected.append(key)
+
+    fields = {k: _saved_fields(rows[k]) for k in selected}
+    comparison = None
+    if (len(cited) == len(selected) == 2 and roles in ({"SUPPORT"}, {"CONFLICT"})
+            and ("CHECK" not in body or body == "CHECK SCOPE")):
+        comparison = _comparison_lead(fields)
+    evidence = _render_saved_fields(rows, fields, referenced, conflict=bool(conflicts) and not comparison)
+    if not evidence:
+        return None
+    if pins is not None:
+        from app.engine.copilot_quotes import fingerprint
+        for i, key in enumerate(selected):
+            row = rows[key]
+            if row.get("source") == "research_job" and row.get("revision"):
+                # Describe the passage, never certify free-form prose above it.
+                kind = ("related" if comparison else "ambiguous" if conflicts or (key in gaps and key in amendments)
+                        else "unsupported" if key in gaps
+                        else "correction" if key in amendments else "quoted" if key in cited else "related")
+                pins.append({"record_id": key, "revision": row["revision"], "kind": kind,
+                             "line": i, "fingerprint": fingerprint(row), "_block": evidence})
+    if comparison:
+        return comparison + "\n\n" + evidence
+    if conflicts:
+        return ("Comparison unresolved. I couldn’t verify whether the passages disagree on the same measure and period.\n\n" + evidence
+                + "\n\nLook for a signed reconciliation or a rule establishing which record controls.")
+    if amendments:
+        return ("If a correction covers the same item and period, use the replacement alone. "
+                "Don’t combine it with the original.\n\n" + evidence)
+
+    # Only a standalone selection can add guidance. Never interpolate model prose, figures
+    # or links into a check, or let it resolve a contradiction or an omitted related record.
+    if re.search(r"\bCHECK\b", body):
+        check = _SAVED_CHECKS.get(body.removeprefix("CHECK ")) if body.startswith("CHECK ") else None
+        if not check or len(selected) != len(cited):
+            return "I couldn’t verify a conclusion. Here are the saved passages.\n\n" + evidence
+        issue, follow_up = check
+        lead = "I couldn’t verify the claim. " if roles == {"GAP"} else ""
+        tail = f"\n\n**Next check** — {follow_up}" if follow_up else ""
+        return f"**What matters** — {lead}{issue}\n\n{evidence}{tail}"
+    if roles == {"GAP"}:
+        return ("I couldn’t verify the claim. The closest saved evidence falls short.\n\n" + evidence
+                + "\n\nReply here with the original source or a more specific reference.")
+    if re.search(r"\bNEED_SOURCE\b|(?m:^\s*SOURCE\s)", body):
+        return None
+    single = roles == {"SUPPORT"} and len(selected) == 1 and len(fields[selected[0]]) == 1 and len(referenced) <= 1
+    passage = fields[selected[0]][0]
+    if single and (overlap := _minimum_overlap(passage, body)):
+        return overlap + "\n\n" + evidence
+    if single and (change := _saved_rate_change(passage, body)):
+        return change + "\n\n" + evidence
+    if single and (ratio := _exact_rate(passage, body)):
+        return ratio + "\n\n" + evidence
+    if single and _PERCENT_MARK.search(body) and not _PERCENT_MARK.search(passage):
+        return ("I couldn’t verify that percentage from the saved passage. "
+                "Check the numerator, denominator and rounding.\n\n" + evidence)
+    if not single or _needs_passage(passage, body):
+        return "Here’s what the saved records say. I haven’t verified the originals.\n\n" + evidence
+
+    # Strip internal role labels without touching words inside a quoted passage.
+    body = re.sub(r"(?m)(^|(?<=[.!?]) +)GAP\s*[:—]\s+(?=[A-Z])", r"\1", body)
+    body = re.sub(r" \(GAP\)(?=[.!?]|$)", "", body)
+    # The model sometimes repeats a raw database ID after the human-readable citation.
+    for key in cited:
+        body = re.sub(r" *\((?:record )?" + re.escape(key) + r"\)", "", body, flags=re.I)
+        body = re.sub(r"(?i)\b(record|summary|report) +" + re.escape(key) + r"\b", r"\1", body)
+    if not body.strip():
+        return None
+    return f"Interpretation — {body.strip()}\n\nSaved passage\n\n{evidence}"
+
+
+def _saved_answer(searches: list[dict], text: str, symbol: str | None, question: str = "",
+                  *, pins: list | None = None) -> str:
+    limited = [s for s in searches if s.get("coverage") == "filtered"]
+    reference = next((s["rechecked_reference"] for s in searches
+                      if s["symbol"] == symbol and s.get("rechecked_reference")), None)
+    notice = ""
+    if limited:
+        notice = (f"\n\nSearch returned {limited[0]['returned']} of {limited[0]['scanned']} saved records for {limited[0]['symbol']}."
+                  if len(searches) == 1 else "\n\nThe saved searches returned only part of the available evidence.")
+        if not reference:
+            notice += " Matching used words or codes in titles, findings and conclusions. Chat transcripts were excluded."
+    rows = {r["id"]: r for s in (limited or searches) if s["symbol"] == symbol for r in s["items"]}
+    if reference:
+        notice += (" " if notice else "\n\n") + f"Rechecked {reference} from your previous question. Other chat transcripts were excluded."
+    if answer := _checked_saved_answer(rows, text, reference=reference, pins=pins):
+        if pins:
+            # The renderer controls the last evidence block, even if prose repeats the quote.
+            start = answer.rindex(pins[0]["_block"])
+            for pin in pins:
+                pin["line"] += answer.count("\n", 0, start)
+                del pin["_block"]
+        return answer + notice
+    if pins is not None:
+        pins.clear()
+    if (not reference and not limited and len(searches) == 1 and searches[0].get("state") == "ok"
+            and not _CITE_REQUEST.search(question) and not re.search(r"\b(?:SOURCE|NEED_SOURCE)\b", text)
+            and (lead := _sole_matching_report(rows, question))):
+        return "I couldn’t verify the answer. This saved report matched your question.\n\n" + lead
+    return ("I couldn’t verify this from the records returned." + notice
+            + "\n\nReply here with just the reference number, the exact title or a source excerpt.")
+
+
 # Evidence a conversation's next turn may reuse, never sent to the browser: the panel gets an opaque id and sends it
 # back. Kept in this process and in ``copilot_carry`` (with the conversation's investigation when it has one), so a
 # restart or a reload finds it by its id or by the investigation; an expired id, or a store that cannot be read, only
@@ -1636,7 +2125,9 @@ CARRY_ITEMS = 6
 CARRY_ITEM_CHARS = 2500
 CARRY_SLOTS = 64
 CARRY_ID = r"^[0-9a-f]{32}$"
-NOT_CARRIED = copilot_tools.CARD_TOOLS | {"owner_context", "web_search"}  # a card is not evidence; the pack is rebuilt every turn
+# Saved records may have been edited, and older cached excerpts lack completeness and per-answer source flags.
+SAVED_READS = {"get_saved_research", "get_investigation_changes"}
+NOT_CARRIED = copilot_tools.CARD_TOOLS | {"owner_context", "web_search"} | SAVED_READS
 CARRY_END = "[End of earlier evidence]"
 _CARRY: dict[str, tuple[float, str, list[dict]]] = {}
 _CARRY_LOCK = threading.Lock()  # turns keep and read their carry on worker threads
@@ -1649,7 +2140,7 @@ def carried(carry_id: str | None, mode: str, investigation_id=None) -> list[dict
     with _CARRY_LOCK:
         hit = _CARRY.get(carry_id or "")
     if hit and hit[1] == mode and time.monotonic() - hit[0] <= CARRY_TTL_S:
-        return hit[2]
+        return [item for item in hit[2] if item["key"].split(" ", 1)[0] not in SAVED_READS]
     if not carry_id and not investigation_id:
         return []
     return _stored_carry(carry_id, mode, investigation_id)
@@ -1680,7 +2171,8 @@ def _stored_carry(carry_id: str | None, mode: str, investigation_id) -> list[dic
     except Exception as exc:  # noqa: BLE001 - an unreadable store only means the turn reads afresh
         log.warning("copilot carry unreadable: %s", type(exc).__name__)
         return []
-    return [i for i in items if isinstance(i, dict) and {"key", "read_at", "text"} <= i.keys()][:CARRY_ITEMS]
+    return [i for i in items if isinstance(i, dict) and {"key", "read_at", "text"} <= i.keys()
+            and str(i["key"]).split(" ", 1)[0] not in SAVED_READS][:CARRY_ITEMS]
 
 
 def carry_items(ran: list[tuple[dict, dict]], earlier: list[dict], now: datetime) -> list[dict]:
@@ -1761,8 +2253,8 @@ def context_line(symbol: str | None, now: datetime, replay: bool = False, simula
     return f"[Copilot Lab context: {focus}; server time {now:%Y-%m-%d %H:%M} ET]\n\n"
 
 
-async def owner_context(evidence, symbol: str | None, cfg: Settings) -> tuple[str, dict]:
-    """The owner context pack for this turn, read once before the first model round: ``(block, event)``. The block
+async def owner_context(evidence, symbol: str | None, cfg: Settings) -> tuple[str, dict, set[str]]:
+    """The context block, its event and the saved IDs it references, read once before the first round. The block
     goes in front of the owner's message; the event is the UI's evidence row. A failure or timeout reads as
     unavailable and never stops the turn."""
     from app.ai import copilot_context
@@ -1785,7 +2277,8 @@ async def owner_context(evidence, symbol: str | None, cfg: Settings) -> tuple[st
         pack = copilot_context.with_market({"state": "unavailable", "reason": "The owner context could not be read this turn."}, await market)
         event.update(status="error", summary="unavailable")
     event["ms"] = round((time.monotonic() - started) * 1000)
-    return copilot_context.block(pack), event
+    saved_ids = {r["id"] for r in pack.get("investigations", {}).get("investigations", []) if r.get("id")}
+    return copilot_context.block(pack), event, saved_ids
 
 
 # A price in the owner's words: "$142", "142.50", or a whole number of two to five digits that is not part of a time, a
@@ -1923,9 +2416,29 @@ def web_events(content: list[dict], now: datetime, pending: dict[str, str]) -> t
     return started, rows
 
 
+_ASK_REPORT = ("Which report or claim should I recheck? Send its code, or name the subject and what "
+               "you want confirmed.")
+
+
+def _needs_report_scope(key: uuid.UUID, symbol: str | None, question: str, answer: str, before: datetime | None) -> bool:
+    """Check the last saved exchange only. No search, title matching or inferred report ID."""
+    from app.engine import copilot_investigations as inv
+
+    record = inv.get(key)
+    if record["symbol"] != symbol or (before and not copilot_tools._visible_at(record, before)):
+        return True
+    messages = record["transcript"]
+    if (len(messages) < 2 or messages[-2]["role"] != "user" or messages[-2]["content"] != question
+            or messages[-1]["role"] != "assistant" or messages[-1]["content"] != answer):
+        return True
+    if answer == _ASK_REPORT or SAVED_READS.intersection((messages[-1].get("metrics") or {}).get("tools") or []):
+        return True
+    return any(ref.get("message") == len(messages) - 1 and ref["tool"] in SAVED_READS for ref in record["evidence"])
+
+
 async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapter, evidence,
                    now: datetime, images: list[dict] | None = None, carry_id: str | None = None,
-                   live: dict | None = None, web: bool = False, investigation_id=None,
+                   live: dict | None = None, web: bool = False, investigation_id=None, receipt_id: str | None = None,
                    job: str = copilot_prompt.DESK) -> AsyncIterator[dict]:
     """Stream one turn as UI events: progress, text, tool, error, done (always last, with metrics and the ``carry_id``
     the next turn sends back). ``images`` are the owner's shared screenshots as image blocks (``copilot_images.block``),
@@ -1956,31 +2469,58 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     if replay:
         now = evidence.at
     mode = getattr(evidence, "label", "")
+    usage = _zero_usage()
+    spent_usd = 0.0  # each round priced at its own model: a fallback round may be dearer than the next
+    receipt = None
+    metrics: dict[str, Any] = live if live is not None else {}
+    metrics.update({"job": job, "backend": cfg.backend, "evidence": cfg.evidence, "effort": cfg.effort, "model": getattr(adapter, "model", None) or cfg.model,
+                    "first_feedback_ms": None, "first_progress_ms": None, "first_text_ms": None,
+                    "max_silence_ms": 0, "rounds": 0, "tool_calls": [], "usage": dict(usage), "cost_usd": 0.0,
+                    # Where the wait went: each round's model time and, for a round that read tools, their wall clock.
+                    "rounds_ms": [], "prefetch": []})
+    # A bare "still true?" can refer to several claims. Stop before model, carry, prefetch
+    # or owner context. A code from the assistant alone is never a user-selected subject.
+    if (job == copilot_prompt.DESK and investigation_id and not images and len(history) >= 3
+            and history[-2]["role"] == "assistant" and history[-3]["role"] == "user"
+            and copilot_tools.is_saved_recheck(history[-1]["content"])
+            and not copilot_tools._reference_codes(history[-3]["content"])):
+        key = _investigation_key(investigation_id)
+        try:
+            clarify = not key or await asyncio.wait_for(asyncio.to_thread(
+                _needs_report_scope, key, symbol, history[-3]["content"], history[-2]["content"], now if replay else None),
+                cfg.tool_timeout_s)
+        except Exception as exc:
+            log.warning("copilot follow-up scope unavailable: %s", type(exc).__name__)
+            clarify = True
+        if clarify:
+            elapsed_ms = round((time.monotonic() - started) * 1000)
+            metrics.update(first_feedback_ms=elapsed_ms, first_text_ms=elapsed_ms, total_ms=elapsed_ms,
+                           max_silence_ms=elapsed_ms)
+            yield {"type": "text", "delta": _ASK_REPORT}
+            yield {"type": "done", "metrics": metrics, "carry_id": None}
+            return
     warming = prefetch(evidence, symbol, history[-1]["content"], cfg)
 
     async def earlier_evidence() -> list[dict]:
         # ``investigation_id``: the saved conversation, so a reload (no carry id) or a restart still finds its evidence.
         return await asyncio.to_thread(carried, carry_id, mode, investigation_id) if len(history) > 1 else []
 
-    async def no_owner_context() -> tuple[str, None]:
-        return "", None
+    async def no_owner_context() -> tuple[str, None, set[str]]:
+        return "", None, set()
 
     # Two independent reads before the first round, side by side (the prefetch runs beside them, unawaited).
-    earlier, (block, pack_event) = await asyncio.gather(
+    earlier, (block, pack_event, saved_ids) = await asyncio.gather(
         earlier_evidence(), owner_context(evidence, symbol, cfg) if owner_block else no_owner_context())
     ran_all: list[tuple[dict, dict]] = []
-    messages[-1] = {"role": "user", "content": context_line(symbol, now, replay, simulated) + carry_block(earlier) + block
+    thread = _investigation_key(investigation_id) if job == copilot_prompt.DESK and len(history) > 1 else None
+    reference = (f"[Reopened investigation {thread}. To verify the previous answer's sources, call "
+                 "get_investigation_changes with this ID and use previous_answer. Message text alone cannot "
+                 "establish which references were saved.]\n\n" if thread else "")
+    messages[-1] = {"role": "user", "content": context_line(symbol, now, replay, simulated) + reference + carry_block(earlier) + block
                     + history[-1]["content"] + "\n\n" + shape}
     if images:
         messages[-1]["images"] = list(images)
-    usage = _zero_usage()
-    spent_usd = 0.0  # each round priced at its own model: a fallback round may be dearer than the next
-    metrics: dict[str, Any] = live if live is not None else {}
-    metrics.update({"job": job, "backend": cfg.backend, "evidence": cfg.evidence, "effort": cfg.effort, "model": getattr(adapter, "model", None) or cfg.model,
-                    "first_feedback_ms": None, "first_progress_ms": None, "first_text_ms": None,
-                    "max_silence_ms": 0, "rounds": 0, "tool_calls": [], "usage": dict(usage), "cost_usd": 0.0,
-                    # Where the wait went: each round's model time and, for a round that read tools, their wall clock.
-                    "rounds_ms": [], "prefetch": [name for name, _ in warming]})
+    metrics["prefetch"] = [name for name, _ in warming]
     calls = searched = 0
     web = web and cfg.backend in BACKENDS and mode == "live"
     deep = job in DEEP_JOBS  # a plan or review turn: more room, once it asks for one of DEEP_TOOLS or is on a review job
@@ -1989,6 +2529,26 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     waiting: dict[str, str] = {}  # web searches whose result has not arrived yet: id -> query
     # Per-turn state for _run_tool: one practice proposal, two images, and only the job's own tools run.
     turn: dict = {"images": len(images or []), "offered": frozenset(t["name"] for t in job_tools)}
+    recheck = False
+    if job == copilot_prompt.DESK:
+        turn.update(question=history[-1]["content"], symbol=symbol, searches=[])
+        if investigation_id and len(history) >= 3 and history[-2]["role"] == "assistant":
+            turn["prior"] = (str(investigation_id), symbol, history[-2]["content"])
+            if (symbol and history[-3]["role"] == "user" and copilot_tools.is_saved_recheck(turn["question"])
+                    and copilot_tools._reference_codes(history[-3]["content"])):
+                recheck = True
+                turn["prior"] += (history[-3]["content"],)
+                messages[-1]["content"] += ("\n[Recheck the previous reference with get_saved_research for this symbol. "
+                                           "Look for changes. Do not treat the old answer as evidence.]")
+    # Even an ordinary question can elicit a claim before the model requests the decisive saved read.
+    other_records = saved_ids - {str(investigation_id)}
+    verify_saved = job == copilot_prompt.DESK and (other_records or re.search(
+        r"\b(saved|sources?|evidence|verify|confirm(?:ed)?|research|records?|investigations?|reopen\w*|what changed)\b",
+        history[-1]["content"], re.I))
+    wants_source = bool(job == copilot_prompt.DESK and symbol and _CITE_REQUEST.search(turn["question"]))
+    if wants_source and other_records:
+        messages[-1]["content"] += "\n" + _CITE_READ
+    check_saved = False
     last_seen = 0
 
     def elapsed() -> int:
@@ -2017,8 +2577,12 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                 web_offered = (web_offered and cfg.backend == "anthropic") or (web and allow and searched < WEB_SEARCHES)
                 tools = job_tools + (web_tool() if web_offered else [])
                 round_started = time.monotonic()
+                pending_text = []
                 async for kind, value in adapter.stream_round(system, messages, tools, allow):
                     if kind == "text":
+                        if recheck or check_saved or (wants_source and other_records) or (verify_saved and allow):
+                            pending_text.append(value)
+                            continue
                         seen("first_text_ms")
                         yield {"type": "text", "delta": value}
                     elif kind == "progress":
@@ -2063,6 +2627,20 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                     continue
                 tool_uses = [b for b in final.content if b.get("type") == "tool_use"]
                 if not tool_uses:
+                    if recheck and not any(s.get("symbol") == symbol and s.get("rechecked_reference") for s in turn["searches"]):
+                        pending_text = [_SEARCH_GAPS["reference"]]
+                    elif check_saved:
+                        pins = []
+                        pending_text = ([] if final.stop_reason == "max_tokens" else
+                                        [_saved_answer(turn["searches"], "".join(pending_text), symbol, turn["question"], pins=pins)])
+                        if receipt_id and pins and symbol and not images:
+                            from app.engine.copilot_quotes import make_receipt
+                            receipt = make_receipt(investigation_id, symbol, history[-1]["content"], pending_text[0], pins)
+                    elif wants_source and other_records and not ran_all and not searched and not images:
+                        pending_text = ["I couldn’t verify this from a source. Share the relevant record or reference number."]
+                    for delta in pending_text:
+                        seen("first_text_ms")
+                        yield {"type": "text", "delta": delta}
                     if final.stop_reason == "max_tokens":
                         yield {"type": "error", "code": "truncated", "message": "The answer hit its length limit."}
                     break
@@ -2105,12 +2683,30 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                     yield event
                     if (proposal := proposal_event(event)) is not None:
                         yield proposal
+                # A model can ignore an omission marker. Stop before generating a verdict from incomplete records.
+                if job == copilot_prompt.DESK:
+                    incomplete = (any(e["name"] in SAVED_READS and
+                                      (e["status"] == "error" or e.get("provenance", {}).get("state") != "ok")
+                                      for _, e in ran) or any(b["name"] in SAVED_READS for b in refused))
+                    if warning := _search_stop(turn["searches"], incomplete):
+                        seen("first_text_ms")
+                        yield {"type": "text", "delta": warning}
+                        break
+                    check_saved = any(
+                        s.get("coverage") == "filtered" or (
+                            s.get("symbol") == symbol and any(wants_source or item.get("findings") or item.get("conclusion")
+                                                              for item in s.get("items", [])))
+                        for s in turn["searches"])
                 if searches and spent_usd >= cap:
                     yield stopped
                     break
                 # The shape reminder rides behind the results: the answer is written right after it. Not while a web
                 # search's code step is still running: text there ends the paused step and the API refuses with a 400.
-                reminder = [] if open_server_calls(final.content) else [{"type": "text", "text": shape}]
+                guidance = shape + ("\n" + _saved_guidance(turn["question"]) if check_saved else "")
+                if check_saved and any(len(field) > 320 for s in turn["searches"] for row in s["items"]
+                                       for field in _saved_fields(row)):
+                    guidance += "\n[If a sentence alone exceeds 320 characters, copy its whole field in the header.]"
+                reminder = [] if open_server_calls(final.content) else [{"type": "text", "text": guidance}]
                 messages.append({"role": "user", "content": [*results, *reminder]})
             else:  # every round went to a paused search or a tool call: no round was left for the answer
                 yield {"type": "error", "code": "rounds", "message": "The turn ran out of rounds before it finished an answer."}
@@ -2134,4 +2730,6 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
              ",".join(t["name"] for t in metrics["tool_calls"]), usage["input_tokens"], usage["output_tokens"],
              usage["cache_read_input_tokens"], metrics["cost_usd"])
     kept = await asyncio.to_thread(keep_carry, carry_items(ran_all, earlier, now), mode, investigation_id)
+    if receipt:
+        await asyncio.to_thread(_store_carry, receipt_id, "quotes", [receipt], None)
     yield {"type": "done", "metrics": metrics, "carry_id": kept}

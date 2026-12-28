@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AUTO_WEEK_REVIEW_TITLE, answerParts, asOfText, verdictPending, copilotStatus, pickedModel, rememberModel, PROVIDER_CHANGED, createInvestigation, fromSaved, getInvestigation, getPractice, listInvestigations, saveOutcome, saveRating, streamTurn, toSaved, planOrigin, updateInvestigation, whatChangedPrompt, IMAGE_PREFILL, MAX_IMAGES, imageUrl, spokenText, uploadImage,
+  AUTO_WEEK_REVIEW_TITLE, answerParts, asOfText, evidenceWarning, verdictPending, copilotStatus, pickedModel, rememberModel, PROVIDER_CHANGED, createInvestigation, fromSaved, getInvestigation, getPractice, listInvestigations, saveOutcome, saveRating, streamTurn, toSaved, planOrigin, updateInvestigation, whatChangedPrompt, IMAGE_PREFILL, MAX_IMAGES, imageUrl, spokenText, uploadImage,
   type Compare, type CopilotStatus, type LinkOrigin, type Findings, type Investigation, type InvestigationSummary, type LabMessage, type LevelHistory, type Proposal, type ProposalOutcome, type Rating, type ToolEvent, type TradePlan, type TurnMetrics, type OptionCandidates, type DrawnPlan,
   appendMainExchange, mainPlanThread, openDailyMain, tradePlanLine, BRIEFING_TITLE, historyAnswer, INTERRUPTED, type TurnSource,
 } from "@/lib/copilot";
@@ -19,6 +19,9 @@ import ProposalCard from "@/components/copilot/ProposalCard";
 import DeskActionCard from "@/components/copilot/DeskActionCard";
 import PaperOrderCard from "@/components/copilot/PaperOrderCard";
 import { markArrived } from "@/lib/deskAction";
+import ResearchLibrary from "./ResearchLibrary";
+import PastReviews from "./PastReviews";
+import ResearchReview, { passages, passageLabels, revisionWarning } from "./ResearchReview";
 import ResearchDeeper from "@/components/copilot/ResearchDeeper";
 import { DayRead } from "@/components/copilot/DayRead";
 import { DeskRead } from "@/components/copilot/DeskRead";
@@ -33,7 +36,7 @@ import { cn } from "@/lib/utils";
 const CURRENT_KEY = "tradejournal.copilot-lab.current.v2";
 /** The New York day it was last open: the desk reopens it that day only; the next day starts on Main. */
 const CURRENT_DAY_KEY = "tradejournal.copilot-lab.current-day.v1";
-type Current = Pick<Investigation, "id" | "revision" | "title" | "status" | "conclusion" | "source" | "findings" | "created_at" | "main_day" | "main_at_capacity" | "message_count">;
+type Current = Pick<Investigation, "id" | "symbol" | "revision" | "title" | "status" | "conclusion" | "source" | "findings" | "created_at" | "main_day" | "main_at_capacity" | "message_count">;
 export const remember = (id: string | null) => {
   try {
     if (id) { window.localStorage.setItem(CURRENT_KEY, id); window.localStorage.setItem(CURRENT_DAY_KEY, nyDay()); }
@@ -48,7 +51,6 @@ const why = (error: unknown, fallback: string) =>
 // The picker may finish after its chart dock is closed. A remounted editor can join the same upload.
 const uploads = new Map<string, Promise<void>>();
 const MAX_CHARS = 4000, MAX_MESSAGES = 23, MAX_TOTAL = 38_000;
-const UNAVAILABLE = new Set(["off", "unavailable", "failed", "error", "ungrouped", "not_configured"]);
 const TOOL_LABEL: Record<string, string> = {
   get_group_comparison: "Group comparison", get_peer_moves: "Peer moves", get_symbol_news: "News",
   get_symbol_events: "Earnings", get_quotes: "Quotes", get_saved_research: "Saved research", propose_plan: "Proposal", desk_action: "Desk action", draft_paper_order: "Paper order", get_investigation_changes: "What changed",
@@ -229,19 +231,58 @@ function RateAnswer({ rating, onRate, ask, small = false, children }: { rating?:
   );
 }
 
+function PassageSources({ message }: { message: LabMessage }) {
+  if (!message.claims?.length) {
+    return message.tools?.some(t => t.name === "get_saved_research") ?
+      <p className="mt-2 text-xs text-muted-foreground">No verified passage revision for this answer.</p> : null;
+  }
+  const lines = message.content.split("\n");
+  return (
+    <div className="mt-3 space-y-1 border-l border-border pl-3 text-xs" aria-label="Saved passages">
+      {message.claims.map(pin => {
+        const quote = lines[pin.line];
+        if (!quote?.startsWith("- “")) return null;
+        const warning = pin.state !== "unchanged";
+        const status = revisionWarning(pin);
+        return (
+          <details key={pin.line} className="group" data-testid="passage-source">
+            <summary className="cursor-pointer py-1 text-muted-foreground hover:text-foreground">
+              <span className="text-foreground">{passageLabels[pin.kind]}</span> · revision {pin.revision}
+              {warning && <span className="text-amber-300"> · {status}</span>}
+              <span className="mt-1 block truncate group-open:hidden">{quote.slice(2).split(" https://")[0]}</span>
+            </summary>
+            <div className="mb-2 break-words rounded bg-muted/40 p-2 leading-relaxed">
+              <p className="whitespace-pre-wrap">{quote.slice(2)}</p>
+              <p className="mt-1 break-all text-muted-foreground">Research record {pin.record_id} · revision {pin.revision}</p>
+              <p className="text-muted-foreground">Saved passage only. {warning ? "Recheck the source before relying on it." : "This does not verify the interpretation."}</p>
+            </div>
+          </details>
+        );
+      })}
+    </div>
+  );
+}
+
 function Sources({ tools, metrics }: { tools: ToolEvent[]; metrics?: TurnMetrics }) {
   const read = tools.filter(tool => tool.name !== "propose_plan" && tool.name !== "desk_action" && tool.name !== "draft_paper_order"); // a card is not a source
   if (!read.length && !metrics) return null;
-  const missing = (tool: ToolEvent) => tool.status === "error" || UNAVAILABLE.has(tool.provenance?.state ?? "");
+  const missing = (tool: ToolEvent) => evidenceWarning(tool) === "unavailable";
   const count = (test: (tool: ToolEvent) => boolean) => read.filter(test).length;
   const unavailable = count(missing), stale = count(t => !missing(t) && t.provenance?.state === "stale");
   const partial = count(t => !missing(t) && t.provenance?.state === "partial"), reading = count(t => t.status === "running");
+  const unknown = count(t => t.provenance?.state === "unknown");
   const kinds = new Set(read.map(t => t.provenance?.kind));
   const looked = read.flatMap(t => t.looked_at ?? []);
   const line = [`Sources · ${read.length || "none"}`, unavailable && `${unavailable} unavailable`, stale && `${stale} stale`,
-    partial && `${partial} partial`, kinds.has("simulated") && "simulated", kinds.has("replay") && "replay", reading && "reading…"]
+    partial && `${partial} partial`, unknown && `${unknown} unknown`, kinds.has("simulated") && "simulated", kinds.has("replay") && "replay", reading && "reading…"]
     .filter(Boolean).join(" · ");
   return (
+    <>
+    {read.length > 0 && unavailable === read.length && !reading && (
+      <p role="status" className="mt-2 border-l-2 border-amber-300 pl-2 text-sm text-amber-300">
+        All listed sources were unavailable. Check this answer independently.
+      </p>
+    )}
     <details className="group mt-2 text-xs" data-testid="copilot-sources">
       <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1 text-muted-foreground hover:text-foreground sm:min-h-0">
         {line}<span aria-hidden className="group-open:rotate-90">▸</span>
@@ -249,10 +290,12 @@ function Sources({ tools, metrics }: { tools: ToolEvent[]; metrics?: TurnMetrics
       <ul className="mt-1.5 space-y-1 border-l pl-3 text-muted-foreground">
         {read.map(tool => (
           <li key={tool.id}>
-            <span className={missing(tool) ? "text-rose-300" : "text-foreground"}>
-              {TOOL_LABEL[tool.name] ?? tool.name} · {tool.status === "running" ? "reading" : missing(tool) ? "unavailable" : tool.provenance?.kind}
+            <span className={missing(tool) ? "text-rose-300" : evidenceWarning(tool) ? "text-amber-300" : "text-foreground"}>
+              {TOOL_LABEL[tool.name] ?? tool.name} · {tool.status === "running" ? "reading" : evidenceWarning(tool) ?? tool.provenance?.kind}
             </span>
-            {tool.input ? ` (${Object.values(tool.input).flat().join(", ")})` : ""}: {tool.summary ?? tool.status}
+            {tool.provenance?.state === "unknown" && " · status unknown"}
+            {tool.input ? ` (${Object.values(tool.input).flat().join(", ")})` : ""}
+            {tool.summary && `: ${tool.summary}`}
             {tool.provenance && <> · {tool.provenance.source} · as of {asOfText(tool.provenance.as_of)}</>}
             {tool.ms !== undefined && <> · {tool.ms} ms</>}
             {tool.links && tool.links.length > 0 && (
@@ -271,6 +314,7 @@ function Sources({ tools, metrics }: { tools: ToolEvent[]; metrics?: TurnMetrics
       </ul>
       {metrics && <Metrics metrics={metrics} />}
     </details>
+    </>
   );
 }
 
@@ -730,14 +774,18 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     remember(null);
   }
 
-  async function resume(id: string, text?: string) {
+  async function resume(id: string, text?: string, originalLink?: PanelLink | null) {
     if (busy) return;
     const request = ++selection.current;
     desk?.onOpening?.(id);
     try {
       const saved = await getInvestigation(id);
       if (request !== selection.current) return;
-      open(saved);
+      // A linked investigation has its own draft slot. Revisit that slot only
+      // for the exact original chat and an existing draft, never a fresh prompt.
+      const restore = originalLink?.investigation === saved.id && saved.id === id
+        && readDraft(keyFor(saved.symbol ?? "", id, originalLink));
+      open(saved, restore ? originalLink : null);
       if (text) fill(text);
     } catch (error) {
       if (request !== selection.current) return;
@@ -833,6 +881,14 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
           server[placed] = { ...server[placed], ...last, rating: server[placed].rating, proposals: server[placed].proposals };
         }
         setMessages(server);
+      } else if (saved.transcript.some(m => m.claims) || messages.some(m => m.claims)) {
+        // Trust only the server's committed references. Preserve live tools, timing and any newer turn.
+        setMessages(list => list.map((m, i) => {
+          const stored = saved.transcript[i];
+          const turn = m.turnId ?? m.savedMetrics?.turn_id;
+          return turn && stored?.metrics?.turn_id === turn && stored.content === m.content
+            ? { ...m, claims: stored.claims } : m;
+        }));
       }
       setCurrent(saved);
       remember(saved.id);
@@ -1279,12 +1335,19 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   /** A new conversation about a finished research result: its symbol, and the result as the opening context. */
   async function discuss(id: string) {
     if (busy) return;
+    // A later selection, send or edit owns the editor, even if this result arrives last.
+    const request = ++selection.current;
+    const edited = edits.current;
+    const stale = () => request !== selection.current || edited !== edits.current;
+    desk?.onOpening?.(null);
     try {
       const result = await getInvestigation(id);
+      if (stale()) return;
       startNew(result.symbol ?? symbol);
       const gist = result.conclusion || result.findings?.summary || "";
       setDraft(`Context: background research "${result.title}" (saved ${shortTime(result.created_at)} ET)${gist ? `: ${gist}` : ""}`.slice(0, 600) + "\n\n");
     } catch (error) {
+      if (stale()) return;
       setSaveState({ state: "error", message: why(error, "Could not open that result.") });
     }
   }
@@ -1337,6 +1400,10 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       {saveState.state === "saving" ? "Saving…" : saveState.state === "saved" ? "Saved" : saveState.message}
     </span>
   );
+  const reviewSubject = owner && identifier && enabled && /^[A-Z][A-Z0-9.-]{0,9}$/.test(symbol) &&
+    !scoping && !openingMain && (current ? current.source === "copilot" && !current.main_day && current.symbol === symbol
+      : desk || pageSymbol || link?.symbol)
+    ? { owner: identifier, symbol, thread: current?.id ?? "" } : undefined;
   const research = current && <ResearchDeeper key={`research-${current.id}`} investigationId={current.id} symbol={symbol} topic={topic} link={!!desk}
     onFinished={refreshRecent} onOpenResult={id => void resume(id)} onDiscuss={id => void discuss(id)} />;
   // Deep read: the same thread's next turn, on this symbol's fact sheet and catalysts, with the deep turn's room. Live,
@@ -1406,6 +1473,10 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   const suggestions = messages.length > 0 ? [] : steps;
   const nextSteps = messages.length > 0 ? steps.filter(item => item.label !== "Close with a lesson") : [];
   const handoffPending = busy || attaching?.state === "busy" || saveState?.state === "saving" || (!current && messages.length > 0);
+  const library = owner && identifier && enabled && !panel && <ResearchLibrary key={identifier} owner={identifier}
+    loaded={reviewSubject && !handoffPending && saveState?.state !== "error" ?
+      { ...reviewSubject, passages: () => passages(messages) } : undefined}
+    onRevisit={handoffPending || saveState?.state === "error" ? undefined : id => { if (current?.id !== id) void resume(id, undefined, link); }} />;
   return (
     <div className={panel ? "space-y-2 p-2 text-sm" : "space-y-3"} ref={root} data-testid={panel ? "copilot-panel" : undefined}>
       {panel && (
@@ -1435,6 +1506,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
           <StatusLine quiet status={status} error={statusError} model={model} onModel={next => { setModel(next); rememberModel(next); }} />
           <span className="ml-auto flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
             {saveState?.state !== "error" && saving}
+            {library}
             {current?.status === "closed" && <span>Closed</span>}
             <button type="button" onClick={() => startNew()} disabled={busy || (!messages.length && !current)} title="Leave this conversation saved and start a new one"
               className="min-h-11 rounded px-2 hover:text-foreground disabled:opacity-40 sm:min-h-7">New</button>
@@ -1506,6 +1578,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
         </label>
         <button type="button" onClick={() => startNew()} disabled={busy || (!messages.length && !current)}
           className="min-h-11 rounded border px-2 py-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-40 sm:min-h-0">New investigation</button>
+        {library}
         {saving}
       </div>}
 
@@ -1635,6 +1708,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
                 alertsSupported={status?.enabled === true && !!status.capabilities?.copilot_alerts} onDone={() => setLinkedKey(key => key + 1)}
                 onOutcome={outcome => recordOutcome(proposal.id, outcome)} />
             ))}
+            {!message.error && (message.claims || i < (current?.message_count ?? 0)) && <PassageSources message={message} />}
             <Sources tools={message.tools ?? []} metrics={message.metrics} />
             {/* On the desk, one row under an answer: the rating as two small icons and, under the last one, Research deeper. */}
             {message.content && !message.plan_context && (!current?.main_day || i < current.message_count) && !(busy && i === messages.length - 1) && <RateAnswer ask={i === messages.length - 1} rating={message.rating} onRate={next => rateAnswer(i, next)} small={!!desk}>
@@ -1642,6 +1716,13 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
             </RateAnswer>}
           </div>
         ))}
+        {owner && identifier && current?.source === "copilot" && !current.main_day && (
+          <ResearchReview key={JSON.stringify([identifier, current.id])} notebook={JSON.stringify([identifier, current.id])}
+            subject={reviewSubject} messages={messages} conclusion={current.conclusion} busy={busy || saveState?.state === "saving"} />
+        )}
+        {reviewSubject && (
+          <PastReviews key={JSON.stringify(reviewSubject)} subject={reviewSubject} messages={messages} draft={draft} busy={busy} />
+        )}
         <div ref={end} />
       </div>
 

@@ -110,7 +110,7 @@ test("a proposed watch is confirmed against a fresh quote and shows as a linked 
   await askForPlan(page);
   // The saved investigation carries the quote as evidence and leaves the proposal out: a proposal is not evidence.
   const saved = server.posts.find((p) => p.path === "investigations")!.body as { evidence: { tool: string; kind: string; message: number }[] };
-  expect(saved.evidence).toEqual([{ tool: "get_quotes", as_of: "2026-10-24T14:00:00Z", kind: "fetched", message: 1 }]);
+  expect(saved.evidence).toEqual([{ tool: "get_quotes", source_id: "q1", as_of: "2026-10-24T14:00:00Z", kind: "fetched", message: 1 }]);
   expect(saved.evidence.every((ref) => EVIDENCE_KINDS.includes(ref.kind))).toBe(true);
   const card = page.getByRole("region", { name: "Proposed watch" });
   await expect(card).toContainText("Proposed watch · NBIS crosses 92.46");

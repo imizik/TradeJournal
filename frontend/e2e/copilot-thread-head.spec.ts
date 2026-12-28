@@ -57,11 +57,11 @@ const saved = (id: string, symbol: string) => ({
   transcript: [{ role: "user", content: `Plan a trade: ${symbol}` }, { role: "assistant", content: `A plan for ${symbol}.` }],
 });
 
-async function lab(page: Page, id: string) {
+async function lab(page: Page, id: string, board: unknown = PLANS) {
   const chats: unknown[] = [];
   await page.clock.install({ time: NOW });
   await page.route("**/copilot/status", (route) => route.fulfill({ json: ON }));
-  await page.route("**/copilot/plans", (route) => route.fulfill({ json: PLANS }));
+  await page.route("**/copilot/plans", (route) => route.fulfill(board === null ? { status: 503 } : { json: board }));
   await page.route("**/copilot/plans/positions", (route) => route.fulfill({ json: POSITIONS }));
   await page.route("**/copilot/threads", (route) => route.fulfill({ json: THREADS }));
   await page.route("**/copilot/investigations?*", (route) => route.fulfill({ json: { investigations: [] } }));
@@ -137,7 +137,7 @@ test("a stock: last price and P&L with the average cost, a time stop under the l
 test("an armed plan not yet entered shows no position; a thread with no plan shows only the header", async ({ page }) => {
   await lab(page, APLD);
   const head = conversation(page).getByRole("group", { name: "Thread header" });
-  await expect(head).toContainText("Armed");
+  await expect(head.getByText("Entry and invalidation alerts armed", { exact: true })).toBeVisible();
   await expect(head).toContainText("Long plan · waiting for entry");
   await expect(head.getByTestId("thread-price")).toContainText("last30.62");
   await expect(await fullLadder(page)).toContainText("2.7% above invalidation");
@@ -148,6 +148,38 @@ test("an armed plan not yet entered shows no position; a thread with no plan sho
   await expect(bare).toContainText("No plan yet");
   await expect(bare.getByRole("heading", { name: "IREN" })).toBeVisible();
   await expect(conversation(page).getByRole("region", { name: "Plan ladder" })).toHaveCount(0);
+});
+
+const waiting = PLANS.plans[2];
+const pending = PLANS.plans[1].time_stop;
+for (const [label, entry, invalidation] of [
+  ["No active price alerts", null, null],
+  ["Entry alert armed", waiting.entry, null],
+  ["Invalidation alert armed", null, waiting.invalidation],
+] as const) {
+  test(`a pending time stop is separate from price alerts — ${label}`, async ({ page }) => {
+    await lab(page, APLD, { ...PLANS, plans: [{ ...waiting, entry, invalidation, time_stop: pending }] });
+    const head = conversation(page).getByRole("group", { name: "Thread header" });
+    await expect(head.getByText(label, { exact: true })).toBeVisible();
+    await expect(head.getByText("Time stop pending", { exact: true })).toBeVisible();
+    await expect(head.getByText("Armed", { exact: true })).toHaveCount(0);
+    if (!entry && !invalidation) await head.screenshot({ path: test.info().outputPath("time-only.png") });
+  });
+}
+
+test("a failed plan read cannot be replaced by a successful positions read", async ({ page }) => {
+  await lab(page, APLD, null);
+  const head = conversation(page).getByRole("group", { name: "Thread header" });
+  await expect(head).toContainText("Plan unavailable");
+  await expect(head).not.toContainText("No plan yet");
+});
+
+test("a hit entry is separate from the remaining invalidation alert", async ({ page }) => {
+  await lab(page, APLD, { ...PLANS, plans: [{ ...waiting, entry: { ...waiting.entry, state: "hit" } }] });
+  const head = conversation(page).getByRole("group", { name: "Thread header" });
+  await expect(head.getByText("Entry hit", { exact: true })).toBeVisible();
+  await expect(head.getByText("Invalidation alert armed", { exact: true })).toBeVisible();
+  await expect(head.getByText("Time stop pending")).toHaveCount(0);
 });
 
 test("a position the copilot adopted: its row and header say Adopted while the plan is a draft", async ({ page }) => {

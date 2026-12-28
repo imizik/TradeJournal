@@ -102,6 +102,19 @@ async function aboutNbis(page: Page) { // the desk starts across everything
   await page.getByLabel("Investigation symbol").press("Enter");
 }
 
+test("a failed answer with just a watch keeps the card and warns before use", async ({ page }) => {
+  const server: Server = { records: new Map(), posts: [], outcomes: [] };
+  server.records.set(INV, { ...meta(INV, "NBIS watch"), transcript: [
+    { role: "user", content: "Watch NBIS" },
+    { role: "assistant", content: "", proposals: [WATCH], metrics: { error: "internal" } },
+  ] } as Record_);
+  await lab(page, server, `/copilot-lab?investigation=${INV}`);
+  await expect(watchCard(page)).toBeVisible();
+  await expect(page.getByRole("region", { name: "Conversation" }).getByRole("alert"))
+    .toHaveText("This answer did not finish. Check the suggested actions before using them.");
+  expect(server.outcomes).toEqual([]);
+});
+
 test("drafted cards come back after a reload and a thread switch, a confirmed one as done", async ({ page }) => {
   const server: Server = { records: new Map(), posts: [], outcomes: [] };
   server.records.set(OTHER, { ...meta(OTHER, "CRWV capacity"), symbol: "CRWV",

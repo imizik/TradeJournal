@@ -129,3 +129,65 @@ test("a finished job shows whether it was material and what happened to its phon
   await expect(list).toContainText("no phone ping (daily ping limit reached)");
   await list.screenshot({ path: test.info().outputPath("research-job-materiality.png") });
 });
+
+for (const action of ["edit", "navigate", "stream"]) {
+  test(`a delayed Discuss result respects a later ${action}`, async ({ page }, testInfo) => {
+    const other = "33333333-3333-4333-8333-333333333333";
+    const jobs = [RESULT, other].map((id, i) => job("done", { id: "job-" + i, investigation_id: id,
+      input: { question: "Check the register", from_investigation: SOURCE, symbols: ["ZXL"] } }));
+    await lab(page, { enabled: true, jobs, reads: 0, posted: [] });
+    const book = record(other, { title: "Library", symbol: "ZXL", transcript: [
+      { role: "user", content: "Inventory?" }, { role: "assistant", content: "Library register open." }] });
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/copilot/investigations/" + RESULT, async route => {
+      await pending;
+      await route.fulfill({ json: record(RESULT, { title: "Museum", symbol: "ZXL", conclusion: "Nine exhibits." }) });
+    });
+    await page.route("**/copilot/investigations/" + other, route => route.fulfill({ json: book }));
+    const requested = page.waitForRequest(r => r.url().endsWith(RESULT));
+    await page.getByRole("button", { name: "Discuss this result" }).first().click();
+    const request = await requested;
+    if (action === "navigate") {
+      await page.getByRole("button", { name: "Open result" }).last().click();
+      await expect(page.getByText("Library register open.")).toBeVisible();
+    }
+    const target = action === "navigate" ? other : SOURCE;
+    const writes: string[] = [];
+    await page.route("**/copilot/investigations/" + target, route => {
+      writes.push(route.request().method());
+      return route.fulfill({ json: { ...record(target), ...route.request().postDataJSON(), revision: 2 } });
+    });
+    let finish!: () => void;
+    const response = new Promise<void>(resolve => { finish = resolve; });
+    await page.route("**/copilot/chat", async route => {
+      await response;
+      const metrics = { backend: "fake", evidence: "fixture", model: "fake-scripted", first_text_ms: 1, total_ms: 3,
+        rounds: 1, tool_calls: [], usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, cost_usd: 0 };
+      await route.fulfill({ contentType: "text/event-stream", body:
+        'event: text\ndata: {"type":"text","delta":"The register lists 17 books."}\n\n' +
+        `event: done\ndata: ${JSON.stringify({ type: "done", metrics })}\n\n` });
+    });
+    const message = page.getByLabel("Message", { exact: true });
+    await message.fill("How many books?");
+    const chat = page.waitForRequest(r => r.url().endsWith("/copilot/chat"));
+    if (action === "stream") {
+      await message.press("Enter");
+      await chat;
+    }
+    release();
+    await (await request.response())!.finished();
+    await page.clock.runFor(32);
+    if (action !== "stream") {
+      await expect(message).toHaveValue("How many books?");
+      if (action === "navigate") await page.screenshot({ path: testInfo.outputPath("draft-after.png") });
+      await message.press("Enter");
+    }
+    finish();
+    const body = (await chat).postDataJSON();
+    expect(body.investigation_id).toBe(target);
+    expect(body.messages.at(-1).content).toBe("How many books?");
+    await expect(page.getByText("The register lists 17 books.")).toBeVisible();
+    await expect.poll(() => writes).toEqual(["PUT"]);
+  });
+}
