@@ -869,22 +869,36 @@ def test_unmatched_followup_is_a_note_and_explicit_subjects_stay_in_scope():
     assert "West passed" in answer and east["findings"]["summary"] not in answer
 
 
-@pytest.mark.parametrize("card", ["", "\n\n[Card: trade plan]"])
-def test_bare_followup_searches_for_the_earlier_subject_not_its_own_words(card):
-    symbol = "QTERM"
+@pytest.mark.parametrize("symbol, card, twice", [
+    ("QTERMA", "", False), ("QTERMB", "\n\n[Card: trade plan]", False), ("QTERMC", "", True)])
+def test_bare_followup_searches_for_the_earlier_subject_not_its_own_words(symbol, card, twice):
     east = _report(symbol, [], title="East audit", summary="East failed.")
     for n in range(4):
         _report(symbol, [], title=f"Vendor memo {n}", summary="The vendor is still unpaid. That is true.")
-    saved, _ = _saved_followup(symbol, "Did the East audit pass?", "East failed.", state="ok")
-    ask, reply = saved["transcript"]
-    again = [{"role": "user", "content": "Is that still true?"}, {"role": "assistant", "content": "East failed."}]
+    turns = [("Did the East audit pass?", "East failed.")] + [("Is that still true?", "Yes, East failed.")] * twice
+    transcript = [m for q, a in turns for m in ({"role": "user", "content": q}, {"role": "assistant", "content": a})]
+    saved = inv.get(inv.create(inv.InvestigationFields(title=turns[0][0], symbol=symbol, transcript=transcript, evidence=[
+        {"tool": "get_saved_research", "message": len(transcript) - 1, "state": "ok"}]))["id"])
+    sent = [*transcript[:-1], dict(transcript[-1], content=transcript[-1]["content"] + card)]  # as the browser sends it
     text = f"SOURCE {east['id']} | SUPPORT | East failed.\nEast still failed."
-    for earlier in ([], again):  # asking twice must not lose the subject
-        thread = dict(saved, transcript=[ask, dict(reply, content=reply["content"] + card), *earlier])
-        shown = _desk_search(tools.saved_research, [("get_saved_research", {"symbol": symbol}), text],
-                             "Is that still true?", symbol=symbol, thread=thread)
-        assert "“East failed.”" in shown and "vendor" not in shown.lower()
-        assert "incomplete" not in shown and "not rechecked" not in shown
+    shown = _desk_search(tools.saved_research, [("get_saved_research", {"symbol": symbol}), text],
+                         "Is that still true?", symbol=symbol, thread=dict(saved, transcript=sent))
+    assert "“East failed.”" in shown and "vendor" not in shown.lower()
+    assert all(note not in shown for note in ("incomplete", "matching chat", "not rechecked"))
+
+
+def test_asking_again_after_an_answer_without_a_lookup_still_searches_the_subject():
+    symbol, asked = "QAGAIN", []
+    ask, reply = {"role": "user", "content": "Did the East audit pass?"}, {"role": "assistant", "content": "East failed."}
+    again = {"role": "user", "content": "Is that still true?"}
+    thread = inv.get(inv.create(inv.InvestigationFields(title="East", symbol=symbol, transcript=[
+        ask, reply, again, {"role": "assistant", "content": "It still failed."}]))["id"])
+
+    def read(symbol, limit=3, *, question="", prior=None):
+        asked.append(question)
+        return tools.saved_research(symbol, limit, question=question, prior=prior)
+    _desk_search(read, [("get_saved_research", {"symbol": symbol}), "East failed."], again["content"], symbol=symbol, thread=thread)
+    assert asked == [ask["content"]]
 
 
 def test_reading_another_symbol_does_not_count_as_a_recheck():

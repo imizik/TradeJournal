@@ -6430,7 +6430,7 @@ to say which report or claim it checked. Only the active thread's final
 exchange and saved tool references decide this. A Main chat, a clipped long
 answer and an answer with a plan card still match. The writer always keeps the
 conversation, owner context, tools and web search. The saved search uses the
-last question that named a subject, not the words of the bare follow-up. A
+last question that was not itself a bare follow-up. A
 thread that cannot be matched is treated the same way. If the writer answers
 without searching that symbol's saved research, a note under the reply says
 the previous source was not rechecked.
