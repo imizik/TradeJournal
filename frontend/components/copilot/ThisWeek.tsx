@@ -85,6 +85,7 @@ function WeekCopilot() {
     }
   }
   const deep = card.body?.deep_reads;
+  const test = card.body?.self_test;
   const tally = (t: TradeTally) => t.closed === 0 ? <>{t.trades} open</>
     : <><span className="tabular-nums">{t.wins}</span> of <span className="tabular-nums">{t.closed}</span> won, <span className="tabular-nums">{money(t.total_pnl)}</span></>;
   return (
@@ -106,6 +107,22 @@ function WeekCopilot() {
           </div>}
         </>}
       </div>}
+      {test && !unavailable(test) && test.answers > 0 && (
+        <details data-testid="week-self-test" className="text-xs text-muted-foreground">
+          <summary className="flex min-h-11 cursor-pointer items-center sm:min-h-0">
+            <span>Self-test{test.score == null ? " not graded" : <> <span className="font-medium text-foreground">{test.grade}, {test.score} of 100</span></>}
+              {test.last_score != null && <> (week before {test.last_score})</>} · {test.answers} answer{test.answers === 1 ? "" : "s"}
+              {test.numbers_checked > 0 && <> · {test.numbers_right} of {test.numbers_checked} with every number right</>}
+              {test.rule_ignored > 0 && <> · {test.rule_ignored} ignored a broken rule</>}
+              {test.failed > 0 && <> · {test.failed} failed</>}</span>
+          </summary>
+          {test.lowest && <div className="space-y-1 pt-1">
+            <p className="break-words text-foreground">Lowest, {test.lowest.score}: {test.lowest.symbol}, “{test.lowest.question}”</p>
+            {test.lowest.why && <p className="break-words">{test.lowest.why}</p>}
+            {test.lowest.text && <p className="whitespace-pre-wrap break-words">{test.lowest.text}</p>}
+          </div>}
+        </details>
+      )}
       {deep && !unavailable(deep) && deep.reads > 0 && (
         <p data-testid="week-copilot-deep" className="text-xs text-muted-foreground">
           Deep reads <span className="tabular-nums">{deep.reads}</span> · <span className="tabular-nums">{deep.followed}</span> followed by a trade within the hour

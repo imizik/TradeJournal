@@ -538,6 +538,7 @@ COVERAGE: dict[str, tuple[str, ...] | str] = {
     "robinhood_fills": (LOOPS, PASSES),
     "paper_runner": (LOOPS, PASSES),
     "self_check": ("self_check", LOOPS),
+    "copilot_self_test": (LOOPS,),  # its own ping says when a day's questions all failed
     "note_digest": (LOOPS,),
     "leak_bill": (LOOPS,),
     "voice_journal": (LOOPS,),

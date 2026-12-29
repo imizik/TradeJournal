@@ -8,7 +8,7 @@ import anthropic
 import pytest
 from sqlmodel import Session, delete
 
-from app.ai import copilot_graders
+from app.ai import copilot_graders, copilot_recording
 from app.database import engine
 from app.models import CopilotInvestigation
 from scripts import copilot_eval
@@ -250,7 +250,7 @@ def test_side_reads_are_not_recorded_as_tool_reads(harness):
     out = harness / "run"
     copilot_eval.main(["run", "--cases", str(CASES), "--model", "fake", "--out", str(out)])
     names = {t["name"] for r in _records(out) for t in r["tools"]}
-    assert names <= copilot_eval.RECORDED and "review_images" not in names and "week_exit_reviews" not in names
+    assert names <= copilot_recording.RECORDED and "review_images" not in names and "week_exit_reviews" not in names
     week = next(r for r in _records(out) if r["id"] == "week-review")
     assert "get_week_review" in {t["name"] for t in week["tools"]}
 

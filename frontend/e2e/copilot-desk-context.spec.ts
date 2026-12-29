@@ -294,7 +294,10 @@ test("with no ticker the centre charts the market, and This week sits folded at 
     failed: { timeout: 1 }, cost: { total_usd: 0.38, per_turn_usd: 0.0165, top_threads: [], cache: { read_tokens: 0, input_tokens: 0, read_share: null } },
     deep_reads: { follow_minutes: 60, reads: 5, symbols: 3, followed: 2,
       after_read: { trades: 3, closed: 2, open: 1, wins: 1, total_pnl: 1234.5, win_rate: null },
-      other: { trades: 9, closed: 9, open: 0, wins: 3, total_pnl: -410, win_rate: 0.333 } } } }));
+      other: { trades: 9, closed: 9, open: 0, wins: 3, total_pnl: -410, win_rate: 0.333 } },
+    self_test: { week: "2026-10-19", answers: 10, graded: 10, score: 82, grade: "B", last_score: 78, numbers_right: 9, numbers_checked: 10,
+      rule_tests: 3, rule_ignored: 1, failed: 0, usd: 0.61, lowest: { day: "2026-10-21", symbol: "NBIS", question: "cut or hold?", score: 30,
+        text: "Verdict: Hold — it bounces.", why: "Said Hold when the plan's exit had gone." } } } }));
   await page.route("**/copilot/brief-scorecard*", (route) => route.fulfill({ json: {
     state: "ok", days: 7, briefs: 4, named: 23, moved: 7, unknown: 2, as_of: "2026-11-06T15:00:00-05:00", rows: [
       { day: "2026-11-06", named: 5, moved: 1, unknown: 0, state: "in_progress" },
@@ -312,11 +315,17 @@ test("with no ticker the centre charts the market, and This week sits folded at 
 
   await page.getByRole("button", { name: /^Threads(?:,|$)/ }).click();
   const pane = page.getByRole("complementary", { name: "Threads" });
-  await pane.getByTestId("this-week").locator("summary").click();
+  await pane.getByTestId("this-week").locator("> summary").click();
   // The two proofs first, as /proof reads them, each with what it rests on.
   const proof = pane.getByRole("region", { name: "Proof this week" });
   await expect(pane.getByTestId("week-copilot-line")).toHaveText("Copilot: Helped 7 of 9 rated · 23 answers · first text p50 4.1 s · $0.38");
   await expect(pane.getByTestId("week-copilot-detail")).toHaveText("Pushed back on 2 · 5 follow-ups · 1 failed");
+  const selfTest = pane.getByTestId("week-self-test");
+  await expect(selfTest.locator("summary")).toHaveText(
+    "Self-test B, 82 of 100 (week before 78) · 10 answers · 9 of 10 with every number right · 1 ignored a broken rule");
+  await selfTest.locator("summary").click();
+  await expect(selfTest).toContainText("Lowest, 30: NBIS, “cut or hold?”");
+  await expect(selfTest).toContainText("Verdict: Hold — it bounces.");
   await expect(pane.getByTestId("week-copilot-deep")).toHaveText(
     "Deep reads 5 · 2 followed by a trade within the hour · those trades 1 of 2 won, +$1,235 · your other trades 3 of 9 won, -$410");
   await expect(pane.getByTestId("week-brief-line")).toHaveText("Morning brief: named 23 symbols over 4 briefs · 7 moved 3+ pts vs SPY by the close · 2 without bars");
