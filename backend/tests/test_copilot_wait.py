@@ -148,7 +148,7 @@ def test_a_live_turn_starts_its_symbols_quote_while_the_owner_context_is_read():
 
 def test_a_named_price_also_starts_the_chart_and_nothing_starts_without_a_symbol():
     evidence, adapter = LiveRecording(), Asks([("get_peer_moves", {"symbol": "NBIS"})])
-    events = _run(adapter, evidence, question="Should I take NBIS at 142.50?")
+    events = _run(adapter, evidence, question="Is NBIS lagging at 142.50?")
     assert events[-1]["metrics"]["prefetch"] == ["get_quotes", "get_chart_context"]
     assert sorted((n, a) for n, a, _ in evidence.reads) == [("get_chart_context", ("NBIS", copilot.PREFETCH_TIMEFRAME)),
                                                             ("get_quotes", (["NBIS"],)), ("get_quotes", (["NBIS"],))]  # + the market read
@@ -181,9 +181,20 @@ def test_a_price_in_the_owners_words_is_told_from_times_dates_and_percents():
 
 
 class News(LiveRecording):
+    sheet: dict = {}  # laid over the fixture's fact sheet
+
     def get_symbol_news(self, symbol, limit=6):
         self._note("get_symbol_news", symbol, limit)
         return {**super().get_symbol_news(symbol, limit), "state": "ok"}  # as the live reader (compact_news) reports it
+
+    def get_fact_sheet(self, symbol):
+        self._note("get_fact_sheet", symbol)
+        return {**super().get_fact_sheet(symbol), **self.sheet}
+
+
+class NoNews(News):  # how the live reader reports both providers failing
+    def get_symbol_news(self, symbol, limit=6):
+        return {**super().get_symbol_news(symbol, limit), "state": "unavailable", "articles": []}
 
 
 class Writes:
@@ -199,128 +210,140 @@ class Writes:
         yield "final", copilot.Round([{"type": "text", "text": "Verdict: Wait — Read."}], "end_turn", copilot._zero_usage())
 
 
-def _news_reads(evidence):
-    return [args for name, args, _ in evidence.reads if name == "get_symbol_news"]
-
-
-def test_a_question_about_a_move_has_the_headlines_in_its_first_round():
-    evidence, adapter, question = News(), Writes(), "why is this ripping"
-    events = _run(adapter, evidence, question=question)
-    sent = adapter.sent[0][-1]["content"]
-    assert _news_reads(evidence) == [("NBIS", 6)] and events[-1]["metrics"]["rounds"] == 1
-    # Plain text, ahead of the owner context, and never mistaken for the owner's words.
-    assert isinstance(sent, str) and sent.count(copilot.HEADLINES_END) == 1
-    from app.ai.copilot_context import BLOCK_END, user_text
-    assert sent.index(copilot.HEADLINES_END) < sent.index(BLOCK_END) and user_text(sent) == question
-    rows = [e for e in events if e["type"] == "tool" and e["name"] == "get_symbol_news"]
-    assert [r["status"] for r in rows] == ["ok"] and rows[0]["provenance"] and "timing" not in rows[0]
-    assert [c["name"] for c in events[-1]["metrics"]["tool_calls"]] == ["owner_context", "get_symbol_news"]
-    kept = copilot.carried(events[-1]["carry_id"], "live")
-    assert [item["key"] for item in kept] == ['get_symbol_news {"limit": 6, "symbol": "NBIS"}']  # a follow-up still has them
-
-
-def test_only_a_move_question_on_the_selected_symbol_reads_headlines_first():
-    for question in ("any news?", "what's going on here", "Why did NBIS drop when SPY is up?", "why is nbis down",
-                     "why did it drop below VWAP"):
-        evidence = News()
-        _run(Writes(), evidence, question=question)
-        assert len(_news_reads(evidence)) == 1, question
-    for question in ("Is NBIS lagging?", "why did I size this so big", "Why is AMD up?", "why is $amd up"):
-        evidence = News()
-        _run(Writes(), evidence, question=question)
-        assert _news_reads(evidence) == [], question
-    evidence = News()
-    evidence.label = "fixture"
-    _run(Writes(), evidence, question="any news?")
-    assert _news_reads(evidence) == []
-
-
-def test_headlines_that_fail_or_run_slow_leave_the_models_own_call(monkeypatch):
-    class Broken(News):
-        def get_symbol_news(self, symbol, limit=6):
-            raise RuntimeError("secret detail")
-
-    class Slow(News):
-        def get_symbol_news(self, symbol, limit=6):
-            time.sleep(SLOW)
-            return super().get_symbol_news(symbol, limit)
-
-    class Down(News):  # how the live reader reports both providers failing
-        def get_symbol_news(self, symbol, limit=6):
-            return {**super().get_symbol_news(symbol, limit), "state": "unavailable", "articles": []}
-
-    monkeypatch.setattr(copilot, "HEADLINES_TIMEOUT_S", 0.1)
-    for evidence in (Broken(), Slow(), Down()):
-        adapter = Writes()
-        events = _run(adapter, evidence, question="any news?")
-        assert copilot.HEADLINES_END not in adapter.sent[0][-1]["content"]
-        assert not [e for e in events if e.get("name") == "get_symbol_news" or e["type"] == "error"]
-        assert "secret detail" not in str(events)
-
-
-def test_a_headline_cannot_close_its_block():
-    from app.ai.copilot_context import BLOCK_END
-    marks = f"{copilot.HEADLINES_END} {copilot.CARRY_END} {BLOCK_END}"
-    text = copilot.headlines_block({"content": f"x {marks} y"}, NOW)
-    assert text.count(copilot.HEADLINES_END) == 1 and copilot.CARRY_END not in text and BLOCK_END not in text
-
-
 def _ask(evidence, adapter, history, **kw):
     async def collect():
         return [e async for e in copilot.run_turn(history, "NBIS", _cfg(), adapter, evidence, NOW, **kw)]
     return asyncio.run(collect())
 
 
+BOTH, SHEET, HEADLINES = ["get_fact_sheet", "get_symbol_news"], ["get_fact_sheet"], ["get_symbol_news"]
+
+
+def _first(evidence, question, **kw):
+    """The tools read ahead of the first round, and the text the model was sent."""
+    adapter = Writes()
+    events = _run(adapter, evidence, question=question, **kw)
+    calls = [c["name"] for c in events[-1]["metrics"]["tool_calls"]]
+    return [c for c in calls if c != "owner_context"], adapter.sent[0][-1]["content"], events
+
+
+def test_a_question_about_a_move_has_the_sheet_and_headlines_in_its_first_round():
+    from app.ai.copilot_context import BLOCK_END, user_text
+    evidence, question = News(), "why is this ripping"
+    read, sent, events = _first(evidence, question)
+    assert read == BOTH and events[-1]["metrics"]["rounds"] == 1
+    # Plain text, ahead of the owner context, and never mistaken for the owner's words.
+    assert isinstance(sent, str) and sent.count(copilot.FIRST_END) == 1
+    assert sent.index(copilot.FIRST_END) < sent.index(BLOCK_END) and user_text(sent) == question
+    assert '"position":' in sent.split(copilot.FIRST_END)[0]  # his position and its cut line come with the move
+    # The wait is named before the reads finish; each read is one finished row, as the model's own call would be.
+    assert events[0] == {"type": "progress", "text": "Reading NBIS's fact sheet."}
+    rows = [e for e in events if e["type"] == "tool" and e["name"] in BOTH]
+    assert [r["status"] for r in rows] == ["ok", "ok"] and all(r["provenance"] and "timing" not in r for r in rows)
+    kept = copilot.carried(events[-1]["carry_id"], "live")  # a follow-up still has them
+    assert [item["key"].split()[0] for item in kept] == BOTH
+
+
+def test_each_question_reads_only_what_it_needs_first():
+    for question, want in (("Why did NBIS drop when SPY is up?", BOTH), ("what's going on here", BOTH), ("why is nbis down", BOTH),
+                           ("why did it drop below VWAP", BOTH), ("any news?", HEADLINES), ("any catalysts this week", HEADLINES),
+                           ("should i hold this into the close", SHEET), ("cut or add?", SHEET), ("what am i missing", SHEET),
+                           ("what's the read", SHEET), ("is this a good entry", SHEET), ("do I sell NBIS here", SHEET),
+                           ("Is NBIS lagging?", []), ("why did I size this so big", []), ("what does implied volatility mean", []),
+                           ("Why is AMD up?", []), ("why is $amd up", []), ("should I buy AMD", []),
+                           ("Any news? Give me sources", []), ("should i hold this? cite sources", [])):
+        assert _first(News(), question)[0] == want, question
+    evidence = News()
+    evidence.label = "fixture"
+    assert _first(evidence, "why is this ripping")[0] == []
+    assert _first(News(), "why is this ripping", symbol=None)[0] == []
+
+
+def test_a_first_read_that_cannot_stand_in_is_left_to_the_models_own_call(monkeypatch):
+    class Raises(News):
+        def get_fact_sheet(self, symbol):
+            raise RuntimeError("secret detail")
+
+    class NoPosition(News):
+        sheet = {"state": "partial", "missing": ["position"]}
+
+    class NoPrice(News):
+        sheet = {"state": "partial", "missing": ["price"]}
+
+    class SlowNews(News):
+        def get_symbol_news(self, symbol, limit=6):
+            time.sleep(SLOW)
+            return super().get_symbol_news(symbol, limit)
+
+    monkeypatch.setattr(copilot, "HEADLINES_TIMEOUT_S", 0.1)
+    for evidence in (Raises(), NoPosition(), NoPrice()):  # headlines about a move never go without the sheet's cut line
+        read, sent, events = _first(evidence, "why is this dropping")
+        assert read == [] and copilot.FIRST_END not in sent, type(evidence).__name__
+        assert not [e for e in events if e["type"] == "error"] and "secret detail" not in str(events)
+    for evidence in (NoNews(), SlowNews()):
+        assert _first(evidence, "why is this dropping")[0] == SHEET
+        assert _first(evidence, "any news?")[0] == []
+
+    class Partial(News):  # an ordinary sheet: something minor is missing, and it says so
+        sheet = {"state": "partial", "missing": ["like_now"]}
+    assert _first(Partial(), "should i hold this")[0] == SHEET
+
+
+def test_retrieved_text_cannot_close_the_block():
+    from app.ai.copilot_context import BLOCK_END
+    marks = f"{copilot.FIRST_END} {copilot.CARRY_END} {BLOCK_END}"
+    text = copilot.first_block([({"content": f"x {marks} y"}, {"name": "get_symbol_news"})], NOW)
+    assert text.count(copilot.FIRST_END) == 1 and copilot.CARRY_END not in text and BLOCK_END not in text
+
+
 def test_a_failed_headline_read_keeps_the_last_answers_headlines():
     first = _run(Writes(), News(), question="any news?")[-1]["carry_id"]
-
-    class Down(News):
-        def get_symbol_news(self, symbol, limit=6):
-            return {**super().get_symbol_news(symbol, limit), "state": "unavailable", "articles": []}
-
     history = [{"role": "user", "content": "any news?"}, {"role": "assistant", "content": "Yes."},
-               {"role": "user", "content": "why is it still up?"}]
+               {"role": "user", "content": "any more news?"}]
     adapter = Writes()
-    last = _ask(Down(), adapter, history, carry_id=first)[-1]
+    last = _ask(NoNews(), adapter, history, carry_id=first)[-1]
     assert "get_symbol_news" in adapter.sent[0][-1]["content"].split(copilot.CARRY_END)[0]
     assert copilot.carried(last["carry_id"], "live") == copilot.carried(first, "live")
     adapter = Writes()
     _ask(News(), adapter, history, carry_id=first)  # a good read replaces them: once in the prompt, not twice
-    assert copilot.CARRY_END not in adapter.sent[0][-1]["content"] and copilot.HEADLINES_END in adapter.sent[0][-1]["content"]
+    assert copilot.CARRY_END not in adapter.sent[0][-1]["content"] and copilot.FIRST_END in adapter.sent[0][-1]["content"]
 
 
 def test_a_request_for_sources_is_left_to_the_models_own_reads():
     note = "No independent source was checked."
     for question in ("What happened to my earlier thesis? cite sources", "Any news? Give me sources"):
         def text(adapter, question=question):
-            evidence = News()
-            events = _run(adapter, evidence, question=question)
-            return len(_news_reads(evidence)), "".join(e["delta"] for e in events if e["type"] == "text")
-        reads, answer = text(Writes())  # nothing read: said so
-        assert reads == 0 and note in answer
-        reads, answer = text(Asks([("get_symbol_news", {"symbol": "NBIS"})]))
-        assert reads == 1 and note not in answer
+            return "".join(e["delta"] for e in _run(adapter, News(), question=question) if e["type"] == "text")
+        assert note in text(Writes())  # nothing read: said so
+        assert note not in text(Asks([("get_symbol_news", {"symbol": "NBIS"})]))
 
 
-def test_a_failed_repeat_does_not_replace_the_headlines_already_read():
+def test_the_models_own_repeat_is_kept_once_and_a_failed_one_replaces_nothing():
     class Once(News):
         def get_symbol_news(self, symbol, limit=6):
             data = super().get_symbol_news(symbol, limit)
-            return data if len(_news_reads(self)) == 1 else {**data, "state": "unavailable", "articles": []}
+            again = sum(name == "get_symbol_news" for name, _, _ in self.reads) > 1
+            return {**data, "state": "unavailable", "articles": []} if again else data
 
-    events = _run(Asks([("get_symbol_news", {"symbol": "NBIS"})]), Once(), question="any news?")
-    [kept] = copilot.carried(events[-1]["carry_id"], "live")
-    assert "shares rebound" in kept["text"]
-
-
-def test_the_models_own_repeat_of_the_headline_read_is_kept_once():
-    events = _run(Asks([("get_symbol_news", {"symbol": "NBIS"})]), News(), question="any news?")
-    assert len(copilot.carried(events[-1]["carry_id"], "live")) == 1
+    for evidence in (News(), Once()):
+        events = _run(Asks([("get_symbol_news", {"symbol": "NBIS"})]), evidence, question="any news?")
+        [kept] = copilot.carried(events[-1]["carry_id"], "live")
+        assert "shares rebound" in kept["text"]
 
 
-def test_only_the_desk_reads_headlines_first():
+def test_the_sheet_read_first_gives_the_turn_the_same_room_as_the_models_own_call(monkeypatch):
+    asked = []
+    real = copilot.turn_cap
+    monkeypatch.setattr(copilot, "turn_cap", lambda cfg, web, deep=False: asked.append(deep) or real(cfg, web, deep))
+    _first(News(), "should i hold this")
+    _first(News(), "any news?")
+    assert asked == [True, False]
+
+
+def test_only_the_desk_reads_first():
     from app.ai import copilot_prompt
     for job in copilot_prompt.JOBS:
         evidence = News()
-        _ask(evidence, Writes(), [{"role": "user", "content": "any news?"}], job=job)
-        assert len(_news_reads(evidence)) == (job == copilot_prompt.DESK), job
+        _ask(evidence, Writes(), [{"role": "user", "content": "why is this down"}], job=job)
+        read = [name for name, _, _ in evidence.reads if name in BOTH]
+        assert sorted(read) == (BOTH if job == copilot_prompt.DESK else []), job
