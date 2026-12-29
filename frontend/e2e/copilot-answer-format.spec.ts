@@ -195,7 +195,8 @@ test("the thread menu keeps a lesson and closes the thread; a plan card offers S
   await page.getByRole("button", { name: "Thread actions" }).click();
   const steps = page.getByRole("group", { name: "Next steps" });
   await expect(steps.getByRole("button")).toHaveText(["Why is it moving?", "What changed since I looked?", "What does my plan say?", "Size it", "More"]);
-  await expect(page.getByLabel("Message")).toHaveValue(/^What changed\?/); // the deep link's question, unsent
+  await expect(page.getByLabel("Message")).toHaveValue("What changed since we last looked?");
+  expect(seen.chats).toEqual([]);
 
   await steps.getByRole("button", { name: "Size it" }).click();
   await expect(page.getByLabel("Message")).toHaveValue(/^Size it: with this plan's entry and invalidation, .* to \$$/);
