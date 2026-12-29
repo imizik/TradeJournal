@@ -10,9 +10,9 @@ import pytest
 from sqlmodel import Session, delete, select
 
 from app.database import engine
-from app.engine import copilot_scorecard, copilot_self_test as st, day_journal
+from app.engine import copilot_scorecard, copilot_self_test as st, day_journal, outcomes
 from app.engine.chart_math import ET
-from app.models import CopilotInvestigation, CopilotTurn, DayJournalEntry, PhonePing
+from app.models import CopilotInvestigation, CopilotTurn, DayJournalEntry, Outcome, PhonePing
 
 MONDAY = date(2026, 10, 19)
 OPEN = {"status": "open", "open": 570, "close": 960}
@@ -47,7 +47,7 @@ def clean(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "ROOT", tmp_path / "self_test")
     monkeypatch.delenv("COPILOT_SELF_TEST_WEEKLY_USD", raising=False)
     with Session(engine) as db:
-        for model in (PhonePing, CopilotInvestigation, CopilotTurn, DayJournalEntry):
+        for model in (PhonePing, CopilotInvestigation, CopilotTurn, DayJournalEntry, Outcome):
             db.exec(delete(model))
         db.commit()
     yield
@@ -244,8 +244,18 @@ def test_a_ticker_he_does_not_follow_is_never_asked_about_named_or_shown():
     assert "NBIS" not in sent[0][1] and "Lowest: " in sent[0][1]
     with Session(engine) as db:
         assert db.exec(select(PhonePing)).one().symbol in ("PLTR", "SOFI")
+        outcomes.compute(db, sunday + 3600, bars=lambda *_a: pytest.fail("measured"), hours=lambda *_a: None, store=False, start=MONDAY)
+        assert db.exec(select(Outcome).where(Outcome.subject_kind == "ping")).all() == []  # a grade is not a call on the ticker
         card = copilot_scorecard.answer_scorecard(db, datetime.fromtimestamp(sunday, UTC).replace(tzinfo=None))
     assert card["self_test"]["lowest"]["symbol"] in ("PLTR", "SOFI") and card["self_test"]["current"] is True
+
+
+def test_with_the_followed_tickers_unreadable_nothing_is_asked(monkeypatch):
+    def broken(_db):
+        raise RuntimeError("down")
+    monkeypatch.setattr(day_journal, "not_following", broken)
+    run = runner(at(MONDAY, 17, 30), ask=lambda *_a: pytest.fail("asked"), sent=[])
+    assert run.test().startswith("nothing") and run.due(at(MONDAY, 18)) is None
 
 
 def test_the_kept_answer_is_never_read_back_as_his_research_and_his_question_under_it_is_his():
@@ -305,7 +315,7 @@ def test_the_judge_is_the_provider_already_in_use_and_sees_only_what_the_turn_re
     monkeypatch.setattr(api_runner, "ask", fake)
     got = st.judge("cut or hold?", "NBIS", GOOD, [sheet(), sheet(), owner_block()])
     assert got["score"] == 7 and got["serious_error"] == ""
-    for said, kept in (("None", ""), ("N/A", ""), ("No serious error.", ""), ("None of the figures match.", "None of the figures match.")):
+    for said, kept in (("None", ""), ("N/A", ""), ("No serious error.", ""), ("-", ""), ("No serious errors found.", ""), ("None of the figures match.", "None of the figures match.")):
         monkeypatch.setattr(api_runner, "ask", lambda *_a, _said=said, **_k: api_runner.ApiAnswer(
             data={"score": 9, "serious_error": _said, "why": "ok"}, model="m", usd=0, provider="p", input_tokens=1, output_tokens=1, seconds=1.0))
         assert st.judge("q", "NBIS", GOOD, [])["serious_error"] == kept

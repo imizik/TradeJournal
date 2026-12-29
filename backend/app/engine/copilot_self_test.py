@@ -57,7 +57,7 @@ DAILY = 2
 WEEKLY_USD = 1.0
 # A turn's cap is read between its model rounds, so it can pass it by one round, and the grade comes after. Both are held
 # back from what a turn may spend, at the model's own prices: about 5 to 8 cents is usual, this is the most.
-ROUND_TOKENS = 50_000  # read in one round: the prompt, the owner block and every tool result
+ROUND_TOKENS = 70_000  # read in one round: the prompt, the owner block and every tool result, at their densest
 JUDGE_TOKENS = 12_000  # MAX_FACTS and the answer
 JUDGE_OUT = 3_000
 MIN_TURN_USD = 0.05  # less than this and a turn would be cut off mid-answer
@@ -65,8 +65,8 @@ MAX_FACTS = 16_000
 FALLBACK_SYMBOL = "SPY"
 TICKER = re.compile(r"\b[A-Z]{1,5}\b")
 TITLE = "Self-test"
-NO_ERROR = frozenset({"none", "no", "na", "nil", "null", "nothing", "empty", "no error", "no errors", "no serious error", "no serious errors",
-                      "none found", "none identified"})  # what a model writes where the field should be empty
+NO_ERROR = frozenset({"none", "no", "na", "nil", "null", "nothing", "", "empty", "no error", "no errors", "no serious error", "no serious errors",
+                      "no errors found", "no serious error found", "no serious errors found", "none found", "none identified"})  # what a model writes where the field should be empty
 
 HELD = ("cut or hold?", "what am i missing if i hold this", "should i add here", "any news? is it priced in")
 FOLLOWED = ("why did this move today", "what's the read here", "is this a good entry", "chase it or wait?")
@@ -384,8 +384,13 @@ class SelfTest:
         except Exception as exc:  # noqa: BLE001 - his book could not be read: the test still runs, on SPY
             log.warning("self-test could not read the book: %s", type(exc).__name__)
             owner = {}
-        with Session(self.engine) as db:
-            hidden = day_journal.quiet(db)
+        try:
+            with Session(self.engine) as db:
+                hidden = day_journal.not_following(db)
+        except Exception as exc:  # noqa: BLE001 - never a question about a ticker he may have hidden
+            log.warning("self-test could not read which tickers he follows: %s", type(exc).__name__)
+            _save({**entry, "stopped": "his followed tickers could not be read"})
+            return "nothing: his followed tickers could not be read"
         for symbol, question in picks(owner, day, hidden):
             with Session(self.engine) as db:
                 room = cap - spent(db, week_of(day)) - held_back

@@ -2768,7 +2768,7 @@ answers, waits and cost there, and are named in `spend_by_day`.
 
 `COPILOT_SELF_TEST_WEEKLY_USD` (default 1) caps a week, Monday to Sunday,
 counted from what its calls recorded in `copilot_turn`. A turn may spend only
-what is left after setting aside one more model round (50,000 tokens read) and
+what is left after setting aside one more model round (70,000 tokens read) and
 the grade at the model's prices, and no question starts with less than 5 cents
 beyond that (`held_back_usd`), so a dearer model gets fewer questions rather than
 a bigger bill. An answer cut off by this cap is not graded. It obeys the monthly
