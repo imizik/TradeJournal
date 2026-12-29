@@ -6490,8 +6490,12 @@ revision and changes since the save. A shared code in an already returned
 finding can bring a related report alongside it, without giving either
 precedence. A rejected citation cannot regain a receipt this way. There
 is no extra retrieval. If optional excerpts would exceed the saved message
-limit, the Desk leaves them out and retains the reply. Existing message
-and transcript limits, errors, authorization and spend stops still apply.
+limit, the Desk leaves them out and retains the reply. If the reply and
+its warning together exceed 20,000 characters, the saved answer states
+that it was shortened and carries no passage receipts. A correction label
+requires amendment language in the excerpt. Repeating the same quote
+cannot establish a dispute. Existing transcript limits, errors,
+authorization and spend stops still apply.
 
 When two saved reports each contain one explicit observation, the Desk
 can compare the subject, reporting period and measure or unit in citation

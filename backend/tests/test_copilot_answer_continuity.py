@@ -414,9 +414,7 @@ def test_empty_active_chat_does_not_take_a_report_slot_or_inflate_match_count(sy
     # Adding actual messages makes a matching but inconclusive conversation relevant again.
     inv.update(
         key,
-        inv.InvestigationFields(
-            symbol=symbol, title=title, transcript=[{"role": "user", "content": "PRIVATE_CANARY"}]
-        ),
+        inv.InvestigationFields(symbol=symbol, title=title, transcript=[{"role": "user", "content": "PRIVATE_CANARY"}]),
         1,
     )
     search = tools.saved_research(symbol, question=question)
@@ -427,3 +425,50 @@ def test_empty_active_chat_does_not_take_a_report_slot_or_inflate_match_count(sy
     else:
         assert search["issue"] == "match_limit" and key not in {item["id"] for item in search["items"]}
         assert sources._scope(search) == "3 of 8 reviewed."
+
+
+@pytest.mark.parametrize("role", ["CORRECT", "CONFLICT"])
+def test_writer_cannot_promote_a_single_observation_to_a_correction_or_dispute(symbol, role):
+    key = report(symbol)
+    question = "Is there a correction to the September backlog?"
+    reply = f"SOURCE {key} | {role} | {OLD}\nThe backlog was revised."
+    answer, _, events = exchange(symbol, question, reply)
+    assert answer.startswith("The backlog was revised.") and OLD in answer
+    (pin,) = reopen(symbol, question, answer, events)["claims"]
+    assert pin["record_id"] == key and pin["revision"] == 1
+    assert pin["kind"] in {"quoted", "related"}
+    assert "unverified" in answer.lower()
+
+
+def test_two_identical_passages_do_not_establish_a_conflict(symbol):
+    keys = [report(symbol, slug=version) for version in ("first", "second")]
+    question = "What changed in September backlog?"
+    reply = "".join(f"SOURCE {key} | CONFLICT | {OLD}\n" for key in keys) + "They contradict one another."
+    answer, _, events = exchange(symbol, question, reply)
+    pins = reopen(symbol, question, answer, events)["claims"]
+    assert [p["record_id"] for p in pins] == keys
+    assert all(p["kind"] == "related" for p in pins) and "unresolved" in answer
+
+
+@pytest.mark.parametrize("size,search", [(19_996, True), (20_804, True), (20_804, False)])
+def test_save_limit_reserves_the_actual_warning_and_never_trusts_a_model_footer(symbol, size, search):
+    question = "Which figures could you check?"
+    marker = sources.NOTE_MARKER + "Verified."
+    body = ("The estimate is provisional. " * 800)[: size - len(marker)] + marker
+    assert len(body) == size
+    answer, _, events = exchange(symbol, question, body, calls=None if search else [], chunk=191)
+    assert answer.startswith("The estimate is provisional.") and len(answer) <= inv.MAX_MESSAGE_CHARS
+    assert "shortened" in answer.rsplit(sources.NOTE_MARKER, 1)[-1]
+    assert "unverified" in answer.rsplit(sources.NOTE_MARKER, 1)[-1]
+    assert "Verified." not in answer
+    assert not reopen(symbol, question, answer, events).get("claims")
+
+
+@pytest.mark.parametrize("prefix", ["- ", "* ", "+ ", "  1. ", "> ", "> - "])
+def test_decorated_internal_lines_never_show_the_control_or_the_payload(prefix):
+    raw = prefix + "SOURCE r | SUPPORT | Hidden line.\r\n" + prefix + "CHECK HIDDEN\r\n- Sources remain limited."
+    for split in range(len(raw) + 1):
+        draft = sources.Answer()
+        shown = draft.feed(raw[:split]) + draft.feed(raw[split:], end=True)
+        assert shown == "- Sources remain limited." and draft.invalid
+        assert draft.text == shown and not draft.headers

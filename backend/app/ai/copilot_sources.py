@@ -9,6 +9,7 @@ from app.engine.copilot_investigations import MAX_MESSAGE_CHARS
 from app.engine.copilot_quotes import fingerprint
 
 NOTE_MARKER = "\n\nEvidence note · "
+_SHORTENED = "…" + NOTE_MARKER + "Reply shortened at the save limit. Interpretation unverified."
 
 GUIDANCE = (
     "[Answer the question in ordinary prose even if a lookup failed or a source is missing. Say what remains "
@@ -34,6 +35,9 @@ _GAPS = {
 }
 # Internal controls and untrusted destinations must not become prose even across chunk boundaries.
 _INTERNAL = re.compile(r"^[*#>~`]*(?:SOURCE|NEED_SOURCE|CHECK)\b")
+_LIST_PREFIX = re.compile(r"(?:(?:[-+*#>]+|\d+[.)])[ \t]+)+")
+# Same narrow amendment signal previously used for a saved correction receipt.
+_AMENDMENT = re.compile(r"\b(?:supersed|replac|void|overturn|errat|amend|retract)", re.I)
 _UNSAFE = re.compile(r"(?i:https?:|www\.|mailto:|javascript:|data:text/|\]\(|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})"
                      r"|<[/!a-zA-Z]|[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]")
 _NUMBER = re.compile(r"(?<!\w)[+-]?[$€£]?\d+(?:[,.]\d+)*(?:%|[ \t]+per ?cent\b|[kKmMbBtT]\b)?", re.I)
@@ -55,6 +59,13 @@ class Answer:
         pending = self._pending + chunk.replace("\r\n", "\n").replace("\r", "\n")
         start = len(self.text)
         while pending:
+            # A list or blockquote marker can be split from the control word across chunks.
+            if (prefix := _LIST_PREFIX.match(pending)) and not self.text.rsplit("\n", 1)[-1].strip():
+                rest = pending[prefix.end():]
+                if not end and not re.search(r"\s", rest) and len(pending) < copilot_tools.MAX_RESULT_CHARS:
+                    break
+                if _INTERNAL.match(rest):
+                    self._skip = True
             token, delimiter, rest = re.match(r"(\S*)(\s?)(.*)", pending, re.S).groups()
             header = _INTERNAL.match(token)
             if self._skip or (header and not self.text.rsplit("\n", 1)[-1].strip()):
@@ -81,7 +92,8 @@ class Answer:
                 self.text += token + delimiter
             pending = rest
         self._pending = pending
-        return self.text[start:]
+        # Keep a little room at the storage ceiling so the final warning cannot undo streamed words.
+        return self.text[start:MAX_MESSAGE_CHARS - len(_SHORTENED)]
 
 
 def fields(row: dict) -> list[str]:
@@ -152,6 +164,7 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
 
     roles = {}
     rejected = set()
+    conflicts = set()
     invalid = draft.invalid
     for header in draft.headers:
         parts = [p.strip() for p in header[7:].split("|", 2)]
@@ -166,6 +179,10 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
             rejected.add(key)
             invalid = True
             continue
+        if role == "CORRECT" and not _AMENDMENT.search(quote):
+            role = "QUOTE"  # The passage is genuine. The writer cannot declare a revision.
+        if role == "CONFLICT":
+            conflicts.add(quote.casefold())
         roles.setdefault(key, set()).add(role)
 
     # Keep already-returned companion reports in view even if the model omitted a correction.
@@ -198,15 +215,19 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
             scope = _GAPS["size"]
             continue
         if report and row.get("revision"):
-            kind = ("related" if comparison or key in related else "ambiguous" if "CONFLICT" in kinds or len(kinds) > 1
-                    else "unsupported" if "GAP" in kinds else "correction" if "CORRECT" in kinds else "quoted")
+            if comparison or key in related or len(kinds) > 1:
+                kind = "related"
+            elif "CONFLICT" in kinds:
+                kind = "ambiguous" if len(conflicts) >= 2 else "related"
+            else:
+                kind = "unsupported" if "GAP" in kinds else "correction" if "CORRECT" in kinds else "quoted"
             pins.append({"record_id": key, "revision": row["revision"], "kind": kind,
                          "line": len(lines), "fingerprint": fingerprint(row)})
         lines.append(line)
         rendered_related |= key in related
         matched.extend(group)
 
-    if not (searches or scope or draft.headers or invalid or NOTE_MARKER in body):
+    if len(body) <= MAX_MESSAGE_CHARS and not (searches or scope or draft.headers or invalid or NOTE_MARKER in body):
         return body
     if not body:
         body = "I couldn't establish an answer. Share the source or a reference number."
@@ -245,7 +266,9 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
     if len(answer) + (len("\n".join(lines)) + 2 if lines else 0) > MAX_MESSAGE_CHARS:
         pins.clear()
         short = body + NOTE_MARKER + "Evidence didn't fit. Interpretation unverified."
-        return short if len(short) <= MAX_MESSAGE_CHARS else body
+        if len(short) <= MAX_MESSAGE_CHARS:
+            return short
+        return body[:MAX_MESSAGE_CHARS - len(_SHORTENED)].rstrip() + _SHORTENED
     if lines:
         answer += "\n\n"
         offset = answer.count("\n")
