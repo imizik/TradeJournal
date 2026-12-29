@@ -199,11 +199,11 @@ class ReplayEvidence:
         out.update(as_of=self.at.isoformat(timespec="minutes"), filtered_out_after_replay=len(raw.get("articles", [])) - len(kept))
         return out
 
-    def get_investigation_changes(self, investigation_id: str) -> dict:
-        return investigation_changes(investigation_id, before=self.at)  # nothing that happened after the frozen moment
+    def get_investigation_changes(self, investigation_id: str, *, prior=None) -> dict:
+        return investigation_changes(investigation_id, before=self.at, prior=prior)  # nothing that happened after the frozen moment
 
-    def get_saved_research(self, symbol: str, limit: int = 3) -> dict:
-        return saved_research(symbol, limit, before=self.at)  # nothing saved after the frozen moment
+    def get_saved_research(self, symbol: str, limit: int = 3, *, question: str = "", prior=None) -> dict:
+        return saved_research(symbol, limit, before=self.at, question=question, prior=prior)  # nothing saved after the frozen moment
 
     def get_symbol_events(self, symbol: str) -> dict:
         from app.engine import symbol_info_tradier

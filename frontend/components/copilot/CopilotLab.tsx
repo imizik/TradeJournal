@@ -2,7 +2,7 @@
 
 import { DeskDayCall, useDayCall } from "@/components/copilot/DeskDayCall";
 import { DeskBell } from "@/components/copilot/DeskBell";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -891,15 +891,17 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
 
   // J / K walk the conversations the thread list shows, subthreads included, in its order, from the one still opening
   // when the keys come faster than it shows.
-  const [walk, setWalk] = useState<string[]>([]);
+  const walkOrder = useRef<string[]>([]);
+  const setWalk = useCallback((ids: string[]) => { walkOrder.current = ids; }, []);
   const step = useCallback((by: 1 | -1) => {
+    const walk = walkOrder.current;
     if (!walk.length) return;
     const at = walk.indexOf(opening.current ?? thread?.id ?? "");
     const next = at < 0 ? (by > 0 ? 0 : walk.length - 1) : (at + by + walk.length) % walk.length;
     actions.open(walk[next]);
-  }, [walk, thread?.id, actions]);
+  }, [thread?.id, actions]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!on || replay) return;  // the desk's keys act on the live desk, hidden while a replay runs
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || typing(event.target)) return;

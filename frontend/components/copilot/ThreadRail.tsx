@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronDown, ChevronRight, Home } from "lucide-react";
 import { useKeptState } from "@/components/copilot/DeskMemory";
@@ -25,7 +25,7 @@ const SOURCE: Record<string, string> = { positions: "positions", plans: "plans",
 type TickerState = "held" | "armed" | "exited" | "watching" | "closed";
 /** A ticker's state, named to a screen reader; the row's status line says it on screen. */
 const STATE: Record<TickerState, { text: string }> = {
-  held: { text: "Held" }, armed: { text: "Plan armed" }, exited: { text: "Exited" }, watching: { text: "Watching" }, closed: { text: "Closed" },
+  held: { text: "Held" }, armed: { text: "Planned" }, exited: { text: "Exited" }, watching: { text: "Watching" }, closed: { text: "Closed" },
 };
 const RANK: Record<TickerState, number> = { held: 0, armed: 1, exited: 2, watching: 3, closed: 4 };
 /** Which row speaks for a ticker: the most urgent. */
@@ -230,7 +230,7 @@ function DayLine({ data, needYou }: { data: DeskThreads; needYou: number }) {
  * top on a wide screen with today's conversations under it and the rest under Earlier, then one row per ticker the owner
  * has something on (a position, a plan, a waiting card, a conversation), from ``GET /copilot/desk/threads`` and the latest
  * saved conversations, refreshed each minute while the page is visible. A ticker row shows its state, P&L and a "needs
- * you" dot; tickers sort under Needs you, Held and armed, and Others. Pressing a ticker opens its newest conversation (or
+ * you" dot; tickers sort under Needs you, Held and planned, and Others. Pressing a ticker opens its newest conversation (or
  * follows its row's link when it has none) and shows its subthreads; with more than one, its count and arrow show or hide
  * them without changing the open conversation, and any number can stay open. Radar hits and Review my week live inside
  * Main. A ticker the owner does not follow (``hidden``) leaves the groups for "N not followed" at the bottom, each with
@@ -350,7 +350,11 @@ export default function ThreadRail({ actions, active = null, activeSymbol = null
     return walked.map(t => t.id);
   })];
   const walkKey = [...new Set(walk)].join();
-  useEffect(() => { onWalk?.(walkKey ? walkKey.split(",") : []); }, [walkKey, onWalk]);
+  // Publish the order with the rows. A passive effect lets J/K open a previous list after refresh.
+  useLayoutEffect(() => {
+    onWalk?.(walkKey ? walkKey.split(",") : []);
+    return () => onWalk?.([]);
+  }, [walkKey, onWalk]);
 
   const press = (ticker: Ticker) => {
     setOpened(ticker.symbol);
@@ -405,9 +409,9 @@ export default function ThreadRail({ actions, active = null, activeSymbol = null
                 {data.sections.positions === "unavailable" ? "Positions unavailable right now." : "Nothing open. Plan a trade to start a ticker."}
               </p>}
               {/* One list in the same order; only what needs the owner gets a heading. */}
-              {([["Needs you", needing], ["Held and armed", live], ["Others", shownQuiet]] as const).map(([title, group]) => group.length > 0 && (
+              {([["Needs you", needing], ["Held and planned", live], ["Others", shownQuiet]] as const).map(([title, group]) => group.length > 0 && (
                 <div key={title} role="group" aria-label={title}
-                  className={cn("space-y-0.5", needing.length > 0 && title === (live.length ? "Held and armed" : "Others") && "mt-2 border-t pt-2")}>
+                  className={cn("space-y-0.5", needing.length > 0 && title === (live.length ? "Held and planned" : "Others") && "mt-2 border-t pt-2")}>
                   {title === "Needs you" && <h3 className="px-2.5 pt-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{title}</h3>}
                   <ul className="space-y-0.5">
                     {group.map(ticker => (

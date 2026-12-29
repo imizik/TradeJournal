@@ -21,6 +21,8 @@ export type CopilotStatus =
       limits: { max_rounds: number; max_tool_calls: number; tool_timeout_s: number; turn_timeout_s: number } };
 
 export type ToolEvent = {
+  /** Local list keys and display defaults on older reads are never source metadata. */
+  originalRef?: Pick<EvidenceRef, "source_id" | "kind">;
   type: "tool"; id: string; name: string; status: "running" | "ok" | "error"; input?: Record<string, unknown>;
   /** ``summary``: the evidence row's line. ``fact``: the server's one plain fact from a completed result, shown while the
    * answer has no text yet (backend/app/ai/copilot_tool_summary.py); null when the result has nothing to summarise. */
@@ -176,7 +178,12 @@ export type BriefScorecard = { state: "ok"; days: number; briefs: number; named:
 export const unavailable = (part: unknown): part is { state: "unavailable" } => !!part && typeof part === "object" && (part as { state?: string }).state === "unavailable";
 /** Where a question is asked from; recorded with its turn. */
 export type TurnSource = "desk" | "charts" | "radar" | "panel";
-export type LabMessage = { plan_context?: true; exchange_id?: string; role: "user" | "assistant"; content: string; rating?: Rating; savedMetrics?: SavedMetrics; images?: string[]; progress?: string; proposals?: Proposal[]; tools?: ToolEvent[]; error?: { code: string; message: string }; metrics?: TurnMetrics; turnId?: string;
+type PassageSource = {
+  record_id: string; revision: number; line: number;
+  kind: "correction" | "quoted" | "ambiguous" | "unsupported" | "related";
+  state: "unchanged" | "changed" | "unavailable"; current_revision: number | null;
+};
+export type LabMessage = { claims?: PassageSource[]; plan_context?: true; exchange_id?: string; role: "user" | "assistant"; content: string; rating?: Rating; savedMetrics?: SavedMetrics; images?: string[]; progress?: string; proposals?: Proposal[]; tools?: ToolEvent[]; error?: { code: string; message: string }; metrics?: TurnMetrics; turnId?: string;
   /** The server's id for the evidence this answer read, sent with the next message; never saved. */
   carry?: string };
 
@@ -477,7 +484,28 @@ export function verdictPending(text: string): boolean {
 
 // --------------------------------------------------------------------------- saved investigations
 
-export type EvidenceRef = { tool: string; as_of?: string | number | null; kind?: NonNullable<ToolEvent["provenance"]>["kind"]; message?: number };
+export type EvidenceRef = {
+  source_id?: string;
+  tool: string; as_of?: string | number | null; kind?: NonNullable<ToolEvent["provenance"]>["kind"]; message?: number;
+  state?: "ok" | "unavailable" | "partial" | "stale"; links?: { title: string; url: string }[];
+};
+
+const UNAVAILABLE = new Set(["off", "unavailable", "failed", "error", "ungrouped", "not_configured"]);
+export function evidenceWarning(tool: ToolEvent): EvidenceRef["state"] {
+  const state = tool.provenance?.state;
+  if (tool.status === "error" || UNAVAILABLE.has(state ?? "")) return "unavailable";
+  return state === "partial" || state === "stale" ? state : undefined;
+}
+
+// Never rewrite a query-dependent link into a citation for a different page. Keep only simple HTTPS references.
+function savedLinks(tool: string, links: ToolEvent["links"]) {
+  if (tool !== "web_search" || !links?.length) return undefined;
+  const refs = links.filter(({ url }) => {
+    if (url.length > 500 || !/^https:\/\/[A-Za-z0-9.-]+(?:\/[^\s?#@\\]*)?$/.test(url)) return false;
+    try { return !!new URL(url).hostname; } catch { return false; }
+  }).slice(0, 8).map(({ url, title }) => ({ url, title: title.slice(0, 160) || url.slice(0, 160) }));
+  return refs.length ? refs : undefined;
+}
 export type Findings = {
   summary: string; key_findings: string[]; counterpoints: string[]; what_would_change: string[];
   citations: { url: string; publisher?: string | null; published_at?: string | null; title?: string | null }[];
@@ -492,17 +520,28 @@ export type InvestigationSummary = {
   revision: number; message_count: number; created_at: string; updated_at: string;
 };
 export type Investigation = InvestigationSummary & {
-  transcript: { plan_context?: true; exchange_id?: string; role: "user" | "assistant"; content: string; proposals?: Proposal[]; rating?: Rating; metrics?: SavedMetrics }[]; evidence: EvidenceRef[]; findings: Findings | null;
+  transcript: { claims?: PassageSource[]; plan_context?: true; exchange_id?: string; role: "user" | "assistant"; content: string; proposals?: Proposal[]; rating?: Rating; metrics?: SavedMetrics }[]; evidence: EvidenceRef[]; findings: Findings | null;
 };
 export type InvestigationFields = Pick<Investigation, "title" | "symbol" | "status" | "conclusion" | "transcript" | "evidence">;
+
+// Older servers reject the entire evidence write. Never retry by stripping source information.
+function requestError(status: number, detail: unknown, fallback: string): string {
+  if (status === 422 && Array.isArray(detail) && detail.length && detail.every(e =>
+    Array.isArray(e?.loc) && e.loc.length === 4 &&
+    e.loc[0] === "body" && e.loc[1] === "evidence" && Number.isInteger(e.loc[2]) &&
+    ((e.type === "extra_forbidden" && ["state", "source_id", "links"].includes(e.loc[3])) ||
+     (e.type === "literal_error" && e.loc[3] === "state" && e.input === "ok")))) {
+    return "Not saved. This server cannot save source details. Keep this chat open and retry after the server update.";
+  }
+  return typeof detail === "string" ? detail : fallback;
+}
 
 async function investigationRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(apiUrl(`/copilot/investigations${path}`), { cache: "no-store", ...init,
     headers: init?.body ? { "Content-Type": "application/json" } : undefined });
   if (!response.ok) {
-    let detail = `Saving failed (${response.status}).`;
-    try { const body = await response.json(); if (typeof body?.detail === "string") detail = body.detail; } catch { /* keep the status */ }
-    throw new Error(detail);
+    const body = await response.json().catch(() => null);
+    throw new Error(requestError(response.status, body?.detail, `Saving failed (${response.status}).`));
   }
   return response.json();
 }
@@ -611,8 +650,10 @@ export function toSaved(messages: LabMessage[]): Pick<InvestigationFields, "tran
       ...(m.role === "assistant" && savedMetrics(m) ? { metrics: savedMetrics(m) } : {}),
       // A card from the stream still carries its event type, which is not part of the proposal.
       ...(m.proposals?.length ? { proposals: m.proposals.slice(0, MAX_SAVED_PROPOSALS).map(card => Object.fromEntries(Object.entries(card).filter(([key]) => key !== "type")) as Proposal) } : {}) })),
-    evidence: messages.flatMap((m, i) => (m.tools ?? []).filter(t => t.status === "ok" && t.provenance && t.name !== "propose_plan" && t.name !== "desk_action" && t.name !== "draft_paper_order")
-      .map(t => ({ tool: t.name, as_of: t.provenance!.as_of, kind: t.provenance!.kind, message: i }))),
+    evidence: messages.flatMap((m, i) => (m.tools ?? []).filter(t => (t.status === "error" || (t.status === "ok" && t.provenance)) && t.name !== "propose_plan" && t.name !== "desk_action" && t.name !== "draft_paper_order")
+      .map(t => ({ tool: t.name, source_id: t.originalRef ? t.originalRef.source_id : /^[A-Za-z0-9_-]{1,128}$/.test(t.id) ? t.id : undefined, as_of: t.provenance?.as_of, kind: t.originalRef ? t.originalRef.kind : t.provenance?.kind, message: i,
+        // A successful request alone tells us nothing about the freshness of its data.
+        state: t.status === "ok" && t.provenance?.state === "ok" ? "ok" : evidenceWarning(t), links: savedLinks(t.name, t.links) }))),
   };
 }
 
@@ -626,15 +667,22 @@ export function fromSaved(saved: Investigation): LabMessage[] {
     const code = m.metrics?.error;
     if (code === INTERRUPTED) return { code, message: "This answer was interrupted." };
     if (code === "stopped") return { code, message: "Stopped." };
-    if (m.content.trim() || m.proposals?.length) return undefined;
-    return code ? { code, message: "This answer did not finish." } : m.metrics ? undefined : { code: INTERRUPTED, message: "This answer was interrupted." };
+    // A provider can fail after streaming text or proposing a card. Keep both the partial reply and the warning.
+    if (code) return { code, message: m.proposals?.length
+      ? "This answer did not finish. Check the suggested actions before using them."
+      : "This answer did not finish." };
+    if (m.content.trim() || m.proposals?.length || m.metrics) return undefined;
+    return { code: INTERRUPTED, message: "This answer was interrupted." };
   };
   return saved.transcript.map(({ metrics, ...m }, i) => ({ ...m, ...(metrics ? { savedMetrics: metrics } : {}),
     ...(ended({ ...m, metrics }) ? { error: ended({ ...m, metrics }) } : {}),
-    tools: saved.evidence.filter(e => e.message === i).map((e, j) => ({
-    type: "tool" as const, id: `saved-${i}-${j}`, name: e.tool, status: "ok" as const,
-    provenance: { source: "saved reference (re-read to see the data)", kind: e.kind ?? "cached", as_of: e.as_of ?? null },
-  })) }));
+    tools: saved.evidence.filter(e => e.message === i).map((e, j): ToolEvent => ({
+      originalRef: { source_id: e.source_id, kind: e.kind },
+      type: "tool", id: e.source_id ?? `saved-${i}-${j}`, name: e.tool, status: e.state === "unavailable" ? "error" : "ok",
+      links: savedLinks(e.tool, e.links),
+      provenance: { source: "saved reference", kind: e.kind ?? "saved", as_of: e.as_of ?? null, state: e.state ?? "unknown" },
+    })),
+  }));
 }
 
 // --------------------------------------------------------------------------- deep link
@@ -857,7 +905,7 @@ export type FreshQuote = { symbol: string; last: number | null; trade_time: numb
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(apiUrl(path), { cache: "no-store", ...init, headers: init?.body ? { "Content-Type": "application/json" } : undefined });
   const body = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (${response.status}).`);
+  if (!response.ok) throw new Error(requestError(response.status, body?.detail, `Request failed (${response.status}).`));
   return body as T;
 }
 

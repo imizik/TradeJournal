@@ -41,9 +41,13 @@ function chipOf(data: DeskThreadPlan | null, draft: boolean, stage: string | nul
     ? { text: "Adopted · armed", tone: "bg-secondary text-foreground" } : { text: "Adopted", tone: "bg-amber-400/10 text-amber-300" };
   if (data.position) return { text: "In position", tone: "bg-emerald-400/10 text-emerald-300" };
   const plan = data.plan;
-  if (plan && ([plan.entry, plan.invalidation].some(level => level?.state === "armed") || plan.time_stop?.state === "pending"))
-    return { text: "Armed", tone: "bg-secondary text-foreground" };
-  if (plan) return { text: plan.position === "closed" ? "Closed" : "Plan done", tone: "bg-secondary text-muted-foreground" };
+  if (plan?.position === "closed") return { text: "Closed", tone: "bg-secondary text-muted-foreground" };
+  if (plan) {
+    const entry = plan.entry?.state === "armed", invalidation = plan.invalidation?.state === "armed";
+    const text = entry && invalidation ? "Entry and invalidation alerts armed"
+      : entry ? "Entry alert armed" : invalidation ? "Invalidation alert armed" : "No active price alerts";
+    return { text, tone: invalidation ? "bg-secondary text-foreground" : "bg-amber-400/10 text-amber-300" };
+  }
   if (data.unavailable) return { text: "Plan unavailable", tone: "bg-secondary text-muted-foreground" };
   return { text: "Not planned", tone: "bg-secondary text-muted-foreground" };
 }
@@ -151,6 +155,7 @@ export function ThreadHead({ thread, data, draft = false, horizon = null, onHori
   updating?: boolean;
 }) {
   const chip = chipOf(data, draft, stage, adopted), meta = stage ? "Position closed" : metaOf(data);
+  const waiting = !draft && !stage && !data?.position && data?.plan?.position !== "closed" ? data?.plan : null;
   const chartSymbol = thread.symbol ?? data?.plan?.symbol ?? null;
   const symbol = chartSymbol ?? thread.title;
   const thesis = data?.position?.plan?.thesis ?? data?.plan?.thesis ?? data?.position?.thesis ?? null;
@@ -159,6 +164,9 @@ export function ThreadHead({ thread, data, draft = false, horizon = null, onHori
       <div className="flex min-w-0 flex-[1_1_18rem] flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           {chip && <span className={cn("inline-flex h-5 items-center whitespace-nowrap rounded px-1.5 text-[11px] font-medium", chip.tone)}>{chip.text}</span>}
+          {waiting?.entry?.state === "hit" && <span>Entry hit</span>}
+          {waiting?.invalidation?.state === "hit" && <span>Invalidation hit</span>}
+          {waiting?.time_stop?.state === "pending" && <span>Time stop pending</span>}
           {horizon && onHorizon && !draft && !stage && <HorizonPick horizon={horizon} onChange={onHorizon} />}
           {meta && <span>{meta}</span>}
           {following !== null && onFollow && <FollowPick following={following} onChange={onFollow} />}

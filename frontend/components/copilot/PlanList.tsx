@@ -6,7 +6,7 @@ import { HORIZONS, type DeskPlan, type DeskPlanStage } from "@/lib/desk";
 import { cn } from "@/lib/utils";
 
 const STAGES: { id: DeskPlanStage; title: string }[] = [
-  { id: "armed", title: "Armed" }, { id: "in_position", title: "In position" },
+  { id: "armed", title: "Planned" }, { id: "in_position", title: "In position" },
   { id: "exited", title: "Exited this week" }, { id: "done", title: "Done this week" },
 ];
 const DOT: Record<DeskPlanStage, string> = { armed: "bg-foreground/60", in_position: "bg-primary", exited: "bg-rose-400", done: "bg-muted-foreground" };
@@ -24,9 +24,9 @@ function lines(plan: DeskPlan): { value: string | null; tone: string; detail: st
   const stop = timeStop?.state === "pending" ? `time stop ${due}${clock(timeStop.due_at)}` : null;
   if (plan.stage === "armed") {
     const value = entry?.state === "hit" ? "Entry hit" : entry?.distance_pct !== undefined ? `${pct(entry.distance_pct)} to entry` : null;
-    const detail = [entry && `Entry ${entry.price.toFixed(2)}`, invalidation && `invalidation ${invalidation.price.toFixed(2)}`, stop]
+    const detail = [!entry && !invalidation && "No active price alerts", entry && `Entry ${entry.price.toFixed(2)}`, invalidation && `invalidation ${invalidation.price.toFixed(2)}${invalidation.state === "hit" ? " hit" : ""}`, stop]
       .filter(Boolean).join(" · ");
-    return { value, tone: "text-foreground", detail: detail ? detail[0].toUpperCase() + detail.slice(1) : "Plan armed" };
+    return { value, tone: "text-foreground", detail: detail[0].toUpperCase() + detail.slice(1) };
   }
   if (plan.stage === "in_position") {
     const level = invalidation && (invalidation.state === "hit" ? `Invalidation ${invalidation.price.toFixed(2)} hit`
@@ -46,7 +46,7 @@ function Row({ plan, active, actions }: { plan: DeskPlan; active: boolean; actio
   const href = plan.investigationId ? `/copilot-lab?investigation=${plan.investigationId}` : `/copilot-lab?${new URLSearchParams({ symbol: plan.symbol })}`;
   return (
     <li>
-      <Link href={href} aria-label={[plan.symbol, plan.instrument, horizon].filter(Boolean).join(" ")} title={plan.thesis ?? undefined}
+      <Link href={href} aria-label={[plan.symbol, plan.instrument, horizon].filter(Boolean).join(" ")} aria-description={detail} title={plan.thesis ?? undefined}
         onClick={event => {
           if (!plan.investigationId || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
           event.preventDefault();
@@ -67,13 +67,13 @@ function Row({ plan, active, actions }: { plan: DeskPlan; active: boolean; actio
 }
 
 /**
- * The thread list's Plans view (docs/copilot-lab.md § The desk): every plan from the thread list's read, grouped Armed,
+ * The thread list's Plans view (docs/copilot-lab.md § The desk): every plan from the thread list's read, grouped Planned,
  * In position, Exited this week and Done this week, one row each with its instrument, horizon and its distance to the
  * entry (armed) or to the invalidation with its R (in position). A row opens its thread; a done plan with no saved
  * thread opens by its symbol. Read-only.
  */
 export default function PlanList({ plans, actions, active }: { plans: DeskPlan[]; actions: HomeActions; active: string | null }) {
-  if (!plans.length) return <p className="px-2.5 text-xs text-muted-foreground">No plans yet. A plan card&apos;s Confirm arms one.</p>;
+  if (!plans.length) return <p className="px-2.5 text-xs text-muted-foreground">No plans yet. Confirm a plan card to save one.</p>;
   return (
     <div data-testid="desk-plans" className="space-y-3">
       {STAGES.map(({ id, title }) => {

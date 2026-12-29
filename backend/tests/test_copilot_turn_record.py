@@ -112,7 +112,15 @@ def test_kind_of_is_a_fixed_order():
     assert copilot_spend.kind_of("anything else", ["get_quotes"], [], "") == "ask"
 
 
-def test_a_stopped_turn_is_recorded_with_its_cost_so_far():
+@pytest.mark.parametrize("with_saved", [False, True])
+def test_a_stopped_turn_is_recorded_with_its_cost_so_far(with_saved):
+    class Context(FixtureEvidence):
+        def owner_context(self, symbol=None, bounded=True):
+            data = super().owner_context(symbol, bounded)
+            if not with_saved:
+                data["investigations"]["investigations"] = []
+            return data
+
     cfg = _cfg(backend="anthropic", key_configured=True)
 
     class Priced:
@@ -124,7 +132,7 @@ def test_a_stopped_turn_is_recorded_with_its_cost_so_far():
                                          {"input_tokens": 10_000, "output_tokens": 500, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}, self.model)
 
     async def stop_early():
-        turn = copilot_spend.recorded_turn([{"role": "user", "content": "x"}], "NBIS", cfg, Priced(), FixtureEvidence(), NOW, kind=None, source="charts")
+        turn = copilot_spend.recorded_turn([{"role": "user", "content": "x"}], "NBIS", cfg, Priced(), Context(), NOW, kind=None, source="charts")
         async for event in turn:
             if event["type"] == "text":
                 break
@@ -134,7 +142,11 @@ def test_a_stopped_turn_is_recorded_with_its_cost_so_far():
     asyncio.run(stop_early())
     [row] = _rows()
     assert row.error == "stopped" and row.source == "charts" and row.billing == "api"
-    assert row.rounds == 0 and row.cost_usd == 0  # stopped before the first round's usage landed; later rounds would be kept
+    if with_saved:
+        # The Desk buffers text until it knows whether the round requested saved evidence.
+        assert row.rounds == 1 and row.input_tokens == 10_000 and row.cost_usd > 0
+    else:
+        assert row.rounds == 0 and row.cost_usd == 0  # stopped before the first round's usage landed
 
 
 def test_a_turn_that_ends_in_an_error_records_its_code():

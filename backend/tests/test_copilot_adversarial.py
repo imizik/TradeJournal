@@ -267,8 +267,7 @@ def test_replay_saved_research_hides_an_investigations_later_edit(tmp_path, monk
     _edited_after(replay.at.astimezone(UTC).replace(tzinfo=None))
     out = replay.get_saved_research("NBIS", 5)
     assert "HINDSIGHT" not in json.dumps(out)
-    item = next(i for i in out["items"] if i["title"] == "NBIS bounce")
-    assert item["later_state"].startswith("Updated after the replay moment") and "conclusion" not in item
+    assert "NBIS bounce" not in json.dumps(out)  # even a later title can contain hindsight
 
 
 # =========================================================================== 3. false or unseen citations

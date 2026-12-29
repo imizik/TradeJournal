@@ -461,7 +461,7 @@ export type DeskThreadPlan = {
   plan: PlanBoardRow | null;
   position: DeskPosition | null;
   quotesAt: number | null;
-  /** Neither read answered, so "no plan" would be a guess. */
+  /** The plan board did not answer. An empty positions read cannot rule out a waiting plan. */
   unavailable: boolean;
 };
 
@@ -494,7 +494,7 @@ export async function getThreadPlan(thread: Pick<DeskThreadRef, "id" | "symbol">
   else if (plan.position === "in_position")
     position = open.find(row => plan.invalidation && row.plan?.invalidation?.price === plan.invalidation.price)
       ?? open.find(row => row.plan) ?? open[0] ?? null;
-  return { plan, position, quotesAt: board?.quotes_at ?? null, unavailable: !board && !held };
+  return { plan, position, quotesAt: board?.quotes_at ?? null, unavailable: !board };
 }
 
 // --------------------------------------------------------------------------- the Context pane

@@ -272,7 +272,7 @@ test("J and K open the next and previous thread in list order; keys typed in the
   await open("APLD");
   await page.keyboard.press("k");
   await expect(thread.getByText("CRWV answer: short under 99.00.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "CRWV, Plan armed" })).toHaveClass(/ring-1/);
+  await expect(page.getByRole("button", { name: "CRWV, Planned" })).toHaveClass(/ring-1/);
 
   const message = page.getByRole("textbox", { name: "Message" });
   await message.click();

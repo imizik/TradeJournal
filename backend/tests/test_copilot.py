@@ -910,6 +910,15 @@ def test_replay_sees_saved_research_by_the_moment_its_evidence_describes(tmp_pat
     inv.save_research_result(title="At 15:55", symbol=symbol, findings={"summary": "s"}, evidence_at="2026-10-23T15:55:00-04:00")
     inv.save_research_result(title="At 15:56", symbol=symbol, findings={"summary": "s"}, evidence_at="2026-10-23T19:56:00Z")
     inv.save_research_result(title="Live", symbol=symbol, findings={"summary": "s"})  # no evidence time: created now
+    # Evidence time and the time this exact revision became available must both be in range.
+    from sqlmodel import Session, select
+    from app.database import engine
+    from app.models import CopilotInvestigation
+    with Session(engine) as db:
+        for row in db.exec(select(CopilotInvestigation).where(CopilotInvestigation.symbol == symbol)):
+            if row.title.startswith("At "):
+                row.created_at = row.updated_at = datetime(2026, 10, 23, 19, int(row.title[-2:]) - 1)
+        db.commit()
     store = str(_replay_store(tmp_path / "r.sqlite", with_future=False))
 
     def titles(at):
@@ -1203,8 +1212,14 @@ def test_replay_hides_whatever_happened_to_an_investigation_after_its_moment():
             job.finished_at = after if job.status == "done" else None
         db.commit()
     out = copilot_tools.investigation_changes(saved["id"], before=moment)
-    assert out["investigation"]["later_state"].startswith("Updated after the replay moment")
-    assert not {"conclusion", "updated_at", "messages", "status", "summary"} & set(out["investigation"])
+    assert out["state"] == "unavailable" and "investigation" not in out
+    assert "evidence_as_of" not in out  # a later edit can also replace the references
+    # Hold the source revision fixed before the cutoff to test the independent event and job clocks.
+    with Session(engine) as db:
+        db.get(CopilotInvestigation, uuid.UUID(saved["id"])).updated_at = before
+        db.commit()
+    out = copilot_tools.investigation_changes(saved["id"], before=moment)
+    assert out["state"] == "ok"
     assert [(a["label"], a["fired"]) for a in out["alerts"]] == [("2% below", None)]  # armed then, not yet fired
     assert [(j["status"], j["finished_at"]) for j in out["research_jobs"]] == [("running", None)]
     assert out["results"] == []
