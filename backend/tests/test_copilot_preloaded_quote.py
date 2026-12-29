@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from app.ai import copilot, copilot_context, copilot_prompt, copilot_spend
+from app.ai import copilot, copilot_context, copilot_prompt, copilot_spend, openai_api
 from app.ai.copilot_fixture import FixtureEvidence
 from app.engine import desk_ticks
 from app.engine.chart_calendar import chart_calendar
@@ -222,6 +222,8 @@ def test_a_fresh_last_does_not_establish_a_comparable_prior_close(desk, question
 @pytest.mark.parametrize("prose", [
     "NBIS last traded at 49.18 at 11:11:59 ET.", "NBIS last traded at 42.18 at 11:10:59 ET.",
     "FENN last traded at 42.18 at 11:11:59 ET.", "NBIS.B last 42.18 at 11:11:59 ET.",
+    "NBIS-A last 42.18 at 11:11:59 ET.", "A-NBIS last 42.18 at 11:11:59 ET.",
+    "NBIS--B last 42.18 at 11:11:59 ET.",
     "NBIS is 42.18, earlier 51.00 at 11:11:59 ET.", "I don't know.",
 ])
 def test_a_different_symbol_figure_or_time_keeps_prose_and_adds_the_measured_tick_once(desk, prose):
@@ -238,6 +240,34 @@ def test_a_different_symbol_figure_or_time_keeps_prose_and_adds_the_measured_tic
     text = "".join(e["delta"] for e in events if e["type"] == "text")
     assert text == prose + "\n\nEvidence note · Check against the desk quote. NBIS last 42.18 at 11:11:59 ET."
     assert events[-1]["type"] == "done" and events[-1]["metrics"]["rounds"] == 1
+
+
+@pytest.mark.parametrize("symbol,displayed", [
+    ("NBIS", "NBIS last traded at 42.18 at 11:11:59 ET."),
+    ("NBIS-A", "$NBIS-A last 42.18 at 11:11:59 ET."),
+    ("NBIS", "NBIS last 49.18 at 11:11:59 ET."),
+])
+def test_openai_checks_the_streamed_quote_even_when_the_final_envelope_differs(desk, symbol, displayed):
+    desk(symbol=symbol)
+    canonical = f"{symbol} last 42.18 at 11:11:59 ET"
+
+    class Stream(Writer):
+        async def stream_round(self, *args):
+            for fragment in (displayed[:3], displayed[3:14], displayed[14:]):
+                yield "text", fragment
+            item = {"type": "message", "content": [{"type": "output_text", "text": canonical}]}
+            final = openai_api.Result(self.model, copilot._zero_usage(), canonical, "end_turn", [item])
+            yield "final", copilot.Round(list(openai_api.blocks(final)), final.stop_reason, final.usage)
+
+    async def collect():
+        messages = [{"role": "user", "content": f"{symbol} price?"}]
+        cfg = _cfg(evidence="live", backend="openai")
+        return [e async for e in copilot.run_turn(messages, symbol, cfg, Stream(), Evidence(), NOW)]
+
+    events = asyncio.run(collect())
+    assert events[-1]["type"] == "done" and events[-1]["metrics"]["desk_quote"]
+    note = f"\n\nEvidence note · Check against the desk quote. {canonical}." if "49.18" in displayed else ""
+    assert "".join(e["delta"] for e in events if e["type"] == "text") == displayed + note
 
 
 def full(question="NBIS price?", **kwargs):

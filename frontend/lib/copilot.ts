@@ -411,7 +411,7 @@ export type Verdict = (typeof VERDICTS)[number];
  * ``Read: Thesis holds · Timing early · Contract n/a`` line, then the body, then optional ``Against: …`` and
  * ``Changes if: …`` closing lines, kept apart from the body. */
 export type AnswerParts = { verdict: Verdict; headline: string; read: { label: string; value: string }[] | null; body: string;
-  compare: Compare | null; against: string | null; changesIf: string | null };
+  compare: Compare | null; against: string | null; changesIf: string | null; evidenceNote: string | null };
 /** A compare block in place of the bullets: ``Compare: 10/30 | 11/6`` then ``Needs: … | …`` rows. */
 export type Compare = { a: string; b: string; rows: { label: string; a: string; b: string }[] };
 
@@ -455,6 +455,8 @@ export function answerParts(text: string): AnswerParts | null {
     if (hit) rest.splice(last, 1);
     return hit ? hit[1].trim() || null : null;
   };
+  // The appended note follows the whole reply, including a comparison and its closing lines.
+  const evidenceNote = closing(/^Evidence note · (.+)$/);
   const changesIf = closing(CHANGES_LINE);
   const against = closing(AGAINST_LINE);
   // A compare block: the Compare line and the rows right under it; it counts only with at least two rows.
@@ -473,7 +475,7 @@ export function answerParts(text: string): AnswerParts | null {
       rest.splice(start, rows.length + 1);
     }
   }
-  return { verdict, headline: found[2].replace(/\*\*/g, "").trim(), read, body: rest.join("\n").trim(), compare, against, changesIf };
+  return { verdict, headline: found[2].replace(/\*\*/g, "").trim(), read, body: rest.join("\n").trim(), compare, against, changesIf, evidenceNote };
 }
 
 /** While an answer streams in, a first line that could still become the Verdict line ("Verd", "Verdict: Hold —") is not

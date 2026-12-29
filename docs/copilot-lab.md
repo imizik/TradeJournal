@@ -6925,9 +6925,12 @@ establish a comparable prior close, so day changes keep the full path.
 The server sends the price and trade time as a progress fact before the
 configured writer starts. That fact does not start the answer timer. The
 writer gets the same figure and timestamp in one plain user turn with no
-tools. If the reply omits the symbol, price or time, or has different numbers,
-the server adds the measured quote below the prose. This literal check
-cannot establish the meaning of a sentence. The saved
+tools. While the desk waits for a completed reply it shows a draft label.
+That label stays out of the saved conversation. If the streamed words
+omit the exact symbol (including its share class), price or time, or have
+different numbers, the server adds the measured quote below the full
+answer, including any comparison. This literal check cannot establish
+the meaning of a sentence. The saved
 `get_quotes` reference carries the cached origin and trade time. There is
 no additional provider, model selection or shared cache.
 

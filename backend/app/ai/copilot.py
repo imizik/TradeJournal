@@ -2601,6 +2601,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
             if k and metrics[k] is None:
                 metrics[k] = now_ms
 
+    quote_deltas: list[str] = []
     if pack_event is not None:
         metrics["tool_calls"].append(call_metrics(pack_event))
         pack_event.pop("timing", None)  # the split is the record's; the UI's row stays as it was
@@ -2616,6 +2617,10 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                 round_started = time.monotonic()
                 pending_text = []
                 async for kind, value in adapter.stream_round(system, messages, tools, allow):
+                    # Price lookups have a single writer and no tools. Compare its actual
+                    # stream, independent of how the adapter wraps the final message.
+                    if quote and kind == "text":
+                        quote_deltas.append(value)
                     if kind == "text":
                         if mixed or recheck or check_saved or (wants_source and other_records) or (verify_saved and allow):
                             pending_text.append(value)
@@ -2689,7 +2694,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                     if final.stop_reason == "max_tokens":
                         yield {"type": "error", "code": "truncated", "message": "The answer hit its length limit."}
                     elif quote and final.stop_reason == "end_turn" and metrics["first_text_ms"] is not None:
-                        if note := copilot_context.desk_quote_note(symbol, pack_event["summary"], final.content):
+                        if note := copilot_context.desk_quote_note(symbol, pack_event["summary"], "".join(quote_deltas)):
                             yield {"type": "text", "delta": note}
                     break
                 if final.stop_reason == "max_tokens":

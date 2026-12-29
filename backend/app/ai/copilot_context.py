@@ -717,11 +717,11 @@ def desk_quote(symbol: str, question: str) -> tuple[str, dict] | None:
                    "provenance": {"source": source, "kind": "cached", "as_of": stamp, "state": "ok"}}
 
 
-def desk_quote_note(symbol: str, summary: str, content: list[dict]) -> str:
+def desk_quote_note(symbol: str, summary: str, prose: str) -> str:
     """Avoid repeating the symbol, price and time. A literal match says nothing about interpretation."""
-    prose = "".join(part.get("text", "") for part in content if part.get("type") == "text")
     figures = re.compile(r"[+−-]?\d+(?:[.,:]\d+)*%?")
-    names_symbol = re.search(rf"(?<![\w.]){re.escape(symbol)}(?!\w|\.\w)", prose)
+    # Dots and hyphens join share classes. A period ending a sentence is punctuation.
+    names_symbol = re.search(rf"(?<![\w.-]){re.escape(symbol)}(?![\w-]|\.[\w.-])", prose)
     if names_symbol and figures.findall(prose) == figures.findall(summary) and re.search(r"\bET\b", prose):
         return ""
     return f"\n\nEvidence note · Check against the desk quote. {summary}."
