@@ -315,7 +315,7 @@ test("with no ticker the centre charts the market, and This week sits folded at 
   await pane.getByTestId("this-week").locator("summary").click();
   // The two proofs first, as /proof reads them, each with what it rests on.
   const proof = pane.getByRole("region", { name: "Proof this week" });
-  await expect(pane.getByTestId("week-copilot-line")).toHaveText("Copilot: Helped 7 of 9 rated · 23 answers · first text 4.1 s median · $0.38");
+  await expect(pane.getByTestId("week-copilot-line")).toHaveText("Copilot: Helped 7 of 9 rated · 23 answers · first text p50 4.1 s · $0.38");
   await expect(pane.getByTestId("week-copilot-detail")).toHaveText("Pushed back on 2 · 5 follow-ups · 1 failed");
   await expect(pane.getByTestId("week-copilot-deep")).toHaveText(
     "Deep reads 5 · 2 followed by a trade within the hour · those trades 1 of 2 won, +$1,235 · your other trades 3 of 9 won, -$410");
@@ -336,6 +336,41 @@ test("with no ticker the centre charts the market, and This week sits folded at 
   await expect(pane).toContainText("Plan streak 6, best 9. One more planned entry makes 7 in a row.");
   await pane.screenshot({ path: test.info().outputPath("desk-context-week.png") });
 });
+
+for (const [label, liveWait, expected] of [
+  ["sparse live measurements", { state: "ok", timed: 3, questions: 6, sessions: 5, timed_sessions: 2, failed: 1,
+    desk_quotes: 1, first_text_ms: { median: 4321, p90: null, desk_quote_median: 1200, other_median: 5660.5 } },
+    "3 of 6 questions timed across 2 of 5 completed market sessions · 1 failed"],
+  ["no timed questions", { state: "ok", timed: 0, questions: 2, sessions: 4, timed_sessions: 0, failed: 0,
+    desk_quotes: 0, first_text_ms: { median: null, p90: null } }, "No live questions timed"],
+  ["an unfinished session", { state: "ok", timed: 0, questions: 0, sessions: 0, timed_sessions: 0, failed: 0,
+    desk_quotes: 0, first_text_ms: { median: null, p90: null } }, "No complete trading sessions this week"],
+  ["unknown sessions", { state: "unavailable" }, "Live session timing unavailable"],
+] as const) {
+  test(`This week keeps ${label} distinct from the mixed first-text median`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route("**/copilot/status", route => route.fulfill({ json: ON }));
+    await page.route("**/copilot/investigations?*", route => route.fulfill({ json: { investigations: [] } }));
+    await page.route("**/copilot/answer-scorecard*", route => route.fulfill({ json: {
+      answers: { total: 8, rated: 3, helped: 2, pushback: 0, follow_ups: 0, failed: 1 }, cost: { total_usd: 0 },
+      latency: { ask: { first_text_ms: { p50: 11300 } } }, live_wait: liveWait,
+    } }));
+    await page.goto("/copilot-lab?view=briefing");
+    await openDeskThreads(page);
+    const pane = page.getByRole("complementary", { name: "Threads" });
+    await pane.getByTestId("this-week").locator("summary").click();
+    const speed = pane.getByTestId("week-copilot-speed");
+    await expect(speed).toContainText(expected);
+    await expect(pane.getByTestId("week-copilot")).not.toContainText("11.3 s");
+    if (liveWait.state === "ok" && liveWait.timed) {
+      await expect(speed).toContainText("First text on server · 4.321 s median");
+      await expect(speed.locator("p").filter({ hasText: "Loaded prices (1)" })).toContainText("1.2 s median");
+      await expect(speed.locator("p").filter({ hasText: "Other answers (2)" })).toContainText("5.6605 s median");
+    } else await expect(speed).not.toContainText("median");
+    expect(await speed.evaluate(element => element.scrollWidth <= element.clientWidth)).toBeTruthy();
+    await pane.getByTestId("week-copilot").screenshot({ path: test.info().outputPath("live-speed.png") });
+  });
+}
 
 test("this week's proof lines say when a proof read is missing or fails", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });

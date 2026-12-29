@@ -242,6 +242,105 @@ test("at 375 px the box takes the full width, + holds attach and read-aloud, and
 const fixtureMetrics = { backend: "fake", evidence: "fixture", model: "fake-scripted", first_text_ms: 1, total_ms: 3, rounds: 2,
       tool_calls: [], usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, cost_usd: 0 };
 
+for (const width of [390, 1400]) {
+  test("the streamed answer, evidence and warning remain one saved reply at " + width + "px", async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const saved = record({ symbol: "ZBOOK", title: "Backlog review", message_count: 0, transcript: [] });
+    const seen = await lab(page, "/copilot-lab?investigation=" + INV, saved);
+    const here = conversation(page);
+    await expect(here).toContainText("ZBOOK");
+
+    // Hold the network open between rounds. A tool preamble must never become part of the answer.
+    await page.evaluate(() => {
+      const fetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (!String(input instanceof Request ? input.url : input).endsWith("/copilot/chat")) return fetch(input, init);
+        window.fetch = fetch;
+        const body = new ReadableStream({ start(controller) {
+          const send = (event: Event) => {
+            const text = (event as CustomEvent<string>).detail;
+            if (text) controller.enqueue(new TextEncoder().encode(text));
+            else { controller.close(); window.removeEventListener("fixture-frame", send); }
+          };
+          window.addEventListener("fixture-frame", send);
+          window.dispatchEvent(new CustomEvent("fixture-frame", {
+            detail: 'event: draft\ndata: {"type":"draft","delta":"Looking at an old number."}\n\n',
+          }));
+        } });
+        return Promise.resolve(new Response(body, { headers: { "content-type": "text/event-stream" } }));
+      };
+    });
+    const frame = (events: object[]) => page.evaluate(text => window.dispatchEvent(
+      new CustomEvent("fixture-frame", { detail: text })), sse(events));
+    const ask = async (question: string) => {
+      await page.getByLabel("Message", { exact: true }).fill(question);
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    const take = "The thesis no longer holds. The revised backlog is $2.6B.";
+    const note = "3 of 7 reviewed. Interpretation unverified.";
+    const answer = take + "\n\nEvidence note · " + note + "\n\n- “The amendment replaces $3.2B with $2.6B.” https://example.org/filing"
+      + "\n- “September backlog was $3.2B. " + "An earlier qualification. ".repeat(60) + "”";
+    const writing = here.getByLabel("Writing answer");
+    await ask("Does the $3B backlog thesis still hold?");
+    await expect(writing).toHaveText("Looking at an old number.");
+    const lookup = { type: "tool", id: "r1", name: "get_saved_research" };
+    await frame([{ ...lookup, status: "running" }]);
+    await expect(writing).toHaveCount(0);
+    await frame([{ ...lookup, status: "ok", summary: "3 saved", provenance: simulated("Saved", "partial") },
+      { type: "draft", delta: take.slice(0, 26) }]);
+    await expect(writing).toHaveText(take.slice(0, 26));
+    await frame([{ type: "draft", delta: take.slice(26) }]);
+    await expect(writing).toHaveText(take);
+    expect(seen.puts).toHaveLength(0);
+    await frame([{ type: "text", delta: answer }, { type: "done", turn_id: NEW, metrics: fixtureMetrics }]);
+    await frame([]);
+
+    const aside = here.getByRole("complementary", { name: "Evidence note" });
+    await expect.poll(() => seen.puts.length).toBe(1);
+    expect(seen.puts[0].transcript).toEqual([expect.objectContaining({ role: "user" }),
+      expect.objectContaining({ role: "assistant", content: answer })]);
+    await expect(writing).toHaveCount(0);
+    await expect(here.getByText(take, { exact: true })).toBeInViewport();
+    await expect(aside).toContainText(note);
+    await expect(aside).toContainText("https://example.org/filing");
+    await expect(aside.locator("a, button, form, img")).toHaveCount(0);
+    await expect(here).not.toContainText("Looking at an old number.");
+    await page.reload();
+    await expect(here.getByText(take, { exact: true })).toHaveCount(1);
+    await expect(aside).toContainText(note);
+    await ask("What changed?");
+    await expect.poll(() => seen.puts.length).toBe(2);
+    expect(seen.chats[0].messages.at(-2)).toMatchObject({ role: "assistant", content: answer });
+    expect(JSON.stringify(seen)).not.toContain("Looking at an old number.");
+  });
+}
+
+test("two identical excerpts keep their distinct revision receipts next to the right lines", async ({ page }) => {
+  const statement = "Reported backlog remains provisional.";
+  const answer = "The two releases agree.\n\nI cannot confirm a final figure.\n\nEvidence note · Interpretation unverified."
+    + "\n\n- “" + statement + "”\n- “" + statement + "”";
+  const seed = record({ symbol: "ZBOOK", title: "Two reports", transcript: [
+    { role: "user", content: "Are these final?" },
+    { role: "assistant", content: answer, claims: [
+      { record_id: NEW, line: 7, kind: "quoted", revision: 4, state: "unchanged", current_revision: 4 },
+      { record_id: INV, line: 6, kind: "quoted", revision: 2, state: "changed", current_revision: 3 },
+    ] },
+  ] });
+  await lab(page, "/copilot-lab?investigation=" + INV, seed);
+  const here = conversation(page);
+  const quotes = here.getByRole("complementary", { name: "Evidence note" });
+  await expect(quotes.getByText("“" + statement + "”", { exact: true })).toHaveCount(2);
+  const revisions = quotes.getByTestId("passage-source");
+  await expect(revisions).toHaveCount(2);
+  await expect(revisions.first()).toContainText("Source changed to revision 3");
+  for (const [i, id] of [INV, NEW].entries()) {
+    await revisions.nth(i).locator("summary").click();
+    await expect(revisions.nth(i)).toContainText(id);
+    await expect(revisions.nth(i)).not.toContainText(statement);
+  }
+  await expect(here.getByTestId("passage-source")).toHaveCount(2);
+});
+
 // A scripted evidence challenge, not a provider benchmark. The second browser gets only the JSON the desk saved.
 test("each saved passage opens its own original record and revision, separate from later changes", async ({ page }) => {
   const source = "33333333-3333-4333-8333-333333333333";
@@ -1304,3 +1403,56 @@ for (const correctionFirst of [true, false]) test("retain concern through " + (c
   }
   expect([seen.chats, seen.puts, seen.posts]).toEqual([[], [], []]);
 });
+
+for (const width of [390, 1400]) {
+  test("a live reply is visibly provisional and the desk quote note stays last at " + width + "px", async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const seen = await lab(page, "/copilot-lab?investigation=" + INV, record({ message_count: 0, transcript: [] }));
+    const talk = conversation(page);
+    await expect(talk).toContainText("NBIS");
+    const body = "Verdict: Unclear — Check both readings.\n\nCompare: First | Last\nNeeds: receipt | update\nRisks: late | partial"
+      + "\n\nChanges if: a revised reading arrives.";
+    const note = "\n\nEvidence note · Check against the desk quote. NBIS last 42.18 at 11:11:59 ET.";
+    const done = { type: "done", turn_id: NEW, metrics: fixtureMetrics };
+    await page.evaluate(({ start, end }) => {
+      const fetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (!String(input instanceof Request ? input.url : input).endsWith("/copilot/chat")) return fetch(input, init);
+        window.fetch = fetch;
+        return Promise.resolve(new Response(new ReadableStream({ start(controller) {
+          const encoder = new TextEncoder();
+          controller.enqueue(encoder.encode(start));
+          window.addEventListener("finish-answer", () => {
+            controller.enqueue(encoder.encode(end));
+            controller.close();
+          }, { once: true });
+        } }), { headers: { "content-type": "text/event-stream" } }));
+      };
+    }, { start: sse([{ type: "text", delta: body }]), end: sse([{ type: "text", delta: note }, done]) });
+    await page.getByLabel("Message", { exact: true }).fill("NBIS price?");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(talk.getByText("Check both readings.")).toBeVisible();
+    const draft = talk.getByText("Draft · Answer may change", { exact: true });
+    await expect(draft).toBeInViewport();
+    expect(seen.puts).toHaveLength(0);
+    await page.evaluate(() => window.dispatchEvent(new Event("finish-answer")));
+    await expect.poll(() => seen.puts.length).toBe(1);
+    expect(seen.puts[0].transcript).toEqual([expect.objectContaining({ role: "user" }),
+      expect.objectContaining({ role: "assistant", content: body + note })]);
+    for (const reload of [false, true]) {
+      if (reload) await page.reload();
+      const correction = talk.getByText(/Check against the desk quote\./);
+      await expect(correction).toHaveCount(1);
+      await expect(draft).toHaveCount(0);
+      const compare = talk.getByTestId("copilot-compare");
+      await expect(compare).toBeVisible();
+      const changes = talk.getByText(/a revised reading arrives\./);
+      await expect(changes).toBeVisible();
+      for (const part of [compare, changes]) {
+        const box = (await part.boundingBox())!;
+        expect((await correction.boundingBox())!.y).toBeGreaterThanOrEqual(box.y + box.height);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+  });
+}

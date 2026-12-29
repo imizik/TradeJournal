@@ -50,7 +50,7 @@ import { useCopilotOn } from "@/components/copilot/useCopilotOn";
 import { WHAT_MATTERS_PROMPT, copilotLabHref, mainChatLabel, type CardLink, type FeedLink, type InvestigationSummary } from "@/lib/copilot";
 import { useKept } from "@/components/copilot/DeskMemory";
 import { useStoredState } from "@/lib/storedState";
-import { afterClose, answerSymbol, deskLinkIn, deskNeeds, liveOn, refreshRobinhood, type DeskLive, deskSymbolThread, nyDay, readOpened, saveFollow, saveHorizon, saveOpened, threadInUrl, toReview, type DeskCommand, type DeskPlan, type DeskThreads, type DeskHorizon, type DeskHooks, type DeskNeed, type DeskThread, type DeskThreadRef } from "@/lib/desk";
+import { afterClose, answerSymbol, deskLinkIn, deskNeeds, liveOn, refreshRobinhood, type DeskLive, deskSymbolThread, nyDay, readOpened, saveFollow, saveHorizon, saveOpened, threadInUrl, toReview, type DeskCommand, type DeskPlan, type DeskThreads, type DeskHorizon, type DeskHooks, type DeskTurn, type DeskNeed, type DeskThread, type DeskThreadRef } from "@/lib/desk";
 import { cn } from "@/lib/utils";
 import type { DeskTicks } from "@/lib/deskTicks";
 import { DeskAccounts, activeAccount, forAccount } from "@/components/copilot/DeskAccounts";
@@ -575,9 +575,9 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const [planSymbol, setPlanSymbol] = useState<string | null>(null);
   // A decision or an alert still asking today: a conversation opens on it, at the top of the thread.
   const asking = deciding || !!session.data?.to_answer?.alerts?.rows.some(a => a.today && !a.feedback && a.symbol === thread?.symbol);
-  const [turnText, setTurnText] = useState<string | null>(null);
+  const [latestTurn, setLatestTurn] = useState<DeskTurn | null>(null);
   // Now opens at its top, above the day's conversation, as a thread asking something does.
-  const hooks = useMemo<DeskHooks>(() => ({ command, onThread: setThread, onOpening, holdTop: asking || onNow, onAnswer: setTurnText,
+  const hooks = useMemo<DeskHooks>(() => ({ command, onThread: setThread, onOpening, holdTop: asking || onNow, onAnswer: setLatestTurn,
     planDone: planSymbol ? { symbol: planSymbol, done: () => setRefresh(n => n + 1) } : null }), [command, planSymbol, asking, onNow, onOpening]);
 
   // The open thread is in the address, so Back and a reload come back to it: opening another adds a step, and the thread
@@ -996,7 +996,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   // The copilot's ticker: the open thread's, a deep link's, or (Main chat) the one its latest turn is about.
   const day = thread ? !thread.symbol : !link?.symbol;
   const known = useMemo(() => rows.flatMap(r => r.symbol ? [r.symbol] : []), [rows]);
-  const focus = day ? answerSymbol(turnText, known) : null;
+  const focus = day ? answerSymbol(latestTurn, known) : null;
   const talking = thread ? thread.symbol : link?.symbol ?? null;
   // The centre follows the book's pick, else the copilot's ticker (a day conversation's: the ticker its latest answer is
   // about, ``answerSymbol``; an answer with no clear subject shows the market), else the first followed position; none
@@ -1004,7 +1004,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const followed = useMemo(() => positionRows(rows).filter(r => !r.hidden), [rows]);
   // With nothing picked the chart opens on the first live option (thesis v2: the options he trades lead, stocks apart).
   const firstRow = followed.find(r => r.instrument !== "stock" && !(r.book?.pct != null && r.book.pct <= -90)) ?? followed[0];
-  const centreSymbol = picked ?? talking ?? focus ?? (day && turnText ? null : firstRow?.symbol ?? null);
+  const centreSymbol = picked ?? talking ?? focus ?? (day && latestTurn ? null : firstRow?.symbol ?? null);
   // Another ticker on the chart drops a Scanner row's lines for good.
   useEffect(() => { if (scanLines && scanLines.symbol !== centreSymbol) setScanLines(null); }, [scanLines, centreSymbol]); // eslint-disable-line react-hooks/set-state-in-effect -- follows the chart's ticker
   // The row tapped when two contracts share the ticker: the Position panel acts on that one.
