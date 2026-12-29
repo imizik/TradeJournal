@@ -1375,9 +1375,12 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   const last = messages.at(-1);
   // The desk's Context pane follows the latest finished turn: its question, then its answer.
   const lastAnswer = messages.findLastIndex(m => m.role === "assistant" && !!m.content);
-  const turnText = lastAnswer > 0 ? `${messages[lastAnswer - 1]?.role === "user" ? messages[lastAnswer - 1].content : ""}\n${messages[lastAnswer].content}` : null;
+  const latestQuestion = lastAnswer > 0 && messages[lastAnswer - 1]?.role === "user" ? messages[lastAnswer - 1].content : "";
+  const latestAnswer = lastAnswer > 0 ? messages[lastAnswer].content : null;
   const onAnswer = desk?.onAnswer;
-  useEffect(() => { if (!busy) onAnswer?.(turnText); }, [busy, turnText, onAnswer]);
+  useEffect(() => {
+    if (!busy) onAnswer?.(latestAnswer === null ? null : { question: latestQuestion, answer: latestAnswer });
+  }, [busy, latestQuestion, latestAnswer, onAnswer]);
   const speak = useSpeakAnswer({ ready: status !== null, turn: answered, message: last?.role === "assistant" ? last : null, busy, listening: voice.listening, disabled: status?.enabled !== true });
 
   const enabled = status?.enabled === true;

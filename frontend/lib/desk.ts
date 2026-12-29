@@ -10,7 +10,7 @@ import type { AlertFeedback } from "@/lib/alertFeedback";
 import { api, apiUrl } from "@/lib/api";
 import { deskGet } from "@/lib/deskMinute";
 import type { PnlDay } from "@/lib/pnlPeriods";
-import { UUID_RE, readDeepLink, type ExitLesson, type InvestigationSummary, type PlanBoardLevel, type PlanBoardRow, type PlansBoard } from "@/lib/copilot";
+import { UUID_RE, answerParts, readDeepLink, type ExitLesson, type InvestigationSummary, type PlanBoardLevel, type PlanBoardRow, type PlansBoard } from "@/lib/copilot";
 import type { OptionTerms } from "@/lib/optionStanding";
 import type { RadarRating } from "@/lib/radar";
 
@@ -31,13 +31,15 @@ export type DeskCommand = { kind: "open"; id: string; n: number; text?: string }
 /** The conversation's open investigation, reported up so the inspector can show its context. */
 export type DeskThreadRef = { id: string; symbol: string | null; title: string; refreshKey: number; mainDay?: string | null };
 
+export type DeskTurn = { question: string; answer: string };
+
 /** How the conversation and the desk talk: commands down, the open thread up. ``planDone`` is there while the open
  * thread has a plan that can be marked done (the thread menu's Mark plan done): its symbol, and ``done`` hears it was. */
 export type DeskHooks = { command: DeskCommand | null; onThread(thread: DeskThreadRef | null): void; planDone?: { symbol: string; done(): void } | null;
   /** Something at the top of the thread still asks for an answer: a conversation opens there, not on its latest turn. */
   holdTop?: boolean;
   /** The latest question and its finished answer, so the Context pane can follow the ticker they are about. */
-  onAnswer?(text: string | null): void;
+  onAnswer?(turn: DeskTurn | null): void;
   /** The conversation being loaded, before it shows; null when it was not opened after all (a turn is running, a failed read). */
   onOpening?(id: string | null): void };
 
@@ -548,25 +550,29 @@ const MONTHS = "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec";
 /** A ticker followed by a contract: "IREN Dec-18 calls", "IREN 12/18 30C", "IREN $30 calls", "IREN 30C". */
 const CONTRACT = new RegExp(`\\b([A-Z]{1,5})\\s+(?:(?:${MONTHS})[a-z]*\\.?[- ]?\\d{1,2}\\b|\\d{1,2}\\/\\d{1,2}(?:\\/\\d{2,4})?\\b|\\$?\\d+(?:\\.\\d+)?\\s?(?:[CP]\\b|calls?\\b|puts?\\b))`, "g");
 
-/**
- * The ticker a conversation about no symbol is about (``text``: the latest question, then its answer), for the centre's
- * chart: the one in the answer's verdict headline first, then the one named with a contract, then the one mentioned
- * most (``known``, the owner's tickers, the market funds and any named with a contract), and only then the first of
- * those mentioned; null when nothing is clearly the subject (the centre then shows the market). A word in capitals
- * that is no ticker never counts.
- */
-export function answerSymbol(text: string | null, known: Iterable<string>): string | null {
-  if (!text) return null;
+/** Main chat has no selected symbol. Prefer the saved verdict or a named contract, then a clear prose lead.
+ * Fall back to mentions across the turn, breaking ties by first mention. */
+export function answerSymbol(turn: DeskTurn | null, known: Iterable<string>): string | null {
+  if (!turn) return null;
   const tickers = new Set([...known, ...MARKET_FUNDS]);
-  // 1. The verdict headline ("Verdict: Pass — IREN Dec-18 calls …"): its first ticker that is a known one or is named
-  //    with a contract there, so a word like OPEX or FOMO in a headline never becomes the chart.
-  const headline = (text.split("\n").map(line => /^\**verdict\**\s*:\s*\**[a-z]+\**\s*(?:—|–|--|-|:|\.)\s*(.+)$/i.exec(line.trim())).find(Boolean)?.[1] ?? "").replace(/\*\*/g, "");
+  const text = `${turn.question}\n${turn.answer}`;
+  const headline = answerParts(turn.answer)?.headline ?? "";
   const withContract = new Set([...headline.matchAll(CONTRACT)].map(match => match[1]));
   for (const [word] of headline.matchAll(/\b[A-Z]{1,5}\b/g)) if (tickers.has(word) || (!NOT_TICKERS.has(word) && withContract.has(word))) return word;
-  // 2. A ticker named with a contract.
+  // An explicit contract still identifies a ticker outside the book.
   const contracts = [...text.matchAll(CONTRACT)].map(match => match[1]).filter(word => tickers.has(word) || !NOT_TICKERS.has(word));
   if (contracts.length) return contracts[0];
-  // 3. The most mentioned, ties to the first mentioned (4.).
+  // Only promote a known ticker opening the answer on its own. An incidental peer, a two-name comparison
+  // or a different ticker from the one asked about should not gain priority just by coming first.
+  if (!headline) {
+    const opening = turn.answer.trimStart().split(/[.!?](?=\s|$)|\n/, 1)[0].replace(/\*\*/g, "");
+    const lead = /^\$?([A-Z]{1,5})\b/.exec(opening)?.[1];
+    const named = (value: string) => new Set((value.match(/\b[A-Z]{1,5}\b/g) ?? []).filter(word => tickers.has(word)));
+    if (lead && tickers.has(lead) && !NOT_TICKERS.has(lead) && named(opening).size === 1) {
+      const asked = named(turn.question.toUpperCase());
+      if (!asked.size || asked.has(lead)) return lead;
+    }
+  }
   const counts = new Map<string, number>();
   for (const [word] of text.matchAll(/\b[A-Z]{1,5}\b/g)) if (tickers.has(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
   let best: string | null = null;
