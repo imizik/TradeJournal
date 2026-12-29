@@ -14,6 +14,17 @@ Dots are stopped, so leave them off; their documents only describe code that sti
 [end goal](docs/product-roadmap.md#end-goal--october-22-2026) sits above all of
 this. Add no new pages unless asked.
 
+## New hypothesis studies
+
+Before beginning any new owner-directed TradeJournal hypothesis study, follow
+[the private research registry workflow](docs/research-registry.md). Check for
+prior work, inspect overlap and record the material difference. Use the
+registry runner for command studies or begin and finish for multi-step work.
+Record a safe result and evidence locator, including failed or blocked attempts.
+If the registry is unavailable, stop new studies and report the gap. Do not
+alter existing scheduled captures, grading, locked studies, proposal isolation
+or research pauses. This does not gate ordinary engineering or reading prior work.
+
 ## Work directly; look up only what you need
 
 Read the affected code and tests first. Use [the documentation index](docs/agent/README.md)
