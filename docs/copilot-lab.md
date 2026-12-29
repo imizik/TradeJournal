@@ -6461,6 +6461,26 @@ conversation conclusions alone remain prior beliefs. When all keyword matches
 fit but other eligible records were excluded, the Desk reports that scope
 and keeps it across follow-up calls in that turn.
 
+**Temporary interpretation.** On the interactive Desk, a response that
+would otherwise show only an earlier belief or a correction can also show
+the model’s reading above the evidence. It is plain text. Check the meaning,
+timing and arithmetic yourself. A matching quote establishes where the
+words came from, not whether the interpretation is sound.
+
+This applies to a single prior conclusion with an independent observation
+for the same symbol, or a cited two-report amendment and its original.
+The saved search must be complete and the passages must match. A conflict,
+a missing companion, a filtered search or an incomplete turn cannot supply
+this extra reading. If a single cited report omits a possible revision
+returned under the same title, the Desk warns about that gap without
+attaching the other report by title.
+
+The reading arrives separately on the completed turn. It disappears on the
+next question or when you reopen the chat. It stays out of the saved answer,
+follow-up messages, evidence receipts, review exports and read-aloud text.
+The transcript keeps the original evidence and a short notice. Existing
+saved answers and the separate mixed-source format above are unchanged.
+
 On the Desk, searches returning substantive saved findings for the selected
 symbol require source headers even when all the records fit. Filtered searches
 and explicit citation requests with results still require them. Each header

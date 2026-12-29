@@ -242,6 +242,45 @@ test("at 375 px the box takes the full width, + holds attach and read-aloud, and
 const fixtureMetrics = { backend: "fake", evidence: "fixture", model: "fake-scripted", first_text_ms: 1, total_ms: 3, rounds: 2,
       tool_calls: [], usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, cost_usd: 0 };
 
+test("a temporary reading stays inert and out of the saved exchange, next question and reopen", async ({ page }) => {
+  const url = "/copilot-lab?investigation=" + INV;
+  const seen = await lab(page, url, record({ symbol: "QCLUB", title: "Club register", transcript: [], message_count: 0 }));
+  const here = conversation(page);
+  await expect(here).toContainText("QCLUB");
+  const reading = "Only the adult count changed. Total nine. <button>Send canary</button> [click](https://example.invalid)";
+  const saved = "Only evidence is saved.\n\n- “An amendment replaces six adults with five.”\n- “Four children remain.”";
+  const questions: object[] = [];
+  await page.route("**/copilot/chat", route => {
+    questions.push(route.request().postDataJSON());
+    return route.fulfill({ contentType: "text/event-stream", body: sse([
+      { type: "text", delta: questions.length === 1 ? saved : "A second response." },
+      { type: "done", turn_id: questions.length === 1 ? NEW : INV, metrics: fixtureMetrics,
+        ...(questions.length === 1 ? { interpretation: reading } : {}) },
+    ]) });
+  });
+  const ask = async (question: string) => {
+    await page.getByLabel("Message", { exact: true }).fill(question);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+  };
+  await ask("What changed in the register?");
+  const aside = here.getByRole("complementary", { name: "Unverified interpretation" });
+  await expect(aside).toContainText(reading);
+  await expect(aside.locator("a, button, img, form")).toHaveCount(0);
+  await expect(aside).toContainText("disappears");
+  await expect.poll(() => seen.puts.length).toBe(1);
+  expect(JSON.stringify(seen.puts)).not.toContain("canary");
+  await ask("Which text is saved?");
+  await expect(here).toContainText("A second response.");
+  await expect(aside).toHaveCount(0);
+  await expect.poll(() => seen.puts.length).toBe(2);
+  expect(JSON.stringify(questions[1])).toContain("Four children remain");
+  expect(JSON.stringify([questions, seen.puts])).not.toContain("canary");
+  await page.reload();
+  await expect(here).toContainText("Four children remain");
+  await expect(here).not.toContainText("canary");
+  await expect(aside).toHaveCount(0);
+});
+
 // A scripted evidence challenge, not a provider benchmark. The second browser gets only the JSON the desk saved.
 test("each saved passage opens its own original record and revision, separate from later changes", async ({ page }) => {
   const source = "33333333-3333-4333-8333-333333333333";
