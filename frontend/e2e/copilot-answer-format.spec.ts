@@ -1456,3 +1456,34 @@ for (const width of [390, 1400]) {
     }
   });
 }
+
+for (const [width, height] of [[1440, 900], [375, 812]] as const) {
+  test(`on a held ticker Cut or hold? leads, and the long answer opens on its verdict (${width} px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const seen = await lab(page, "/copilot-lab?symbol=NBIS");
+    const held = { key: "trade:t1", group: "watch", symbol: "NBIS", title: "NBIS 11/20/26 100C", instrument: "11/20/26 100C", trade_id: "t1",
+      value: { text: "−$310.00", tone: "loss" }, status: { text: "", tone: "muted" }, path: "/trades/t1", hidden: false, meter: null,
+      investigation_id: null, radar_event_id: null, changed_at: null, book: null };
+    await page.route("**/copilot/desk/threads", (route) => route.fulfill({ json: { ...DESK, threads: [held] } }));
+    const long = "Verdict: Broken — Your plan says cut after losing the open.\nRead: Thesis untested · Timing invalidated · Contract underwater\n\n"
+      + Array.from({ length: 24 }, (_, i) => `- Point ${i + 1}: NBIS lags its group on the 15-minute read and has not taken back the open.`).join("\n")
+      + "\n\nAgainst: It bounced.\n\nChanges if: A new trade.";
+    await page.route("**/copilot/chat", (route) => {
+      seen.chats.push(route.request().postDataJSON());
+      return route.fulfill({ contentType: "text/event-stream", body: sse([...long.match(/\S+\s*/g)!.map((delta) => ({ type: "text", delta })),
+        { type: "done", turn_id: NEW, metrics: { backend: "fake", evidence: "fixture", model: "fake-scripted", first_text_ms: 1, total_ms: 2, rounds: 1,
+          tool_calls: [], usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, cost_usd: 0 } }]) });
+    });
+    await page.reload();
+    const chips = page.getByRole("group", { name: "Suggestions" });
+    await expect(chips.getByRole("button").first()).toHaveText("Cut or hold?");
+    await chips.getByRole("button", { name: "Cut or hold?" }).click();
+    const answer = conversation(page).getByTestId("copilot-answer");
+    await expect(answer).toContainText("Point 24");
+    await expect(answer.getByRole("button", { name: "Push back on this" }).first()).toBeAttached(); // the turn has finished
+    await page.waitForTimeout(500); // whatever grows under a finished answer must not move it
+    await expect(answer.getByTestId("copilot-verdict")).toBeInViewport({ ratio: 1 });
+    await expect(answer.getByText("Point 24")).not.toBeInViewport();
+    expect(seen.chats.at(-1)?.messages.at(-1)?.content).toBe("NBIS: cut or hold?");
+  });
+}

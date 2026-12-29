@@ -141,7 +141,8 @@ test("a long answer ends above the message box, and reading up while the next on
   await message.fill("Is MRVL leading?");
   await panel.getByRole("button", { name: "Send" }).click();
   await expect(panel.getByText("Point 30:")).toBeVisible();
-  await expect.poll(toEnd).toBeLessThanOrEqual(1); // the last line sits above the message box, not under it
+  await expect(panel.getByText("Point 1:")).toBeInViewport(); // a long answer opens on its first line, not its last
+  expect(await toEnd()).toBeGreaterThan(100);
 
   hold = new Promise((resolve) => { release = resolve; });
   await message.fill("And the invalidation?");

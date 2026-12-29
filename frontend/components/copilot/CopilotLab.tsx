@@ -573,12 +573,12 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   useDeskActionHost({ picked, tab: viewTab, rows, go, setPicked, setPickedKey, setTab: placeCentre, setRefresh, setSheet, showCentre, moveTo: moveCard });
   // Mark plan done in the thread menu: only for a plan row (armed and not entered, or exited), never a held position's.
   const [planSymbol, setPlanSymbol] = useState<string | null>(null);
-  // A decision or an alert still asking today: a conversation opens on it, at the top of the thread.
-  const asking = deciding || !!session.data?.to_answer?.alerts?.rows.some(a => a.today && !a.feedback && a.symbol === thread?.symbol);
+  const heldTickers = [...new Set(positionRows(rows).filter(r => r.symbol && !r.hidden).map(r => r.symbol))].join(" ");
   const [turnText, setTurnText] = useState<string | null>(null);
-  // Now opens at its top, above the day's conversation, as a thread asking something does.
-  const hooks = useMemo<DeskHooks>(() => ({ command, onThread: setThread, onOpening, holdTop: asking || onNow, onAnswer: setTurnText,
-    planDone: planSymbol ? { symbol: planSymbol, done: () => setRefresh(n => n + 1) } : null }), [command, planSymbol, asking, onNow, onOpening]);
+  // A decision still asking, and Now, open at the top of the thread, above the day's conversation. An alert's optional
+  // rating does not: it is one folded line there.
+  const hooks = useMemo<DeskHooks>(() => ({ command, onThread: setThread, onOpening, holdTop: deciding || onNow, held: heldTickers, onAnswer: setTurnText,
+    planDone: planSymbol ? { symbol: planSymbol, done: () => setRefresh(n => n + 1) } : null }), [command, planSymbol, deciding, heldTickers, onNow, onOpening]);
 
   // The open thread is in the address, so Back and a reload come back to it: opening another adds a step, and the thread
   // the desk reopened by itself takes the bare address's place. Only the address changes, so the lab stays mounted.

@@ -127,7 +127,7 @@ function Prose({ text, onPushBack }: { text: string; onPushBack?: (line: string)
 }
 
 /** Two choices side by side: the scenario names as headers, the row labels on the left. Where the answer is narrower
- * than 28rem (a phone, the chart's side panel) it stacks as two labelled cards, A then B, so nothing scrolls sideways.
+ * than 28rem (a phone, the chart's side panel) it is one line that opens two labelled cards, A then B.
  * With ``onPushBack``, each cell gets a Push back button. */
 function CompareBlock({ compare, onPushBack }: { compare: Compare; onPushBack?: (line: string) => void }) {
   const sides = [{ key: "A", name: compare.a, cell: (row: Compare["rows"][number]) => row.a },
@@ -153,7 +153,13 @@ function CompareBlock({ compare, onPushBack }: { compare: Compare; onPushBack?: 
           </div>
         ))}
       </div>
-      <div data-testid="copilot-compare-cards" className="space-y-2 [@container(min-width:28rem)]:hidden">
+      {/* Narrow, the two cards would push the rest of the answer off the screen: one line, opened with a tap. */}
+      <details data-testid="copilot-compare-cards" className="group [@container(min-width:28rem)]:hidden">
+        <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded border px-2 text-sm text-foreground [&::-webkit-details-marker]:hidden">
+          <span className="min-w-0 break-words">Compare <span className="font-semibold">{compare.a}</span> with <span className="font-semibold">{compare.b}</span></span>
+          <span aria-hidden className="ml-auto text-muted-foreground group-open:rotate-90">▸</span>
+        </summary>
+        <div className="mt-2 space-y-2">
         {sides.map(side => (
           <section key={side.key} aria-label={`${side.key}: ${side.name}`} className="rounded border px-2 py-1.5 text-sm">
             <h4 className="break-words font-semibold text-foreground"><span className="text-muted-foreground">{side.key}</span> {side.name}</h4>
@@ -167,7 +173,8 @@ function CompareBlock({ compare, onPushBack }: { compare: Compare; onPushBack?: 
             </dl>
           </section>
         ))}
-      </div>
+        </div>
+      </details>
     </div>
   );
 }
@@ -1020,13 +1027,15 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     if (!target) return; // off screen (the desk's closed sheet): never the page under the cockpit
     autoAt.current = performance.now();
     const box = target === window ? null : target as HTMLElement;
-    // Appending the excerpts must not scroll the actual answer off the top of a small screen.
+    // An answer taller than the screen stops with its first line (the verdict) at the top: the call is read first and
+    // the rest is one scroll down, instead of the end showing and the call scrolled away.
     if (answerStart.current) {
-      following.current = false;
-      const top = answerStart.current.getBoundingClientRect().top - LAND_ROOM;
-      if (box) box.scrollTop += top - box.getBoundingClientRect().top;
-      else window.scrollBy({ top });
-      return;
+      const by = answerStart.current.getBoundingClientRect().top - LAND_ROOM - (box ? box.getBoundingClientRect().top : 0);
+      const el = box ?? document.documentElement;
+      if (el.scrollTop + by < el.scrollHeight - el.clientHeight) {
+        el.scrollTo({ top: Math.max(0, el.scrollTop + by) });
+        return;
+      }
     }
     if (box) box.scrollTop = box.scrollHeight;
     else if (panel) end.current?.scrollIntoView({ block: "nearest" }); // a panel never scrolls the page around it
@@ -1178,6 +1187,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     desk?.onOpening?.(null); // a conversation still loading gives way to this message
     stopLanding();
     following.current = true; // the owner's own message: show it and follow the answer
+    setComposing(false); // the box gives its room to the answer; a word typed opens it again
     if (lookOnSend.current && look && shots.length < MAX_IMAGES) {
       lookOnSend.current = false;
       running.current = true; // a second press while the chart is read sends nothing
@@ -1497,6 +1507,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   // As chips only on an empty conversation (the calm pass); once there is an answer they wait in the thread's ⋯ menu
   // (Next steps), where Close with a lesson already lives.
   const offered: (Suggestion | false | null | undefined | "")[] = !desk || !enabled ? [] : [
+    about && desk.held?.split(" ").includes(about) && { label: "Cut or hold?", title: "One copilot turn: your position against its cut line and your plan's exit",
+      run: () => void send(`${about}: cut or hold?`) },
     { label: "Why is it moving?", title: "One copilot turn: what is moving the price today, from read-only evidence",
       run: () => void send(about ? `Why is ${about} moving today?` : "Why is the market moving today?") },
     { label: "What changed since I looked?", title: "One copilot turn: what changed since this conversation was last discussed",
@@ -1512,7 +1524,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     !current?.main_day && current?.status === "open" && messages.length > 0 && { label: "Close with a lesson", title: "Write the one-line lesson, then close the thread",
       run: () => { setMenu(true); window.setTimeout(() => lesson.current?.focus(), 0); } },
   ];
-  // The three asks, then at most two of the thread's own next steps (the thread menu keeps Close with a lesson).
+  // The asks (Cut or hold? leads on a ticker he holds), then the thread's own next steps, five in all (the thread menu
+  // keeps Close with a lesson).
   const steps = offered.filter((item): item is Suggestion => !!item).slice(0, 5);
   const suggestions = messages.length > 0 ? [] : steps;
   const nextSteps = messages.length > 0 ? steps.filter(item => item.label !== "Close with a lesson") : [];
@@ -1703,7 +1716,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
           </div>
         ) : (
           <div key={i} className={desk ? "max-w-[60ch]" : "max-w-[95%]"}
-            ref={i === messages.length - 1 && message.content.includes(EVIDENCE_NOTE) ? answerStart : null}>
+            ref={i === messages.length - 1 ? answerStart : null}>
             {message.content && !(busy && i === messages.length - 1 && verdictPending(message.content)) ? <Answer text={message.content} claims={message.error ? undefined : message.claims}
               onPushBack={busy && i === messages.length - 1 ? undefined : line => fill(pushBackText(line))} /> : !message.error && !message.metrics && busy && i === messages.length - 1 && (
               message.streaming ? <p className="whitespace-pre-wrap break-words text-sm leading-relaxed" aria-label="Writing answer">{message.streaming}</p> : <>
