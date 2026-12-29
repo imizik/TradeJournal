@@ -178,6 +178,7 @@ def threads():
 
 @router.post("/chat")
 async def chat(body: ChatBody):
+    asked_at = datetime.now(UTC)
     cfg = copilot.settings()
     if not cfg.enabled:
         raise HTTPException(503, "Copilot Lab is off.")
@@ -194,12 +195,13 @@ async def chat(body: ChatBody):
         exceeded, monthly_spent, monthly_cap = copilot_spend.monthly_status()
         if exceeded:
             copilot_spend.record_refused(kind="ask", source=body.source or "desk", backend=cfg.backend,
-                                         code="monthly_budget", symbol=body.symbol)
+                                         code="monthly_budget", symbol=body.symbol, evidence=cfg.evidence, asked_at=asked_at)
             raise HTTPException(429, f"{copilot_spend.monthly_budget_message(monthly_spent, monthly_cap)} "
                                      "Raise AI_MONTHLY_BUDGET_USD to keep going.")
         spent = copilot_spend.spent_today()
         if spent >= cfg.daily_budget_usd:
-            copilot_spend.record_refused(kind="ask", source=body.source or "desk", backend=cfg.backend, code="daily_budget", symbol=body.symbol)
+            copilot_spend.record_refused(kind="ask", source=body.source or "desk", backend=cfg.backend,
+                                         code="daily_budget", symbol=body.symbol, evidence=cfg.evidence, asked_at=asked_at)
             raise HTTPException(429, f"Today's API budget (${cfg.daily_budget_usd:.2f}) is spent: ${spent:.2f} so far. "
                                      "Raise COPILOT_DAILY_BUDGET_USD to keep going today.")
     try:
@@ -222,7 +224,7 @@ async def chat(body: ChatBody):
             now = datetime.now(ET)
             turn = copilot_spend.recorded_turn(history, body.symbol, cfg, adapter, evidence, now, kind=None, source=body.source or "desk",
                                                images=images, carry_id=body.carry_id, investigation_id=body.investigation_id,
-                                               web=True)  # the owner asked: the turn may search the web
+                                               web=True, asked_at=asked_at)  # the owner asked: the turn may search the web
             async with contextlib.aclosing(turn) as events_:
                 async for event in events_:
                     yield f"event: {event['type']}\ndata: {json.dumps(event, default=str)}\n\n"

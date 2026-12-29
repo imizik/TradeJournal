@@ -214,7 +214,11 @@ test("reopening a failed turn keeps its partial answer and a warning, with no ra
   await expect(talk.getByRole("alert")).toHaveText(["Stopped.", "This answer did not finish."]);
   await expect(talk).not.toContainText("internal");
   const warning = talk.getByRole("alert").last();
-  await warning.scrollIntoViewIfNeeded();
+  // A reader's wheel gesture cancels the desk's pending scrolls on reopen. A scripted scrollIntoView does not.
+  await talk.getByText(QUESTION, { exact: true }).hover();
+  await page.mouse.wheel(0, await talk.evaluate(region => region.scrollHeight));
+  await expect(warning).toBeInViewport();
+  await page.clock.fastForward(2_100); // Past the last scheduled landing at two seconds.
   await expect(warning).toBeInViewport();
   await talk.screenshot({ path: test.info().outputPath("partial-answer.png") });
   await expect(talk.getByLabel("Progress")).toHaveCount(0);
