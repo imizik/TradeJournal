@@ -162,6 +162,8 @@ export type AnswerScorecard = {
   answers: { total: number; rated: number; helped: number; didnt: number; helped_rate: number | null; pushback: number; pushback_rate: number | null;
     follow_ups: number; follow_up_rate: number | null; failed: number } | { state: "unavailable" };
   by_kind: Record<string, ScorecardGroup> | { state: "unavailable" };
+  live_wait?: { state: "ok"; sessions: number; timed_sessions: number; questions: number; timed: number; failed: number;
+    desk_quotes: number; first_text_ms: { median: number | null; p90: number | null } } | { state: "unavailable" };
   latency: Record<string, { turns: number; first_text_ms: { p50: number | null; p90: number | null }; total_ms: { p50: number | null; p90: number | null }; max_silence_ms_p50: number | null }> | { state: "unavailable" };
   failed: Record<string, number> | { state: "unavailable" };
   cost: { total_usd: number; per_turn_usd: number | null; top_threads: { investigation_id: string; title: string; usd: number; turns: number }[];

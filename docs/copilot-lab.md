@@ -6820,6 +6820,16 @@ days together (`backend/app/engine/copilot_scorecard.py`) and returns counts:
   median first text for each; **top_tool_mixes**.
 - **latency** by kind over turns that did not fail: first text and total p50
   and p90, and the median longest silence.
+- **live_wait** counts interactive live `ask` rows from the desk, panel,
+  charts, Radar and Telegram in up to five completed regular trading sessions
+  fully inside the requested window. It uses the recorded turn timestamp and
+  stored New York session hours, including early closes. Missing calendar or
+  turn data makes this section unavailable. It never fetches a calendar.
+  `questions` includes failures and untimed questions. Only successful rows
+  with a first-text time count toward `timed`, `timed_sessions` and the
+  first-text distribution. `desk_quotes` counts reuse among those timed rows.
+  `first_text_ms.median` averages the middle pair for an even sample. The
+  older `latency` p50 and both p90s use nearest rank.
 - **failed** by error code (`stopped`, `daily_budget`, `timeout`, …).
 - **deep_reads** (added 2026-11-29): each `get_fact_sheet` call a live turn
   made without error (a Deep read or an in-the-moment question; failed and
@@ -6847,11 +6857,11 @@ jobs' records (`source` other than `copilot`) and the scripted model are left
 out. Each part fails on its own (`{"state": "unavailable"}`), the rest stands.
 No answer text leaves the database.
 
-The desk shows it in **This week**, folded at the foot of the thread list's drawer, above the
-two proofs (`frontend/components/copilot/ThisWeek.tsx`): "Copilot: Helped 7 of
-9 rated · 23 answers · first text 4.1 s median · $0.38", then pushbacks,
-follow-ups and failed turns, or "could not load". Nothing here changes a prompt,
-a model or a budget; it is the number to read before changing one. Tests:
+The desk shows it in **This week**, folded at the foot of the thread list's drawer,
+above the two proofs (`frontend/components/copilot/ThisWeek.tsx`). The live
+median appears with its question and session coverage. A seven-day window
+can contain fewer than five full sessions. Only an older server without
+`live_wait` shows the mixed first-text p50 in the summary. Tests include
 `backend/tests/test_copilot_answer_scorecard.py`,
 `frontend/e2e/copilot-desk-context.spec.ts`.
 
@@ -6896,6 +6906,32 @@ direction, trade suitability or profit. Tests:
 `backend/tests/test_brief_scorecard.py`, `frontend/e2e/copilot-desk-context.spec.ts`.
 
 ### Where the wait goes (2026-11-08)
+
+**Reusing an open desk quote.** A first, self-contained request such as
+"FENN price?" can use the server's existing tick for the explicitly named,
+selected stock or ETF. The regular session must be known and open. The
+successful poll must be less than four seconds old and the trade less than
+15 seconds old, in this session and no later than now. A day-change question
+also requires a signed change. The configured writer gets the requested
+figure and timestamp in one plain user turn with no tools. The saved
+`get_quotes` reference carries the cached origin and trade time. There is
+no additional provider, model selection or shared cache.
+
+Misses, requests to refresh, open investigations, images, follow-ups and
+analysis keep the normal evidence path. When a quote refresh fails, the
+market section omits the stale fallback and a partial context receipt
+survives reopening. An independent extended-hours read keeps its own time.
+The regression tests in `backend/tests/test_copilot_preloaded_quote.py`
+exercise both paths with a scripted writer. They measure an avoidable wait
+before the model and cannot establish provider or end-to-end response time.
+
+For the live target, wait for five fully completed post-release sessions,
+then check `live_wait` with a window long enough to cover them. Require five
+timed sessions, examine failures and missing timings, and compare the
+pooled first-text median to 5,000 ms. A shorter sample, the total duration
+or a fixture benchmark cannot establish this result.
+
+**Earlier baseline.**
 
 The production answer scorecard over 14 days read a median 15 s to first
 text on the owner's own questions: about 8 s when the turn read no tools,

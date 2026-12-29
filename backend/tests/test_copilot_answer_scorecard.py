@@ -210,3 +210,56 @@ def test_deep_reads_are_set_against_the_trades_that_followed(migrated_scratch_en
                         timings=json.dumps({"tools": [{"name": "get_fact_sheet", "status": "ok"}]}))
     assert copilot_scorecard._sheets_read(older) == ["CRWV"]  # recorded before calls kept their symbol: the turn's own
     assert copilot_scorecard._sheets_read(CopilotTurn(backend="anthropic", billing="api", symbol="NBIS")) == []  # no calls kept
+
+
+def test_live_speed_counts_only_confirmed_session_questions_and_reports_missing_times(monkeypatch):
+    from app.engine.chart_calendar import chart_calendar
+
+    # The last five complete sessions are Oct 23, 26, 27, 29, 30. One closure and an early close.
+    def calendar(day):
+        if day.weekday() >= 5 or day.day == 28:
+            return {"status": "closed"}
+        return {"status": "open", "open": 570, "close": 780 if day.day == 29 else 960}
+
+    monkeypatch.setattr(chart_calendar, "stored", calendar)
+    monkeypatch.setattr(chart_calendar, "hours", lambda *_: pytest.fail("a scorecard never fetches a calendar"))
+    with Session(engine) as db:
+        def sample(day, ms, *, hour=15, evidence="live", cached=False, **kw):
+            row = db.get(CopilotTurn, turn(db, first=ms, started=datetime(2026, 10, day, hour), **kw))
+            row.evidence = evidence
+            row.timings = json.dumps({"desk_quote": cached})
+            db.add(row)
+            db.commit()
+        sample(22, 15)
+        sample(23, 4700)
+        sample(24, 10)
+        sample(26, 4500, cached=True)
+        sample(26, 5100)
+        sample(27, 100, evidence="replay")
+        sample(27, 200, evidence="fixture")
+        sample(27, 300, source="eval")
+        sample(27, 400, source="api_runner")
+        sample(27, 500, kind="prep")
+        sample(27, 600, error="timeout")
+        sample(27, None)
+        sample(28, 10)
+        sample(29, 5700, source="telegram")
+        sample(29, 5, hour=17)  # exactly the early close
+        sample(30, 5200, backend="openai")
+        sample(30, 1, hour=13)  # pre-market
+        sample(31, 1)  # future
+        speed = copilot_scorecard.answer_scorecard(db, NOW, 14)["live_wait"]
+        assert speed == {"state": "ok", "sessions": 5, "timed_sessions": 4, "questions": 7, "failed": 1, "timed": 5,
+                         "desk_quotes": 1, "first_text_ms": {"median": 5100, "p90": 5700}}
+        sample(27, 4000, source="charts")
+        full = copilot_scorecard.answer_scorecard(db, NOW, 14)["live_wait"]
+        assert full["timed_sessions"] == 5 and full["timed"] == 6
+        assert full["first_text_ms"]["median"] == 4900  # mean of 4700 and 5100
+        week = copilot_scorecard.answer_scorecard(db, NOW, 7)["live_wait"]
+        assert week["sessions"] == 4 and week["timed_sessions"] == 4
+        # The session currently in progress is not complete.
+        earlier = copilot_scorecard.answer_scorecard(db, NOW - timedelta(hours=1), 14)["live_wait"]
+        assert earlier["first_text_ms"]["median"] == 4600
+        monkeypatch.setattr(chart_calendar, "stored", lambda day: None)
+        missing = copilot_scorecard.answer_scorecard(db, NOW, 14)
+        assert missing["live_wait"] == {"state": "unavailable"} and missing["latency"]["ask"]["turns"] > 0

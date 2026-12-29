@@ -116,6 +116,8 @@ def timings_json(metrics: dict) -> str | None:
     out = {"owner_context": pack, "rounds": [{k: r[k] for k in ("model_ms", "tools_ms") if r.get(k) is not None} for r in rounds][:MAX_ROUNDS],
            "tools": [row(c) for c in calls if c.get("name") != "owner_context"][:MAX_TOOL_NAMES],
            "prefetch": [str(n)[:64] for n in metrics.get("prefetch") or []][:4]}
+    if metrics.get("desk_quote") is True:
+        out["desk_quote"] = True
     return json.dumps(out, separators=(",", ":"))
 
 

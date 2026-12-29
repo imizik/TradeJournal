@@ -13,7 +13,8 @@ price and change today, and a held option contract's mark, every few seconds in 
 - **Never a made-up price.** A failed read answers ``unavailable``; a symbol with no positive price is left out, never a
   zero. Each row carries the time it was read (``at``), so the desk can grey a price that is no longer live.
 
-Display only: nothing is written, and Robinhood is never read here.
+The desk can also reuse an eligible stock or ETF tick for a direct Copilot lookup.
+Read only. Nothing is written, and Robinhood is never read here.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from datetime import UTC, datetime
 log = logging.getLogger(__name__)
 
 TICK_SECONDS = 4  # one read serves every desk for this long; the desk asks every POLL_SECONDS
+TRADE_FRESH_SECONDS = 15  # cap the age of a last trade separately from the poll for direct lookups
 POLL_SECONDS = 5
 WANTED_SECONDS = 30  # a symbol a desk asked for this recently rides every read
 MAX_NAMES = 60  # one request: the book, the Watching list, the chart's symbol and the held contracts
@@ -150,6 +152,28 @@ def kept_rows(symbols: list[str]) -> dict[str, dict]:
     provider call. A symbol no desk has asked for, or with no price, is left out."""
     with _lock:
         return {s: dict(_kept[s][1]) for s in symbols if s in _kept and _kept[s][1] is not None}
+
+
+def fresh_stock_quote(symbol: str, now: datetime) -> dict | None:
+    """Only a recently traded stock or ETF in a known regular session. No refresh, disk or provider access."""
+    from app.engine.chart_calendar import chart_calendar
+    from app.engine.chart_math import ET
+
+    local = now.astimezone(ET)
+    hours = chart_calendar.cached(local.date())
+    if not hours or hours["status"] != "open" or not hours["open"] <= local.hour * 60 + local.minute < hours["close"]:
+        return None
+    stamp = now.timestamp()
+    with _lock:
+        read_at, row = _kept.get(symbol, (0, None))
+        if _issue or not row or not 0 <= stamp - read_at < TICK_SECONDS:
+            return None
+        # The poll can be new while the last trade is old. Only stock/ETF rows have trade_at.
+        trade = row.get("trade_at")
+        if trade is None or not 0 <= stamp - trade < TRADE_FRESH_SECONDS or not math.isfinite(row["last"]) or row["last"] <= 0:
+            return None
+        opening = local.replace(hour=hours["open"] // 60, minute=hours["open"] % 60, second=0, microsecond=0)
+        return dict(row) if trade >= opening.timestamp() else None
 
 
 def _session(now: float):

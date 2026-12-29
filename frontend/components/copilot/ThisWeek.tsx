@@ -68,6 +68,7 @@ function WeekProof() {
  * first text, what it cost; then pushbacks, follow-ups and failed turns. A read that fails says so. */
 function WeekCopilot() {
   const card = useJson<AnswerScorecard>("/copilot/answer-scorecard?days=7");
+  const live = card.body?.live_wait;
   const seconds = (ms: number | null | undefined) => ms == null ? null : `${(ms / 1000).toFixed(1)} s`;
   let line: ReactNode = card.error ? "could not load" : "reading…";
   let detail: ReactNode = null;
@@ -75,9 +76,10 @@ function WeekCopilot() {
     const a = card.body.answers, c = card.body.cost, l = card.body.latency;
     if (unavailable(a)) line = "could not count the answers";
     else {
-      const wait = seconds(!unavailable(l) ? l.ask?.first_text_ms.p50 : undefined);  // the desk's questions; a scheduled kind would mislead here
+      // Only older servers lack the live-session breakdown. Never substitute replay timings for a missing live read.
+      const wait = seconds(!live && !unavailable(l) ? l.ask?.first_text_ms.p50 : undefined);
       line = <>Helped <span className="tabular-nums">{a.helped}</span> of <span className="tabular-nums">{a.rated}</span> rated · <span className="tabular-nums">{a.total}</span> answer{a.total === 1 ? "" : "s"}
-        {wait && <> · first text <span className="tabular-nums">{wait}</span> median</>}
+        {wait && <> · first text p50 <span className="tabular-nums">{wait}</span></>}
         {!unavailable(c) && <> · <span className="tabular-nums">${c.total_usd.toFixed(2)}</span></>}</>;
       detail = <>Pushed back on <span className="tabular-nums">{a.pushback}</span> · <span className="tabular-nums">{a.follow_ups}</span> follow-up{a.follow_ups === 1 ? "" : "s"} · <span className="tabular-nums">{a.failed}</span> failed</>;
     }
@@ -89,6 +91,15 @@ function WeekCopilot() {
     <section aria-label="Copilot this week" data-testid="week-copilot" className="space-y-1 border-b pb-3 text-sm">
       <p data-testid="week-copilot-line" className="min-w-0 break-words"><span className="text-muted-foreground">Copilot: </span><span className="font-medium text-foreground">{line}</span></p>
       {detail && <p data-testid="week-copilot-detail" className="text-xs text-muted-foreground">{detail}</p>}
+      {live && <div data-testid="week-copilot-speed" className="space-y-0.5 pt-1 text-xs tabular-nums text-muted-foreground">
+        {unavailable(live) ? "Live session timing unavailable" : live.sessions === 0 ? "No complete trading sessions this week" : <>
+          <p className="font-medium text-foreground">{live.first_text_ms.median == null ? "No live questions timed" :
+            <>First text during market hours · {live.first_text_ms.median / 1000} s median</>}</p>
+          <p>{live.timed} of {live.questions} {live.questions === 1 ? "question" : "questions"} timed across{" "}
+            {live.timed_sessions} of {live.sessions} completed {live.sessions === 1 ? "session" : "sessions"}
+            {live.failed > 0 && <> · {live.failed} failed</>}</p>
+        </>}
+      </div>}
       {deep && !unavailable(deep) && deep.reads > 0 && (
         <p data-testid="week-copilot-deep" className="text-xs text-muted-foreground">
           Deep reads <span className="tabular-nums">{deep.reads}</span> · <span className="tabular-nums">{deep.followed}</span> followed by a trade within the hour
