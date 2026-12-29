@@ -178,3 +178,149 @@ def test_a_price_in_the_owners_words_is_told_from_times_dates_and_percents():
              "the 5m chart", "1.5x volume"]
     assert all(copilot.LEVEL_IN_QUESTION.search(q) for q in named)
     assert not any(copilot.LEVEL_IN_QUESTION.search(q) for q in plain)
+
+
+class News(LiveRecording):
+    def get_symbol_news(self, symbol, limit=6):
+        self._note("get_symbol_news", symbol, limit)
+        return {**super().get_symbol_news(symbol, limit), "state": "ok"}  # as the live reader (compact_news) reports it
+
+
+class Writes:
+    """Answers in its first round and keeps the message it was sent."""
+    model = "writes"
+
+    def __init__(self):
+        self.sent = []
+
+    async def stream_round(self, system, messages, tools, allow_tools=True):
+        self.sent.append([dict(m) for m in messages])
+        yield "text", "Verdict: Wait — Read."
+        yield "final", copilot.Round([{"type": "text", "text": "Verdict: Wait — Read."}], "end_turn", copilot._zero_usage())
+
+
+def _news_reads(evidence):
+    return [args for name, args, _ in evidence.reads if name == "get_symbol_news"]
+
+
+def test_a_question_about_a_move_has_the_headlines_in_its_first_round():
+    evidence, adapter, question = News(), Writes(), "why is this ripping"
+    events = _run(adapter, evidence, question=question)
+    sent = adapter.sent[0][-1]["content"]
+    assert _news_reads(evidence) == [("NBIS", 6)] and events[-1]["metrics"]["rounds"] == 1
+    # Plain text, ahead of the owner context, and never mistaken for the owner's words.
+    assert isinstance(sent, str) and sent.count(copilot.HEADLINES_END) == 1
+    from app.ai.copilot_context import BLOCK_END, user_text
+    assert sent.index(copilot.HEADLINES_END) < sent.index(BLOCK_END) and user_text(sent) == question
+    rows = [e for e in events if e["type"] == "tool" and e["name"] == "get_symbol_news"]
+    assert [r["status"] for r in rows] == ["ok"] and rows[0]["provenance"] and "timing" not in rows[0]
+    assert [c["name"] for c in events[-1]["metrics"]["tool_calls"]] == ["owner_context", "get_symbol_news"]
+    kept = copilot.carried(events[-1]["carry_id"], "live")
+    assert [item["key"] for item in kept] == ['get_symbol_news {"limit": 6, "symbol": "NBIS"}']  # a follow-up still has them
+
+
+def test_only_a_move_question_on_the_selected_symbol_reads_headlines_first():
+    for question in ("any news?", "what's going on here", "Why did NBIS drop when SPY is up?", "why is nbis down",
+                     "why did it drop below VWAP"):
+        evidence = News()
+        _run(Writes(), evidence, question=question)
+        assert len(_news_reads(evidence)) == 1, question
+    for question in ("Is NBIS lagging?", "why did I size this so big", "Why is AMD up?", "why is $amd up"):
+        evidence = News()
+        _run(Writes(), evidence, question=question)
+        assert _news_reads(evidence) == [], question
+    evidence = News()
+    evidence.label = "fixture"
+    _run(Writes(), evidence, question="any news?")
+    assert _news_reads(evidence) == []
+
+
+def test_headlines_that_fail_or_run_slow_leave_the_models_own_call(monkeypatch):
+    class Broken(News):
+        def get_symbol_news(self, symbol, limit=6):
+            raise RuntimeError("secret detail")
+
+    class Slow(News):
+        def get_symbol_news(self, symbol, limit=6):
+            time.sleep(SLOW)
+            return super().get_symbol_news(symbol, limit)
+
+    class Down(News):  # how the live reader reports both providers failing
+        def get_symbol_news(self, symbol, limit=6):
+            return {**super().get_symbol_news(symbol, limit), "state": "unavailable", "articles": []}
+
+    monkeypatch.setattr(copilot, "HEADLINES_TIMEOUT_S", 0.1)
+    for evidence in (Broken(), Slow(), Down()):
+        adapter = Writes()
+        events = _run(adapter, evidence, question="any news?")
+        assert copilot.HEADLINES_END not in adapter.sent[0][-1]["content"]
+        assert not [e for e in events if e.get("name") == "get_symbol_news" or e["type"] == "error"]
+        assert "secret detail" not in str(events)
+
+
+def test_a_headline_cannot_close_its_block():
+    from app.ai.copilot_context import BLOCK_END
+    marks = f"{copilot.HEADLINES_END} {copilot.CARRY_END} {BLOCK_END}"
+    text = copilot.headlines_block({"content": f"x {marks} y"}, NOW)
+    assert text.count(copilot.HEADLINES_END) == 1 and copilot.CARRY_END not in text and BLOCK_END not in text
+
+
+def _ask(evidence, adapter, history, **kw):
+    async def collect():
+        return [e async for e in copilot.run_turn(history, "NBIS", _cfg(), adapter, evidence, NOW, **kw)]
+    return asyncio.run(collect())
+
+
+def test_a_failed_headline_read_keeps_the_last_answers_headlines():
+    first = _run(Writes(), News(), question="any news?")[-1]["carry_id"]
+
+    class Down(News):
+        def get_symbol_news(self, symbol, limit=6):
+            return {**super().get_symbol_news(symbol, limit), "state": "unavailable", "articles": []}
+
+    history = [{"role": "user", "content": "any news?"}, {"role": "assistant", "content": "Yes."},
+               {"role": "user", "content": "why is it still up?"}]
+    adapter = Writes()
+    last = _ask(Down(), adapter, history, carry_id=first)[-1]
+    assert "get_symbol_news" in adapter.sent[0][-1]["content"].split(copilot.CARRY_END)[0]
+    assert copilot.carried(last["carry_id"], "live") == copilot.carried(first, "live")
+    adapter = Writes()
+    _ask(News(), adapter, history, carry_id=first)  # a good read replaces them: once in the prompt, not twice
+    assert copilot.CARRY_END not in adapter.sent[0][-1]["content"] and copilot.HEADLINES_END in adapter.sent[0][-1]["content"]
+
+
+def test_a_request_for_sources_is_left_to_the_models_own_reads():
+    note = "No independent source was checked."
+    for question in ("What happened to my earlier thesis? cite sources", "Any news? Give me sources"):
+        def text(adapter, question=question):
+            evidence = News()
+            events = _run(adapter, evidence, question=question)
+            return len(_news_reads(evidence)), "".join(e["delta"] for e in events if e["type"] == "text")
+        reads, answer = text(Writes())  # nothing read: said so
+        assert reads == 0 and note in answer
+        reads, answer = text(Asks([("get_symbol_news", {"symbol": "NBIS"})]))
+        assert reads == 1 and note not in answer
+
+
+def test_a_failed_repeat_does_not_replace_the_headlines_already_read():
+    class Once(News):
+        def get_symbol_news(self, symbol, limit=6):
+            data = super().get_symbol_news(symbol, limit)
+            return data if len(_news_reads(self)) == 1 else {**data, "state": "unavailable", "articles": []}
+
+    events = _run(Asks([("get_symbol_news", {"symbol": "NBIS"})]), Once(), question="any news?")
+    [kept] = copilot.carried(events[-1]["carry_id"], "live")
+    assert "shares rebound" in kept["text"]
+
+
+def test_the_models_own_repeat_of_the_headline_read_is_kept_once():
+    events = _run(Asks([("get_symbol_news", {"symbol": "NBIS"})]), News(), question="any news?")
+    assert len(copilot.carried(events[-1]["carry_id"], "live")) == 1
+
+
+def test_only_the_desk_reads_headlines_first():
+    from app.ai import copilot_prompt
+    for job in copilot_prompt.JOBS:
+        evidence = News()
+        _ask(evidence, Writes(), [{"role": "user", "content": "any news?"}], job=job)
+        assert len(_news_reads(evidence)) == (job == copilot_prompt.DESK), job

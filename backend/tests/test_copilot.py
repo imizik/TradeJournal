@@ -435,7 +435,9 @@ def test_a_turn_can_pick_an_offered_model(monkeypatch):
         assert refused.status_code == 422 and "not one of the models" in refused.json()["detail"] and seen[-1] == "claude-sonnet-5-5"
         assert client.post("/copilot/chat", json={**turn, "model": "Bad Model"}).status_code == 422
     monkeypatch.delenv("COPILOT_MODELS")
-    assert copilot.settings().models == ("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1")
+    assert copilot.settings().models == ("claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5-5", "claude-fable-5-2",
+                                         "claude-fable-5-1")
+    assert set(copilot.DEFAULT_MODELS) <= set(copilot.PRICES)  # an offered model is never billed at a guessed rate
     monkeypatch.setenv("COPILOT_MODELS", "")
     assert copilot.settings().models == ("claude-sonnet-5-5",)
     monkeypatch.setenv("COPILOT_MODEL", "claude-opus-5-5")
