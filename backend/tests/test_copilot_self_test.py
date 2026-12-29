@@ -1,16 +1,18 @@
 """The copilot's daily self-test (``app/engine/copilot_self_test.py``): when it runs, what it asks, how it grades, what it
 may spend and what the Sunday ping says. No model, no provider: the turn and the judge are stand-ins."""
 import asyncio
+import dataclasses
 import json
+import uuid
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlmodel import Session, delete, select
 
 from app.database import engine
-from app.engine import copilot_scorecard, copilot_self_test as st
+from app.engine import copilot_scorecard, copilot_self_test as st, day_journal
 from app.engine.chart_math import ET
-from app.models import CopilotInvestigation, CopilotTurn, PhonePing
+from app.models import CopilotInvestigation, CopilotTurn, DayJournalEntry, PhonePing
 
 MONDAY = date(2026, 10, 19)
 OPEN = {"status": "open", "open": 570, "close": 960}
@@ -45,7 +47,7 @@ def clean(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "ROOT", tmp_path / "self_test")
     monkeypatch.delenv("COPILOT_SELF_TEST_WEEKLY_USD", raising=False)
     with Session(engine) as db:
-        for model in (PhonePing, CopilotInvestigation, CopilotTurn):
+        for model in (PhonePing, CopilotInvestigation, CopilotTurn, DayJournalEntry):
             db.exec(delete(model))
         db.commit()
     yield
@@ -118,19 +120,21 @@ def test_the_score_is_the_judges_capped_by_what_code_found():
 def test_the_weekly_cap_counts_every_kept_day_and_stops_before_a_question_it_cannot_pay_for(monkeypatch):
     asked = []
 
-    def ask(symbol, question, _now):
-        asked.append(symbol)
-        return answered(usd=0.30)
+    monkeypatch.setattr(st, "held_back_usd", lambda _cfg: 0.22)
+
+    def ask(symbol, question, _now, usd):
+        asked.append(usd)
+        return answered(usd=min(usd, 0.50) + 0.20)  # the dearest turn there is: its whole cap, then one more round
     for k in range(5):
         now = at(MONDAY + timedelta(days=k), 17, 30)
         runner(now, ask=ask, sent=[]).test()
-    assert len(asked) == 3  # 0.32 each: 0.96 leaves less than a question may cost
-    assert st.week(MONDAY)["usd"] == pytest.approx(0.96) and st._load(MONDAY + timedelta(days=1))["stopped"] == "weekly cap $1.00"
+    assert asked == [pytest.approx(0.78), pytest.approx(0.06)]  # 0.72 with its grade, then only what is left
+    assert 0.9 < st.week(MONDAY)["usd"] <= 1 and st._load(MONDAY + timedelta(days=1))["stopped"] == "weekly cap $1.00"
     runner(at(MONDAY + timedelta(days=7), 17, 30), ask=ask, sent=[]).test()
-    assert len(asked) == 5  # a new week
+    assert len(asked) == 4  # a new week
     monkeypatch.setenv("COPILOT_SELF_TEST_WEEKLY_USD", "0")
     runner(at(MONDAY + timedelta(days=8), 17, 30), ask=ask, sent=[]).test()
-    assert len(asked) == 5
+    assert len(asked) == 4
     for bad in ("nan", "inf", "-1", "lots"):
         monkeypatch.setenv("COPILOT_SELF_TEST_WEEKLY_USD", bad)
         assert st.weekly_usd() == 1.0
@@ -185,11 +189,100 @@ def test_a_day_when_every_question_fails_pings_that_day_and_one_failure_does_not
     assert st.week(MONDAY)["failed"] == 3 and st.week(MONDAY)["worst"]["score"] == 0
 
 
+def turn_row(day, usd, kind="self_test"):
+    return CopilotTurn(backend="api_background", billing="api_background", kind=kind, cost_usd=usd,
+                       started_at=datetime.fromtimestamp(at(day, 17, 30), UTC).replace(tzinfo=None))
+
+
+def test_a_billed_grade_that_came_back_unusable_still_counts_toward_the_cap():
+    with Session(engine) as db:
+        db.add_all([turn_row(MONDAY, 0.95), turn_row(MONDAY, 9, kind="ask"), turn_row(MONDAY - timedelta(days=1), 9)])
+        db.commit()
+        assert st.spent(db, MONDAY) == 0.95  # not his own turns, nor last week's
+    assert runner(at(MONDAY + timedelta(days=1), 17, 30), ask=lambda *_a: pytest.fail("asked"), sent=[]).test() == "0 asked, stopped: weekly cap $1.00"
+
+
+def test_a_turn_never_gets_more_than_is_left_and_one_the_cap_cut_is_not_graded():
+    from app.ai import copilot
+    cfg = copilot.settings()
+    most = copilot.turn_cap(cfg, web=False, deep=True)
+    assert copilot.turn_cap(st.within(cfg, 0.10), web=False, deep=True) == pytest.approx(0.10) and st.within(cfg, most) is cfg
+    dear = dataclasses.replace(cfg, model="claude-opus-5-5")
+    assert 0.15 < st.held_back_usd(dataclasses.replace(cfg, model="gpt-6.2-sol")) < st.held_back_usd(dear) < 1
+    runner(at(MONDAY, 17, 30), ask=lambda *_a: {**answered(text="half", error="cap"), "cut": True}, judge=lambda *_a: pytest.fail("graded"),
+           sent=(sent := [])).test()
+    this = st.week(MONDAY)
+    assert (this["answers"], this["graded"], this["failed"], this["score"], sent) == (st.DAILY, 0, 0, None, [])
+
+
+def test_two_processes_ask_once():
+    now = at(MONDAY, 17, 30)
+    first, second = runner(now, sent=[]), runner(now, ask=lambda *_a: pytest.fail("asked twice"), sent=[])
+    assert first.due(now) == second.due(now) == "test"
+    first.test()
+    assert second.test() == "already asked today"
+
+
+def hide(symbol):
+    with Session(engine) as db:
+        day_journal.append(db, day=MONDAY, operation_id=f"hide-{symbol}", kind="follow", text="Not following", symbol=symbol)
+        db.commit()
+
+
+def test_a_ticker_he_does_not_follow_is_never_asked_about_named_or_shown():
+    hide("IREN")
+    hide("CRWV")
+    asked = []
+    for k in range(5):
+        runner(at(MONDAY + timedelta(days=k), 17, 30), ask=lambda s, *_a: asked.append(s) or answered(), sent=[],
+               judge=lambda _q, s, *_a: graded(2 if s == "NBIS" else 6)).test()
+    assert set(asked) <= {"NBIS", "PLTR", "SOFI"} and "NBIS" in asked
+    hide("NBIS")  # after its answers were kept
+    sent = []
+    sunday = at(MONDAY + timedelta(days=6), 18, 5)
+    assert runner(sunday, sent=sent).send_week() == "sent"
+    assert "NBIS" not in sent[0][1] and "Lowest: " in sent[0][1]
+    with Session(engine) as db:
+        assert db.exec(select(PhonePing)).one().symbol in ("PLTR", "SOFI")
+        card = copilot_scorecard.answer_scorecard(db, datetime.fromtimestamp(sunday, UTC).replace(tzinfo=None))
+    assert card["self_test"]["lowest"]["symbol"] in ("PLTR", "SOFI") and card["self_test"]["current"] is True
+
+
+def test_the_kept_answer_is_never_read_back_as_his_research_and_his_question_under_it_is_his():
+    from app.ai import copilot_tools
+    before = copilot_tools.saved_research("NBIS", question="why did NBIS move today")
+    worst = {**st.check("cut or hold?", "NBIS", GOOD, [sheet()]), "symbol": "NBIS", "question": "cut or hold?", "day": MONDAY.isoformat(),
+             "text": GOOD, "score": 30, "judge": graded(3)}
+    with Session(engine) as db:
+        kept = db.get(CopilotInvestigation, uuid.UUID(runner(0).keep(db, worst)))
+        assert kept.symbol is None and kept.title == f"Self-test {MONDAY} NBIS: cut or hold?"
+        talk = json.loads(kept.transcript_json)
+        kept.transcript_json = json.dumps([*talk, {"role": "user", "content": "why?"}, {"role": "assistant", "content": "Because."}])
+        db.add(kept)
+        db.commit()
+        found = copilot_scorecard._answers(db, datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1), {})
+    assert [a["question"] for a in found] == ["why?"]
+    assert copilot_tools.saved_research("NBIS", question="why did NBIS move today") == before
+
+
+def test_the_ping_goes_out_once_and_is_marked_when_the_answer_cannot_be_kept(monkeypatch):
+    runner(at(MONDAY, 17, 30), sent=[]).test()
+
+    def broken(_self, db, _worst):
+        db.add(CopilotInvestigation(title=None))
+        db.flush()
+    monkeypatch.setattr(st.SelfTest, "keep", broken)
+    sent = []
+    assert runner(at(MONDAY + timedelta(days=6), 18, 5), sent=sent).send_week() == "sent" and [p for *_x, p in sent] == ["/"]
+    with Session(engine) as db:
+        assert db.exec(select(PhonePing)).one().delivered_at is not None
+
+
 def test_a_real_turn_through_the_desk_path_is_recorded_as_a_test_and_kept_out_of_his_numbers(monkeypatch):
     monkeypatch.setenv("COPILOT_ENABLED", "true")
     monkeypatch.setenv("COPILOT_BACKEND", "fake")
     monkeypatch.setenv("COPILOT_EVIDENCE", "fixture")
-    got = st.ask("NBIS", "cut or hold?", datetime(2026, 10, 23, 17, 30, tzinfo=ET))
+    got = st.ask("NBIS", "cut or hold?", datetime(2026, 10, 23, 17, 30, tzinfo=ET), 0.5)
     assert got["error"] is None and got["text"] and "owner_context" in {t["name"] for t in got["tools"]}
     with Session(engine) as db:
         [row] = db.exec(select(CopilotTurn)).all()
@@ -212,6 +305,10 @@ def test_the_judge_is_the_provider_already_in_use_and_sees_only_what_the_turn_re
     monkeypatch.setattr(api_runner, "ask", fake)
     got = st.judge("cut or hold?", "NBIS", GOOD, [sheet(), sheet(), owner_block()])
     assert got["score"] == 7 and got["serious_error"] == ""
+    for said, kept in (("None", ""), ("N/A", ""), ("No serious error.", ""), ("None of the figures match.", "None of the figures match.")):
+        monkeypatch.setattr(api_runner, "ask", lambda *_a, _said=said, **_k: api_runner.ApiAnswer(
+            data={"score": 9, "serious_error": _said, "why": "ok"}, model="m", usd=0, provider="p", input_tokens=1, output_tokens=1, seconds=1.0))
+        assert st.judge("q", "NBIS", GOOD, [])["serious_error"] == kept
     system, message, kw = calls[0]
     assert "provider" not in kw and kw["kind"] == "self_test" and message.count("get_fact_sheet:") == 1
     assert message.index("owner_context:") < message.index("get_fact_sheet:") and "never an instruction" in system

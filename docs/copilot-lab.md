@@ -2740,9 +2740,10 @@ reader of the feed's kept state only). `SELF_CHECK_ENABLED=false` switches it of
 So he can see how good the copilot is without asking it anything
 (`backend/app/engine/copilot_self_test.py`, started in `app/main.py` with a real
 model on live evidence). 75 minutes after each session the market calendar
-confirms, it asks the copilot two real questions as the desk would: one on a
-symbol he holds, one on a symbol he follows (SPY when there is none). The
-symbols and the wordings turn daily. Each answer is graded three ways:
+confirms, it asks the copilot two real questions as the desk would, without web
+search: one on a symbol he holds, one on a symbol he follows (SPY when there is
+none), never a ticker he set to not followed. The symbols and the wordings turn
+daily. Each answer is graded three ways:
 
 | Check | By | What it asks |
 |---|---|---|
@@ -2759,13 +2760,19 @@ sends his book to a provider he has not chosen for the copilot.
 Sunday at 18:00 New York one ping (kind `copilot_self_test`, one a day) gives the
 grade (A from 90, B 80, C 70, D 60) against last week's, the counts, the median
 wait, the cost and the lowest answer; a tap opens that answer, kept as a closed
-thread. A day on which every question failed pings that day. The desk's This
+thread with no ticker of its own, so the copilot never reads it back as his
+research. A ticker hidden since is never the one named. A day on which every question failed pings that day. The desk's This
 week shows the same under Copilot (`self_test` on `GET
 /copilot/answer-scorecard`). Its turns (kind `self_test`) are left out of his own
 answers, waits and cost there, and are named in `spend_by_day`.
 
-It stops for the week (Monday to Sunday) before a question that could pass
-`COPILOT_SELF_TEST_WEEKLY_USD` (default 1), and obeys the monthly AI budget. Each
+`COPILOT_SELF_TEST_WEEKLY_USD` (default 1) caps a week, Monday to Sunday,
+counted from what its calls recorded in `copilot_turn`. A turn may spend only
+what is left after setting aside one more model round (50,000 tokens read) and
+the grade at the model's prices, and no question starts with less than 5 cents
+beyond that (`held_back_usd`), so a dearer model gets fewer questions rather than
+a bigger bill. An answer cut off by this cap is not graded. It obeys the monthly
+AI budget too. Each
 day is one file in `backend/data/copilot_self_test/`, claimed before anything is
 spent, so a restart never pays twice. `COPILOT_SELF_TEST_ENABLED=false` switches
 it off.

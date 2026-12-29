@@ -110,7 +110,7 @@ function WeekCopilot() {
       {test && !unavailable(test) && test.answers > 0 && (
         <details data-testid="week-self-test" className="text-xs text-muted-foreground">
           <summary className="flex min-h-11 cursor-pointer items-center sm:min-h-0">
-            <span>Self-test{test.score == null ? " not graded" : <> <span className="font-medium text-foreground">{test.grade}, {test.score} of 100</span></>}
+            <span>Self-test{test.current === false && " last week"}{test.score == null ? " not graded" : <> <span className="font-medium text-foreground">{test.grade}, {test.score} of 100</span></>}
               {test.last_score != null && <> (week before {test.last_score})</>} · {test.answers} answer{test.answers === 1 ? "" : "s"}
               {test.numbers_checked > 0 && <> · {test.numbers_right} of {test.numbers_checked} with every number right</>}
               {test.rule_ignored > 0 && <> · {test.rule_ignored} ignored a broken rule</>}

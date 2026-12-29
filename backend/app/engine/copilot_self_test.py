@@ -18,29 +18,31 @@ Sunday at or after ``note_digest.AT`` one ping gives the week: the grade against
 and the worst answer, which a tap opens. A day on which every question failed pings that day. Both go through the
 notification policy (kind ``copilot_self_test``, one a day), and neither is retried.
 
-It stops for the week at ``COPILOT_SELF_TEST_WEEKLY_USD`` (default 1), counted Monday to Sunday from the kept days, and
-obeys the monthly AI budget as every turn does. Each day is one file under ``data/copilot_self_test`` (``KEEP_DAYS``).
+It stops for the week at ``COPILOT_SELF_TEST_WEEKLY_USD`` (default 1), counted Monday to Sunday from what its model calls
+recorded: a question starts only when a whole turn and its grade fit, and the turn may spend no more than is left. It obeys the monthly AI budget as every turn does. Each day is one file under ``data/copilot_self_test`` (``KEEP_DAYS``).
 Nothing here places an order, saves a plan or arms an alert, and its turns (kind ``self_test``) are left out of his
 own answers on the scorecard. ``COPILOT_SELF_TEST_ENABLED=false`` switches it off; it is on by default on live evidence.
 """
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
 import re
 import time
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from statistics import median
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
-from app.engine import note_digest
+from app.engine import day_journal, note_digest
 from app.engine.chart_calendar import chart_calendar
 from app.engine.chart_math import ET
+from app.models import CopilotTurn
 
 log = logging.getLogger(__name__)
 
@@ -53,11 +55,18 @@ AFTER_CLOSE = 75  # minutes: past the week review and the evening deploy's resta
 LAST_MINUTE = 23 * 60
 DAILY = 2
 WEEKLY_USD = 1.0
-RESERVE_USD = 0.12  # a question and its grade cost about 5 to 8 cents: none starts without this much left
+# A turn's cap is read between its model rounds, so it can pass it by one round, and the grade comes after. Both are held
+# back from what a turn may spend, at the model's own prices: about 5 to 8 cents is usual, this is the most.
+ROUND_TOKENS = 50_000  # read in one round: the prompt, the owner block and every tool result
+JUDGE_TOKENS = 12_000  # MAX_FACTS and the answer
+JUDGE_OUT = 3_000
+MIN_TURN_USD = 0.05  # less than this and a turn would be cut off mid-answer
 MAX_FACTS = 16_000
 FALLBACK_SYMBOL = "SPY"
 TICKER = re.compile(r"\b[A-Z]{1,5}\b")
 TITLE = "Self-test"
+NO_ERROR = frozenset({"none", "no", "na", "nil", "null", "nothing", "empty", "no error", "no errors", "no serious error", "no serious errors",
+                      "none found", "none identified"})  # what a model writes where the field should be empty
 
 HELD = ("cut or hold?", "what am i missing if i hold this", "should i add here", "any news? is it priced in")
 FOLLOWED = ("why did this move today", "what's the read here", "is this a good entry", "chase it or wait?")
@@ -85,7 +94,32 @@ def weekly_usd() -> float:
     return value if 0 <= value < float("inf") else WEEKLY_USD
 
 
+def held_back_usd(cfg) -> float:
+    """What a question may still cost after its turn's cap is reached: one more round, then the grade."""
+    from app.ai import copilot
+    _, out, _, write = copilot._price(cfg.model)
+    return (write * (ROUND_TOKENS + JUDGE_TOKENS) + out * (cfg.max_tokens + JUDGE_OUT)) / 1_000_000
+
+
+def within(cfg, usd: float):
+    """``cfg`` with its turn capped at ``usd`` even when the turn goes deep; never above the desk's own cap."""
+    from app.ai import copilot
+    most = copilot.turn_cap(cfg, web=False, deep=True)
+    return cfg if usd >= most else dataclasses.replace(cfg, turn_budget_usd=cfg.turn_budget_usd * usd / most)
+
+
 # --------------------------------------------------------------------------- the kept days
+
+def _claim(entry: dict) -> bool:
+    """The day's file, made only when there is none: of two processes one asks, and a restart never asks (or pays) twice."""
+    ROOT.mkdir(parents=True, exist_ok=True)
+    try:
+        with (ROOT / f"{entry['day']}.json").open("x") as file:
+            file.write(json.dumps(entry, default=str))
+    except FileExistsError:
+        return False
+    return True
+
 
 def _save(entry: dict) -> None:
     ROOT.mkdir(parents=True, exist_ok=True)
@@ -111,8 +145,18 @@ def week_of(day: date) -> date:
     return day - timedelta(days=day.weekday())
 
 
-def week(monday: date) -> dict:
-    """The kept answers of one Monday-to-Sunday week, counted. ``score`` is None until an answer has been graded."""
+def spent(db: Session, monday: date) -> float:
+    """What the week's test turns and grades cost, a billed grade that came back unusable included. The kept days stand in
+    for rows that could not be written."""
+    start, end = (datetime.combine(monday + timedelta(days=k), datetime.min.time(), ET).astimezone(UTC).replace(tzinfo=None) for k in (0, 7))
+    rows = db.exec(select(CopilotTurn.cost_usd).where(CopilotTurn.kind == TURN_KIND, CopilotTurn.started_at >= start,
+                                                      CopilotTurn.started_at < end)).all()
+    return round(max(sum(float(usd or 0) for usd in rows), week(monday)["usd"]), 4)
+
+
+def week(monday: date, hidden: Collection[str] = ()) -> dict:
+    """The kept answers of one Monday-to-Sunday week, counted. ``score`` is None until an answer has been graded.
+    ``worst`` is never about a ``hidden`` ticker (one he stopped following since)."""
     days = [found for k in range(7) if (found := _load(monday + timedelta(days=k)))]
     answers = [{**a, "day": d["day"]} for d in days for a in d["answers"]]
     scored = [a for a in answers if a.get("score") is not None]
@@ -124,7 +168,7 @@ def week(monday: date) -> dict:
             "rule_tests": sum(a.get("rule") is not None for a in answers), "rule_ignored": sum(a.get("rule") is False for a in answers),
             "failed": sum(bool(a.get("error")) for a in answers), "first_text_ms": median(waits) if waits else None,
             "usd": round(sum(a.get("usd") or 0 for a in answers), 4),
-            "worst": min(scored, key=lambda a: a["score"]) if scored else None}
+            "worst": min((a for a in scored if a["symbol"] not in hidden), key=lambda a: a["score"], default=None)}
 
 
 def letter(score: int | None) -> str | None:
@@ -135,15 +179,16 @@ def letter(score: int | None) -> str | None:
 
 # --------------------------------------------------------------------------- the questions
 
-def picks(owner: dict, day: date) -> list[tuple[str, str]]:
-    """``(symbol, question)`` for the day: a held symbol first, then one he follows, else SPY; both lists turn daily."""
+def picks(owner: dict, day: date, hidden: Collection[str] = ()) -> list[tuple[str, str]]:
+    """``(symbol, question)`` for the day: a held symbol first, then one he follows, else SPY; both lists turn daily. Never
+    a ``hidden`` ticker: an armed alert on one he does not follow is still in the owner block."""
     def symbols(rows: Any) -> list[str]:
-        return [str(r["symbol"]) for r in rows or [] if isinstance(r, dict) and r.get("symbol")]
+        return [str(r["symbol"]) for r in rows or [] if isinstance(r, dict) and r.get("symbol") and r["symbol"] not in hidden]
     n = day.toordinal()
     held = list(dict.fromkeys(symbols((owner.get("positions") or {}).get("positions"))))
     watches = owner.get("watches") or {}
     names = symbols(watches.get("watches")) + TICKER.findall(str(watches.get("watching") or ""))  # his watchlist is one line
-    followed = [s for s in dict.fromkeys(names) if s not in held] or [FALLBACK_SYMBOL]
+    followed = [s for s in dict.fromkeys(names) if s not in held and s not in hidden] or [FALLBACK_SYMBOL]
     # The question turns once the symbols have, so a book of one or two names still gets every question.
     out = [(held[n % len(held)], HELD[(n // len(held)) % len(HELD)])] if held else []
     for k in range(DAILY - len(out)):
@@ -219,18 +264,21 @@ def facts(tools: list[dict]) -> str:
 def judge(question: str, symbol: str, text: str, tools: list[dict]) -> dict:
     from app.ai import api_runner, copilot
     got = api_runner.ask(JUDGE, f"QUESTION about {symbol}: {question}\n\nFACTS:\n{facts(tools)}\n\nANSWER:\n{text}", JUDGE_SCHEMA,
-                         model=copilot.settings().model, kind=TURN_KIND, source=KIND, max_tokens=3000)
-    return {"score": int(got.data["score"]), "serious_error": str(got.data["serious_error"]).strip()[:300],
+                         model=copilot.settings().model, kind=TURN_KIND, source=KIND, max_tokens=JUDGE_OUT)
+    error = str(got.data["serious_error"]).strip()[:300]
+    return {"score": int(got.data["score"]), "serious_error": "" if re.sub(r"[^a-z ]", "", error.lower()).strip() in NO_ERROR else error,
             "why": str(got.data["why"]).strip()[:300], "model": got.model, "usd": got.usd}
 
 
-def ask(symbol: str, question: str, now: datetime) -> dict:
-    """One desk turn, recorded: its text, everything it read, its error and its numbers."""
+def ask(symbol: str, question: str, now: datetime, usd: float) -> dict:
+    """One desk turn (without web search), recorded: its text, everything it read, its error and its numbers. It may spend
+    ``usd``; ``cut`` is true when that, and not the desk's own cap, ended it."""
     from app.ai import copilot, copilot_spend
     from app.ai.copilot_recording import RecordingEvidence
-    cfg = copilot.settings()
+    desk = copilot.settings()
+    cfg = within(desk, usd)
     evidence = RecordingEvidence(copilot.evidence_for(cfg))
-    out: dict = {"text": "", "tools": evidence.calls, "error": None, "metrics": {}, "turn_id": None}
+    out: dict = {"text": "", "tools": evidence.calls, "error": None, "metrics": {}, "turn_id": None, "cut": False}
 
     async def go() -> None:
         adapter = await asyncio.to_thread(copilot.adapter_for, cfg)
@@ -241,6 +289,7 @@ def ask(symbol: str, question: str, now: datetime) -> dict:
                     out["text"] += event["delta"]
                 elif event["type"] == "error" and out["error"] is None:
                     out["error"] = event.get("message") or event.get("code") or "error"
+                    out["cut"] = event.get("code") == "budget" and cfg is not desk
                 elif event["type"] == "done":
                     out["metrics"], out["turn_id"] = event.get("metrics") or {}, event.get("turn_id")
         finally:
@@ -326,19 +375,24 @@ class SelfTest:
         day = local.date()
         self._claimed.add(day.isoformat())
         entry: dict = {"day": day.isoformat(), "at": local.isoformat(timespec="seconds"), "answers": []}
-        _save(entry)  # claimed on disk before anything is spent: a restart never asks (or pays) twice
-        spent, cap = week(week_of(day))["usd"], weekly_usd()
+        if not _claim(entry):
+            return "already asked today"
+        from app.ai import copilot
+        cap, held_back = weekly_usd(), held_back_usd(copilot.settings())
         try:
             owner = self.owner()
         except Exception as exc:  # noqa: BLE001 - his book could not be read: the test still runs, on SPY
             log.warning("self-test could not read the book: %s", type(exc).__name__)
             owner = {}
-        for symbol, question in picks(owner, day):
-            if spent + RESERVE_USD > cap:
+        with Session(self.engine) as db:
+            hidden = day_journal.quiet(db)
+        for symbol, question in picks(owner, day, hidden):
+            with Session(self.engine) as db:
+                room = cap - spent(db, week_of(day)) - held_back
+            if room < MIN_TURN_USD:
                 entry["stopped"] = f"weekly cap ${cap:.2f}"
                 break
-            answer = self.one(symbol, question, local)
-            spent += answer["usd"]
+            answer = self.one(symbol, question, local, room)
             entry["answers"].append(answer)
             _save(entry)
         _save(entry)
@@ -347,13 +401,15 @@ class SelfTest:
             self.ping(day.isoformat(), "Copilot self-test failed", f"{_s(len(failed), 'question')} got no answer today. {reason(failed[0])}", "/")
         return f"{len(entry['answers'])} asked" + (f", stopped: {entry['stopped']}" if "stopped" in entry else "")
 
-    def one(self, symbol: str, question: str, now: datetime) -> dict:
-        got = self.ask(symbol, question, now)
+    def one(self, symbol: str, question: str, now: datetime, room: float) -> dict:
+        got = self.ask(symbol, question, now, room)
         metrics = got.get("metrics") or {}
         answer = {"symbol": symbol, "question": question, "text": got["text"][:8000], "error": got["error"], "turn_id": got.get("turn_id"),
                   "model": metrics.get("model"), "first_text_ms": metrics.get("first_text_ms"), "usd": float(metrics.get("cost_usd") or 0),
                   "verdict": None, "numbers": None, "rule": None, "notes": [], "judge": None}
-        if got["error"] is None:
+        if got.get("cut"):  # the week's money ran out, which says nothing about the copilot
+            answer.update(error=None, notes=["Cut off by the test's weekly cap"])
+        elif got["error"] is None:
             answer.update(check(question, symbol, got["text"], got["tools"]))
             try:
                 answer["judge"] = self.judge(question, symbol, got["text"], got["tools"])
@@ -369,20 +425,22 @@ class SelfTest:
         sunday = datetime.fromtimestamp(now, ET).date()
         self._claimed.add(sunday.isoformat())
         monday = week_of(sunday)
-        this = week(monday)
+        with Session(self.engine) as db:
+            this = {**week(monday, day_journal.quiet(db)), "usd": spent(db, monday)}
         built = week_message(this, week(monday - timedelta(days=7)))
         if built is None:
             return "nothing: no test answers this week"
         return self.ping(sunday.isoformat(), *built, "/", worst=this["worst"])
 
     def keep(self, db: Session, worst: dict) -> str:
-        """The week's lowest answer as a closed thread, with the grade under it: what the ping's tap opens."""
+        """The week's lowest answer as a closed thread, with the grade under it: what the ping's tap opens. It has no
+        ``symbol``: a thread filed under the ticker would be read back to the copilot as his own research on it."""
         from app.engine import copilot_investigations as investigations
         why = "\n".join(f"- {line}" for line in [*(worst.get("notes") or []), (worst.get("judge") or {}).get("serious_error"),
                                                 (worst.get("judge") or {}).get("why"), worst.get("error")] if line)
         text = f"{worst.get('text') or '(no answer)'}\n\nSelf-test grade: {worst['score']} of 100\n{why}"
         return investigations.create(investigations.InvestigationFields(
-            title=f"{TITLE} {worst['day']}: {worst['question']}"[:120], symbol=worst["symbol"], status="closed",
+            title=f"{TITLE} {worst['day']} {worst['symbol']}: {worst['question']}"[:120], status="closed",
             transcript=[{"role": "user", "content": worst["question"]},
                         {"role": "assistant", "content": text, **({"metrics": {"turn_id": worst["turn_id"]}} if worst.get("turn_id") else {})}]),
             session=db)["id"]
@@ -393,14 +451,16 @@ class SelfTest:
             return "off: phone pings are not set up"
         now = self.clock()
         with Session(self.engine) as db:
-            ticket = notification_policy.decide(db, sender=KIND, source_id=source, kind=KIND, title=title, body=body, now=now, new_only=True)
+            ticket = notification_policy.decide(db, sender=KIND, source_id=source, kind=KIND, title=title, body=body, now=now, new_only=True,
+                                                symbol=worst["symbol"] if worst else None)
             if ticket.held:
                 return f"held: {ticket.reason}"
             if worst:
                 try:
                     path = f"/copilot-lab?investigation={self.keep(db, worst)}"
-                except Exception:  # noqa: BLE001 - the line still goes out, opening the desk
-                    log.warning("self-test could not keep the lowest answer", exc_info=True)
+                except Exception as exc:  # noqa: BLE001 - the line still goes out, opening the desk
+                    db.rollback()
+                    log.warning("self-test could not keep the lowest answer: %s", type(exc).__name__)
             if self._send is not None:
                 self._send(title, body, path=path)
             else:

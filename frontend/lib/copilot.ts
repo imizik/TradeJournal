@@ -173,7 +173,7 @@ export type AnswerScorecard = {
   /** Fact-sheet reads against the trades opened on their symbol within the hour after, and his other trades. */
   deep_reads?: { follow_minutes: number; reads: number; symbols: number; followed: number; after_read: TradeTally; other: TradeTally } | { state: "unavailable" };
   /** The copilot's own daily test questions, graded (docs/copilot-lab.md § The daily self-test). */
-  self_test?: { week: string; answers: number; graded: number; score: number | null; grade: string | null; last_score: number | null;
+  self_test?: { week: string; current?: boolean; answers: number; graded: number; score: number | null; grade: string | null; last_score: number | null;
     numbers_right: number; numbers_checked: number; rule_tests: number; rule_ignored: number; failed: number; usd: number;
     lowest: { day: string; symbol: string; question: string; score: number; text: string; why: string } | null } | { state: "unavailable" };
 };

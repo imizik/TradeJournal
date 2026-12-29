@@ -97,8 +97,8 @@ def _answers(db: Session, since: datetime, turns: dict[str, CopilotTurn]) -> lis
                 continue
             metrics = message.get("metrics") or {}
             turn = turns.get(str(metrics.get("turn_id") or ""))
-            if title.startswith("Self-test ") or (turn is not None and turn.kind == SELF_TEST):
-                continue  # ``copilot_self_test`` keeps the week's lowest answer as a thread
+            if (title.startswith("Self-test ") and i < 2) or (turn is not None and turn.kind == SELF_TEST):
+                continue  # ``copilot_self_test`` keeps the week's lowest answer as a thread; what he asks under it is his
             if turn is None and not (metrics.get("turn_id") is None and created_at is not None and created_at >= since):
                 continue  # an older answer, or one whose turn is outside the window
             following = transcript[i + 1] if i + 1 < len(transcript) and transcript[i + 1].get("role") == "user" else None
@@ -380,14 +380,15 @@ def answer_scorecard(db: Session, now: datetime, days: int = 7) -> dict:
     _section(out, db, "deep_reads", lambda: deep_reads(db, turns_list, since, now))
 
     def self_test():
-        from app.engine import copilot_self_test
-        monday = copilot_self_test.week_of(_ny_wall(now).date())
-        this = copilot_self_test.week(monday)
+        from app.engine import copilot_self_test, day_journal
+        monday, hidden = copilot_self_test.week_of(_ny_wall(now).date()), day_journal.quiet(db)
+        current = True
+        this = copilot_self_test.week(monday, hidden)
         if not this["answers"]:  # early in the week: the last one that has answers
-            monday -= timedelta(days=7)
-            this = copilot_self_test.week(monday)
+            monday, current = monday - timedelta(days=7), False
+            this = copilot_self_test.week(monday, hidden)
         worst = this.pop("worst")
-        return {**this, "last_score": copilot_self_test.week(monday - timedelta(days=7))["score"],
+        return {**this, "current": current, "usd": copilot_self_test.spent(db, monday), "last_score": copilot_self_test.week(monday - timedelta(days=7))["score"],
                 "lowest": {**{k: worst[k] for k in ("day", "symbol", "question", "score", "text")},
                            "why": copilot_self_test.reason(worst)} if worst else None}
 
