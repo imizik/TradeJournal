@@ -339,7 +339,7 @@ test("with no ticker the centre charts the market, and This week sits folded at 
 
 for (const [label, liveWait, expected] of [
   ["sparse live measurements", { state: "ok", timed: 3, questions: 6, sessions: 5, timed_sessions: 2, failed: 1,
-    desk_quotes: 1, first_text_ms: { median: 4321, p90: 6800 } }, "3 of 6 questions timed across 2 of 5 completed sessions · 1 failed"],
+    desk_quotes: 1, first_text_ms: { median: 4321, p90: 6800 } }, "3 of 6 questions timed across 2 of 5 completed market sessions · 1 failed"],
   ["no timed questions", { state: "ok", timed: 0, questions: 2, sessions: 4, timed_sessions: 0, failed: 0,
     desk_quotes: 0, first_text_ms: { median: null, p90: null } }, "No live questions timed"],
   ["an unfinished session", { state: "ok", timed: 0, questions: 0, sessions: 0, timed_sessions: 0, failed: 0,
@@ -361,7 +361,7 @@ for (const [label, liveWait, expected] of [
     const speed = pane.getByTestId("week-copilot-speed");
     await expect(speed).toContainText(expected);
     await expect(pane.getByTestId("week-copilot")).not.toContainText("11.3 s");
-    if (liveWait.state === "ok" && liveWait.timed) await expect(speed).toContainText("4.321 s median");
+    if (liveWait.state === "ok" && liveWait.timed) await expect(speed).toContainText("First text on server · 4.321 s median");
     else await expect(speed).not.toContainText("median");
     expect(await speed.evaluate(element => element.scrollWidth <= element.clientWidth)).toBeTruthy();
     await pane.getByTestId("week-copilot").screenshot({ path: test.info().outputPath("live-speed.png") });

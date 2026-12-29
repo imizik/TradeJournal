@@ -457,10 +457,10 @@ def market_section(symbol: str | None, reads: dict, label: str = "") -> dict:
     missing = {name: value for name, value in reads.items() if isinstance(value, str)}
     got = {name: value for name, value in reads.items() if isinstance(value, dict)}
     quotes, regime, group, radar = (got.get(k) or {} for k in ("quotes", "regime", "group", "radar"))
-    # A failed refresh can return the old row with state=ok and an issue. It cannot
-    # supply a current price, even if the other market reads succeeded.
+    from app.ai.copilot_tools import current_quotes
+    quotes = current_quotes(quotes)
     if quotes.get("issue"):
-        missing["quotes"] = "Quote refresh failed. The cached fallback is stale."
+        missing["quotes"] = quotes["issue"]
     elif quotes and quotes.get("state") != "ok":
         missing["quotes"] = quotes.get("reason") or "no quotes"
     # Extended hours are a separate read with their own timestamp.
@@ -620,6 +620,15 @@ def _slim_market(pack: dict) -> None:
         line.pop("from", None)
 
 
+def _drop_market_extras(market: dict) -> None:
+    for key in ("radar_events", "leaders_vs_spy", "laggards_vs_spy"):
+        market.pop(key, None)
+    # Keep the reason a quote could not be used, both for the writer and the saved receipt.
+    missing = market.pop("unavailable", {})
+    if quotes := {k: missing[k] for k in ("quote", "quotes") if k in missing}:
+        market["unavailable"] = quotes
+
+
 def _shed_steps(pack: dict):
     yield lambda: pack.get("history", {}).pop("recent", None)
     yield lambda: pack.get("today", {}).pop("entries", None)
@@ -630,7 +639,7 @@ def _shed_steps(pack: dict):
     yield lambda: _slim_rows(pack)
     yield lambda: pack.get("investigations", {}).pop("investigations", None)
     yield lambda: pack.get("memories", {}).pop("memories", None)
-    yield lambda: [pack.get("market", {}).pop(k, None) for k in ("radar_events", "leaders_vs_spy", "laggards_vs_spy", "unavailable")]
+    yield lambda: _drop_market_extras(pack.get("market", {}))
     yield lambda: pack.get("positions", {}).update(positions=pack["positions"].get("positions", [])[:3],
                                                    shown=min(3, len(pack["positions"].get("positions", []))))
     yield lambda: (pack.pop("provenance", None), (pack.get("positions", {}).get("robinhood") or {}).pop("units", None))

@@ -12,7 +12,7 @@ import json
 import logging
 import math
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from statistics import median
 from typing import Any, Callable
 
@@ -209,9 +209,18 @@ def _live_wait(turns: list[CopilotTurn], since: datetime, now: datetime) -> dict
     first, days = [], set()
     for t in turns:
         if (t.kind != "ask" or t.evidence != "live" or t.backend not in {"openai", "anthropic"}
-                or t.source not in {"desk", "panel", "charts", "radar", "telegram"}):
+                or t.source not in {"desk", "panel", "charts", "radar"}):
             continue
-        at = _ny_wall(t.started_at)
+        # Only the streaming chat route records submission time. Older rows are
+        # stamped at completion and buffered clients don't show the first delta.
+        timing = _timings(t) or {}
+        try:
+            asked = datetime.fromisoformat(timing["asked_at"])
+            if asked.tzinfo is None:
+                continue
+            at = _ny_wall(asked.astimezone(UTC))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
         window = sessions.get(at.date())
         if not window or not window[0] <= at < window[1]:
             continue
@@ -221,7 +230,7 @@ def _live_wait(turns: list[CopilotTurn], since: datetime, now: datetime) -> dict
         elif t.first_text_ms is not None and t.first_text_ms >= 0:
             first.append(t.first_text_ms)
             days.add(at.date())
-            desk_quotes += (_timings(t) or {}).get("desk_quote") is True
+            desk_quotes += timing.get("desk_quote") is True
     # A nearest-rank p50 uses the lower of two middle values. Do not call that the median for the speed target.
     return {"state": "ok", "sessions": len(sessions), "timed_sessions": len(days), "questions": questions,
             "failed": failed, "timed": len(first), "desk_quotes": desk_quotes,

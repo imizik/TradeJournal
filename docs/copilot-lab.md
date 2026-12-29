@@ -6820,16 +6820,22 @@ days together (`backend/app/engine/copilot_scorecard.py`) and returns counts:
   median first text for each; **top_tool_mixes**.
 - **latency** by kind over turns that did not fail: first text and total p50
   and p90, and the median longest silence.
-- **live_wait** counts interactive live `ask` rows from the desk, panel,
-  charts, Radar and Telegram in up to five completed regular trading sessions
-  fully inside the requested window. It uses the recorded turn timestamp and
-  stored New York session hours, including early closes. Missing calendar or
-  turn data makes this section unavailable. It never fetches a calendar.
-  `questions` includes failures and untimed questions. Only successful rows
+- **live_wait** counts live `ask` requests from streaming chat on the desk,
+  panel, charts and Radar in up to five complete regular trading sessions
+  fully inside the requested window. The server records `asked_at` at the
+  chat endpoint before budget checks. This assigns a slow answer to the
+  session when the question arrived and leaves spend accounting untouched.
+  Earlier rows without that timestamp and buffered Telegram replies are
+  excluded. Stored New York session hours include early closes. Missing
+  calendar or turn data makes this section unavailable. It never requests
+  a calendar. `questions` includes recorded failures, including daily and
+  monthly refusals, and untimed questions. Only successful rows
   with a first-text time count toward `timed`, `timed_sessions` and the
   first-text distribution. `desk_quotes` counts reuse among those timed rows.
   `first_text_ms.median` averages the middle pair for an even sample. The
-  older `latency` p50 and both p90s use nearest rank.
+  older `latency` p50 and both p90s use nearest rank. This measures time
+  within the server turn to first text. It excludes preflight checks,
+  network transit and screen rendering.
 - **failed** by error code (`stopped`, `daily_budget`, `timeout`, …).
 - **deep_reads** (added 2026-11-29): each `get_fact_sheet` call a live turn
   made without error (a Deep read or an in-the-moment question; failed and
@@ -6919,7 +6925,8 @@ no additional provider, model selection or shared cache.
 
 Misses, requests to refresh, open investigations, images, follow-ups and
 analysis keep the normal evidence path. When a quote refresh fails, the
-market section omits the stale fallback and a partial context receipt
+market section and any repeated quote tool call omit the stale fallback.
+The warning survives context trimming and a partial context receipt
 survives reopening. An independent extended-hours read keeps its own time.
 The regression tests in `backend/tests/test_copilot_preloaded_quote.py`
 exercise both paths with a scripted writer. They measure an avoidable wait

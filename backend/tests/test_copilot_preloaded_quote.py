@@ -171,6 +171,47 @@ def test_stale_fallback_is_withheld_and_the_saved_receipt_warns_even_with_other_
     assert "quote unavailable" in source["summary"].lower()
 
 
+def test_trimming_and_a_second_read_cannot_restore_a_failed_quote_as_price_evidence(desk):
+    desk(trade_time=TS - 600)
+
+    class OldPrice(Evidence):
+        def owner_context(self, symbol, bounded=True):
+            return {**super().owner_context(symbol), "positions": {"state": "ok",
+                    "positions": [{"symbol": symbol, "note": "x" * 950}] * 8}}
+
+        def get_quotes(self, symbols):
+            return {"state": "ok", "issue": "private provider failure", "quotes": {"NBIS": {"last": 999.23}},
+                    "prices": {"NBIS": 999.23}, "fetched_at": STAMP}
+
+    class Retry:
+        model = "synthetic"
+
+        async def stream_round(self, system, messages, tools, allow_tools=True):
+            if len(messages) == 1:
+                self.pack = messages[-1]["content"]
+                request = {"id": "check", "name": "get_quotes", "type": "tool_use", "input": {"symbols": ["NBIS"]}}
+                yield "final", copilot.Round([request], "tool_use", copilot._zero_usage())
+            else:
+                self.result = json.dumps(messages[-1]["content"])
+                yield "text", "The regular quote is unavailable."
+                yield "final", copilot.Round([{"type": "text", "text": "The regular quote is unavailable."}],
+                                             "end_turn", copilot._zero_usage())
+
+    adapter = Retry()
+
+    async def check():
+        return [e async for e in stream(adapter, OldPrice())]
+
+    events = asyncio.run(check())
+    sources = [e for e in events if e["type"] == "tool" and e["status"] == "ok"]
+    assert [e["name"] for e in sources] == ["owner_context", "get_quotes"]
+    assert '"trimmed":true' in adapter.pack and "cached fallback" in adapter.pack
+    assert "999.23" not in adapter.pack + adapter.result + str(sources)
+    assert "private provider failure" not in adapter.result and "cached fallback" in adapter.result
+    assert all(e["provenance"]["state"] == "partial" for e in sources)
+    assert events[-1]["type"] == "done"
+
+
 @pytest.mark.parametrize("question", ["How much is NBIS down today?", "nbis day change", "$NBIS change today?"])
 def test_change_includes_the_signed_move_even_when_the_question_assumes_the_wrong_direction(desk, question):
     (message, tools, _), reads, _ = run(question)

@@ -90,10 +90,11 @@ def record(metrics: dict, symbol: str | None = None, session=None, *, turn_id: u
         return None
 
 
-def record_refused(*, kind: str, source: str, backend: str, code: str, symbol: str | None = None, session=None) -> uuid.UUID | None:
+def record_refused(*, kind: str, source: str, backend: str, code: str, symbol: str | None = None, session=None,
+                   evidence: str | None = None, asked_at: datetime | None = None) -> uuid.UUID | None:
     """A turn that never ran (the daily budget was spent): a zero-cost row with the refusal as its error."""
-    return record({"backend": backend, "rounds": 0, "usage": {}, "cost_usd": 0.0, "total_ms": 0}, symbol, session,
-                  kind=kind, source=source, error=code)
+    return record({"backend": backend, "rounds": 0, "usage": {}, "cost_usd": 0.0, "total_ms": 0, "asked_at": asked_at},
+                  symbol, session, kind=kind, source=source, error=code, evidence=evidence)
 
 
 CALL_KEYS = ("name", "status", "ms", "queue_ms", "feed_wait_ms", "feed_ms", "symbol", "results")  # copilot.call_metrics' row; results: a web search's hits
@@ -106,7 +107,8 @@ def timings_json(metrics: dict) -> str | None:
     (``metrics["rounds_ms"]``), and what the turn prefetched. None when the turn recorded none of it."""
     calls = [c for c in metrics.get("tool_calls") or [] if isinstance(c, dict)]
     rounds = [r for r in metrics.get("rounds_ms") or [] if isinstance(r, dict)]
-    if not calls and not rounds:
+    asked_at = metrics.get("asked_at")
+    if not calls and not rounds and asked_at is None:
         return None
 
     def row(call: dict) -> dict:
@@ -118,6 +120,10 @@ def timings_json(metrics: dict) -> str | None:
            "prefetch": [str(n)[:64] for n in metrics.get("prefetch") or []][:4]}
     if metrics.get("desk_quote") is True:
         out["desk_quote"] = True
+    if asked_at is not None:
+        # The spend row is created *after* streaming. Preserve its accounting date and
+        # keep the server's receipt time separately, including refusals and disconnects.
+        out["asked_at"] = asked_at.astimezone(UTC).isoformat()
     return json.dumps(out, separators=(",", ":"))
 
 
@@ -159,7 +165,8 @@ def kind_of(question: str, tool_names: Iterable[str], proposal_kinds: Iterable[s
 
 async def recorded_turn(history: list[dict], symbol: str | None, cfg, adapter, evidence, now: datetime, *, kind: str | None,
                         source: str, images: list[dict] | None = None, carry_id: str | None = None,
-                        investigation_id: uuid.UUID | str | None = None, web: bool = False) -> AsyncIterator[dict]:
+                        investigation_id: uuid.UUID | str | None = None, web: bool = False,
+                        asked_at: datetime | None = None) -> AsyncIterator[dict]:
     """``copilot.run_turn`` with its row: the same events, the ``done`` event carrying ``turn_id``, and one
     ``copilot_turn`` row whatever happens. A turn the consumer stops before ``done`` is recorded with what it spent and
     ``error="stopped"``. ``kind`` None means: work it out from the turn (``kind_of``)."""
@@ -199,7 +206,7 @@ async def recorded_turn(history: list[dict], symbol: str | None, cfg, adapter, e
             error = "stopped"
 
         def write() -> None:
-            record(live, symbol, turn_id=turn_id, kind=chosen, source=source, investigation_id=investigation_id,
+            record({**live, "asked_at": asked_at}, symbol, turn_id=turn_id, kind=chosen, source=source, investigation_id=investigation_id,
                    tool_names=names, error=error, effort=cfg.effort, evidence=cfg.evidence)
 
         try:

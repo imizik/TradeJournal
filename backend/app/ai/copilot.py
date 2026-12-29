@@ -1384,6 +1384,8 @@ def _summary(name: str, data: dict) -> str:
         return (f"alerts {(data.get('alerts') or {}).get('verdict', 'unavailable')} · plans {(data.get('plans') or {}).get('verdict', 'unavailable')} · "
                 f"{(data.get('scorecard') or {}).get('alerts', '?')} alerts scored")[:160]
     if name == "get_quotes":
+        if data.get("issue"):
+            return "Quote unavailable · refresh failed"
         quotes = data.get("quotes") or {}
         return ", ".join(f"{s} {p}" + (f" ({quotes[s]['change_pct']:+.2f}%)" if (quotes.get(s) or {}).get("change_pct") is not None else "")
                          for s, p in (data.get("prices") or {}).items())[:160]

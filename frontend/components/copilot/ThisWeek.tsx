@@ -94,9 +94,9 @@ function WeekCopilot() {
       {live && <div data-testid="week-copilot-speed" className="space-y-0.5 pt-1 text-xs tabular-nums text-muted-foreground">
         {unavailable(live) ? "Live session timing unavailable" : live.sessions === 0 ? "No complete trading sessions this week" : <>
           <p className="font-medium text-foreground">{live.first_text_ms.median == null ? "No live questions timed" :
-            <>First text during market hours · {live.first_text_ms.median / 1000} s median</>}</p>
+            <>First text on server · {live.first_text_ms.median / 1000} s median</>}</p>
           <p>{live.timed} of {live.questions} {live.questions === 1 ? "question" : "questions"} timed across{" "}
-            {live.timed_sessions} of {live.sessions} completed {live.sessions === 1 ? "session" : "sessions"}
+            {live.timed_sessions} of {live.sessions} completed market {live.sessions === 1 ? "session" : "sessions"}
             {live.failed > 0 && <> · {live.failed} failed</>}</p>
         </>}
       </div>}
