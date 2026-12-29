@@ -85,7 +85,7 @@ export type CopilotEvent =
   | ToolEvent
   | ({ type: "proposal" } & Proposal)
   | { type: "error"; code: string; message: string }
-  | { type: "done"; metrics: TurnMetrics; carry_id?: string | null; turn_id?: string | null };
+  | { type: "done"; metrics: TurnMetrics; carry_id?: string | null; turn_id?: string | null; interpretation?: string };
 
 /** A step the model proposed (propose_plan). It is only a card: nothing exists until the owner confirms it. Saved
  * with its answer: ``client_id`` is the card's one id for its replayable saves (minted when it arrives, so a Confirm

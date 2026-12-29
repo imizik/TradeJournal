@@ -551,6 +551,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   // The levels the owner drew for this conversation's plan (Charts' "Plan this"), shown beside the plan card's prices.
   const [drawn, setDrawn] = useState<DrawnPlan | null>(link?.plan ?? null);
   const [messages, setMessages] = useState<LabMessage[]>([]);
+  // Never a LabMessage. Saving, reading aloud, exporting or following up uses only the evidence text.
+  const [reading, setReading] = useState<{ turnId: string; text: string } | null>(null);
   const [draft, setDraft] = useState(link?.image ? `${opening}${IMAGE_PREFILL}` : opening);
   // Screenshots for the next message: the server's id and this browser's thumbnail.
   const [attached, setAttached] = useState<{ id: string; url: string }[]>(() => link?.image ? [{ id: link.image, url: imageUrl(link.image) }] : []);
@@ -702,6 +704,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     setMenu(false);
     pendingOutcomes.current.clear();
     pendingRatings.current.clear();
+    setReading(null);
     setMessages(fromSaved(saved));
     setSymbol(saved.symbol ?? "");
     setCurrent(saved);
@@ -1177,6 +1180,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     turns.current += 1;
     running.current = true;
     typed.current = false;
+    setReading(null);
     const exchangeId = current?.main_day ? newClientId() : null;
     setMessages(list => [...list, { role: "user", content, ...(shots.length ? { images: shots.map(s => s.url) } : {}) },
       { role: "assistant", content: "", tools: [], ...(exchangeId ? { exchange_id: exchangeId } : {}) }]);
@@ -1209,7 +1213,12 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
             tools: at < 0 ? [...tools, event] : tools.map((t, i) => i === at ? { ...t, ...event } : t) };
         });
         else if (event.type === "error") update(last => ({ ...last, error: { code: event.code, message: event.message } }));
-        else if (event.type === "done") { update(last => ({ ...last, progress: undefined, metrics: event.metrics, carry: event.carry_id ?? undefined, turnId: event.turn_id ?? undefined })); setAnswered(n => n + 1); }
+        else if (event.type === "done") {
+          if (source === "desk" && event.turn_id && typeof event.interpretation === "string" && event.interpretation.trim())
+            setReading({ turnId: event.turn_id, text: event.interpretation });
+          update(last => ({ ...last, progress: undefined, metrics: event.metrics, carry: event.carry_id ?? undefined, turnId: event.turn_id ?? undefined }));
+          setAnswered(n => n + 1);
+        }
       }, controller.signal, model, shots.map(s => s.id), null, carry, source, current?.id ?? null);
     } catch (error) {
       update(last => ({ ...last, error: controller.signal.aborted ? { code: "stopped", message: "Stopped." }
@@ -1659,6 +1668,14 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
           </div>
         ) : (
           <div key={i} className={desk ? "max-w-[60ch]" : "max-w-[95%]"}>
+            {reading && i === messages.length - 1 && message.turnId === reading.turnId && message.content
+              && !message.error && !message.proposals?.length && !message.claims?.some(pin => pin.state !== "unchanged") && (
+              <aside aria-label="Unverified interpretation" className="mb-3 rounded-lg border border-amber-600/40 bg-amber-500/5 p-3">
+                <p className="text-sm font-semibold">Model interpretation · unverified</p>
+                <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed" dir="auto">{reading.text}</p>
+                <p className="mt-2 text-xs text-muted-foreground">Check the meaning and numbers against the evidence below. This reading disappears on your next question or when you reopen the chat.</p>
+              </aside>
+            )}
             {message.content && !(busy && i === messages.length - 1 && verdictPending(message.content)) ? <Answer text={message.content}
               onPushBack={busy && i === messages.length - 1 ? undefined : line => fill(pushBackText(line))} /> : !message.error && !message.metrics && busy && i === messages.length - 1 && (
               <>

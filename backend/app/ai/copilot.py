@@ -1973,8 +1973,31 @@ def _comparison_lead(fields: dict[str, list[str]]) -> str | None:
             "Check the counting rules, sites, cutoff and revisions before treating the reports as comparable.")
 
 
+def _reading_input(result: dict, event: dict, symbol: str) -> bool:
+    """Only use complete, same-subject observations actually sent to the model. No extra reads."""
+    if event["status"] != "ok" or event.get("provenance", {}).get("state") != "ok":
+        return False
+    name = event["name"]
+    if name == "get_saved_research":
+        return event["input"]["symbol"] == symbol
+    if name not in {"get_quotes", "get_symbol_news"}:
+        return False
+    try:
+        data = json.loads(result_text(result))
+    except ValueError:  # the tool's byte limit clipped its content
+        return False
+    if name == "get_quotes":
+        price = (data.get("prices") or {}).get(symbol)
+        return event["input"]["symbols"] == [symbol] and type(price) in (float, int) and 0 < price < float("inf")
+    return bool(event["input"]["symbol"] == data.get("symbol") == symbol and data.get("sources")
+                and all(s.get("state") == "ok" for s in data["sources"])
+                and any(symbol in (a.get("tickers") or []) and (a.get("headline") or a.get("summary"))
+                        for a in data.get("articles", [])))
+
+
 def _checked_saved_answer(rows: dict, text: str, *, reference: str | None = None,
-                          pins: list | None = None, mixed: bool = False) -> str | None:
+                          pins: list | None = None, mixed: bool = False,
+                          interpretation: list[str] | None = None, observed: bool = False) -> str | None:
     """Never use prose to assign a claim or URL across records, corrections or clipped passages."""
     body = text.strip()
     cited: list[str] = []
@@ -1982,7 +2005,9 @@ def _checked_saved_answer(rows: dict, text: str, *, reference: str | None = None
     conflicts = set()
     amendments = set()
     gaps = set()
+    headers = 0
     while body.startswith("SOURCE "):
+        headers += 1
         header, _, body = body.partition("\n")
         parts = header[7:].split("|", 2)
         if len(parts) != 3:
@@ -2041,14 +2066,32 @@ def _checked_saved_answer(rows: dict, text: str, *, reference: str | None = None
                         else "correction" if key in amendments else "quoted" if key in cited else "related")
                 pins.append({"record_id": key, "revision": row["revision"], "kind": kind,
                              "line": i, "fingerprint": fingerprint(row), "_block": evidence})
+
+    def with_temporary_reading(answer: str) -> str:
+        # A quote identifies a passage, never the meaning of the separate, temporary reading.
+        # Require one full field from each substantive record. A new empty thread has no fields.
+        if (interpretation is None or headers != len(cited) or len(cited) != len(selected)
+                or any(key not in cited and (_saved_fields(row) or row.get("messages")) for key, row in rows.items())
+                or any(len(field) > 320 for group in fields.values() for field in group)
+                or len(body) > 1800 or any(k in body for k in cited)
+                or re.search(r"[\x00-\x09\x0b-\x1f\u202a-\u202e\u2066-\u2069<>]|\b(?:SOURCE|NEED_SOURCE|CHECK)\b"
+                             r"|(?i:https?://|www\.|mailto:)|\]\s*\(", body)):
+            return answer
+        interpretation.append(body.strip())
+        return answer + "\n\nOnly the evidence and scope notes are saved. The separate interpretation is temporary."
+
     if comparison:
         return comparison + "\n\n" + evidence
     if conflicts:
         return ("Comparison unresolved. I couldn’t verify whether the passages disagree on the same measure and period.\n\n" + evidence
                 + "\n\nLook for a signed reconciliation or a rule establishing which record controls.")
     if amendments:
-        return ("If a correction covers the same item and period, use the replacement alone. "
-                "Don’t combine it with the original.\n\n" + evidence)
+        answer = ("If a correction covers the same item and period, use the replacement alone. "
+                  "Don’t combine it with the original.\n\n" + evidence)
+        if (len(cited) == 2 and roles == {"SUPPORT", "CORRECT"} and len(amendments) == 1
+                and all(rows[k].get("source") == "research_job" and rows[k].get("revision") for k in cited)):
+            return with_temporary_reading(answer)
+        return answer
 
     # Only a standalone selection can add guidance. Never interpolate model prose, figures
     # or links into a check, or let it resolve a contradiction or an omitted related record.
@@ -2067,6 +2110,13 @@ def _checked_saved_answer(rows: dict, text: str, *, reference: str | None = None
         return None
     single = roles == {"SUPPORT"} and len(selected) == 1 and len(fields[selected[0]]) == 1 and len(referenced) <= 1
     passage = fields[selected[0]][0]
+    # A lone citation must not silently put an answer about an amended report in history.
+    # A title match warrants a caution, never a link or disclosure of a different record.
+    if len(selected) == 1 and rows[cited[0]].get("source") == "research_job":
+        title = rows[cited[0]].get("title")
+        if title and any(k not in cited and row.get("source") == "research_job" and row.get("title") == title
+                         and copilot_tools._possible_revision(row) for k, row in rows.items()):
+            return "An uncited report with the same title may change this answer. Check both versions.\n\n" + evidence
     if single and (overlap := _minimum_overlap(passage, body)):
         return overlap + "\n\n" + evidence
     if single and (change := _saved_rate_change(passage, body)):
@@ -2081,7 +2131,8 @@ def _checked_saved_answer(rows: dict, text: str, *, reference: str | None = None
         return ("I couldn’t verify that percentage from the saved passage. "
                 "Check the numerator, denominator and rounding.\n\n" + evidence)
     if single and rows[selected[0]].get("source") == "copilot":
-        return "Your saved conclusion is a prior belief. It needs independent evidence.\n\n" + evidence
+        answer = "Your saved conclusion is a prior belief. It needs independent evidence.\n\n" + evidence
+        return with_temporary_reading(answer) if observed else answer
     if not single or _needs_passage(passage, body):
         return "Here’s what the saved records say. I haven’t verified the originals.\n\n" + evidence
 
@@ -2098,7 +2149,8 @@ def _checked_saved_answer(rows: dict, text: str, *, reference: str | None = None
 
 
 def _saved_answer(searches: list[dict], text: str, symbol: str | None, question: str = "",
-                  *, pins: list | None = None, mixed: bool = False) -> str:
+                  *, pins: list | None = None, mixed: bool = False,
+                  interpretation: list[str] | None = None, observed: bool = False) -> str:
     limited = [s for s in searches if s.get("coverage") == "filtered"]
     reference = next((s["rechecked_reference"] for s in searches
                       if s["symbol"] == symbol and s.get("rechecked_reference")), None)
@@ -2111,7 +2163,11 @@ def _saved_answer(searches: list[dict], text: str, symbol: str | None, question:
     rows = {r["id"]: r for s in (limited or searches) if s["symbol"] == symbol for r in s["items"]}
     if reference:
         notice += (" " if notice else "\n\n") + f"Rechecked {reference} from your previous question. Other chat transcripts were excluded."
-    if answer := _checked_saved_answer(rows, text, reference=reference, pins=pins, mixed=mixed and not limited):
+    if (limited or reference or len(searches) != 1 or searches[0].get("state") != "ok"
+            or searches[0].get("issue") or searches[0].get("more_exist") or searches[0].get("scanned") != len(rows)):
+        interpretation = None
+    if answer := _checked_saved_answer(rows, text, reference=reference, pins=pins, mixed=mixed and not limited,
+                                       interpretation=interpretation, observed=observed):
         if pins:
             # The renderer controls the last evidence block, even if prose repeats the quote.
             start = answer.rindex(pins[0]["_block"])
@@ -2452,7 +2508,7 @@ def _needs_report_scope(key: uuid.UUID, symbol: str | None, question: str, answe
 async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapter, evidence,
                    now: datetime, images: list[dict] | None = None, carry_id: str | None = None,
                    live: dict | None = None, web: bool = False, investigation_id=None, receipt_id: str | None = None,
-                   job: str = copilot_prompt.DESK) -> AsyncIterator[dict]:
+                   job: str = copilot_prompt.DESK, show_interpretation: bool = False) -> AsyncIterator[dict]:
     """Stream one turn as UI events: progress, text, tool, error, done (always last, with metrics and the ``carry_id``
     the next turn sends back). ``images`` are the owner's shared screenshots as image blocks (``copilot_images.block``),
     sent with their message; ``carry_id`` names the evidence the conversation's previous turn kept. ``live``, when
@@ -2485,6 +2541,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     usage = _zero_usage()
     spent_usd = 0.0  # each round priced at its own model: a fallback round may be dearer than the next
     receipt = None
+    interpretation: list[str] = []
     metrics: dict[str, Any] = live if live is not None else {}
     metrics.update({"job": job, "backend": cfg.backend, "evidence": cfg.evidence, "effort": cfg.effort, "model": getattr(adapter, "model", None) or cfg.model,
                     "first_feedback_ms": None, "first_progress_ms": None, "first_text_ms": None,
@@ -2651,9 +2708,14 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                         pending_text = [body + ("\n\n" + optional_note if optional_note else "")] if body else []
                     elif check_saved:
                         pins = []
-                        pending_text = ([] if final.stop_reason == "max_tokens" else
-                                        [_saved_answer(turn["searches"], "".join(pending_text), symbol, turn["question"], pins=pins,
-                                                       mixed=mixed and not optional_note)])
+                        # No preview on failed, incomplete, cross-subject, action or reference-recheck turns.
+                        preview = (show_interpretation and symbol and final.stop_reason == "end_turn"
+                                   and not recheck and not images and not searched and not waiting and not refused
+                                   and all(_reading_input(r, e, symbol) for r, e in ran_all))
+                        pending_text = ([] if final.stop_reason == "max_tokens" else [_saved_answer(
+                            turn["searches"], "".join(pending_text), symbol, turn["question"], pins=pins,
+                            mixed=mixed and not optional_note, interpretation=interpretation if preview else None,
+                            observed=any(e["name"] in {"get_quotes", "get_symbol_news"} for _, e in ran_all))])
                         if pending_text and optional_note:
                             pending_text[0] += "\n\n" + optional_note
                         if receipt_id and pins and symbol and not images:
@@ -2779,4 +2841,6 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     kept = await asyncio.to_thread(keep_carry, carry_items(ran_all, earlier, now), mode, investigation_id)
     if receipt:
         await asyncio.to_thread(_store_carry, receipt_id, "quotes", [receipt], None)
-    yield {"type": "done", "metrics": metrics, "carry_id": kept}
+    # Keep temporary model prose out of text deltas, metrics, citations, carry and follow-up history.
+    yield {"type": "done", "metrics": metrics, "carry_id": kept,
+           **({"interpretation": interpretation[0]} if interpretation else {})}
