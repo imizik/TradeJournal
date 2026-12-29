@@ -316,7 +316,10 @@ test("prose focus respects ambiguity, contracts and the boundary between questio
   expect(subject("Which one?", "**IREN** held 24.50. SMH fell, and SMH still lags.")).toBe("IREN");
   expect(subject("Which one?", "IREN trails SMH. SMH has the volume.")).toBe("SMH");
   expect(subject("How is iren?", "SMH is mixed. IREN held and IREN leads.")).toBe("IREN");
+  const comparison = "IREN has the cleaner setup. ORCL 50C is too expensive for the same horizon.";
+  for (const lead of ["", "Verdict: Wait — "]) expect(subject("Which one?", lead + comparison)).toBe("IREN");
   expect(subject("Look at ORCL 12/18 50C", "SMH is flat. The quote is old.")).toBe("ORCL");
+  expect(subject("Which one?", "I need the latest quote. IREN 50C is stale.")).toBe("IREN");
   expect(subject("Earlier you wrote:\nVerdict: Wait — ORCL was early.", "Verdict: Focus — IREN held.")).toBe("IREN");
   expect(subject("Anything?", "FOMO is a bad reason. No fresh quote.")).toBeNull();
 });

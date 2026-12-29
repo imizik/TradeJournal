@@ -550,29 +550,32 @@ const MONTHS = "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec";
 /** A ticker followed by a contract: "IREN Dec-18 calls", "IREN 12/18 30C", "IREN $30 calls", "IREN 30C". */
 const CONTRACT = new RegExp(`\\b([A-Z]{1,5})\\s+(?:(?:${MONTHS})[a-z]*\\.?[- ]?\\d{1,2}\\b|\\d{1,2}\\/\\d{1,2}(?:\\/\\d{2,4})?\\b|\\$?\\d+(?:\\.\\d+)?\\s?(?:[CP]\\b|calls?\\b|puts?\\b))`, "g");
 
-/** Main chat has no selected symbol. Prefer the saved verdict or a named contract, then a clear prose lead.
- * Fall back to mentions across the turn, breaking ties by first mention. */
+/** Main chat has no selected symbol. Prefer a legacy headline or the contract in the question. A clear prose
+ * subject outranks incidental contracts in the reply. Otherwise use the turn's mentions, first one on ties. */
 export function answerSymbol(turn: DeskTurn | null, known: Iterable<string>): string | null {
   if (!turn) return null;
   const tickers = new Set([...known, ...MARKET_FUNDS]);
-  const text = `${turn.question}\n${turn.answer}`;
   const headline = answerParts(turn.answer)?.headline ?? "";
   const withContract = new Set([...headline.matchAll(CONTRACT)].map(match => match[1]));
   for (const [word] of headline.matchAll(/\b[A-Z]{1,5}\b/g)) if (tickers.has(word) || (!NOT_TICKERS.has(word) && withContract.has(word))) return word;
-  // An explicit contract still identifies a ticker outside the book.
-  const contracts = [...text.matchAll(CONTRACT)].map(match => match[1]).filter(word => tickers.has(word) || !NOT_TICKERS.has(word));
-  if (contracts.length) return contracts[0];
+  const contract = (value: string) => [...value.matchAll(CONTRACT)].map(match => match[1]).find(word => tickers.has(word) || !NOT_TICKERS.has(word));
+  const requested = contract(turn.question);
+  if (requested) return requested;
   // Only promote a known ticker opening the answer on its own. An incidental peer, a two-name comparison
   // or a different ticker from the one asked about should not gain priority just by coming first.
   if (!headline) {
     const opening = turn.answer.trimStart().split(/[.!?](?=\s|$)|\n/, 1)[0].replace(/\*\*/g, "");
     const lead = /^\$?([A-Z]{1,5})\b/.exec(opening)?.[1];
     const named = (value: string) => new Set((value.match(/\b[A-Z]{1,5}\b/g) ?? []).filter(word => tickers.has(word)));
-    if (lead && tickers.has(lead) && !NOT_TICKERS.has(lead) && named(opening).size === 1) {
+    const openingContract = contract(opening);
+    if (lead && tickers.has(lead) && !NOT_TICKERS.has(lead) && named(opening).size === 1 && (!openingContract || openingContract === lead)) {
       const asked = named(turn.question.toUpperCase());
       if (!asked.size || asked.has(lead)) return lead;
     }
   }
+  const mentioned = contract(turn.answer);
+  if (mentioned) return mentioned;
+  const text = `${turn.question}\n${turn.answer}`;
   const counts = new Map<string, number>();
   for (const [word] of text.matchAll(/\b[A-Z]{1,5}\b/g)) if (tickers.has(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
   let best: string | null = null;
