@@ -6979,7 +6979,7 @@ the test.
 still cost a whole extra model round, because the headlines were the one read
 it needed that the pack does not carry. On a live desk turn whose words ask
 about a move or the news (`copilot.MOVE_QUESTION`), and which does not name
-only other tickers, the selected symbol's `get_symbol_news` is read beside the
+only other tickers or ask for sources, the selected symbol's `get_symbol_news` is read beside the
 owner context, within 3 s, and goes in the owner's message as plain text. The
 Sources row, the turn's record and the evidence kept for a follow-up are the
 same as for the model's own call. A read that fails or is slow is left to the

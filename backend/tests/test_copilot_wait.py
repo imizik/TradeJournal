@@ -289,11 +289,28 @@ def test_a_failed_headline_read_keeps_the_last_answers_headlines():
     assert copilot.CARRY_END not in adapter.sent[0][-1]["content"] and copilot.HEADLINES_END in adapter.sent[0][-1]["content"]
 
 
-def test_headlines_nobody_asked_for_do_not_count_as_a_checked_source():
-    evidence = News()
-    events = _run(Writes(), evidence, question="What happened to my earlier thesis? cite sources")
-    assert len(_news_reads(evidence)) == 1
-    assert "No independent source was checked." in "".join(e["delta"] for e in events if e["type"] == "text")
+def test_a_request_for_sources_is_left_to_the_models_own_reads():
+    note = "No independent source was checked."
+    for question in ("What happened to my earlier thesis? cite sources", "Any news? Give me sources"):
+        def text(adapter, question=question):
+            evidence = News()
+            events = _run(adapter, evidence, question=question)
+            return len(_news_reads(evidence)), "".join(e["delta"] for e in events if e["type"] == "text")
+        reads, answer = text(Writes())  # nothing read: said so
+        assert reads == 0 and note in answer
+        reads, answer = text(Asks([("get_symbol_news", {"symbol": "NBIS"})]))
+        assert reads == 1 and note not in answer
+
+
+def test_a_failed_repeat_does_not_replace_the_headlines_already_read():
+    class Once(News):
+        def get_symbol_news(self, symbol, limit=6):
+            data = super().get_symbol_news(symbol, limit)
+            return data if len(_news_reads(self)) == 1 else {**data, "state": "unavailable", "articles": []}
+
+    events = _run(Asks([("get_symbol_news", {"symbol": "NBIS"})]), Once(), question="any news?")
+    [kept] = copilot.carried(events[-1]["carry_id"], "live")
+    assert "shares rebound" in kept["text"]
 
 
 def test_the_models_own_repeat_of_the_headline_read_is_kept_once():

@@ -1724,13 +1724,15 @@ def _stored_carry(carry_id: str | None, mode: str, investigation_id) -> list[dic
 
 def carry_items(ran: list[tuple[dict, dict]], earlier: list[dict], now: datetime) -> list[dict]:
     """What the next turn may reuse: this turn's successful reads first, then earlier ones it did not read again."""
-    fresh = {}  # by key: a read made twice in one turn is kept once, the later one
+    fresh = {}  # by key: a read made twice in one turn is kept once, the later one unless it came back unavailable
     for result, event in ran:
         if event.get("status") != "ok" or event.get("name") in NOT_CARRIED:
             continue
         content = result["content"]
         text = content if isinstance(content, str) else " ".join(b.get("text", "") for b in content if b.get("type") == "text")
         key = f"{event['name']} {json.dumps(event.get('input') or {}, sort_keys=True)}"
+        if key in fresh and (event.get("provenance") or {}).get("state") == "unavailable":
+            continue
         fresh[key] = {"key": key, "read_at": f"{now:%a %H:%M} ET", "as_of": (event.get("provenance") or {}).get("as_of"),
                       "text": _carried_text(text)}
     return ([*fresh.values()] + [item for item in earlier if item["key"] not in fresh])[:CARRY_ITEMS]
@@ -1880,11 +1882,13 @@ HEADLINES_TIMEOUT_S = 3.0  # read beside the owner context, whose market reads h
 async def headlines_first(evidence, symbol: str | None, question, cfg: Settings) -> tuple[dict, dict] | None:
     """The selected symbol's headlines for a question about its move, read before the first round as the tool itself
     would read them: ``(tool result, event)``. Live evidence only. None when the question does not ask, names only other
-    tickers, or the read failed or was slow: then the model's own call reads and reports."""
+    tickers, asks for sources, or the read failed or was slow: then the model's own call reads and reports."""
     if not symbol or getattr(evidence, "label", "") != "live" or not hasattr(evidence, "get_symbol_news") or not isinstance(question, str):
         return None
     from app.ai.copilot_context import user_text
     words = user_text(question)
+    if _CITE_REQUEST.search(words):  # a request for sources is judged on the reads the model makes: leave them all to it
+        return None
     named = {t.lstrip("$").upper() for t in TICKER_IN_QUESTION.findall(words) if t not in NOT_TICKERS}
     if not MOVE_QUESTION.search(words) or (named and symbol.upper() not in named):
         return None
@@ -2117,7 +2121,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
             headlines_first(evidence, symbol if asks_move else None, history[-1]["content"], cfg))
     ran_all: list[tuple[dict, dict]] = []
     if headlines:
-        # Kept out of ``ran_all``, the model's own reads: a read nobody chose must not satisfy a request for sources.
+        # Kept out of ``ran_all``, the model's own reads.
         fresh = {item["key"] for item in carry_items([headlines], [], now)}
         earlier = [item for item in earlier if item["key"] not in fresh]  # this read replaces the last answer's
         block = headlines_block(headlines[0], now) + block
