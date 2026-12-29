@@ -98,6 +98,12 @@ function WeekCopilot() {
           <p>{live.timed} of {live.questions} {live.questions === 1 ? "question" : "questions"} timed across{" "}
             {live.timed_sessions} of {live.sessions} completed market {live.sessions === 1 ? "session" : "sessions"}
             {live.failed > 0 && <> · {live.failed} failed</>}</p>
+          {live.first_text_ms.desk_quote_median != null && <div className="space-y-0.5 pt-1">
+            <p className="flex justify-between gap-2"><span>Loaded prices ({live.desk_quotes})</span>
+              <span>{live.first_text_ms.desk_quote_median / 1000} s median</span></p>
+            <p className="flex justify-between gap-2"><span>Other answers ({live.timed - live.desk_quotes})</span>
+              <span>{live.first_text_ms.other_median == null ? "None timed" : (live.first_text_ms.other_median / 1000) + " s median"}</span></p>
+          </div>}
         </>}
       </div>}
       {deep && !unavailable(deep) && deep.reads > 0 && (

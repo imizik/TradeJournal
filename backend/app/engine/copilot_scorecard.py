@@ -55,7 +55,6 @@ def _rate(part: int, whole: int) -> float | None:
 
 def _ny_day(stamp: datetime) -> str:
     from app.engine.chart_math import ET
-    from datetime import UTC
     return stamp.replace(tzinfo=UTC).astimezone(ET).date().isoformat()
 
 
@@ -181,7 +180,6 @@ def timings(turns: list[CopilotTurn]) -> dict:
 def _ny_wall(stamp: datetime) -> datetime:
     """A naive UTC row time as naive New York wall time, the journal's trade times."""
     from app.engine.chart_math import ET
-    from datetime import UTC
     return stamp.replace(tzinfo=UTC).astimezone(ET).replace(tzinfo=None)
 
 
@@ -205,8 +203,8 @@ def _live_wait(turns: list[CopilotTurn], since: datetime, now: datetime) -> dict
                     sessions[day] = opening, close
         day -= timedelta(days=1)
 
-    questions = failed = desk_quotes = 0
-    first, days = [], set()
+    questions = failed = 0
+    quotes, other, days = [], [], set()
     for t in turns:
         if (t.kind != "ask" or t.evidence != "live" or t.backend not in {"openai", "anthropic"}
                 or t.source not in {"desk", "panel", "charts", "radar"}):
@@ -228,13 +226,17 @@ def _live_wait(turns: list[CopilotTurn], since: datetime, now: datetime) -> dict
         if t.error:
             failed += 1
         elif t.first_text_ms is not None and t.first_text_ms >= 0:
-            first.append(t.first_text_ms)
+            group = quotes if timing.get("desk_quote") is True else other
+            group.append(t.first_text_ms)
             days.add(at.date())
-            desk_quotes += timing.get("desk_quote") is True
+    first = quotes + other
     # A nearest-rank p50 uses the lower of two middle values. Do not call that the median for the speed target.
     return {"state": "ok", "sessions": len(sessions), "timed_sessions": len(days), "questions": questions,
-            "failed": failed, "timed": len(first), "desk_quotes": desk_quotes,
-            "first_text_ms": {"median": median(first) if first else None, "p90": _percentile(first, 0.9)}}
+            "failed": failed, "timed": len(first), "desk_quotes": len(quotes),
+            "first_text_ms": {"median": median(first) if first else None,
+                              "desk_quote_median": median(quotes) if quotes else None,
+                              "other_median": median(other) if other else None,
+                              "p90": _percentile(first, 0.9) if len(first) >= 10 else None}}
 
 
 def _trade_tally(trades: list) -> dict:

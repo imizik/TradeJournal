@@ -253,7 +253,8 @@ def test_live_speed_counts_only_confirmed_session_questions_and_reports_missing_
         sample(31, 1)  # future
         speed = copilot_scorecard.answer_scorecard(db, NOW, 14)["live_wait"]
         assert speed == {"state": "ok", "sessions": 5, "timed_sessions": 4, "questions": 7, "failed": 1, "timed": 5,
-                         "desk_quotes": 1, "first_text_ms": {"median": 5100, "p90": 5700}}
+                         "desk_quotes": 1, "first_text_ms": {"median": 5100, "p90": None,
+                                                            "desk_quote_median": 4500, "other_median": 5150}}
         sample(27, 4000, source="charts")
         full = copilot_scorecard.answer_scorecard(db, NOW, 14)["live_wait"]
         assert full["timed_sessions"] == 5 and full["timed"] == 6
@@ -266,6 +267,27 @@ def test_live_speed_counts_only_confirmed_session_questions_and_reports_missing_
         monkeypatch.setattr(chart_calendar, "stored", lambda day: None)
         missing = copilot_scorecard.answer_scorecard(db, NOW, 14)
         assert missing["live_wait"] == {"state": "unavailable"} and missing["latency"]["ask"]["turns"] > 0
+
+
+def test_more_simple_lookups_can_move_the_median_without_any_faster_research(monkeypatch):
+    from app.engine.chart_calendar import chart_calendar
+
+    monkeypatch.setattr(chart_calendar, "stored", lambda day: {"status": "open", "open": 570, "close": 960})
+
+    def sample(is_quote):
+        return CopilotTurn(backend="anthropic", billing="api", kind="ask", source="desk", evidence="live",
+                           timings=json.dumps({"asked_at": "2026-10-30T14:30:00+00:00", "desk_quote": is_quote}),
+                           first_text_ms=2000 if is_quote else 20000)
+
+    def times(quotes, other):
+        rows = [sample(True) for _ in range(quotes)] + [sample(False) for _ in range(other)]
+        return copilot_scorecard._live_wait(rows, NOW - timedelta(days=7), NOW)["first_text_ms"]
+
+    even, skewed = times(5, 5), times(6, 4)
+    assert even["median"] == 11000 and skewed["median"] == 2000
+    assert even["other_median"] == skewed["other_median"] == even["p90"] == 20000
+    assert even["desk_quote_median"] == skewed["desk_quote_median"] == 2000
+    assert times(0, 2)["desk_quote_median"] is None and times(1, 0)["other_median"] is None
 
 
 def test_stream_question_is_counted_at_submission_even_if_it_finishes_after_close(monkeypatch):

@@ -6832,8 +6832,11 @@ days together (`backend/app/engine/copilot_scorecard.py`) and returns counts:
   monthly refusals, and untimed questions. Only successful rows
   with a first-text time count toward `timed`, `timed_sessions` and the
   first-text distribution. `desk_quotes` counts reuse among those timed rows.
-  `first_text_ms.median` averages the middle pair for an even sample. The
-  older `latency` p50 and both p90s use nearest rank. This measures time
+  `first_text_ms.median` averages the middle pair for an even sample.
+  `desk_quote_median` and `other_median` separate loaded prices from other
+  answers so a shift in question mix is visible. The older `latency` p50
+  and both p90s use nearest rank. The live p90 needs at least ten timed
+  questions. This measures time
   within the server turn to first text. It excludes preflight checks,
   network transit and screen rendering.
 - **failed** by error code (`stopped`, `daily_budget`, `timeout`, …).
@@ -6917,9 +6920,14 @@ direction, trade suitability or profit. Tests:
 "FENN price?" can use the server's existing tick for the explicitly named,
 selected stock or ETF. The regular session must be known and open. The
 successful poll must be less than four seconds old and the trade less than
-15 seconds old, in this session and no later than now. A day-change question
-also requires a signed change. The configured writer gets the requested
-figure and timestamp in one plain user turn with no tools. The saved
+15 seconds old, in this session and no later than now. A tick alone cannot
+establish a comparable prior close, so day changes keep the full path.
+The server sends the price and trade time as a progress fact before the
+configured writer starts. That fact does not start the answer timer. The
+writer gets the same figure and timestamp in one plain user turn with no
+tools. If the reply omits the symbol, price or time, or has different numbers,
+the server adds the measured quote below the prose. This literal check
+cannot establish the meaning of a sentence. The saved
 `get_quotes` reference carries the cached origin and trade time. There is
 no additional provider, model selection or shared cache.
 
@@ -6935,7 +6943,8 @@ before the model and cannot establish provider or end-to-end response time.
 For the live target, wait for five fully completed post-release sessions,
 then check `live_wait` with a window long enough to cover them. Require five
 timed sessions, examine failures and missing timings, and compare the
-pooled first-text median to 5,000 ms. A shorter sample, the total duration
+pooled first-text median to 5,000 ms. Check both groups before attributing
+a change to the implementation. A shorter sample, the total duration
 or a fixture benchmark cannot establish this result.
 
 **Earlier baseline.**

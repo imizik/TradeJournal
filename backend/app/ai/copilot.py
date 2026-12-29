@@ -2688,6 +2688,9 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                         yield {"type": "text", "delta": delta}
                     if final.stop_reason == "max_tokens":
                         yield {"type": "error", "code": "truncated", "message": "The answer hit its length limit."}
+                    elif quote and final.stop_reason == "end_turn" and metrics["first_text_ms"] is not None:
+                        if note := copilot_context.desk_quote_note(symbol, pack_event["summary"], final.content):
+                            yield {"type": "text", "delta": note}
                     break
                 if final.stop_reason == "max_tokens":
                     yield {"type": "error", "code": "truncated", "message": "A tool request was cut off; nothing ran."}

@@ -45,7 +45,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import re
 import time
 from contextlib import nullcontext
@@ -701,23 +700,31 @@ def desk_quote(symbol: str, question: str) -> tuple[str, dict] | None:
     phrase = " ".join(question.replace("’", "'").split()).rstrip("?")
     price = (rf"(?:{name}(?:'s)? (?:(?:last |current )?price|quote)|(?:the )?(?:current )?(?:price|quote) (?:of |for )?{name}"
              rf"|{name} (?:trading )?at)")
-    change = rf"(?:{name} (?:day change|change today)|how much is {name} (?:up|down) today)"
-    day = re.fullmatch(change, phrase, re.I | re.ASCII)
-    if not day and not re.fullmatch(r"(?:what(?:'s| is) )?" + price + r"(?: (?:right )?now)?", phrase, re.I | re.ASCII):
+    # A last trade doesn't establish a dated, adjustment-consistent prior close for day changes.
+    if not re.fullmatch(r"(?:what(?:'s| is) )?" + price + r"(?: (?:right )?now)?", phrase, re.I | re.ASCII):
         return None
     now = _et_now(None)
     row = desk_ticks.fresh_stock_quote(symbol, now)
-    if not row or (day and (row["change_pct"] is None or not math.isfinite(row["change_pct"]))):
+    if not row:
         return None
     trade = datetime.fromtimestamp(row["trade_at"], UTC)
     stamp = trade.isoformat(timespec="seconds").replace("+00:00", "Z")
-    value = f"{row['change_pct']:+.2f}% on the day" if day else f"last {row['last']}"
-    summary = f"{symbol} {value} at {trade.astimezone(now.tzinfo):%H:%M:%S} ET"
+    summary = f"{symbol} last {row['last']} at {trade.astimezone(now.tzinfo):%H:%M:%S} ET"
     source = "Desk quote · last trade"
     block = (f"[Owner context, measured on the desk. The requested quote is already loaded. {source}: {summary} "
              f"({stamp}). Answer only this lookup, including the trade time.]\n{BLOCK_END}\n\n")
-    return block, {"type": "tool", "name": "get_quotes", "id": "desk_quote", "status": "ok", "summary": summary,
+    return block, {"type": "tool", "name": "get_quotes", "id": "desk_quote", "status": "ok", "summary": summary, "fact": summary,
                    "provenance": {"source": source, "kind": "cached", "as_of": stamp, "state": "ok"}}
+
+
+def desk_quote_note(symbol: str, summary: str, content: list[dict]) -> str:
+    """Avoid repeating the symbol, price and time. A literal match says nothing about interpretation."""
+    prose = "".join(part.get("text", "") for part in content if part.get("type") == "text")
+    figures = re.compile(r"[+−-]?\d+(?:[.,:]\d+)*%?")
+    names_symbol = re.search(rf"(?<![\w.]){re.escape(symbol)}(?!\w|\.\w)", prose)
+    if names_symbol and figures.findall(prose) == figures.findall(summary) and re.search(r"\bET\b", prose):
+        return ""
+    return f"\n\nEvidence note · Check against the desk quote. {summary}."
 
 
 def block(pack: dict) -> str:

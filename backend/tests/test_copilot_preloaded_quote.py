@@ -41,7 +41,7 @@ class Writer:
 
     async def stream_round(self, system, messages, tools, allow_tools=True):
         self.calls.append((messages[-1]["content"], tools, allow_tools))
-        text = "Recorded answer from the writer."
+        text = "NBIS last traded at 42.18 at 11:11:59 ET."
         yield "text", text
         yield "final", copilot.Round([{"type": "text", "text": text}], "end_turn", copilot._zero_usage())
 
@@ -105,7 +105,7 @@ def test_existing_price_reaches_writer_without_waiting_for_unrelated_reads(desk)
                     release.set()
         finally:
             release.set()
-        assert "".join(e["delta"] for e in events if e["type"] == "text") == "Recorded answer from the writer."
+        assert "".join(e["delta"] for e in events if e["type"] == "text") == "NBIS last traded at 42.18 at 11:11:59 ET."
         assert events[-1]["metrics"]["first_text_ms"] is not None
 
     asyncio.run(check())
@@ -123,7 +123,7 @@ def test_current_price_uses_only_the_matching_tick_and_keeps_the_model_and_sourc
     source, = [e for e in events if e["type"] == "tool"]
     assert source["name"] == "get_quotes" and source["status"] == "ok"
     assert source["provenance"]["kind"] == "cached" and source["provenance"]["as_of"] == STAMP
-    assert "NBIS" in source["summary"] and "42.18" in source["summary"]
+    assert source["fact"] == source["summary"] == "NBIS last 42.18 at 11:11:59 ET"
     saved = json.loads(copilot_spend.timings_json(events[-1]["metrics"]))
     assert saved["desk_quote"] is True and saved["owner_context"] is None
     assert "42.18" not in str(saved) and question not in str(saved)
@@ -213,9 +213,31 @@ def test_trimming_and_a_second_read_cannot_restore_a_failed_quote_as_price_evide
 
 
 @pytest.mark.parametrize("question", ["How much is NBIS down today?", "nbis day change", "$NBIS change today?"])
-def test_change_includes_the_signed_move_even_when_the_question_assumes_the_wrong_direction(desk, question):
-    (message, tools, _), reads, _ = run(question)
-    assert not tools and not reads and "+1.12%" in message and "11:11:59 ET" in message
+def test_a_fresh_last_does_not_establish_a_comparable_prior_close(desk, question):
+    # A split could account for this apparent change. The tick includes no dated adjustment basis.
+    desk(last=50, previous_close=100, change_percentage=-50)
+    full(question)
+
+
+@pytest.mark.parametrize("prose", [
+    "NBIS last traded at 49.18 at 11:11:59 ET.", "NBIS last traded at 42.18 at 11:10:59 ET.",
+    "FENN last traded at 42.18 at 11:11:59 ET.", "NBIS.B last 42.18 at 11:11:59 ET.",
+    "NBIS is 42.18, earlier 51.00 at 11:11:59 ET.", "I don't know.",
+])
+def test_a_different_symbol_figure_or_time_keeps_prose_and_adds_the_measured_tick_once(desk, prose):
+    class Different(Writer):
+        async def stream_round(self, *args):
+            yield "text", prose[:5]
+            yield "text", prose[5:]
+            yield "final", copilot.Round([{"type": "text", "text": prose}], "end_turn", copilot._zero_usage())
+
+    async def collect():
+        return [event async for event in stream(Different(), Evidence())]
+
+    events = asyncio.run(collect())
+    text = "".join(e["delta"] for e in events if e["type"] == "text")
+    assert text == prose + "\n\nEvidence note · Check against the desk quote. NBIS last 42.18 at 11:11:59 ET."
+    assert events[-1]["type"] == "done" and events[-1]["metrics"]["rounds"] == 1
 
 
 def full(question="NBIS price?", **kwargs):
