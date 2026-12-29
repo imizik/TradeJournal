@@ -6984,11 +6984,14 @@ owner's message as plain text (`copilot.first_reads`, `read_first`,
 
 - a move ("why is this ripping"): the fact sheet and the headlines;
 - a decision ("should I hold this", "cut or add?"): the fact sheet;
-- the news ("any news?"): the headlines.
+- the news ("any news?"): the headlines, with the fact sheet when the words
+  also mention a move or a decision ("any news? it's down 8%").
 
 Nothing is read first when the question names only other tickers or asks for
-sources. A read that fails, headlines past 3 s, or a sheet without the price
-or his position is left to the model's own call. Headlines about a move never
+sources. A read that fails, headlines past 3 s, or a sheet without a last
+price, his position or a contract's mark is left to the model's own call. The
+block names its symbol, since a ticker in lower case is not recognised as
+another one. Headlines about a move never
 go without the sheet, which holds his cut line. The status line says "Reading
 NBIS's fact sheet." while it waits. The Sources row, the turn's record, the
 deep turn's budget and the evidence kept for a follow-up are the same as for
