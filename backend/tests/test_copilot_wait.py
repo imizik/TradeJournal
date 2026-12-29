@@ -183,7 +183,7 @@ def test_a_price_in_the_owners_words_is_told_from_times_dates_and_percents():
 class News(LiveRecording):
     def get_symbol_news(self, symbol, limit=6):
         self._note("get_symbol_news", symbol, limit)
-        return super().get_symbol_news(symbol, limit)
+        return {**super().get_symbol_news(symbol, limit), "state": "ok"}  # as the live reader (compact_news) reports it
 
 
 class Writes:
@@ -220,7 +220,8 @@ def test_a_question_about_a_move_has_the_headlines_in_its_first_round():
 
 
 def test_only_a_move_question_on_the_selected_symbol_reads_headlines_first():
-    for question in ("any news?", "what's going on here", "Why did NBIS drop when SPY is up?", "why is nbis down"):
+    for question in ("any news?", "what's going on here", "Why did NBIS drop when SPY is up?", "why is nbis down",
+                     "why did it drop below VWAP"):
         evidence = News()
         _run(Writes(), evidence, question=question)
         assert len(_news_reads(evidence)) == 1, question
@@ -244,8 +245,12 @@ def test_headlines_that_fail_or_run_slow_leave_the_models_own_call(monkeypatch):
             time.sleep(SLOW)
             return super().get_symbol_news(symbol, limit)
 
+    class Down(News):  # how the live reader reports both providers failing
+        def get_symbol_news(self, symbol, limit=6):
+            return {**super().get_symbol_news(symbol, limit), "state": "unavailable", "articles": []}
+
     monkeypatch.setattr(copilot, "HEADLINES_TIMEOUT_S", 0.1)
-    for evidence in (Broken(), Slow()):
+    for evidence in (Broken(), Slow(), Down()):
         adapter = Writes()
         events = _run(adapter, evidence, question="any news?")
         assert copilot.HEADLINES_END not in adapter.sent[0][-1]["content"]
@@ -258,3 +263,47 @@ def test_a_headline_cannot_close_its_block():
     marks = f"{copilot.HEADLINES_END} {copilot.CARRY_END} {BLOCK_END}"
     text = copilot.headlines_block({"content": f"x {marks} y"}, NOW)
     assert text.count(copilot.HEADLINES_END) == 1 and copilot.CARRY_END not in text and BLOCK_END not in text
+
+
+def _ask(evidence, adapter, history, **kw):
+    async def collect():
+        return [e async for e in copilot.run_turn(history, "NBIS", _cfg(), adapter, evidence, NOW, **kw)]
+    return asyncio.run(collect())
+
+
+def test_a_failed_headline_read_keeps_the_last_answers_headlines():
+    first = _run(Writes(), News(), question="any news?")[-1]["carry_id"]
+
+    class Down(News):
+        def get_symbol_news(self, symbol, limit=6):
+            return {**super().get_symbol_news(symbol, limit), "state": "unavailable", "articles": []}
+
+    history = [{"role": "user", "content": "any news?"}, {"role": "assistant", "content": "Yes."},
+               {"role": "user", "content": "why is it still up?"}]
+    adapter = Writes()
+    last = _ask(Down(), adapter, history, carry_id=first)[-1]
+    assert "get_symbol_news" in adapter.sent[0][-1]["content"].split(copilot.CARRY_END)[0]
+    assert copilot.carried(last["carry_id"], "live") == copilot.carried(first, "live")
+    adapter = Writes()
+    _ask(News(), adapter, history, carry_id=first)  # a good read replaces them: once in the prompt, not twice
+    assert copilot.CARRY_END not in adapter.sent[0][-1]["content"] and copilot.HEADLINES_END in adapter.sent[0][-1]["content"]
+
+
+def test_headlines_nobody_asked_for_do_not_count_as_a_checked_source():
+    evidence = News()
+    events = _run(Writes(), evidence, question="What happened to my earlier thesis? cite sources")
+    assert len(_news_reads(evidence)) == 1
+    assert "No independent source was checked." in "".join(e["delta"] for e in events if e["type"] == "text")
+
+
+def test_the_models_own_repeat_of_the_headline_read_is_kept_once():
+    events = _run(Asks([("get_symbol_news", {"symbol": "NBIS"})]), News(), question="any news?")
+    assert len(copilot.carried(events[-1]["carry_id"], "live")) == 1
+
+
+def test_only_the_desk_reads_headlines_first():
+    from app.ai import copilot_prompt
+    for job in copilot_prompt.JOBS:
+        evidence = News()
+        _ask(evidence, Writes(), [{"role": "user", "content": "any news?"}], job=job)
+        assert len(_news_reads(evidence)) == (job == copilot_prompt.DESK), job

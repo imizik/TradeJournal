@@ -1724,17 +1724,16 @@ def _stored_carry(carry_id: str | None, mode: str, investigation_id) -> list[dic
 
 def carry_items(ran: list[tuple[dict, dict]], earlier: list[dict], now: datetime) -> list[dict]:
     """What the next turn may reuse: this turn's successful reads first, then earlier ones it did not read again."""
-    fresh = []
+    fresh = {}  # by key: a read made twice in one turn is kept once, the later one
     for result, event in ran:
         if event.get("status") != "ok" or event.get("name") in NOT_CARRIED:
             continue
         content = result["content"]
         text = content if isinstance(content, str) else " ".join(b.get("text", "") for b in content if b.get("type") == "text")
-        fresh.append({"key": f"{event['name']} {json.dumps(event.get('input') or {}, sort_keys=True)}",
-                      "read_at": f"{now:%a %H:%M} ET", "as_of": (event.get("provenance") or {}).get("as_of"),
-                      "text": _carried_text(text)})
-    keys = {item["key"] for item in fresh}
-    return (fresh + [item for item in earlier if item["key"] not in keys])[:CARRY_ITEMS]
+        key = f"{event['name']} {json.dumps(event.get('input') or {}, sort_keys=True)}"
+        fresh[key] = {"key": key, "read_at": f"{now:%a %H:%M} ET", "as_of": (event.get("provenance") or {}).get("as_of"),
+                      "text": _carried_text(text)}
+    return ([*fresh.values()] + [item for item in earlier if item["key"] not in fresh])[:CARRY_ITEMS]
 
 
 def _carried_text(text: str) -> str:
@@ -1873,6 +1872,8 @@ MOVE_QUESTION = re.compile(
     r"drop(?:ped|ping)?|fall(?:ing)?|fell|rall(?:y|ied|ying)|spik(?:e|ed|ing)|sell(?:ing)? ?off|tank(?:ed|ing)?|jump(?:ed|ing)?|"
     r"gap(?:ped|ping)?)\b", re.IGNORECASE | re.DOTALL)
 TICKER_IN_QUESTION = re.compile(r"\$[A-Za-z]{1,5}\b|\b[A-Z]{2,5}\b")
+NOT_TICKERS = frozenset("AI AH PM ET EST EOD CEO CFO CPI PPI GDP FOMC FED FDA SEC DOJ EPS ER ETF IPO IV OI VWAP EMA SMA RSI ATH HOD LOD "
+                        "US USA UK EU".split())
 HEADLINES_TIMEOUT_S = 3.0  # read beside the owner context, whose market reads have the same limit
 
 
@@ -1884,12 +1885,13 @@ async def headlines_first(evidence, symbol: str | None, question, cfg: Settings)
         return None
     from app.ai.copilot_context import user_text
     words = user_text(question)
-    named = {t.lstrip("$").upper() for t in TICKER_IN_QUESTION.findall(words)}
+    named = {t.lstrip("$").upper() for t in TICKER_IN_QUESTION.findall(words) if t not in NOT_TICKERS}
     if not MOVE_QUESTION.search(words) or (named and symbol.upper() not in named):
         return None
     call = {"id": "headlines_first", "name": "get_symbol_news", "input": {"symbol": symbol}}
     result, event = await _run_tool(evidence, call, dataclasses.replace(cfg, tool_timeout_s=min(cfg.tool_timeout_s, HEADLINES_TIMEOUT_S)))
-    return (result, event) if event["status"] == "ok" else None
+    # Providers that fail come back as an "unavailable" result, not an exception: only a complete read replaces the call.
+    return (result, event) if event["status"] == "ok" and event["provenance"]["state"] == "ok" else None
 
 
 def headlines_block(result: dict, now: datetime) -> str:
@@ -2115,8 +2117,8 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
             headlines_first(evidence, symbol if asks_move else None, history[-1]["content"], cfg))
     ran_all: list[tuple[dict, dict]] = []
     if headlines:
-        ran_all.append(headlines)
-        fresh = {item["key"] for item in carry_items(ran_all, [], now)}
+        # Kept out of ``ran_all``, the model's own reads: a read nobody chose must not satisfy a request for sources.
+        fresh = {item["key"] for item in carry_items([headlines], [], now)}
         earlier = [item for item in earlier if item["key"] not in fresh]  # this read replaces the last answer's
         block = headlines_block(headlines[0], now) + block
     thread = _investigation_key(investigation_id) if job == copilot_prompt.DESK and len(messages) > 1 else None
@@ -2363,7 +2365,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
              metrics["total_ms"], metrics["rounds"],
              ",".join(t["name"] for t in metrics["tool_calls"]), usage["input_tokens"], usage["output_tokens"],
              usage["cache_read_input_tokens"], metrics["cost_usd"])
-    kept = await asyncio.to_thread(keep_carry, carry_items(ran_all, earlier, now), mode, investigation_id)
+    kept = await asyncio.to_thread(keep_carry, carry_items([*([headlines] if headlines else []), *ran_all], earlier, now), mode, investigation_id)
     if receipt:
         await asyncio.to_thread(_store_carry, receipt_id, "quotes", [receipt], None)
     yield {"type": "done", "metrics": metrics, "carry_id": kept}
