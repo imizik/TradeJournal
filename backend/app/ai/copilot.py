@@ -1383,6 +1383,8 @@ def _summary(name: str, data: dict) -> str:
         return (f"alerts {(data.get('alerts') or {}).get('verdict', 'unavailable')} · plans {(data.get('plans') or {}).get('verdict', 'unavailable')} · "
                 f"{(data.get('scorecard') or {}).get('alerts', '?')} alerts scored")[:160]
     if name == "get_quotes":
+        if data.get("issue"):
+            return "Quote unavailable · refresh failed"
         quotes = data.get("quotes") or {}
         return ", ".join(f"{s} {p}" + (f" ({quotes[s]['change_pct']:+.2f}%)" if (quotes.get(s) or {}).get("change_pct") is not None else "")
                          for s, p in (data.get("prices") or {}).items())[:160]
@@ -1815,6 +1817,10 @@ async def owner_context(evidence, symbol: str | None, cfg: Settings) -> tuple[st
         pack = copilot_context.with_market(pack, await market)
         event.update(status="ok", provenance=copilot_tools.provenance("owner_context", pack, label),
                      summary=copilot_context.summary(pack))
+        missing = (pack.get("market") or {}).get("unavailable") or {}
+        if symbol and ("quotes" in missing or "quote" in missing) and event["provenance"]["state"] == "ok":
+            event["provenance"]["state"] = "partial"
+            event["summary"] = ("Quote unavailable · " + event["summary"])[:160]
     except Exception as exc:  # noqa: BLE001 - the pack is a convenience; the turn goes on without it
         log.warning("owner context unavailable: %s", type(exc).__name__)
         pack = copilot_context.with_market({"state": "unavailable", "reason": "The owner context could not be read this turn."}, await market)
@@ -1838,7 +1844,7 @@ def prefetch(evidence, symbol: str | None, question, cfg: Settings) -> list[tupl
     first round is served from that cache with the feed's as-of, and a call after it expires reads again: nothing new is
     cached and nothing is kept across turns. Never awaited by the turn and its results are dropped; a failure is the
     model's own call's to report. Returns ``(tool name, task)`` for each read started."""
-    if not symbol or getattr(evidence, "label", "") != "live":
+    if evidence is None or not symbol or getattr(evidence, "label", "") != "live":
         return []
     from app.ai.copilot_context import user_text
     reads = [("get_quotes", {"symbols": [symbol]})]
@@ -2008,6 +2014,16 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     if replay:
         now = evidence.at
     mode = getattr(evidence, "label", "")
+    quote = None
+    if (job == copilot_prompt.DESK and symbol and len(history) == 1 and not (images or carry_id or investigation_id)
+            and cfg.backend in BACKENDS and mode == cfg.evidence == "live"):
+        from app.ai import copilot_context
+        quote = copilot_context.desk_quote(symbol, history[0]["content"])
+    if quote:
+        # The desk tick is the only evidence for this turn. Withhold the live reader from
+        # both warm-up and tool dispatch. Keep the same writer, budget, stream and save path.
+        evidence = None
+        job_tools, web = [], False
     usage = _zero_usage()
     spent_usd = 0.0  # each round priced at its own model: a fallback round may be dearer than the next
     receipt = None
@@ -2046,9 +2062,15 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     async def no_owner_context() -> tuple[str, None, set[str]]:
         return "", None, set()
 
-    # Two independent reads before the first round, side by side (the prefetch runs beside them, unawaited).
-    earlier, (block, pack_event, saved_ids) = await asyncio.gather(
-        earlier_evidence(), owner_context(evidence, symbol, cfg) if owner_block else no_owner_context())
+    if quote:
+        block, pack_event = quote
+        pack_event["ms"] = round((time.monotonic() - started) * 1000)
+        metrics["desk_quote"] = True
+        earlier, saved_ids = [], set()
+    else:
+        # Two independent reads beside the prefetch.
+        earlier, (block, pack_event, saved_ids) = await asyncio.gather(
+            earlier_evidence(), owner_context(evidence, symbol, cfg) if owner_block else no_owner_context())
     ran_all: list[tuple[dict, dict]] = []
     thread = _investigation_key(investigation_id) if job == copilot_prompt.DESK and len(messages) > 1 else None
     reference = (f"[Reopened investigation {thread}. To verify the previous answer's sources, call "
@@ -2102,6 +2124,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
             if k and metrics[k] is None:
                 metrics[k] = now_ms
 
+    quote_deltas: list[str] = []
     if pack_event is not None:
         metrics["tool_calls"].append(call_metrics(pack_event))
         pack_event.pop("timing", None)  # the split is the record's; the UI's row stays as it was
@@ -2111,7 +2134,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
         async with asyncio.timeout(cfg.turn_timeout_s):
             for round_no in range(cfg.max_rounds):
                 final: Round | None = None
-                allow = round_no < cfg.max_rounds - 1 and calls < cfg.max_tool_calls
+                allow = not quote and round_no < cfg.max_rounds - 1 and calls < cfg.max_tool_calls
                 web_offered = (web_offered and cfg.backend == "anthropic") or (web and allow and searched < WEB_SEARCHES)
                 tools = job_tools + (web_tool() if web_offered else [])
                 round_started = time.monotonic()
@@ -2120,6 +2143,10 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                 draft = copilot_sources.Answer() if job == copilot_prompt.DESK else None
                 first_word = None
                 async for kind, value in adapter.stream_round(system, messages, tools, allow):
+                    # Price lookups have a single writer and no tools. Compare its actual
+                    # stream, independent of how the adapter wraps the final message.
+                    if quote and kind == "text":
+                        quote_deltas.append(value)
                     if kind == "text":
                         if draft is None:
                             seen("first_text_ms")
@@ -2192,6 +2219,9 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                             yield {"type": "text", "delta": answer}
                     if final.stop_reason == "max_tokens":
                         yield {"type": "error", "code": "truncated", "message": "The answer hit its length limit."}
+                    elif quote and final.stop_reason == "end_turn" and metrics["first_text_ms"] is not None:
+                        if note := copilot_context.desk_quote_note(symbol, pack_event["summary"], "".join(quote_deltas)):
+                            yield {"type": "text", "delta": note}
                     break
                 if final.stop_reason == "max_tokens":
                     yield {"type": "error", "code": "truncated", "message": "A tool request was cut off; nothing ran."}

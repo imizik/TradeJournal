@@ -210,3 +210,140 @@ def test_deep_reads_are_set_against_the_trades_that_followed(migrated_scratch_en
                         timings=json.dumps({"tools": [{"name": "get_fact_sheet", "status": "ok"}]}))
     assert copilot_scorecard._sheets_read(older) == ["CRWV"]  # recorded before calls kept their symbol: the turn's own
     assert copilot_scorecard._sheets_read(CopilotTurn(backend="anthropic", billing="api", symbol="NBIS")) == []  # no calls kept
+
+
+def test_live_speed_counts_only_confirmed_session_questions_and_reports_missing_times(monkeypatch):
+    from app.engine.chart_calendar import chart_calendar
+
+    # The last five complete sessions are Oct 23, 26, 27, 29, 30. One closure and an early close.
+    def calendar(day):
+        if day.weekday() >= 5 or day.day == 28:
+            return {"status": "closed"}
+        return {"status": "open", "open": 570, "close": 780 if day.day == 29 else 960}
+
+    monkeypatch.setattr(chart_calendar, "stored", calendar)
+    monkeypatch.setattr(chart_calendar, "hours", lambda *_: pytest.fail("a scorecard never fetches a calendar"))
+    with Session(engine) as db:
+        def sample(day, ms, *, hour=15, evidence="live", cached=False, legacy=False, **kw):
+            row = db.get(CopilotTurn, turn(db, first=ms, started=datetime(2026, 10, day, hour), **kw))
+            row.evidence = evidence
+            row.timings = json.dumps({"desk_quote": cached} if legacy else
+                                     {"desk_quote": cached, "asked_at": row.started_at.isoformat() + "Z"})
+            db.add(row)
+            db.commit()
+        sample(22, 15)
+        sample(23, 4700)
+        sample(24, 10)
+        sample(26, 4500, cached=True)
+        sample(26, 5100)
+        sample(27, 100, evidence="replay")
+        sample(27, 200, evidence="fixture")
+        sample(27, 300, source="eval")
+        sample(27, 400, source="api_runner")
+        sample(27, 450, legacy=True)  # only the completion time is known
+        sample(27, 500, kind="prep")
+        sample(27, 600, error="timeout")
+        sample(27, None)
+        sample(28, 10)
+        sample(29, 5700, source="panel")
+        sample(29, 2, source="telegram")  # this client buffers until the whole reply is saved
+        sample(29, 5, hour=17)  # exactly the early close
+        sample(30, 5200, backend="openai")
+        sample(30, 1, hour=13)  # pre-market
+        sample(31, 1)  # future
+        speed = copilot_scorecard.answer_scorecard(db, NOW, 14)["live_wait"]
+        assert speed == {"state": "ok", "sessions": 5, "timed_sessions": 4, "questions": 7, "failed": 1, "timed": 5,
+                         "desk_quotes": 1, "first_text_ms": {"median": 5100, "p90": None,
+                                                            "desk_quote_median": 4500, "other_median": 5150}}
+        sample(27, 4000, source="charts")
+        full = copilot_scorecard.answer_scorecard(db, NOW, 14)["live_wait"]
+        assert full["timed_sessions"] == 5 and full["timed"] == 6
+        assert full["first_text_ms"]["median"] == 4900  # mean of 4700 and 5100
+        week = copilot_scorecard.answer_scorecard(db, NOW, 7)["live_wait"]
+        assert week["sessions"] == 4 and week["timed_sessions"] == 4
+        # The session currently in progress is not complete.
+        earlier = copilot_scorecard.answer_scorecard(db, NOW - timedelta(hours=1), 14)["live_wait"]
+        assert earlier["first_text_ms"]["median"] == 4600
+        monkeypatch.setattr(chart_calendar, "stored", lambda day: None)
+        missing = copilot_scorecard.answer_scorecard(db, NOW, 14)
+        assert missing["live_wait"] == {"state": "unavailable"} and missing["latency"]["ask"]["turns"] > 0
+
+
+def test_more_simple_lookups_can_move_the_median_without_any_faster_research(monkeypatch):
+    from app.engine.chart_calendar import chart_calendar
+
+    monkeypatch.setattr(chart_calendar, "stored", lambda day: {"status": "open", "open": 570, "close": 960})
+
+    def sample(is_quote):
+        return CopilotTurn(backend="anthropic", billing="api", kind="ask", source="desk", evidence="live",
+                           timings=json.dumps({"asked_at": "2026-10-30T14:30:00+00:00", "desk_quote": is_quote}),
+                           first_text_ms=2000 if is_quote else 20000)
+
+    def times(quotes, other):
+        rows = [sample(True) for _ in range(quotes)] + [sample(False) for _ in range(other)]
+        return copilot_scorecard._live_wait(rows, NOW - timedelta(days=7), NOW)["first_text_ms"]
+
+    even, skewed = times(5, 5), times(6, 4)
+    assert even["median"] == 11000 and skewed["median"] == 2000
+    assert even["other_median"] == skewed["other_median"] == even["p90"] == 20000
+    assert even["desk_quote_median"] == skewed["desk_quote_median"] == 2000
+    assert times(0, 2)["desk_quote_median"] is None and times(1, 0)["other_median"] is None
+
+
+def test_stream_question_is_counted_at_submission_even_if_it_finishes_after_close(monkeypatch):
+    from fastapi import FastAPI
+
+    from app.ai import copilot, copilot_spend
+    from app.engine.chart_calendar import chart_calendar
+    from app.routers import copilot as routes
+    from tests.test_copilot import _cfg
+    from tests.test_copilot_turn_record import _rows_once_written
+
+    class Clock:
+        at = NOW - timedelta(seconds=5)
+
+        @classmethod
+        def now(cls, tz):
+            return cls.at.replace(tzinfo=UTC).astimezone(tz)
+
+        @classmethod
+        def utcnow(cls):
+            return cls.at
+
+    async def slow(*args, live, **kwargs):
+        Clock.at = NOW + timedelta(seconds=2)
+        live.update(backend="anthropic", rounds=1, first_text_ms=6100, total_ms=7000, rounds_ms=[{"model_ms": 7000}])
+        yield {"type": "text", "delta": "A late answer."}
+        yield {"type": "done", "metrics": live}
+
+    monkeypatch.setattr(routes, "datetime", Clock)
+    monkeypatch.setattr(chart_calendar, "stored", lambda day: {"status": "open", "open": 570, "close": 960})
+    cfg = _cfg(backend="anthropic", evidence="live")
+    monkeypatch.setattr(copilot, "settings", lambda: cfg)
+    monkeypatch.setattr(copilot, "adapter_for", lambda _: object())
+    monkeypatch.setattr(copilot, "evidence_for", lambda _: object())
+    monkeypatch.setattr(copilot, "run_turn", slow)
+    monkeypatch.setattr(copilot_spend, "monthly_status", lambda: (False, 0, 10))
+    monkeypatch.setattr(copilot_spend, "spent_today", lambda: 0)
+    stub = FastAPI()
+    stub.include_router(routes.router, prefix="/copilot")
+    body = {"messages": [{"role": "user", "content": "What changed?"}], "source": "desk"}
+    with TestClient(stub) as client:
+        assert client.post("/copilot/chat", json=body).status_code == 200
+        Clock.at = NOW - timedelta(seconds=2)
+        monkeypatch.setattr(copilot_spend, "spent_today", lambda: 99)
+        assert client.post("/copilot/chat", json=body).status_code == 429
+        monkeypatch.setattr(copilot_spend, "monthly_status", lambda: (True, 11, 10))
+        assert client.post("/copilot/chat", json=body).status_code == 429
+        rows = _rows_once_written(3)
+        assert len(rows) == 3
+        with Session(engine) as db:
+            for row in rows:
+                row.started_at = NOW + timedelta(seconds=2)  # the existing spend row reflects its write time
+                db.add(row)
+            db.commit()
+        Clock.at = NOW + timedelta(minutes=1)
+        speed = client.get("/copilot/answer-scorecard?days=7").json()["live_wait"]
+    assert speed["timed_sessions"] == 1 and speed["timed"] == 1
+    assert speed["first_text_ms"]["median"] == 6100
+    assert speed["questions"] == 3 and speed["failed"] == 2

@@ -228,6 +228,9 @@ function AnswerBody({ text, onPushBack }: { text: string; onPushBack?: (line: st
         </p>
       )}
       {parts.changesIf && <p className="text-sm text-muted-foreground"><span className="font-medium text-foreground">Changes if</span> {parts.changesIf}</p>}
+      {parts.evidenceNote && <aside aria-label="Evidence note" className="break-words border-l-2 border-amber-500/60 pl-3 text-sm text-amber-800 dark:text-amber-200">
+        {parts.evidenceNote}
+      </aside>}
     </div>
   );
 }
@@ -1713,6 +1716,11 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
                   <p key={t.id} data-testid="copilot-progress-fact" className="mt-0.5 break-words text-xs text-muted-foreground">{t.fact}</p>
                 ))}
               </>
+            )}
+            {busy && i === messages.length - 1 && !message.metrics && !message.error && (
+              <p role="status" className="sticky bottom-0 z-10 mt-2 w-fit rounded border border-amber-500/40 bg-background px-2 py-1 text-xs font-medium text-amber-800 dark:text-amber-200">
+                Draft · Answer may change
+              </p>
             )}
             {replyPreview && !busy && !message.error && message.metrics && i === messages.length - 1 &&
               symbol === link?.symbol && replyPreview(message.content, draft || attached.length || attaching || voice.listening ? null : fill)}

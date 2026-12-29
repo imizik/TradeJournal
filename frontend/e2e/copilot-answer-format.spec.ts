@@ -1403,3 +1403,56 @@ for (const correctionFirst of [true, false]) test("retain concern through " + (c
   }
   expect([seen.chats, seen.puts, seen.posts]).toEqual([[], [], []]);
 });
+
+for (const width of [390, 1400]) {
+  test("a live reply is visibly provisional and the desk quote note stays last at " + width + "px", async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const seen = await lab(page, "/copilot-lab?investigation=" + INV, record({ message_count: 0, transcript: [] }));
+    const talk = conversation(page);
+    await expect(talk).toContainText("NBIS");
+    const body = "Verdict: Unclear — Check both readings.\n\nCompare: First | Last\nNeeds: receipt | update\nRisks: late | partial"
+      + "\n\nChanges if: a revised reading arrives.";
+    const note = "\n\nEvidence note · Check against the desk quote. NBIS last 42.18 at 11:11:59 ET.";
+    const done = { type: "done", turn_id: NEW, metrics: fixtureMetrics };
+    await page.evaluate(({ start, end }) => {
+      const fetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (!String(input instanceof Request ? input.url : input).endsWith("/copilot/chat")) return fetch(input, init);
+        window.fetch = fetch;
+        return Promise.resolve(new Response(new ReadableStream({ start(controller) {
+          const encoder = new TextEncoder();
+          controller.enqueue(encoder.encode(start));
+          window.addEventListener("finish-answer", () => {
+            controller.enqueue(encoder.encode(end));
+            controller.close();
+          }, { once: true });
+        } }), { headers: { "content-type": "text/event-stream" } }));
+      };
+    }, { start: sse([{ type: "text", delta: body }]), end: sse([{ type: "text", delta: note }, done]) });
+    await page.getByLabel("Message", { exact: true }).fill("NBIS price?");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(talk.getByText("Check both readings.")).toBeVisible();
+    const draft = talk.getByText("Draft · Answer may change", { exact: true });
+    await expect(draft).toBeInViewport();
+    expect(seen.puts).toHaveLength(0);
+    await page.evaluate(() => window.dispatchEvent(new Event("finish-answer")));
+    await expect.poll(() => seen.puts.length).toBe(1);
+    expect(seen.puts[0].transcript).toEqual([expect.objectContaining({ role: "user" }),
+      expect.objectContaining({ role: "assistant", content: body + note })]);
+    for (const reload of [false, true]) {
+      if (reload) await page.reload();
+      const correction = talk.getByText(/Check against the desk quote\./);
+      await expect(correction).toHaveCount(1);
+      await expect(draft).toHaveCount(0);
+      const compare = talk.getByTestId("copilot-compare");
+      await expect(compare).toBeVisible();
+      const changes = talk.getByText(/a revised reading arrives\./);
+      await expect(changes).toBeVisible();
+      for (const part of [compare, changes]) {
+        const box = (await part.boundingBox())!;
+        expect((await correction.boundingBox())!.y).toBeGreaterThanOrEqual(box.y + box.height);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+  });
+}

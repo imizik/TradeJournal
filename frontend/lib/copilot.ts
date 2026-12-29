@@ -163,6 +163,9 @@ export type AnswerScorecard = {
   answers: { total: number; rated: number; helped: number; didnt: number; helped_rate: number | null; pushback: number; pushback_rate: number | null;
     follow_ups: number; follow_up_rate: number | null; failed: number } | { state: "unavailable" };
   by_kind: Record<string, ScorecardGroup> | { state: "unavailable" };
+  live_wait?: { state: "ok"; sessions: number; timed_sessions: number; questions: number; timed: number; failed: number;
+    desk_quotes: number; first_text_ms: { median: number | null; p90: number | null;
+      desk_quote_median: number | null; other_median: number | null } } | { state: "unavailable" };
   latency: Record<string, { turns: number; first_text_ms: { p50: number | null; p90: number | null }; total_ms: { p50: number | null; p90: number | null }; max_silence_ms_p50: number | null }> | { state: "unavailable" };
   failed: Record<string, number> | { state: "unavailable" };
   cost: { total_usd: number; per_turn_usd: number | null; top_threads: { investigation_id: string; title: string; usd: number; turns: number }[];
@@ -411,7 +414,7 @@ export type Verdict = (typeof VERDICTS)[number];
  * ``Read: Thesis holds · Timing early · Contract n/a`` line, then the body, then optional ``Against: …`` and
  * ``Changes if: …`` closing lines, kept apart from the body. */
 export type AnswerParts = { verdict: Verdict; headline: string; read: { label: string; value: string }[] | null; body: string;
-  compare: Compare | null; against: string | null; changesIf: string | null };
+  compare: Compare | null; against: string | null; changesIf: string | null; evidenceNote: string | null };
 /** A compare block in place of the bullets: ``Compare: 10/30 | 11/6`` then ``Needs: … | …`` rows. */
 export type Compare = { a: string; b: string; rows: { label: string; a: string; b: string }[] };
 
@@ -455,6 +458,8 @@ export function answerParts(text: string): AnswerParts | null {
     if (hit) rest.splice(last, 1);
     return hit ? hit[1].trim() || null : null;
   };
+  // The appended note follows the whole reply, including a comparison and its closing lines.
+  const evidenceNote = closing(/^Evidence note · (.+)$/);
   const changesIf = closing(CHANGES_LINE);
   const against = closing(AGAINST_LINE);
   // A compare block: the Compare line and the rows right under it; it counts only with at least two rows.
@@ -473,7 +478,7 @@ export function answerParts(text: string): AnswerParts | null {
       rest.splice(start, rows.length + 1);
     }
   }
-  return { verdict, headline: found[2].replace(/\*\*/g, "").trim(), read, body: rest.join("\n").trim(), compare, against, changesIf };
+  return { verdict, headline: found[2].replace(/\*\*/g, "").trim(), read, body: rest.join("\n").trim(), compare, against, changesIf, evidenceNote };
 }
 
 /** While an answer streams in, a first line that could still become the Verdict line ("Verd", "Verdict: Hold —") is not

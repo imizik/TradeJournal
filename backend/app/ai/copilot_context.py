@@ -45,6 +45,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -455,9 +456,14 @@ def market_section(symbol: str | None, reads: dict, label: str = "") -> dict:
     missing = {name: value for name, value in reads.items() if isinstance(value, str)}
     got = {name: value for name, value in reads.items() if isinstance(value, dict)}
     quotes, regime, group, radar = (got.get(k) or {} for k in ("quotes", "regime", "group", "radar"))
-    if quotes and quotes.get("state") != "ok":
-        missing["quotes"] = quotes.get("reason") or quotes.get("issue") or "no quotes"
-    q = quotes.get("quotes") or {}
+    from app.ai.copilot_tools import current_quotes
+    quotes = current_quotes(quotes)
+    if quotes.get("issue"):
+        missing["quotes"] = quotes["issue"]
+    elif quotes and quotes.get("state") != "ok":
+        missing["quotes"] = quotes.get("reason") or "no quotes"
+    # Extended hours are a separate read with their own timestamp.
+    q = {} if "quotes" in missing else quotes.get("quotes") or {}
     vix = regime.get("vix") or {}
     parts = [f"{s} {_pct_text(q[s].get('change_pct'))}" for s in ("SPY", "QQQ") if q.get(s)]
     indices = ((regime.get("radar") or {}).get("indices") or {}) if not parts else {}
@@ -473,7 +479,7 @@ def market_section(symbol: str | None, reads: dict, label: str = "") -> dict:
         if mine and mine.get("last") is not None:
             lines.append(_line(f"{symbol} last {mine['last']}, {_pct_text(mine.get('change_pct'))} on the day",
                                mine.get("trade_time") or quotes.get("fetched_at"), quotes.get("source_note") or "quote"))
-        elif quotes:
+        elif quotes and "quotes" not in missing:
             missing.setdefault("quote", f"no quote for {symbol}")
         ext = _extended_line(symbol, quotes.get("extended")) or _extended_line(symbol, regime.get("extended"))
         if ext:
@@ -613,6 +619,15 @@ def _slim_market(pack: dict) -> None:
         line.pop("from", None)
 
 
+def _drop_market_extras(market: dict) -> None:
+    for key in ("radar_events", "leaders_vs_spy", "laggards_vs_spy"):
+        market.pop(key, None)
+    # Keep the reason a quote could not be used, both for the writer and the saved receipt.
+    missing = market.pop("unavailable", {})
+    if quotes := {k: missing[k] for k in ("quote", "quotes") if k in missing}:
+        market["unavailable"] = quotes
+
+
 def _shed_steps(pack: dict):
     yield lambda: pack.get("history", {}).pop("recent", None)
     yield lambda: pack.get("today", {}).pop("entries", None)
@@ -623,7 +638,7 @@ def _shed_steps(pack: dict):
     yield lambda: _slim_rows(pack)
     yield lambda: pack.get("investigations", {}).pop("investigations", None)
     yield lambda: pack.get("memories", {}).pop("memories", None)
-    yield lambda: [pack.get("market", {}).pop(k, None) for k in ("radar_events", "leaders_vs_spy", "laggards_vs_spy", "unavailable")]
+    yield lambda: _drop_market_extras(pack.get("market", {}))
     yield lambda: pack.get("positions", {}).update(positions=pack["positions"].get("positions", [])[:3],
                                                    shown=min(3, len(pack["positions"].get("positions", []))))
     yield lambda: (pack.pop("provenance", None), (pack.get("positions", {}).get("robinhood") or {}).pop("units", None))
@@ -675,6 +690,41 @@ def summary(pack: dict) -> str:
 
 
 BLOCK_END = "[end of owner context]"
+
+
+def desk_quote(symbol: str, question: str) -> tuple[str, dict] | None:
+    """A complete, single-symbol lookup. A comparison, reason, plan, refresh or extra clause needs the full turn."""
+    from app.engine import desk_ticks
+
+    name = rf"\$?{re.escape(symbol)}"
+    phrase = " ".join(question.replace("’", "'").split()).rstrip("?")
+    price = (rf"(?:{name}(?:'s)? (?:(?:last |current )?price|quote)|(?:the )?(?:current )?(?:price|quote) (?:of |for )?{name}"
+             rf"|{name} (?:trading )?at)")
+    # A last trade doesn't establish a dated, adjustment-consistent prior close for day changes.
+    if not re.fullmatch(r"(?:what(?:'s| is) )?" + price + r"(?: (?:right )?now)?", phrase, re.I | re.ASCII):
+        return None
+    now = _et_now(None)
+    row = desk_ticks.fresh_stock_quote(symbol, now)
+    if not row:
+        return None
+    trade = datetime.fromtimestamp(row["trade_at"], UTC)
+    stamp = trade.isoformat(timespec="seconds").replace("+00:00", "Z")
+    summary = f"{symbol} last {row['last']} at {trade.astimezone(now.tzinfo):%H:%M:%S} ET"
+    source = "Desk quote · last trade"
+    block = (f"[Owner context, measured on the desk. The requested quote is already loaded. {source}: {summary} "
+             f"({stamp}). Answer only this lookup, including the trade time.]\n{BLOCK_END}\n\n")
+    return block, {"type": "tool", "name": "get_quotes", "id": "desk_quote", "status": "ok", "summary": summary, "fact": summary,
+                   "provenance": {"source": source, "kind": "cached", "as_of": stamp, "state": "ok"}}
+
+
+def desk_quote_note(symbol: str, summary: str, prose: str) -> str:
+    """Avoid repeating the symbol, price and time. A literal match says nothing about interpretation."""
+    figures = re.compile(r"[+−-]?\d+(?:[.,:]\d+)*%?")
+    # Dots and hyphens join share classes. A period ending a sentence is punctuation.
+    names_symbol = re.search(rf"(?<![\w.-]){re.escape(symbol)}(?![\w-]|\.[\w.-])", prose)
+    if names_symbol and figures.findall(prose) == figures.findall(summary) and re.search(r"\bET\b", prose):
+        return ""
+    return f"\n\nEvidence note · Check against the desk quote. {summary}."
 
 
 def block(pack: dict) -> str:

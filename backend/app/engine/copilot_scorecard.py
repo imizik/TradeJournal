@@ -12,7 +12,8 @@ import json
 import logging
 import math
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from statistics import median
 from typing import Any, Callable
 
 from sqlmodel import Session, col, select
@@ -54,7 +55,6 @@ def _rate(part: int, whole: int) -> float | None:
 
 def _ny_day(stamp: datetime) -> str:
     from app.engine.chart_math import ET
-    from datetime import UTC
     return stamp.replace(tzinfo=UTC).astimezone(ET).date().isoformat()
 
 
@@ -180,8 +180,63 @@ def timings(turns: list[CopilotTurn]) -> dict:
 def _ny_wall(stamp: datetime) -> datetime:
     """A naive UTC row time as naive New York wall time, the journal's trade times."""
     from app.engine.chart_math import ET
-    from datetime import UTC
     return stamp.replace(tzinfo=UTC).astimezone(ET).replace(tzinfo=None)
+
+
+def _live_wait(turns: list[CopilotTurn], since: datetime, now: datetime) -> dict:
+    """Owner questions in up to five complete regular sessions inside this card. Never guess a holiday or fetch hours."""
+    from app.engine.chart_calendar import chart_calendar
+
+    start, end = _ny_wall(since), _ny_wall(now)
+    day = end.date()
+    sessions = {}
+    while day >= start.date() and len(sessions) < 5:
+        if day.weekday() < 5:
+            hours = chart_calendar.stored(day)
+            if not hours:
+                return {"state": "unavailable"}
+            if hours["status"] == "open":
+                midnight = datetime.combine(day, datetime.min.time())
+                opening = midnight + timedelta(minutes=hours["open"])
+                close = midnight + timedelta(minutes=hours["close"])
+                if start <= opening < close <= end:
+                    sessions[day] = opening, close
+        day -= timedelta(days=1)
+
+    questions = failed = 0
+    quotes, other, days = [], [], set()
+    for t in turns:
+        if (t.kind != "ask" or t.evidence != "live" or t.backend not in {"openai", "anthropic"}
+                or t.source not in {"desk", "panel", "charts", "radar"}):
+            continue
+        # Only the streaming chat route records submission time. Older rows are
+        # stamped at completion and buffered clients don't show the first delta.
+        timing = _timings(t) or {}
+        try:
+            asked = datetime.fromisoformat(timing["asked_at"])
+            if asked.tzinfo is None:
+                continue
+            at = _ny_wall(asked.astimezone(UTC))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        window = sessions.get(at.date())
+        if not window or not window[0] <= at < window[1]:
+            continue
+        questions += 1
+        if t.error:
+            failed += 1
+        elif t.first_text_ms is not None and t.first_text_ms >= 0:
+            group = quotes if timing.get("desk_quote") is True else other
+            group.append(t.first_text_ms)
+            days.add(at.date())
+    first = quotes + other
+    # A nearest-rank p50 uses the lower of two middle values. Do not call that the median for the speed target.
+    return {"state": "ok", "sessions": len(sessions), "timed_sessions": len(days), "questions": questions,
+            "failed": failed, "timed": len(first), "desk_quotes": len(quotes),
+            "first_text_ms": {"median": median(first) if first else None,
+                              "desk_quote_median": median(quotes) if quotes else None,
+                              "other_median": median(other) if other else None,
+                              "p90": _percentile(first, 0.9) if len(first) >= 10 else None}}
 
 
 def _trade_tally(trades: list) -> dict:
@@ -281,6 +336,10 @@ def answer_scorecard(db: Session, now: datetime, days: int = 7) -> dict:
         return by_kind
 
     _section(out, db, "latency", latency)
+    if out["turns"].get("state") == "unavailable":
+        out["live_wait"] = {"state": "unavailable"}
+    else:
+        _section(out, db, "live_wait", lambda: _live_wait(turns_list, since, now))
     _section(out, db, "timings", lambda: timings(turns_list))
     _section(out, db, "failed", lambda: dict(sorted(Counter(t.error for t in turns_list if t.error).items())))
 

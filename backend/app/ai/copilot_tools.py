@@ -1616,6 +1616,15 @@ def propose(evidence, proposal: dict) -> dict:
             "note": "Shown to the owner as a card to confirm or dismiss. Nothing is saved or active until they confirm."}
 
 
+def current_quotes(data: dict) -> dict:
+    """A failed refresh may include old prices under state=ok. Only the separate extended read is usable."""
+    if not data.get("issue"):
+        return data
+    return {"state": "partial", "issue": "Quote refresh failed. The cached fallback is stale.",
+            "fetched_at": data.get("fetched_at"), "prices": {}, "quotes": {},
+            **({"extended": data["extended"]} if data.get("extended") else {})}
+
+
 def call(evidence, name: str, args: dict) -> dict:
     if name == "propose_plan":
         return propose(evidence, args)
@@ -1628,4 +1637,5 @@ def call(evidence, name: str, args: dict) -> dict:
             raise ToolInputError("paper order cards are not available here (a replay or a turn away from the desk)")
         return draft(args)
     method: Callable[..., dict] = getattr(evidence, name)
-    return method(**args)
+    result = method(**args)
+    return current_quotes(result) if name == "get_quotes" else result

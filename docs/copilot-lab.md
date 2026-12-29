@@ -6807,6 +6807,25 @@ days together (`backend/app/engine/copilot_scorecard.py`) and returns counts:
   median first text for each; **top_tool_mixes**.
 - **latency** by kind over turns that did not fail: first text and total p50
   and p90, and the median longest silence.
+- **live_wait** counts live `ask` requests from streaming chat on the desk,
+  panel, charts and Radar in up to five complete regular trading sessions
+  fully inside the requested window. The server records `asked_at` at the
+  chat endpoint before budget checks. This assigns a slow answer to the
+  session when the question arrived and leaves spend accounting untouched.
+  Earlier rows without that timestamp and buffered Telegram replies are
+  excluded. Stored New York session hours include early closes. Missing
+  calendar or turn data makes this section unavailable. It never requests
+  a calendar. `questions` includes recorded failures, including daily and
+  monthly refusals, and untimed questions. Only successful rows
+  with a first-text time count toward `timed`, `timed_sessions` and the
+  first-text distribution. `desk_quotes` counts reuse among those timed rows.
+  `first_text_ms.median` averages the middle pair for an even sample.
+  `desk_quote_median` and `other_median` separate loaded prices from other
+  answers so a shift in question mix is visible. The older `latency` p50
+  and both p90s use nearest rank. The live p90 needs at least ten timed
+  questions. This measures time
+  within the server turn to first text. It excludes preflight checks,
+  network transit and screen rendering.
 - **failed** by error code (`stopped`, `daily_budget`, `timeout`, …).
 - **deep_reads** (added 2026-11-29): each `get_fact_sheet` call a live turn
   made without error (a Deep read or an in-the-moment question; failed and
@@ -6834,11 +6853,11 @@ jobs' records (`source` other than `copilot`) and the scripted model are left
 out. Each part fails on its own (`{"state": "unavailable"}`), the rest stands.
 No answer text leaves the database.
 
-The desk shows it in **This week**, folded at the foot of the thread list's drawer, above the
-two proofs (`frontend/components/copilot/ThisWeek.tsx`): "Copilot: Helped 7 of
-9 rated · 23 answers · first text 4.1 s median · $0.38", then pushbacks,
-follow-ups and failed turns, or "could not load". Nothing here changes a prompt,
-a model or a budget; it is the number to read before changing one. Tests:
+The desk shows it in **This week**, folded at the foot of the thread list's drawer,
+above the two proofs (`frontend/components/copilot/ThisWeek.tsx`). The live
+median appears with its question and session coverage. A seven-day window
+can contain fewer than five full sessions. Only an older server without
+`live_wait` shows the mixed first-text p50 in the summary. Tests include
 `backend/tests/test_copilot_answer_scorecard.py`,
 `frontend/e2e/copilot-desk-context.spec.ts`.
 
@@ -6883,6 +6902,42 @@ direction, trade suitability or profit. Tests:
 `backend/tests/test_brief_scorecard.py`, `frontend/e2e/copilot-desk-context.spec.ts`.
 
 ### Where the wait goes (2026-11-08)
+
+**Reusing an open desk quote.** A first, self-contained request such as
+"FENN price?" can use the server's existing tick for the explicitly named,
+selected stock or ETF. The regular session must be known and open. The
+successful poll must be less than four seconds old and the trade less than
+15 seconds old, in this session and no later than now. A tick alone cannot
+establish a comparable prior close, so day changes keep the full path.
+The server sends the price and trade time as a progress fact before the
+configured writer starts. That fact does not start the answer timer. The
+writer gets the same figure and timestamp in one plain user turn with no
+tools. While the desk waits for a completed reply it shows a draft label.
+That label stays out of the saved conversation. If the streamed words
+omit the exact symbol (including its share class), price or time, or have
+different numbers, the server adds the measured quote below the full
+answer, including any comparison. This literal check cannot establish
+the meaning of a sentence. The saved
+`get_quotes` reference carries the cached origin and trade time. There is
+no additional provider, model selection or shared cache.
+
+Misses, requests to refresh, open investigations, images, follow-ups and
+analysis keep the normal evidence path. When a quote refresh fails, the
+market section and any repeated quote tool call omit the stale fallback.
+The warning survives context trimming and a partial context receipt
+survives reopening. An independent extended-hours read keeps its own time.
+The regression tests in `backend/tests/test_copilot_preloaded_quote.py`
+exercise both paths with a scripted writer. They measure an avoidable wait
+before the model and cannot establish provider or end-to-end response time.
+
+For the live target, wait for five fully completed post-release sessions,
+then check `live_wait` with a window long enough to cover them. Require five
+timed sessions, examine failures and missing timings, and compare the
+pooled first-text median to 5,000 ms. Check both groups before attributing
+a change to the implementation. A shorter sample, the total duration
+or a fixture benchmark cannot establish this result.
+
+**Earlier baseline.**
 
 The production answer scorecard over 14 days read a median 15 s to first
 text on the owner's own questions: about 8 s when the turn read no tools,
