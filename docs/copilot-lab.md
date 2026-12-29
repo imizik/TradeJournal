@@ -521,7 +521,11 @@ Local transcription, external Jo sessions, Claude Code and repository automation
 - The browser sends text-only history: at most 24 messages, 4,000 characters
   each, 40,000 in total. Tool results are never accepted from the browser.
   Evidence is re-read when the model needs it.
-- The answer streams as `text` events. While nothing else is visible, a quiet
+- On the Desk, `draft` events stream words into the current answer. A tool
+  call clears its preamble. One final `text` event commits the answer and
+  any evidence note to the transcript. Other jobs still stream `text`.
+  Older clients ignore drafts and get the complete answer at the end.
+  While nothing else is visible, a quiet
   status line shows the model's progress notes (`progress` events, from
   `thinking: {type: "adaptive", display: "updates"}` with the
   `thinking-display-updates-2026-08-18` beta) or what the turn is doing
@@ -6414,9 +6418,8 @@ A bare follow-up such as “Does that still hold?” can reuse a single
 reference from the immediately preceding question. The question and
 uniquely matched answer must be the final saved pair in this thread,
 share the code, and have a successful or stale saved-research reference.
-The previous read only supplies a lookup key. The Desk must re-read the
-reports and cite a structured summary carrying that reference before
-answering. An ambiguous pair or missing report asks for the reference.
+The previous read supplies a lookup key. The Desk asks the writer to
+recheck the reports. If it cannot recheck, a note says so below the reply.
 A question naming a new subject or date uses the ordinary search instead.
 This runs within the same eligible symbol, cutoff and 50-record snapshot.
 No other conversation is searched for a code.
@@ -6426,9 +6429,10 @@ after a saved research answer asks which report or claim to revisit.
 Only the active thread's final exchange and saved tool references are
 checked. A stale or mismatched exchange also asks for clarification.
 No candidate titles, answer-only codes or other threads are used to
-guess a subject. The clarification precedes context loading, search
-and generation. A named subject or an ordinary editing request follows
-the normal path.
+guess a subject. The writer receives the current question and a request to clarify,
+without earlier messages, the owner pack, carried evidence, prefetch,
+tools or web search. Named subjects and ordinary editing requests
+follow the normal path.
 
 When two distinct question terms match a structured research job’s title,
 the Desk also looks for related reports in the same eligible set. Both
@@ -6440,35 +6444,32 @@ identity, and import order does not establish authority. The same cutoff,
 scan, result and size limits apply. A date in a plain chat question is not
 a frozen replay cutoff.
 
-Matching is lexical and can miss other paraphrases. A lower-ranked
-newer record with a conclusion, counterpoint or revision wording can block a
-verdict. The tool never returns another conversation’s transcript or a raw
-report. A matching unconcluded conversation can require opening that thread.
+Matching is lexical and can miss paraphrases. When a newer record outside
+the matches suggests a possible revision, the tool flags the gap and
+returns only the in-scope matches. It never searches another conversation’s
+transcript or returns raw reports. A matching chat without a conclusion is
+incomplete. A blank chat with only a title does not take a result slot.
+A saved conversation conclusion is a prior belief. Research
+reports do not represent the owner’s words.
 
 The Desk receives whole structured findings or a marked omission within the
-6,000-character result budget. Compact reads mark clipped fields. A scan or
-match overflow, missing evidence, or ambiguous reference can stop a Desk
-turn with a reason and a request for a narrower reference or the source.
-An empty saved search cannot establish absence. For an ordinary inquiry
-with a successful positive price for the active symbol, an empty secondary
-lookup can leave the independent answer intact with a scope notice. In Main,
-the priced symbol must match a searched subject. A successful response with
-no price is insufficient. Explicit requests for a record or citation and
-reference rechecks retain the stricter behavior. A single checked support
-passage can accompany a separately labelled mixed-source interpretation.
-That label does not validate the analysis or prove a price move. Saved
-conversation conclusions alone remain prior beliefs. When all keyword matches
-fit but other eligible records were excluded, the Desk reports that scope
-and keeps it across follow-up calls in that turn.
+6,000-character tool budget. Compact reads mark clipped fields. Empty,
+incomplete, over-limit and failed reads still reach the writer. They cannot
+establish absence. A short note under the answer reports limits, for example
+**3 of 7 reviewed**. A title without its findings does not count as reviewed.
+At the scan limit the full count is unknown. A filtered search can show
+the number of matching records within the eligible snapshot. The owner
+can reply in the same thread with a code, title or source excerpt.
 
-On the Desk, searches returning substantive saved findings for the selected
-symbol require source headers even when all the records fit. Filtered searches
-and explicit citation requests with results still require them. Each header
-names a returned record, a role (support, correction, gap or conflict) and
-a verbatim passage. Support and corrections must quote the entire summary,
-key finding, counterpoint or conclusion for fields up to 320 characters.
-A complete sentence can locate a longer field. The visible passage always
-includes the full field. A long sentence may be quoted as a whole field too.
+On the Desk, the writer can cite a returned record using an internal
+`SOURCE` header with a role (support, correction, gap or conflict) and
+verbatim text. A support or correction header must quote the entire
+summary, finding, counterpoint or conclusion up to 320 characters. A
+complete sentence can locate a longer field. The reader sees its full
+context. Each citation is checked separately against the selected symbol
+and actual results. Main without a selected symbol cannot pin a report.
+An invalid or missing citation leaves the answer visible with a warning.
+The Desk never selects a report just because its title sounds relevant.
 
 An exact reference with no match returns a gap without sending unrelated
 reports. A scan limit is still reported when older records were not checked.
@@ -6477,18 +6478,29 @@ provenance. An unknown kind stays unknown on the next save.
 
 For two distinct single-letter groups with explicit counts among a shared
 total, the server can compute a positive lower bound on their overlap.
-Outside verified calculations, a passage containing figures is shown directly. Repeating a number
-does not establish the subject or the action. This safeguard cannot
-verify arbitrary paraphrases, spelled-out quantities or new arithmetic.
+The answer stays above a separate evidence note. The note calls out
+figures without an exact textual match in the excerpts. An overlap with
+the current question is labeled and never counts as confirmation. Valid
+calculations and other inputs can also account for an unmatched number.
+An empty lookup reports just the saved search scope. When records were
+returned but no passage matched a citation, the warning says so. The
+server computes a rate change only for an explicit, unqualified pair
+of endpoints. Two unrelated percentages cannot trigger a rate comparison.
+An exact match cannot prove meaning, account for synonyms or rule out a reversal
+of subject, unit, period or sign. An incorrect answer can still be saved.
 
-Multiple records, corrections, mixed roles, long passages and records with
-additional fields show the saved text directly. Each bullet groups a record’s
-eligible fields with its own simple HTTPS references. A shared code in another
-returned research finding brings that report alongside the first without
-deciding precedence. No extra lookup runs. Raw reports, chat messages,
-hypothetical changes and titles are excluded. If the complete evidence cannot
-fit safely, the Desk asks for a more precise source. A gap asks for better
-evidence. A conflict requires two distinct passages and leaves the result open.
+Each quoted report groups its eligible fields and any single safe HTTPS
+reference as inert text. Its expandable receipt identifies the record,
+revision and changes since the save. A shared code in an already returned
+finding can bring a related report alongside it, without giving either
+precedence. A rejected citation cannot regain a receipt this way. There
+is no extra retrieval. If optional excerpts would exceed the saved message
+limit, the Desk leaves them out and retains the reply. If the reply and
+its warning together exceed 20,000 characters, the saved answer states
+that it was shortened and carries no passage receipts. A correction label
+requires amendment language in the excerpt. Repeating the same quote
+cannot establish a dispute. Existing transcript limits, errors,
+authorization and spend stops still apply.
 
 When two saved reports each contain one explicit observation, the Desk
 can compare the subject, reporting period and measure or unit in citation
@@ -6550,29 +6562,12 @@ older evidence no longer in the selection. Standalone library exports
 exclude prior review history. No questions or sharing permissions are
 automatically enabled by this workflow.
 
-With one short supporting field the Desk may display a labeled interpretation
-beside the passage. Checks for dropped negatives, missing numbers and reordered
-values can fall back to the passage. They cannot prove semantic equivalence,
-date or entity alignment, or arithmetic. An ordinary unfiltered answer with no
-source header may show a sole matching research report as an unverified lead.
-This requires matching reference codes or at least two shared terms including
-one in the title. It never shows the model’s unsupported prose.
-
-The Desk asks for the decisive passage first. When a premise depends on
-coverage, overlap, cause, completion, timing or scope, the model can return
-one internal `CHECK` line after its source headers. The server supplies the
-explanation and, when needed, one next check. The model selects the issue
-and can pick the wrong one. Duplicate or unrecognized selections and a
-missing companion report keep the evidence without the explanation.
-Conflicting reports call for reconciliation. A correction label alone does
-not establish that one record supersedes another.
-
-For one short supporting field with an explicit part and whole and a
-percentage in the reply, the server can render the exact whole-percent
-conversion in place of prose. It computes from the field and shows the
-fraction. This establishes no wider population claim. The check does not
-combine numbers across records. All these checks use the existing turn,
-retrieval limits and saved transcript.
+The model writes the explanation even if a comparison is inconclusive.
+The server no longer chooses a diagnosis from a list of wording patterns.
+For one supporting field with an explicit part and whole and a percentage
+in the reply, the evidence note can show the exact whole-percent conversion.
+This check uses the original counts in that field alone. It cannot establish
+a conclusion about a larger group.
 
 For a short field reporting a single movement between two percentage
 rates, the Desk can compute percentage points and relative change directly
@@ -6582,26 +6577,18 @@ shows its baseline and labels rounded results. A zero baseline makes relative
 change undefined. It leaves the original passage, links and revision intact.
 
 This check recognizes a narrow set of English statements with nonnegative
-rates up to 100%. It can withhold calculations for incompatible periods,
-mixed units, forecasts, ranges, qualifications and ambiguous inputs. The
-Desk also withholds newly introduced percentages when it cannot establish a
-whole-percent conversion from the original counts. A check on arithmetic
-cannot establish identical populations, accuracy of the underlying records
-or whether a model chose the right passage. Older saved answers stay unchanged.
+rates up to 100%. The arithmetic check can decline incompatible periods,
+mixed units, forecasts, ranges, qualifications or ambiguous inputs. It
+cannot establish that the populations match or that a passage supports
+the answer. A request for a source can produce a direct answer with
+a note that no independent source was checked.
 
-On explicit citation requests with other saved records in context, the
-Desk prompts for independent evidence and withholds a text-only response
-if the model makes no lookup. This guard does not require a saved lookup
-for questions answered via another tool or supplied image.
-A filtered answer names the fields searched and the transcript exclusion,
-so reopening it keeps the original scope without rerunning a search or
-copying private titles. When evidence is missing, a user can reply in the
-same thread with a bare reference code, an exact title or a source excerpt.
-
-For verification questions or when the context lists other saved records,
-the Desk holds model text until it knows whether the round requested
-evidence. This can delay the first visible words. No model is forced to
-request a tool on every question.
+Streaming holds an unfinished word for link and identifier checks and
+suppresses internal source lines. It never waits for a saved lookup to
+approve the prose. A tool preamble stays out of storage. Only the completed
+answer, note and excerpts are saved as one message. Reopening uses the
+stored text and the existing server-issued source receipts. Previous
+answers remain unverified context. Older saved answers stay unchanged.
 
 Replay checks creation, latest revision, evidence time and supplied citation
 publication times against the frozen moment. An unknown offset in a supplied

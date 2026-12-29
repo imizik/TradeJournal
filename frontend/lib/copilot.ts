@@ -81,6 +81,7 @@ export type TurnMetrics = {
 
 export type CopilotEvent =
   | { type: "text"; delta: string }
+  | { type: "draft"; delta: string }
   | { type: "progress"; text: string }
   | ToolEvent
   | ({ type: "proposal" } & Proposal)
@@ -184,6 +185,8 @@ type PassageSource = {
   state: "unchanged" | "changed" | "unavailable"; current_revision: number | null;
 };
 export type LabMessage = { claims?: PassageSource[]; plan_context?: true; exchange_id?: string; role: "user" | "assistant"; content: string; rating?: Rating; savedMetrics?: SavedMetrics; images?: string[]; progress?: string; proposals?: Proposal[]; tools?: ToolEvent[]; error?: { code: string; message: string }; metrics?: TurnMetrics; turnId?: string;
+  /** Words still arriving in this model round. Only the final text belongs to the transcript. */
+  streaming?: string;
   /** The server's id for the evidence this answer read, sent with the next message; never saved. */
   carry?: string };
 
