@@ -869,6 +869,32 @@ def test_unmatched_followup_is_a_note_and_explicit_subjects_stay_in_scope():
     assert "West passed" in answer and east["findings"]["summary"] not in answer
 
 
+@pytest.mark.parametrize("card", ["", "\n\n[Card: trade plan]"])
+def test_bare_followup_searches_for_the_earlier_subject_not_its_own_words(card):
+    symbol = "QTERM"
+    east = _report(symbol, [], title="East audit", summary="East failed.")
+    for n in range(4):
+        _report(symbol, [], title=f"Vendor memo {n}", summary="The vendor is still unpaid. That is true.")
+    saved, _ = _saved_followup(symbol, "Did the East audit pass?", "East failed.", state="ok")
+    ask, reply = saved["transcript"]
+    again = [{"role": "user", "content": "Is that still true?"}, {"role": "assistant", "content": "East failed."}]
+    text = f"SOURCE {east['id']} | SUPPORT | East failed.\nEast still failed."
+    for earlier in ([], again):  # asking twice must not lose the subject
+        thread = dict(saved, transcript=[ask, dict(reply, content=reply["content"] + card), *earlier])
+        shown = _desk_search(tools.saved_research, [("get_saved_research", {"symbol": symbol}), text],
+                             "Is that still true?", symbol=symbol, thread=thread)
+        assert "“East failed.”" in shown and "vendor" not in shown.lower()
+        assert "incomplete" not in shown and "not rechecked" not in shown
+
+
+def test_reading_another_symbol_does_not_count_as_a_recheck():
+    saved, _ = _saved_followup("QMINE", "Which warehouse passed?", "West passed.", state="ok")
+    _report("QNEIGH", [], title="Peer audit", summary="Peer passed.")
+    shown = _desk_search(tools.saved_research, [("get_saved_research", {"symbol": "QNEIGH"}), "West still passes."],
+                         "Still true?", symbol="QMINE", thread=saved)
+    assert "not rechecked" in _unverified(shown, "West still passes.")
+
+
 def test_ordinary_nonresearch_continuation_keeps_its_normal_path():
     fields = inv.InvestigationFields(title="Draft", symbol="QNOTE", transcript=[
         {"role": "user", "content": "Is my draft concise?"}, {"role": "assistant", "content": "Yes."}])

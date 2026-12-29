@@ -1556,8 +1556,10 @@ async def _run_tool(evidence, block: dict, cfg: Settings, turn: dict | None = No
         event["input"] = args
         # Bind retrieval to the foreground request. Never log the question as a tool input.
         if name == "get_saved_research" and turn and turn.get("question") and args["symbol"] == turn["symbol"]:
-            args = {**args, "question": turn["question"]}
-        if name in SAVED_READS and turn and turn.get("prior"):
+            args = {**args, "question": turn.get("lookup") or turn["question"]}
+        # A bare follow-up searches by the question it refers to. The browser's copy of the answer cannot be matched exactly.
+        if name in SAVED_READS and turn and turn.get("prior") and (
+                name != "get_saved_research" or "lookup" not in turn):
             args = {**args, "prior": turn["prior"]}
         data, event["timing"] = await _timed(cfg.tool_timeout_s, copilot_tools.call, evidence, name, args)
         saved_lookup = name == "get_saved_research" and turn is not None and "searches" in turn
@@ -2093,6 +2095,9 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     recheck = False
     if job == copilot_prompt.DESK:
         turn.update(question=history[-1]["content"], symbol=symbol, searches=[])
+        if unnamed:  # "is that still true?" names no subject: search with the last question that does
+            turn["lookup"] = next((m["content"] for m in reversed(history[:-1]) if m["role"] == "user"
+                                   and not copilot_tools.is_saved_recheck(m["content"])), history[-3]["content"])
         if investigation_id and len(messages) >= 3 and history[-2]["role"] == "assistant":
             turn["prior"] = (str(investigation_id), symbol, history[-2]["content"])
             if (symbol and history[-3]["role"] == "user" and copilot_tools.is_saved_recheck(turn["question"])
@@ -2200,7 +2205,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                         lookups = turn["searches"]
                         if recheck and not any(s.get("rechecked_reference") for s in lookups):
                             gap = "Previous source could not be rechecked."
-                        elif unnamed and not saved_read and not gap:
+                        elif unnamed and not gap and not any(symbol in (None, s.get("symbol")) for s in lookups):
                             gap = "Previous source was not rechecked."
                         if wants_source and not gap and not lookups and not ran_all and not searched and not images:
                             gap = "No independent source was checked."
