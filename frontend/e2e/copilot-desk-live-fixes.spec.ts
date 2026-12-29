@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { answerSymbol } from "../lib/desk";
 
 // Fixes from the owner's first evening on the desk with the Robinhood feed on (docs/copilot-lab.md § The desk): the
 // Needs-you strip's higher bar (decisions only, nothing to dismiss, items that clear themselves) on every view that
@@ -214,7 +215,11 @@ test("reopening a failed turn keeps its partial answer and a warning, with no ra
   await expect(talk.getByRole("alert")).toHaveText(["Stopped.", "This answer did not finish."]);
   await expect(talk).not.toContainText("internal");
   const warning = talk.getByRole("alert").last();
-  await warning.scrollIntoViewIfNeeded();
+  // A reader's wheel gesture cancels the desk's pending scrolls on reopen. A scripted scrollIntoView does not.
+  await talk.getByText(QUESTION, { exact: true }).hover();
+  await page.mouse.wheel(0, await talk.evaluate(region => region.scrollHeight));
+  await expect(warning).toBeInViewport();
+  await page.clock.fastForward(2_100); // Past the last scheduled landing at two seconds.
   await expect(warning).toBeInViewport();
   await talk.screenshot({ path: test.info().outputPath("partial-answer.png") });
   await expect(talk.getByLabel("Progress")).toHaveCount(0);
@@ -283,6 +288,44 @@ test("with no row selected the chart follows the ticker the latest answer is abo
   await expect.poll(() => opened.charts.at(-1)).toBe("symbol:IREN");
   await page.getByTestId("desk-book").getByRole("button", { name: /^ORCL / }).click();
   await expect(chart.getByTestId("desk-chart-symbol")).toHaveText("ORCL");
+});
+
+test("Main chat keeps the opening ticker through a prose comparison, save and reload", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const answer = "IREN has the cleaner setup. SMH is stronger on the day, but SMH has no clean entry here.";
+  const primary = row({ key: "watch:IREN", group: "watch", symbol: "IREN", title: "IREN", status: { text: "", tone: "muted" } });
+  const opened = await open(page, { threads: [orcl("matched"), primary], chat: sse([
+    { type: "text", delta: answer },
+    { type: "done", metrics: { backend: "fake", evidence: "fixture", model: "fake-scripted", first_text_ms: 1, total_ms: 2, rounds: 1,
+      tool_calls: [], usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, cost_usd: 0 } },
+  ]) });
+  await page.getByLabel("Message").fill("Compare the two.\nWhich has the cleaner setup?");
+  await page.getByLabel("Message").press("Enter");
+  await expect.poll(() => opened.saved.length).toBe(1);
+  expect(opened.saved[0].transcript[1].content).toBe(answer);
+  const chart = page.getByTestId("desk-chart").getByTestId("desk-chart-symbol");
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    await expect(conversation(page)).toContainText(answer);
+    await expect(conversation(page).getByTestId("copilot-verdict")).toHaveCount(0);
+    await expect(chart).toHaveText("IREN");
+    await expect.poll(() => opened.charts.at(-1)).toBe("symbol:IREN");
+  }
+  await page.getByTestId("desk-book").getByRole("button", { name: /^ORCL / }).click();
+  await expect(chart).toHaveText("ORCL");
+});
+
+test("prose focus respects ambiguity, contracts and the boundary between question and answer", () => {
+  const subject = (question: string, answer: string) => answerSymbol({ question, answer }, ["IREN", "ORCL"]);
+  expect(subject("Which one?", "**IREN** held 24.50. SMH fell, and SMH still lags.")).toBe("IREN");
+  expect(subject("Which one?", "IREN trails SMH. SMH has the volume.")).toBe("SMH");
+  expect(subject("How is iren?", "SMH is mixed. IREN held and IREN leads.")).toBe("IREN");
+  const comparison = "IREN has the cleaner setup. ORCL 50C is too expensive for the same horizon.";
+  for (const lead of ["", "Verdict: Wait — "]) expect(subject("Which one?", lead + comparison)).toBe("IREN");
+  expect(subject("Look at ORCL 12/18 50C", "SMH is flat. The quote is old.")).toBe("ORCL");
+  expect(subject("Which one?", "I need the latest quote. IREN 50C is stale.")).toBe("IREN");
+  expect(subject("Earlier you wrote:\nVerdict: Wait — ORCL was early.", "Verdict: Focus — IREN held.")).toBe("IREN");
+  expect(subject("Anything?", "FOMO is a bad reason. No fresh quote.")).toBeNull();
 });
 
 test("an answer with no clear subject leaves the chart on the market", async ({ page }) => {

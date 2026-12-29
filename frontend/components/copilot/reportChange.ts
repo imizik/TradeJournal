@@ -51,6 +51,25 @@ export function newPassages(latest: Version, entries: Passage[]) {
     samePassage(p, old) || (p.pin.record_id === old.pin.record_id && p.pin.revision === old.pin.revision && p.words === old.words)));
 }
 
+/** Adjacent record revisions are useful context, never proof of supersession.
+ * Do not select by import time, similar wording or a later assistant's interpretation. */
+export function precedingRevision(entries: Passage[], id: string, revision: number) {
+  const hits = entries.filter(p => p.pin.record_id === id && p.pin.revision === revision - 1 && !!p.turn);
+  return hits.length && hits.every(p => p.words === hits[0].words) ? hits[0] : undefined;
+}
+
+export function comparisonContext(saved: Passage, added: Passage, entries: Passage[]) {
+  if (added.pin.kind === "ambiguous") {
+    const others = entries.filter(p => p.turn === added.turn && p.pin.kind === "ambiguous" &&
+      p.pin.record_id !== added.pin.record_id);
+    if (others.length === 1) return others[0];
+  }
+  if (saved.pin.record_id === added.pin.record_id && saved.pin.revision + 1 < added.pin.revision) {
+    const earlier = precedingRevision(entries, added.pin.record_id, added.pin.revision);
+    if (earlier && earlier.answer < added.answer) return earlier;
+  }
+}
+
 export function reportChange(prior: Passage, added: Passage, loaded: Passage[], different: boolean) {
   const a = observation(prior), b = observation(added);
   const dates = [a.date || "unknown", b.date || "unknown"].join(" / ");
