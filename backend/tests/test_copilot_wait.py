@@ -248,7 +248,7 @@ def test_each_question_reads_only_what_it_needs_first():
     for question, want in (("Why did NBIS drop when SPY is up?", BOTH), ("what's going on here", BOTH), ("why is nbis down", BOTH),
                            ("why did it drop below VWAP", BOTH), ("any news? it's down 8%", BOTH), ("any news on this dump", BOTH),
                            ("news? should i bail", BOTH), ("what caused the drop", BOTH), ("why so weak", BOTH),
-                           ("any news?", BOTH), ("any catalysts this week", BOTH), ("is the news priced in", BOTH),
+                           ("any news?", BOTH), ("any catalysts this week", BOTH), ("is the news priced in", BOTH), ("is it priced in", BOTH), ("heard a rumour on this", BOTH),
                            ("should i hold this into the close", SHEET), ("cut or add?", SHEET), ("what am i missing", SHEET),
                            ("what's the read", SHEET), ("is this a good entry", SHEET), ("do I sell NBIS here", SHEET),
                            ("should i average down", SHEET), ("take profits?", SHEET),

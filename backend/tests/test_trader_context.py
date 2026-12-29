@@ -306,3 +306,22 @@ def test_the_rule_for_a_gone_plan_exit_reaches_the_desk_and_the_phone():
         assert any("plan exit that has gone comes next" in " ".join(text.split()) for jobs, text in copilot_prompt.RULES if job in jobs)
     from app.ai.copilot_context import PLAN_EXIT
     assert PLAN_EXIT["broken"].startswith("BROKEN") and PLAN_EXIT["hit"].startswith("BROKEN") and "BROKEN" not in PLAN_EXIT["past"]
+
+
+def test_a_broken_exit_that_he_re_arms_is_still_his_and_still_broken(db, monkeypatch):  # noqa: F811
+    trade = _open_call(db)
+    level = _card(db, trade)
+    level.generation, level.direction = 2, "up"  # what re-arming a 97 exit does with the price at 95
+    db.add(level)
+    db.commit()
+    assert _exit_line(db, monkeypatch, 94.0).startswith("BROKEN")
+
+
+@pytest.mark.parametrize("side", ["buy_puts", "sell_calls"])
+def test_a_short_plans_exit_is_a_rise_to_it(db, side):  # noqa: F811
+    trade = _open_call(db)
+    _card(db, trade, price=105.0, side=side, linked=False)
+    capture = db.exec(select(TradeCapture)).one()
+    thesis = trader_context._capture_thesis(db, trade, capture)
+    assert thesis["direction"] == "short"
+    assert trader_context.plan_exit(thesis, 106.0, trade.opened_at) == "broken" and trader_context.plan_exit(thesis, 101.0, trade.opened_at) is None

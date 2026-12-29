@@ -230,8 +230,10 @@ def _capture_thesis(db: Session, trade, capture) -> dict:
             stop = stop or found["stop"]
     if stop is None and capture.client_id:
         stop = db.exec(select(PlanTimeStop).where(PlanTimeStop.client_id == capture.client_id)).first()
-    if invalidation is not None and invalidation.direction == ("up" if direction == "long" else "down"):
-        invalidation = None  # armed the other way: a long's exit is a fall to it, a short's a rise
+    if invalidation is not None and invalidation.generation == 1 and invalidation.direction == ("up" if direction == "long" else "down"):
+        # Armed the other way, so another plan's: a long's exit is a fall to it, a short's a rise. Only as first armed:
+        # re-arming his own level after it broke points it back up.
+        invalidation = None
     text = copilot_plans._thesis(capture.note) if card else None
     text = text or capture.wording or capture.transcript_text or capture.note
     # A desk note (anchored in a trade's fill) belongs to the trade it was written on, not wherever the plan is linked
