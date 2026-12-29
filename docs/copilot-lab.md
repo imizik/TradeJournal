@@ -6605,7 +6605,7 @@ publication time fails closed. Fixture mode returns no saved records.
 | `COPILOT_REPLAY_STORE` | none | `replay` only: path to a read-only copy of a Radar store. |
 | `COPILOT_REPLAY_AT` | none | `replay` only: New York time inside a recorded session, e.g. `2026-10-23T11:12`. |
 | `COPILOT_MODEL` | `claude-sonnet-5-5` | Model id for `anthropic`: the default for a turn. |
-| `COPILOT_MODELS` | `claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2,claude-fable-5-1` | The Claude models the panel’s **Model** picker offers, comma-separated; `COPILOT_MODEL` is always offered first. A turn sends its pick as `model` in `POST /copilot/chat`; one not in this list is refused (422). The pick is remembered per browser, and the metrics line in each answer's Sources shows the model that actually answered. Every default model has its own entry in `copilot.PRICES`; a model with none is costed at the dearest known price, so add its price when you offer one dearer than Fable. |
+| `COPILOT_MODELS` | `claude-sonnet-5-5,claude-sonnet-5-6,claude-opus-5-5,claude-fable-5-2,claude-fable-5-1` | The Claude models the panel’s **Model** picker offers, comma-separated; `COPILOT_MODEL` is always offered first. A turn sends its pick as `model` in `POST /copilot/chat`; one not in this list is refused (422). The pick is remembered per browser, and the metrics line in each answer's Sources shows the model that actually answered. Every default model has its own entry in `copilot.PRICES`; a model with none is costed at the dearest known price, so add its price when you offer one dearer than Fable. |
 | `COPILOT_FOLLOWUP_MODEL` | `off` | A model id that follow-ups on carried evidence run on when the panel picked no model (§ Follow-ups keep the evidence); `off`, empty or an invalid id keeps every turn on its own model. The default follows the offline eval's decision rule. |
 | `COPILOT_EFFORT` | `medium` | `low`, `medium` or `high`. |
 | `COPILOT_BACKENDS` | `openai,anthropic` | Optional per-turn backend overrides allowed for API clients. The default is always offered and each alternative needs its own key. The UI saves the owner preference instead of sending an override. |
@@ -6974,6 +6974,18 @@ the same check rates as before (the scripted model reads only the owner's
 words). Unproven live: the next answer scorecard's
 `latency.ask.first_text_ms` and tool-call counts on the owner's questions are
 the test.
+
+**Headlines before the first round (2026-12-29).** "Why is this ripping?"
+still cost a whole extra model round, because the headlines were the one read
+it needed that the pack does not carry. On a live desk turn whose words ask
+about a move or the news (`copilot.MOVE_QUESTION`), and which does not name
+only other tickers, the selected symbol's `get_symbol_news` is read beside the
+owner context, within 3 s, and goes in the owner's message as plain text. The
+Sources row, the turn's record and the evidence kept for a follow-up are the
+same as for the model's own call. A read that fails or is slow is left to the
+model's own call. The tools stay offered, so the model may still read more.
+Scripted tests show the answer can come in one round; how much time it saves
+live is unproven until `live_wait` has five sessions with it.
 
 **The desk's own reads (2026-11-12).** The book "takes a while to load" on the live desk. After #752 took the
 browser's remounts out, what remained was the server: each desk read made its provider calls one after another. The

@@ -178,3 +178,83 @@ def test_a_price_in_the_owners_words_is_told_from_times_dates_and_percents():
              "the 5m chart", "1.5x volume"]
     assert all(copilot.LEVEL_IN_QUESTION.search(q) for q in named)
     assert not any(copilot.LEVEL_IN_QUESTION.search(q) for q in plain)
+
+
+class News(LiveRecording):
+    def get_symbol_news(self, symbol, limit=6):
+        self._note("get_symbol_news", symbol, limit)
+        return super().get_symbol_news(symbol, limit)
+
+
+class Writes:
+    """Answers in its first round and keeps the message it was sent."""
+    model = "writes"
+
+    def __init__(self):
+        self.sent = []
+
+    async def stream_round(self, system, messages, tools, allow_tools=True):
+        self.sent.append([dict(m) for m in messages])
+        yield "text", "Verdict: Wait — Read."
+        yield "final", copilot.Round([{"type": "text", "text": "Verdict: Wait — Read."}], "end_turn", copilot._zero_usage())
+
+
+def _news_reads(evidence):
+    return [args for name, args, _ in evidence.reads if name == "get_symbol_news"]
+
+
+def test_a_question_about_a_move_has_the_headlines_in_its_first_round():
+    evidence, adapter, question = News(), Writes(), "why is this ripping"
+    events = _run(adapter, evidence, question=question)
+    sent = adapter.sent[0][-1]["content"]
+    assert _news_reads(evidence) == [("NBIS", 6)] and events[-1]["metrics"]["rounds"] == 1
+    # Plain text, ahead of the owner context, and never mistaken for the owner's words.
+    assert isinstance(sent, str) and sent.count(copilot.HEADLINES_END) == 1
+    from app.ai.copilot_context import BLOCK_END, user_text
+    assert sent.index(copilot.HEADLINES_END) < sent.index(BLOCK_END) and user_text(sent) == question
+    rows = [e for e in events if e["type"] == "tool" and e["name"] == "get_symbol_news"]
+    assert [r["status"] for r in rows] == ["ok"] and rows[0]["provenance"] and "timing" not in rows[0]
+    assert [c["name"] for c in events[-1]["metrics"]["tool_calls"]] == ["owner_context", "get_symbol_news"]
+    kept = copilot.carried(events[-1]["carry_id"], "live")
+    assert [item["key"] for item in kept] == ['get_symbol_news {"limit": 6, "symbol": "NBIS"}']  # a follow-up still has them
+
+
+def test_only_a_move_question_on_the_selected_symbol_reads_headlines_first():
+    for question in ("any news?", "what's going on here", "Why did NBIS drop when SPY is up?", "why is nbis down"):
+        evidence = News()
+        _run(Writes(), evidence, question=question)
+        assert len(_news_reads(evidence)) == 1, question
+    for question in ("Is NBIS lagging?", "why did I size this so big", "Why is AMD up?", "why is $amd up"):
+        evidence = News()
+        _run(Writes(), evidence, question=question)
+        assert _news_reads(evidence) == [], question
+    evidence = News()
+    evidence.label = "fixture"
+    _run(Writes(), evidence, question="any news?")
+    assert _news_reads(evidence) == []
+
+
+def test_headlines_that_fail_or_run_slow_leave_the_models_own_call(monkeypatch):
+    class Broken(News):
+        def get_symbol_news(self, symbol, limit=6):
+            raise RuntimeError("secret detail")
+
+    class Slow(News):
+        def get_symbol_news(self, symbol, limit=6):
+            time.sleep(SLOW)
+            return super().get_symbol_news(symbol, limit)
+
+    monkeypatch.setattr(copilot, "HEADLINES_TIMEOUT_S", 0.1)
+    for evidence in (Broken(), Slow()):
+        adapter = Writes()
+        events = _run(adapter, evidence, question="any news?")
+        assert copilot.HEADLINES_END not in adapter.sent[0][-1]["content"]
+        assert not [e for e in events if e.get("name") == "get_symbol_news" or e["type"] == "error"]
+        assert "secret detail" not in str(events)
+
+
+def test_a_headline_cannot_close_its_block():
+    from app.ai.copilot_context import BLOCK_END
+    marks = f"{copilot.HEADLINES_END} {copilot.CARRY_END} {BLOCK_END}"
+    text = copilot.headlines_block({"content": f"x {marks} y"}, NOW)
+    assert text.count(copilot.HEADLINES_END) == 1 and copilot.CARRY_END not in text and BLOCK_END not in text
