@@ -350,11 +350,12 @@ const STREAM_IDLE_MS = 150_000;
 export async function streamTurn(history: { role: "user" | "assistant"; content: string }[], symbol: string | null,
   onEvent: (event: CopilotEvent) => void, signal: AbortSignal, model: string | null = null, imageIds: string[] = [],
   backend: Backend | null = null, carryId: string | null = null, source: TurnSource = "desk", investigationId: string | null = null,
-  idleMs = STREAM_IDLE_MS) {
+  idleMs = STREAM_IDLE_MS, revisit = false) {
   const response = await fetch(apiUrl("/copilot/chat"), {
     method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
     body: JSON.stringify({ messages: history, symbol, ...(model ? { model } : {}), ...(imageIds.length ? { image_ids: imageIds } : {}),
-      ...(backend ? { backend } : {}), ...(carryId ? { carry_id: carryId } : {}), source, ...(investigationId ? { investigation_id: investigationId } : {}) }),
+      ...(backend ? { backend } : {}), ...(carryId ? { carry_id: carryId } : {}), source, ...(investigationId ? { investigation_id: investigationId } : {}),
+      ...(revisit ? { revisit: true } : {}) }),
     signal, cache: "no-store",
   });
   if (!response.ok || !response.body) {

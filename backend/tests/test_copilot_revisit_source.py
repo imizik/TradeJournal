@@ -30,6 +30,10 @@ CITE = dict(url="https://example.org/r2", publisher="Lab", published_at="2027-06
     ("K-21 received 17 devices.", {}, None),
     ("Updated K-21 received 17 devices. Release R-24.", {}, None),
     ("K-12 received 14 devices.", {}, None),
+    ("K-21 received 17 devices. B-45 received 14 devices.", {}, None),
+    ("K-21 received 17 devices in 3 shipments.", {}, None),
+    ("K-21 received 14 packages.", {}, None),
+    ("K-21 received 17 devices. Published 14 hours ago.", {}, None),
     (NEW, {"publisher": None}, None),
     (NEW, {"published_at": "2027-06-25"}, None),
     (NEW, {"published_at": "2027-06-26T14:50:00Z"}, None),
@@ -47,3 +51,17 @@ def test_first_inquiry_teaches_the_desk_to_confirm_or_challenge():
     assert "primary record" in desk and "reprint" in desk and "explicit corrections" in desk
     assert "when the premise holds" in desk and "name the missing check" in desk
     assert any(t["name"] == "get_saved_research" for t in copilot_prompt.TOOLS[copilot_prompt.DESK])
+
+
+def test_a_dated_first_count_and_signed_revision_are_distinct_developments():
+    def change(old, new):
+        value = {"findings": {"summary": new, "citations": [CITE]}}
+        return _changed_reference("- “" + old + "” https://example.org/r1", value, datetime(2027, 6, 25, 10, 0))
+    assignment = "Lab handles K-21. The June 23 signed register is outstanding."
+    first = "K-21 had 23 acceptances out of 24 units by 09:00."
+    amended = "Correction to K-21. At 09:00 the final count was 19 acceptances out of 24. Four went to K-12."
+    assert change(assignment, first) == "K-21"
+    assert change(first, amended) == "K-21"
+    assert change(first, amended.replace("of 24", "of 36")) is None
+    assert change(first, "K-21. N-11 had 9 acceptances of 24.") is None
+    assert change(first, first + " K-21 repeated a later count of 22 acceptances out of 24.") is None

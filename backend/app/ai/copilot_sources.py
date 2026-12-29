@@ -40,6 +40,8 @@ _INTERNAL = re.compile(r"^[*#>~`]*(?:SOURCE|NEED_SOURCE|CHECK)\b")
 _LIST_PREFIX = re.compile(r"(?:(?:[-+*#>]+|\d+[.)])[ \t]+)+")
 # Same narrow amendment signal previously used for a saved correction receipt.
 _AMENDMENT = re.compile(r"\b(?:supersed|replac|void|overturn|errat|amend|retract)", re.I)
+# A notice can be worth showing even when it cannot establish a replacement.
+_POSSIBLE_CHANGE = re.compile(r"\b(?:corrections?|corrected|corrects|withdrawn|revised|restated)\b", re.I)
 _UNSAFE = re.compile(r"(?i:https?:|www\.|mailto:|javascript:|data:text/|\]\(|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})"
                      r"|<[/!a-zA-Z]|[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]")
 _NUMBER = re.compile(r"(?<!\w)[+-]?[$€£]?\d+(?:[,.]\d+)*(?:%|[ \t]+per ?cent\b|[kKmMbBtT]\b)?", re.I)
@@ -140,6 +142,29 @@ def _scope(search: dict) -> str:
     return ""
 
 
+def current_report(searches: list[dict], symbol: str | None, verified_question: str, records: set[str] | None) -> bool:
+    """A prior evidence receipt, a title, or a different reference isn't a current report."""
+    codes = copilot_tools._reference_codes(verified_question)
+    covered = set()
+    for search in searches:
+        if (not symbol or search.get("symbol") != symbol or search.get("state") != "ok"
+                or search.get("issue") or search.get("more_exist")):
+            continue
+        for row in search.get("items", []):
+            if row.get("source") != "research_job" or row.get("incomplete_fields") or not row.get("revision"):
+                continue
+            excerpt = " ".join(fields(row))
+            if excerpt and records:
+                covered.add(row.get("id"))
+            elif excerpt and len(codes) == 1 and codes <= copilot_tools._reference_codes(excerpt):
+                return True
+    return bool(records and records <= covered)
+
+
+def _safe_reference(url: str | None) -> bool:
+    return bool(re.fullmatch(r"https://[A-Za-z0-9.-]+(?:/[^\s?#@\\<>()\[\]]*)?", url or ""))
+
+
 def _source_time(value) -> str | None:
     """Preserve only validated instants. Never infer publication from a save date."""
     try:
@@ -152,7 +177,8 @@ def _source_time(value) -> str | None:
 
 
 def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, *, gap: str = "",
-           question: str = "", as_of: datetime | None = None) -> str:
+           question: str = "", as_of: datetime | None = None, prior_reports: set[str] | None = None,
+           prior_question: str = "") -> str:
     """Keep one answer. Match each citation independently, and pin only the rendered evidence lines."""
     body = draft.text.strip()
     # Prefer an incomplete result over a routine filter notice, independent of tool completion order.
@@ -205,6 +231,21 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
     related = [k for k, r in rows.items() if k not in roles and k not in rejected and k not in changed
                and r.get("source") == "research_job"
                and codes.intersection(copilot_tools._reference_codes(" ".join(fields(r))))]
+    # A writer may cite nothing, even when an explicit amendment was delivered.
+    # Only display a companion tied to the verified previous exchange. Never
+    # issue a second search or turn a rejected header back into a valid citation.
+    omitted = set()
+    if prior_reports is not None:
+        anchors = copilot_tools._reference_codes(prior_question)
+        for key, row in rows.items():
+            if key in roles or key in rejected or key in changed or row.get("source") != "research_job":
+                continue
+            text = " ".join(fields(row))
+            same_code = len(anchors) == 1 and anchors <= copilot_tools._reference_codes(text)
+            if (key in prior_reports or same_code) and (_AMENDMENT.search(text) or _POSSIBLE_CHANGE.search(text)):
+                omitted.add(key)
+                if key not in related:
+                    related.append(key)
     for key in related:
         roles[key] = {"RELATED"}
     lines, matched = [], []
@@ -219,7 +260,7 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
             invalid = True
             continue
         urls = {c["url"] for c in (row.get("findings") or {}).get("citations", [])
-                if re.fullmatch(r"https://[A-Za-z0-9.-]+(?:/[^\s?#@\\<>()\[\]]*)?", c.get("url") or "")}
+                if _safe_reference(c.get("url"))}
         report = row.get("source") == "research_job"
         label = "" if report else "Prior belief: " if row.get("source") == "copilot" else "Imported research: "
         line = "- " + label + " ".join(f"“{p}”" for p in group)
@@ -260,13 +301,18 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
         elif invalid or gap or any(s.get("items") or s.get("issue") or s.get("state") != "ok" for s in searches):
             notes.append("No verified passage from saved research.")
     elif rendered_related:
-        notes.append("Also showing a related report the answer omitted.")
+        notes.append("Possible correction omitted from the answer. Check the cited passage." if
+                     any(pin["record_id"] in omitted for pin in pins) else
+                     "Also showing a related report the answer omitted.")
     elif comparison and len(lines) == 2:
         notes.append(comparison)
     elif any("CONFLICT" in kinds for kinds in roles.values()):
         notes.append("Comparison unresolved.")
     elif any("GAP" in kinds for kinds in roles.values()):
-        notes.append("These passages are insufficient support.")
+        if any(kinds in ({"SUPPORT"}, {"CORRECT"}) for kinds in roles.values()):
+            notes.append("Passages marked insufficient are context only. Check each claim against its source.")
+        else:
+            notes.append("These passages are insufficient support.")
     elif len(roles) == 1 and len(matched) == 1 and list(roles.values()) == [{"SUPPORT"}]:
         # Keep independent, narrow arithmetic checks as annotations. Never substitute them for the prose.
         check = (_minimum_overlap(matched[0], body) or _saved_rate_change(matched[0])
@@ -446,7 +492,7 @@ def _figure_check(row: dict, field: str, body: str, check: str | None) -> tuple[
             if source[i] != claim[i]:
                 return f"Check the {label}. The answer differs from the quoted report.", False
     citations = (row.get("findings") or {}).get("citations", [])
-    if len(citations) != 1 or not re.fullmatch(r"https://[^\s?#@\\<>()\[\]]+", citations[0].get("url") or ""):
+    if len(citations) != 1 or not _safe_reference(citations[0].get("url")):
         return None, False
     try:
         date = datetime.fromisoformat(citations[0].get("published_at") or "").date().isoformat()

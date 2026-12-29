@@ -11,7 +11,7 @@ from app.ai import copilot, copilot_tools
 from app.ai.copilot_fixture import FixtureEvidence
 from app.engine import copilot_investigations as inv
 from tests.test_copilot import _cfg
-from tests.test_copilot_answer_continuity import exchange
+from tests.test_copilot_answer_continuity import exchange, report
 
 ASK = "What changed since we last looked?"
 
@@ -37,10 +37,10 @@ class Reader(FixtureEvidence):
         return copilot_tools.investigation_changes(investigation_id, prior=prior)
 
 
-def _run(reader, history, key, symbol, adapter):
+def _run(reader, history, key, symbol, adapter, *, text=ASK, **kwargs):
     async def collect():
-        return [e async for e in copilot.run_turn([*history, {"role": "user", "content": ASK}], symbol, _cfg(),
-                                                  adapter, reader, datetime.now(UTC), investigation_id=key)]
+        return [e async for e in copilot.run_turn([*history, {"role": "user", "content": text}], symbol, _cfg(),
+                                                  adapter, reader, datetime.now(UTC), investigation_id=key, **kwargs)]
 
     events = asyncio.run(collect())
     assert events[-1]["type"] == "done" and not any(e["type"] == "error" for e in events)
@@ -100,3 +100,80 @@ def test_concurrent_change_cannot_supply_the_old_answers_sources():
     result = copilot_tools.investigation_changes(saved["id"], prior=prior)
     assert result["state"] == "partial" and "changed" in result["reason"]
     assert "previous_answer" not in result and "Changed title" not in str(result)
+
+
+@pytest.mark.parametrize("status", ["unavailable", "partial", "stale", None, "ok"])
+def test_previous_receipt_is_not_a_fresh_read(status):
+    saved = _thread()
+    refs = saved["evidence"]
+    refs[0].update(state=status)
+    saved = inv.update(saved["id"], inv.InvestigationFields(title="Read check", symbol="XREV",
+                       transcript=saved["transcript"], evidence=refs), saved["revision"])
+    answer, _, _ = exchange("XREV", ASK, "The count still holds.", thread=saved["id"],
+                             history=saved["transcript"], calls=[("get_investigation_changes",
+                                                                 {"investigation_id": saved["id"]})])
+    assert "current report" in answer and ("prior sources" in answer) == (status != "ok")
+
+
+def test_generic_revisit_retrieves_old_relevant_correction_among_newer_distractions():
+    symbol = "X" + uuid.uuid4().hex[:7].upper()
+    original = "K-21 received 17 devices."
+    correction = "Corrected K-21 received 14 devices."
+    report(symbol, original, title="K-21 register", days=8)
+    report(symbol, correction, title="K-21 correction", days=7)
+    for i in range(4):
+        report(symbol, "Unrelated lot B-45. OTHER_CANARY", title="What changed since last time?", days=i + 1)
+    saved = inv.create(inv.InvestigationFields(title="Receipts", symbol=symbol,
+        transcript=[{"role": "user", "content": "How many K-21 devices?"},
+                    {"role": "assistant", "content": original}],
+        evidence=[{"message": 1, "tool": "get_saved_research", "kind": "saved", "state": "ok"}]))
+    answer, inputs, _ = exchange(symbol, ASK, "I need to check the issuer.", thread=saved["id"],
+        history=saved["transcript"], calls=[("get_investigation_changes", {"investigation_id": saved["id"]}),
+                                           ("get_saved_research", {"symbol": symbol})])
+    assert correction in inputs[-1] and "OTHER_CANARY" not in inputs[-1]
+    assert "prior sources" not in answer.lower()
+
+
+def test_an_edited_revisit_cannot_skip_saved_exchange_validation():
+    saved = _thread()
+    history = saved["transcript"]
+    history[-1]["content"] = "Edited outside the active conversation."
+    reader = Reader()
+    text = _run(reader, history, saved["id"], "XREV", object(),
+                text="What changed since we last looked, especially corrections?", revisit=True)
+    assert reader.reads == [] and "Which saved" in text
+
+
+@pytest.mark.parametrize("correction", [
+    "The signed amendment replaces the K-21 count with 92 devices.",
+    "The lab corrected K-21 to 92 devices.",
+])
+def test_model_cannot_make_an_omitted_correction_disappear(correction):
+    symbol = "X" + uuid.uuid4().hex[:7].upper()
+    original = "K-21 received 96 devices."
+    past = report(symbol, original, title="K-21 register")
+    report(symbol, correction, title="K-21 revision")
+    saved = inv.create(inv.InvestigationFields(title="Question", symbol=symbol,
+        transcript=[{"role": "user", "content": "What happened to K-21?"},
+                    {"role": "assistant", "content": original}],
+        evidence=[{"message": 1, "tool": "get_saved_research", "kind": "saved", "state": "ok"}]))
+    for header in ("", f"SOURCE {past} | SUPPORT | {original}\n"):
+        answer, _, _ = exchange(symbol, ASK, header + "Holds. The count is 96.", thread=saved["id"],
+            history=saved["transcript"], calls=[("get_investigation_changes", {"investigation_id": saved["id"]}),
+                                               ("get_saved_research", {"symbol": symbol})])
+        assert answer.startswith("Holds.") and "omitted" in answer
+        assert correction in answer and "Reported in" not in answer
+
+
+def test_context_only_citation_does_not_negate_the_deciding_passage():
+    symbol = "X" + uuid.uuid4().hex[:7].upper()
+    register = "K-21 received 96 devices."
+    sent = "K-21 dispatched 98 devices."
+    first = report(symbol, register)
+    second = report(symbol, sent)
+    answer, _, _ = exchange(symbol, "How many for K-21?",
+        f"SOURCE {first} | SUPPORT | {register}\nSOURCE {second} | GAP | {sent}\n96 received. 98 is the dispatch count.",
+        calls=[("get_saved_research", {"symbol": symbol})])
+    assert register in answer and sent in answer
+    assert "These passages are insufficient support." not in answer
+    assert "context only" in answer.lower() and "Interpretation unverified" in answer

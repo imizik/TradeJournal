@@ -4510,17 +4510,23 @@ information already seen. The same browser-profile privacy limits apply.
 ## What changed?
 
 A reopened investigation, from the desk's thread list or from an alert's
-`?investigation=<id>` link, offers **What changed?**. One tap sends one
-turn asking “What changed since we last looked?” The selected conversation ID
-travels in the request, outside the message. Opening a link never sends a turn.
-The suggestion is editable. A legacy thesis link keeps its quoted headline
+`?investigation=<id>` link, offers **What changed?**. This prepares the
+editable question “What changed since we last looked?” without replacing a
+custom draft. Only sending it starts a turn. The selected conversation ID
+and recheck request travel outside the message. Editing the suggestion
+keeps the recheck after a reload. Clear it or use **Ask separately** to
+start a separate question. A legacy thesis link keeps its quoted headline
 beside the composer, outside the question. A mismatched instruction does not
 prefill the composer.
 
 For this suggestion the Desk matches the subject, final saved question and
 unique answer before reading context. A mismatch asks for the original question
-without running the writer. The turn requests a check of the active conversation
-and flags missing prior sources under the answer. The read uses:
+without running the writer. The turn asks the writer to check both the
+active conversation and the current records. A previous lookup receipt
+cannot confirm the current report. The evidence note flags missing reads.
+An omitted possible correction tied to the prior report or its one reference
+can appear as related evidence from the results already in hand. A writer
+can still ignore it or give a wrong conclusion. The read uses:
 
 - `get_investigation_changes(investigation_id)` (read-only, provenance
   `saved`). It returns:
@@ -6538,27 +6544,31 @@ The existing **Save in browser** action appends the version. **Track a
 question** separately adds a specific question to the local library.
 
 **Compare with v1** opens the new evidence check on the latest answer.
-For a single original passage it can put an adjacent cited record revision
-or the other side of a two-source disagreement beside the selected passage.
-Saving explicitly adds the displayed pair and a reason to the next version.
-The original and its evidence remain available. A later record revision is
-not proof of a publisher correction. A tracked disagreement stays open.
+The answer uses the wording in the chat. Edits to a saved condition stay
+local. The last saved decision stays in place until you choose what to do
+about new evidence. For one original passage the comparison can also show
+an intervening revision or both sides of a two-source disagreement.
+Saving appends the displayed evidence and your reason to a new version.
+The original and its evidence remain available. A later record revision
+alone does not prove a publisher correction. A tracked disagreement stays open.
 
 **Compare my note** checks only the current tracked version here in this
 browser. A possible match needs the same single reference in the claim and
 in both revisions of one record, plus distinct words from both passages
 in the note. That is a wording cue, never a judgment about the owner. A
 stopped, resolved or superseded question cannot supply the note. The
-comparison sends nothing to the model, chat or review download. An explicit
-question export includes the question's own history.
+comparison sends nothing to the model, chat or review download. Open
+**Track a question** in review history to read a note the wording check
+misses. An explicit question export includes the question's own history.
 
 In a **fake writer and fixture evidence** session only, a tracked version
 can opt into **Flag source changes on reopen**. The usual chat read checks
 its already cited records for a changed quantity and reference with a dated
-source. A visible hint is acknowledged locally by version, record and
-revision. Only opening its details reads that cited record. A mismatch
-requires reopening. This limited simulation neither discovers outside events
-nor starts a background check. It cannot establish that the change settles
+source. Only opening its details reads that cited record. Closing the
+verified details or choosing **Dismiss** acknowledges the hint locally by
+version, record and revision. Scrolling past it or a failed read leaves it
+pending. The simulation misses new documents, wording and timing changes.
+It starts no background check. It cannot establish that the change settles
 the claim.
 
 **Revisit review → Check new evidence** compares one saved passage with

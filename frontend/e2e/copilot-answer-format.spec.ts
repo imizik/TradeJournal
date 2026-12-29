@@ -1527,3 +1527,105 @@ test("a note needs the saved event and version, and comparison never fills a mis
   expect(comparisonContext(first, last, [first, last])).toBeUndefined();
   expect(comparisonContext(first, last, [first, middle, passage(2, "replaced"), last])).toBeUndefined();
 });
+
+test("a new answer cannot silently roll a private decision forward after a correction", async ({ page }) => {
+  const owner = "I need 95 or more for S-91.";
+  const chat = "Is 90 enough for S-91?";
+  const first = "S-91 received 96 devices.";
+  const corrected = "S-91 actually received 92 devices.";
+  const last = "S-91 received 92 devices. No further corrections.";
+  const pair = (n: number, excerpt: string) => [
+    { role: "user", content: n === 1 ? chat : "Does this still hold?" },
+    { role: "assistant", content: (n === 1 ? "Initial count." : "Holds based on the chat threshold.") + "\n- “" + excerpt + "” https://example.org/d/" + n,
+      metrics: { turn_id: "answer-" + n }, claims: [{ record_id: NEW, revision: n, line: 1,
+        kind: n === 2 ? "correction" : "quoted", state: "unchanged", current_revision: n }] },
+  ];
+  const saved = record({ symbol: "ELMW", transcript: pair(1, first), evidence: [{ message: 1, tool: "get_saved_research", state: "ok" }] });
+  const seen = await lab(page, "/copilot-lab?investigation=" + INV, saved);
+  const review = page.getByRole("dialog", { name: "Compare saved passages" });
+  const talk = conversation(page);
+  await talk.getByText("Save my condition").click();
+  await review.getByLabel("My working claim").fill(owner);
+  await review.getByRole("button", { name: "Save in browser" }).click();
+  await review.getByRole("button", { name: "Close" }).click();
+  for (const n of [2, 3]) {
+    Object.assign(saved, { revision: n, transcript: [...pair(1, first), ...pair(2, corrected), ...(n === 3 ? pair(3, last) : [])],
+      evidence: [1, 3, 5].slice(0, n).map(message => ({ message, tool: "get_saved_research", state: "ok" })) });
+    await page.reload();
+    await expect(talk.getByText(/Holds based on the chat threshold/).last()).toBeVisible();
+    await expect(talk.getByText(/Answers use the chat wording/)).toBeVisible({ timeout: 4000 });
+    await expect(talk.getByText(/New evidence to review/)).toBeVisible();
+    await talk.getByText("Compare with v1").click();
+    await expect(review.getByRole("paragraph").filter({ hasText: owner })).toBeVisible();
+    await expect(review.getByLabel("Keep or edit my claim")).toHaveValue(owner);
+    await expect(review.getByText(first, { exact: false })).toBeVisible();
+    await expect(review.getByText(corrected, { exact: false })).toBeVisible();
+    if (n === 3) await expect(review.getByText(last, { exact: false })).toBeVisible();
+    await review.getByRole("button", { name: "Close" }).click();
+    await expect(talk.getByText(/New evidence to review/)).toBeVisible();
+  }
+  expect(seen).toEqual({ chats: [], posts: [], puts: [] });
+});
+
+test("simulated source flags need local consent, a deliberate read and the exact revision", async ({ page }) => {
+  const pin = { record_id: NEW, revision: 1, kind: "quoted", line: 0, state: "unchanged", current_revision: 1 };
+  const saved = record({ symbol: "QMUS", transcript: [
+    { role: "user", content: "I need 20 objects received for K-21." },
+    { role: "assistant", content: "- “K-21 received 17 devices.” https://example.org/a",
+      metrics: { turn_id: "museum-1" }, claims: [pin] },
+  ], evidence: [{ message: 1, tool: "get_saved_research", state: "ok" }] });
+  const seen = await lab(page, "/copilot-lab?investigation=" + INV, saved);
+  const review = page.getByRole("dialog", { name: "Compare saved passages" });
+  const track = page.getByRole("dialog", { name: "Track a question" });
+  const talk = conversation(page);
+  await talk.getByText("Save my condition").click();
+  await review.getByLabel("What would change my mind?").fill("Did K-21 qualify?");
+  await review.getByRole("button", { name: "Save in browser" }).click();
+  await review.getByRole("button", { name: "Track a question" }).click();
+  await track.getByRole("button", { name: "Track in library" }).click();
+  await expect(track.getByRole("status")).toContainText("Saved in this browser");
+  await track.getByRole("button", { name: "Close" }).click();
+  await review.getByRole("button", { name: "Close" }).click();
+  Object.assign(pin, { state: "changed", current_revision: 2, changed_reference: "K-21" });
+  let reads = 0;
+  await page.route("**/copilot/investigations/" + NEW, route => {
+    reads++;
+    return route.fulfill({ json: record({ id: NEW, source: "research_job", symbol: "QMUS",
+      revision: reads === 1 ? 3 : 2, findings: { summary: reads === 1 ? "WRONG_REVISION" : "K-21 received 14 devices.",
+        citations: [{ url: "https://example.org/b", publisher: "Museum", published_at: "2027-06-02T10:00:00Z" }],
+        key_findings: [], counterpoints: [] } }) });
+  });
+  const update = talk.getByRole("button", { name: "Check source update" });
+  await page.reload();
+  await expect(talk.getByText("Revisit review · v1")).toBeVisible();
+  await expect(update).toHaveCount(0);
+  await talk.getByText("Revisit review · v1").click();
+  await review.getByText("Flag source changes on reopen").click();
+  await review.getByRole("button", { name: "Close" }).click();
+  await expect(update).toBeVisible();
+  await page.reload();
+  await expect(update).toBeVisible();
+  expect(reads).toBe(0);
+  const detail = page.getByRole("dialog", { name: "Cited source update" });
+  await update.click();
+  await expect(detail).toContainText("Couldn’t confirm this exact revision");
+  await expect(detail).not.toContainText("WRONG_REVISION");
+  await detail.getByRole("button", { name: "Close" }).click();
+  await page.reload();
+  await update.click();
+  await expect(detail).toContainText("K-21 received 14 devices.");
+  await expect(detail).toContainText("K-21 received 17 devices.");
+  // A phone can suspend this page before the next dialog close event is delivered.
+  const seenOnTap = await detail.getByRole("button", { name: "Close" }).evaluate((el, id) => {
+    if (!(el instanceof HTMLButtonElement)) throw Error("Expected a close button");
+    el.click();
+    return Object.keys(localStorage).some(key => key.endsWith("." + id + ".2") && localStorage.getItem(key) === "seen");
+  }, NEW);
+  expect(seenOnTap).toBe(true);
+  await expect(update).toHaveCount(0);
+  await page.reload();
+  await expect(talk.getByText(/New documents, wording and timing changes/)).toBeVisible();
+  await expect(update).toHaveCount(0);
+  expect(reads).toBe(2);
+  expect(seen).toEqual({ chats: [], posts: [], puts: [] });
+});

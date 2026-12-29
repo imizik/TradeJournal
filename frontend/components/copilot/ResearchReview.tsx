@@ -178,6 +178,9 @@ export default function ResearchReview({ simulated, messages, conclusion, busy, 
   const words = question?.role === "user" && !question.plan_context && question.content.trim() !== WHAT_CHANGED ? question.content : "";
   const loaded = passages(messages);
   const recent = turn ? loaded.filter(p => p.turn === turn) : [];
+  const lastReviewed = latest ? Math.max(0, ...latest.evidence.map(([p]) => p.answer)) : 0;
+  // A follow-up, including a later answer with no sources, is never an owner decision.
+  const pending = !!latest && newPassages(latest, loaded).some(p => p.answer > lastReviewed);
   const additions = latest && viewing === latest ? newPassages(latest, entries) : [];
   const selected = Array.from(chosen.keys());
   const repeated = new Set(selected.map(p => p.pin.record_id)).size < chosen.size;
@@ -207,7 +210,7 @@ export default function ResearchReview({ simulated, messages, conclusion, busy, 
       setChosen(new Map(recent.map(p => [p, "Unclear"] as const)));
       setPicking(false);
     }
-    if (mode === "recent" && latest && rows.at(-1)?.id === latest.id && newPassages(latest, recent).length) {
+    if (mode === "recent" && latest && rows.at(-1)?.id === latest.id && pending) {
       setChecking("recent");
     }
     setLoading(false);
@@ -294,10 +297,14 @@ export default function ResearchReview({ simulated, messages, conclusion, busy, 
   if (!latest && !messages.some(m => m.claims?.length && !m.error)) return null;
   return (
     <div className="flex flex-wrap items-center gap-1 py-1">
+      {subject && latest && !loading && <div className="w-full space-y-1 border-l-2 border-primary/50 pl-2 text-xs leading-normal">
+        {pending && <p className="font-semibold text-primary">New evidence to review · saved v{latest.version} is unchanged</p>}
+        <p className="text-muted-foreground">Answers use the chat wording. Your saved v{latest.version} and local edits stay in this browser.</p>
+      </div>}
       {simulated && subject && latest && !busy && <SimulatedUpdate key={latest.id} subject={subject} latest={latest} entries={loaded} />}
       {subject && !loading && !latest && !!words.trim() && recent.length > 0 &&
         <button type="button" disabled={busy} className={action + " text-primary"} onClick={() => void open("condition")}>Save my condition</button>}
-      {subject && latest && !loading && newPassages(latest, recent).length > 0 &&
+      {subject && latest && !loading && pending &&
         <button type="button" disabled={busy} className={action + " text-primary"} onClick={() => void open("recent")}>Compare with v{latest.version}</button>}
       <button type="button" disabled={busy || loading} onClick={() => void open()} className="min-h-11 rounded-md border px-3 text-sm hover:bg-muted disabled:opacity-50 sm:min-h-9">
         {latest ? `Revisit review · v${latest.version}` : "Compare saved passages"}
@@ -309,7 +316,7 @@ export default function ResearchReview({ simulated, messages, conclusion, busy, 
           <button type="button" onClick={close} disabled={saving} className={action}>Close</button>
         </div>
         {checking && latest ? <CheckReport recent={checking === "recent"} existing={checking === "saved"} concerns={concerns.items} latest={latest} entries={entries} subject={subject}
-          additions={checking === "recent" ? [...additions].sort((a, b) => Number(b.turn === turn) - Number(a.turn === turn)) : additions}
+          additions={checking === "recent" ? [...additions].sort((a, b) => b.answer - a.answer) : additions}
           save={save} saving={saving} edited={() => setModified(true)}
           back={() => {
             if (modified && !window.confirm("Discard this evidence check?")) return;

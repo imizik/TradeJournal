@@ -30,7 +30,6 @@ export default function SimulatedUpdate({ subject, latest, entries, settings }: 
   const [report, setReport] = useState<Investigation>();
   const [busy, setBusy] = useState(false);
   const view = useRef<HTMLDialogElement>(null);
-  const flag = useRef<HTMLDivElement>(null);
   const sequence = useRef(0);
   const key = "review.fixture." + latest.id;
   const { owner, symbol, thread } = subject;
@@ -58,23 +57,27 @@ export default function SimulatedUpdate({ subject, latest, entries, settings }: 
     };
     void refresh();
     const stop = listenForReviewChanges(refresh);
-    const onStorage = (e: StorageEvent) => { if (e.key === key) void refresh(); };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === key) void refresh();
+      if (event && e.key === event && !view.current?.open) setShown("");
+    };
     window.addEventListener("storage", onStorage);
     return () => { generation++; stop(); window.removeEventListener("storage", onStorage); };
   }, [key, event, latest, owner, settings, symbol, thread]);
 
-  useEffect(() => {
-    const element = flag.current;
-    if (!event || shown !== event || !element || settings) return;
-    const seen = new IntersectionObserver(items => {
-      if (!items.some(item => item.isIntersecting)) return;
-      try { localStorage.setItem(event, "seen"); } catch { setShown(""); }
-      seen.disconnect();
-    });
-    seen.observe(element);
-    return () => seen.disconnect();
-  }, [event, shown, settings]);
-
+  function acknowledge() {
+    // Scrolling past a source, a failed read or a late response is not a decision.
+    try { localStorage.setItem(event, "seen"); } catch { /* Still close it for this view. */ }
+    setShown("");
+  }
+  function closeInspection() {
+    // A browser can suspend the tab before the queued native close event fires.
+    // Record only an explicitly closed, successfully displayed revision.
+    sequence.current++;
+    setBusy(false);
+    if (pin && report?.revision === pin.current_revision && report?.id === pin.record_id) acknowledge();
+    view.current?.close();
+  }
   function toggle() {
     try {
       localStorage.setItem(key, enabled ? "" : tracking);
@@ -83,7 +86,7 @@ export default function SimulatedUpdate({ subject, latest, entries, settings }: 
     } catch { setFailed(true); }
   }
   async function inspect() {
-    if (!pin || !prior) return;
+    if (!pin || !prior || busy) return;
     const request = ++sequence.current;
     setBusy(true);
     setFailed(false);
@@ -106,19 +109,23 @@ export default function SimulatedUpdate({ subject, latest, entries, settings }: 
     <p className="mt-1 text-xs text-muted-foreground">Simulation only · this tracked version and its cited record. No background checks. Changing the question turns this off.</p>
     {failed && <p role="status">Couldn’t save that setting here.</p>}
   </div>;
-  if (!enabled || !event || shown !== event || !pin || !prior) return null;
+  if (!enabled) return null;
+  const scope = <p className="w-full text-xs text-muted-foreground">Simulated check · changed counts in cited records only. New documents, wording and timing changes aren’t covered.</p>;
+  if (!event || shown !== event || !pin || !prior) return scope;
   const cite = report?.findings?.citations[0];
   const earlier = precedingRevision(entries, pin.record_id, pin.current_revision!) ?? prior;
-  return <div ref={flag} className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 p-2 text-sm">
-    <p className="flex-1 min-w-40">{pin.changed_reference} · a cited figure changed. Your claim is unchanged.</p>
+  return <div className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 p-2 text-sm">
+    <p className="flex-1 min-w-40">{pin.changed_reference} · new count in a cited record. Your claim is unchanged.</p>
     <button type="button" className={button} onClick={inspect}>Check source update</button>
-    <button type="button" className="min-h-11 px-2" onClick={() => setShown("")}>Dismiss</button>
-    <dialog ref={view} aria-label="Cited source update"
+    <button type="button" className="min-h-11 px-2" onClick={acknowledge}>Dismiss</button>
+    {scope}
+    <dialog ref={view} aria-label="Cited source update" onCancel={e => { e.preventDefault(); closeInspection(); }}
       className="m-auto max-h-[92dvh] w-[min(45rem,94vw)] overflow-y-auto rounded-xl border bg-background p-4 text-foreground backdrop:bg-black/70">
       <div className="flex items-center justify-between"><h2 className="font-semibold">Simulated source update</h2>
-        <button type="button" className={button} onClick={() => view.current?.close()}>Close</button></div>
+        <button type="button" className={button} onClick={closeInspection}>Close</button></div>
       <p className="my-3 whitespace-pre-wrap [overflow-wrap:anywhere]">Your condition · v{latest.version} · {new Date(latest.saved).toLocaleString()}<br />{latest.claim}</p>
-      {earlier.pin.revision !== prior.pin.revision && <details className="mb-3 text-xs [overflow-wrap:anywhere]"><summary className="cursor-pointer py-1">When you saved the condition · record r{pin.revision}</summary>{prior.words}</details>}
+      {earlier.pin.revision !== prior.pin.revision && <p className="mb-3 text-xs [overflow-wrap:anywhere]">
+        When you saved the condition · record r{pin.revision}<br />{prior.words}</p>}
       <div className="grid gap-2 [overflow-wrap:anywhere] sm:grid-cols-2">
         <div className="space-y-2 rounded-lg border p-3"><h3 className="font-medium">Previous citation · record r{earlier.pin.revision}</h3>
           <p>{earlier.words}</p>

@@ -43,7 +43,7 @@ export default function ReviewNote({ subject, latest, prior, later }: {
       match !== undefined ? setMatch(undefined) : void compare()}>{match !== undefined ? "Hide comparison" : "Compare my note"}</button>
     <span className="ml-2 text-muted-foreground">Original v{latest.version} and new passage · only in this browser</span>
     <div role="status">
-      {error ? "Couldn’t check local notes." : match === null ? "No matching tracked note for both passages." :
+      {error ? "Couldn’t check local notes." : match === null ? "No matching tracked note for both passages. To read a saved note yourself, open Track a question in review history." :
         match && <div className="space-y-1 rounded-lg border p-3">
           <p>Possible connection · {notePair(match.note, prior, later, latest.claim)?.join(" / ")} · {new Date(match.updated).toLocaleString()}</p>
           <p className="whitespace-pre-wrap text-sm">{match.note}</p>

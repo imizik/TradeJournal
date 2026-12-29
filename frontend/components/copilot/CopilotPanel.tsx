@@ -585,6 +585,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   // The levels the owner drew for this conversation's plan (Charts' "Plan this"), shown beside the plan card's prices.
   const [drawn, setDrawn] = useState<DrawnPlan | null>(link?.plan ?? null);
   const [messages, setMessages] = useState<LabMessage[]>([]);
+  const [revisitDraft, setRevisitDraft] = useState(false);
   const [draft, setDraft] = useState(link?.image ? `${opening}${IMAGE_PREFILL}` : opening);
   // Screenshots for the next message: the server's id and this browser's thumbnail.
   const [attached, setAttached] = useState<{ id: string; url: string }[]>(() => link?.image ? [{ id: link.image, url: imageUrl(link.image) }] : []);
@@ -673,7 +674,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       ? JSON.stringify(entry) : "");
 
   function draftSnapshot(): CopilotDraft {
-    return { text: draft, images: attached, typed: typed.current, spoken, origin, drawn, captureChart: lookOnSend.current };
+    return { text: draft, images: attached, typed: typed.current, revisit: revisitDraft, spoken, origin, drawn, captureChart: lookOnSend.current };
   }
 
   function activateDraft(key: string, text = "", entry?: PanelLink | null) {
@@ -681,8 +682,10 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     selection.current++;
     activeSlot.current = key;
     setDraftSlot(key);
-    setDraft(entry?.investigation && saved && !saved.typed
-      ? linkedQuestion(entry.investigation, saved.text).question : saved?.text ?? text);
+    const initial = entry?.investigation && saved && !saved.typed
+      ? linkedQuestion(entry.investigation, saved.text).question : saved?.text ?? text;
+    setDraft(initial);
+    setRevisitDraft(saved?.revisit === true || (!!entry?.investigation && initial === WHAT_CHANGED));
     setAttached(saved?.images ?? (entry?.image ? [{ id: entry.image, url: imageUrl(entry.image) }] : []));
     typed.current = saved?.typed ?? false;
     setSpoken(saved?.spoken ?? false);
@@ -700,7 +703,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     const keep = attached.length || (draft && (typed.current || spoken || drawn || lookOnSend.current || origin.kind !== "copilot"));
     storeDraft(draftSlot, keep ? draftSnapshot() : null);
     if (keep && panel && pageSymbol === symbol) rememberChartDraft(identifier, symbol, current?.id ?? null);
-  }, [draftSlot, owner, status?.enabled, draft, attached, spoken, origin, drawn, panel, pageSymbol, symbol, identifier, current?.id]); // eslint-disable-line react-hooks/exhaustive-deps -- the refs are changed with the editor
+  }, [draftSlot, owner, status?.enabled, draft, revisitDraft, attached, spoken, origin, drawn, panel, pageSymbol, symbol, identifier, current?.id]); // eslint-disable-line react-hooks/exhaustive-deps -- the refs are changed with the editor
 
   // The newest conversation, for saving it if the panel is closed mid-turn.
   const latest = useRef<{ messages: LabMessage[]; current: Current | null; symbol: string }>({ messages: [], current: null, symbol: "" });
@@ -1140,7 +1143,17 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   }, [menu]);
 
   /** Words in the message box, unsent, with the cursor after them (the decision bar's Ask why, a suggestion). */
+  function suggestRevisit() {
+    // A menu click never spends a turn or discards a custom draft.
+    if (draft.trim() && draft.trim() !== WHAT_CHANGED) {
+      box.current?.focus();
+      return;
+    }
+    fill(WHAT_CHANGED);
+  }
+
   function fill(text: string) {
+    setRevisitDraft(text === WHAT_CHANGED);
     edits.current++;
     typed.current = true;
     setDraft(text.slice(0, 4000));
@@ -1198,13 +1211,15 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     // Text-only (each answer's cards as one line each, with what the owner did), alternating history within the server's limits (24 messages, 4,000 characters each,
     // 40,000 in all): the newest whole pairs are kept, long answers clipped, a failed empty answer left out.
     // Paired from the end, so a transcript that opens with an unanswered question (a research result) stays aligned.
+    const revisit = content === WHAT_CHANGED || (revisitDraft && text === draft);
     const pairs: { role: "user" | "assistant"; content: string }[][] = [];
     for (let i = messages.length - 1; i > 0;) {
       const [question, answer] = [messages[i - 1], messages[i]];
       if (question.role === "user" && answer.role === "assistant") {
         if (answer.content.trim())
           pairs.push([{ role: "user", content: spokenText(question).slice(0, MAX_CHARS) },
-            { role: "assistant", content: historyAnswer(answer.content, answer.proposals, MAX_CHARS) }]); // + one line per card
+            { role: "assistant", content: historyAnswer(answer.content,
+              revisit && i === messages.length - 1 ? undefined : answer.proposals, MAX_CHARS) }]); // compare the saved prose, without UI card summaries
         i -= 2;
       } else i -= 1;
     }
@@ -1217,7 +1232,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       total += size;
     }
     // The evidence the latest answer read, kept on the server: the copilot reuses it for a follow-up instead of reading again.
-    const carry = [...messages].reverse().find(m => m.role === "assistant" && m.carry)?.carry ?? null;
+    const carry = revisit ? null : [...messages].reverse().find(m => m.role === "assistant" && m.carry)?.carry ?? null;
     turns.current += 1;
     running.current = true;
     typed.current = false;
@@ -1225,6 +1240,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     setMessages(list => [...list, { role: "user", content, ...(shots.length ? { images: shots.map(s => s.url) } : {}) },
       { role: "assistant", content: "", tools: [], ...(exchangeId ? { exchange_id: exchangeId } : {}) }]);
     setDraft("");
+    setRevisitDraft(false);
     setAttached([]);
     setSpoken(false);
     setBusy(true);
@@ -1255,7 +1271,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
         });
         else if (event.type === "error") update(last => ({ ...last, streaming: undefined, error: { code: event.code, message: event.message } }));
         else if (event.type === "done") { update(last => ({ ...last, streaming: undefined, progress: undefined, metrics: event.metrics, carry: event.carry_id ?? undefined, turnId: event.turn_id ?? undefined })); setAnswered(n => n + 1); }
-      }, controller.signal, model, shots.map(s => s.id), null, carry, source, current?.id ?? null);
+      }, controller.signal, model, shots.map(s => s.id), null, carry, source, current?.id ?? null, undefined, revisit);
     } catch (error) {
       update(last => ({ ...last, streaming: undefined, error: controller.signal.aborted ? { code: "stopped", message: "Stopped." }
         : { code: "network", message: error instanceof Error && error.message ? "Copilot Lab could not be reached." : "Copilot Lab failed." } }));
@@ -1272,7 +1288,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     const finish = (failure?: string) => {
       if (activeSlot.current !== slot) return;
       const saved = readDraft(slot);
-      if (saved) { setAttached(saved.images); setDraft(saved.text); }
+      if (saved) { setAttached(saved.images); setDraft(saved.text); setRevisitDraft(!!saved.revisit); }
       setAttaching(failure ? { state: "error", message: failure } : null);
     };
     void upload.then(() => finish(), error => finish(why(error, "The screenshot could not be attached.")));
@@ -1369,6 +1385,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     setKept(null);
     fresh(pageSymbol || symbol);
     typed.current = !!own.trim();
+    setRevisitDraft(false);
     setDraft(`Context: ${context}\n\n${own}`.slice(0, 4000));
     setSpoken(false);
     setOrigin(planOrigin(from, context));
@@ -1390,6 +1407,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       if (stale()) return;
       startNew(result.symbol ?? symbol);
       const gist = result.conclusion || result.findings?.summary || "";
+      setRevisitDraft(false);
       setDraft(`Context: background research "${result.title}" (saved ${shortTime(result.created_at)} ET)${gist ? `: ${gist}` : ""}`.slice(0, 600) + "\n\n");
     } catch (error) {
       if (stale()) return;
@@ -1467,7 +1485,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   const linked = current && link?.investigation === current.id && draftSlot === keyFor(symbol, current.id, link)
     ? linkedQuestion(current.id, link.context) : null;
   const messageBox = (
-    <textarea ref={box} value={draft} onChange={e => { edits.current++; typed.current = true; if (!e.target.value.trim()) setSpoken(false); setDraft(e.target.value.slice(0, 4000)); }} rows={small ? 1 : 3} wrap={small ? "off" : undefined} disabled={!enabled || openingMain || current?.main_at_capacity}
+    <textarea ref={box} value={draft} onChange={e => { edits.current++; typed.current = true; if (!e.target.value.trim()) { setSpoken(false); setRevisitDraft(false); } setDraft(e.target.value.slice(0, 4000)); }} rows={small ? 1 : 3} wrap={small ? "off" : undefined} disabled={!enabled || openingMain || current?.main_at_capacity}
       onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(draft); } }}
       placeholder={!status ? "" : !enabled ? "Copilot Lab is off" : openingMain ? "Opening conversation…" : current?.main_day ? "Message Main chat…" : "Ask, challenge, or ask for a plan…"} aria-label="Message"
       className={cn("block w-full resize-none bg-transparent px-3 text-base", small ? "min-h-[2.625rem] min-w-0 flex-1 py-2" : "min-h-[4.75rem] pb-1 pt-2.5", " leading-relaxed text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50 sm:text-sm")} />
@@ -1505,8 +1523,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   const offered: (Suggestion | false | null | undefined | "")[] = !desk || !enabled ? [] : [
     { label: "Why is it moving?", title: "One copilot turn: what is moving the price today, from read-only evidence",
       run: () => void send(about ? `Why is ${about} moving today?` : "Why is the market moving today?") },
-    { label: "What changed since I looked?", title: "One copilot turn: what changed since this conversation was last discussed",
-      run: () => void send(current && messages.length > 0 ? WHAT_CHANGED : about ? `What changed on ${about} today?` : "What changed today across my positions and watches?") },
+    { label: "What changed since I looked?", title: current && messages.length ? "Prepare an editable question about the prior answer" : "Ask about today’s changes",
+      run: () => current && messages.length > 0 ? suggestRevisit() : void send(about ? `What changed on ${about} today?` : "What changed today across my positions and watches?") },
     { label: "What does my plan say?", title: "One copilot turn: the saved plan's entry, invalidation and time stop against where price is now",
       run: () => void send(about ? `What does my plan say on ${about}, against where it is now?` : "What do my plans say, against where each is now?") },
     planned && { label: "Size it", title: "Put a sizing question in the box, unsent: you add the dollars at risk",
@@ -1660,8 +1678,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
           <button type="button" disabled={busy} onClick={() => void persist({ status: current.status === "open" ? "closed" : "open" })}
             className="min-h-11 rounded border px-2 py-1 hover:text-foreground disabled:opacity-40 sm:min-h-0">{current.status === "open" ? "Close" : "Reopen"}</button>
           {messages.length > 0 && (
-            <button type="button" disabled={busy || !enabled} onClick={() => void send(WHAT_CHANGED)}
-              title="One copilot turn: what changed since this investigation was last discussed"
+            <button type="button" disabled={busy || !enabled} onClick={suggestRevisit}
+              title="Prepare an editable question about the prior answer"
               className="min-h-11 rounded border px-2 py-1 hover:text-foreground disabled:opacity-40 sm:min-h-0">What changed?</button>
           )}
         </div>
@@ -1829,6 +1847,9 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
           takes its own slim row, so the text and Send keep the width (a 1280 px desk had cut both to a sliver). The text area gets the
           full width at every size, even in a narrow dock; a phone desk keeps attach and read-aloud behind "+". */}
       {lookOnSend.current && !look && <p className="text-xs text-muted-foreground">Your chart context is in the draft. Send from Charts to include its image.</p>}
+      {revisitDraft && current && draft && draft.trim() !== WHAT_CHANGED && <p className="mb-1 px-2 text-xs text-muted-foreground">
+        Rechecking the previous answer. <button type="button" className="underline" onClick={() => setRevisitDraft(false)}>Ask separately</button>
+      </p>}
       {linked?.warning && <p role="status" className="my-1 text-xs text-amber-500">{linked.warning}</p>}
       {linked?.headline && draft && <div className="mb-1 break-words px-2 text-xs text-muted-foreground">
         Linked headline · not sent with your question

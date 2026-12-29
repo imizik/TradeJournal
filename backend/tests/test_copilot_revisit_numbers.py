@@ -69,6 +69,8 @@ def test_same_number_and_fresh_unattributed_figures_do_not_pass(field, answer, r
     lambda r: r.pop("revision"),
     lambda r: r.update(findings=None, conclusion=COUNT),
     lambda r: r["findings"]["citations"][0].update(url="javascript:invalid"),
+    lambda r: r["findings"]["citations"][0].update(url="https:///report"),
+    lambda r: r["findings"]["citations"][0].update(url="https://example.org:443/report"),
     lambda r: r["findings"].update(counterpoints=["Some totals are withdrawn."]),
     lambda r: r["findings"].update(citations=[]),
     lambda r: r["findings"]["citations"].append({"published_at": "2026-07-07T00:00:00Z"}),

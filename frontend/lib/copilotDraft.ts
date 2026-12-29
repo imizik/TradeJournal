@@ -6,6 +6,7 @@ export type CopilotDraft = {
   text: string;
   images: { id: string; url: string }[];
   typed: boolean;
+  revisit?: boolean;
   spoken: boolean;
   origin: CaptureOrigin;
   drawn: DrawnPlan | null;

@@ -98,9 +98,35 @@ def _changed_reference(line: str, item: dict, available: datetime) -> str | None
     refs = set(_CODE.findall(old)) & set(_CODE.findall(text))
     if len(refs) != 1 or text in old:
         return None
-    # A new timestamp, revision, document number or URL by itself isn't a new quantity.
-    numbers = r"(?<![\w.:-])\d+(?:\.\d+)?(?![\w:]|\.\d)(?= (?:[a-z]{3,}|%))"
-    return next(iter(refs)) if set(re.findall(numbers, text)) - set(re.findall(numbers, old)) else None
+    code = next(iter(refs))
+    # Compare only a quantity belonging to this reference. A second subject, a new
+    # date or an extra quantity in a subordinate phrase cannot generate the hint.
+    def quantity(words: str):
+        parts = re.split(r"[.!?]\s+", words)
+        indexes = [i for i, part in enumerate(parts) if code in _CODE.findall(part)]
+        if len(indexes) != 1 or set(_CODE.findall(parts[indexes[0]])) != {code}:
+            return None
+        i = indexes[0]
+        tail = parts[i].split(code, 1)[-1]
+        if not tail and i + 1 < len(parts) and not _CODE.search(parts[i + 1]):
+            tail = parts[i + 1]
+        match = re.match(r" (received|registered|logged|recorded) (\d+) ([a-z]+)(?:[.!”]|$)", tail)
+        if match:
+            return match[1], match[3], None, match[2]
+        rates = re.findall(r"\b(\d{1,9}) ([a-z]+) (?:out )?of (\d{1,9})\b", tail)
+        if len(rates) == 1:
+            n, unit, total = rates[0]
+            if 0 <= int(n) <= int(total) and int(total) > 0:
+                return "count", unit, total, n
+        return None
+
+    earlier, current = quantity(old), quantity(text)
+    if not current or earlier == current:
+        return None
+    if earlier:
+        return code if current[:3] == earlier[:3] else None
+    # A first count needs an explicit denominator and a previously unquantified record.
+    return code if current[0] == "count" and not re.search(r"\b\d+ [a-z]+ (?:out )?of \d+\b", old) else None
 
 
 def for_display(db: Session, saved: dict, *, simulated: bool = False) -> dict:
