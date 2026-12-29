@@ -1,0 +1,429 @@
+"""One ordinary answer even if the archive cannot completely substantiate it. Fictional issuers only."""
+
+import asyncio
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlmodel import Session
+
+from app.ai import copilot as c, copilot_context, copilot_sources as sources, copilot_spend, copilot_tools as tools
+from app.ai.copilot_fixture import FixtureEvidence
+from app.database import engine
+from app.engine import copilot_investigations as inv, copilot_quotes
+from app.models import CopilotInvestigation
+from tests.test_copilot import _cfg
+
+
+OLD = "September backlog was $3.2B."
+NEW = "The signed amendment replaces September backlog with $2.6B."
+TAKE = "The thesis no longer holds. The revised $2.6B backlog falls below the stated floor."
+
+
+@pytest.fixture
+def symbol():
+    return "Z" + uuid.uuid4().hex[:7].upper()
+
+
+def report(symbol, text=OLD, *, slug="first", title="September backlog", counterpoints=None, days=1):
+    saved = inv.save_research_result(
+        symbol=symbol,
+        title=title,
+        findings={
+            "summary": text,
+            "counterpoints": counterpoints or [],
+            "citations": [{"url": "https://example.org/" + slug}],
+        },
+    )
+    with Session(engine) as db:
+        row = db.get(CopilotInvestigation, uuid.UUID(saved["id"]))
+        row.updated_at = row.created_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
+        db.commit()
+    return saved["id"]
+
+
+def exchange(
+    symbol, question, draft, *, main=False, lookup=None, history=None, thread=None, calls=None, chunk=5, quotes=None
+):
+    class Local(FixtureEvidence):
+        def owner_context(self, s):
+            with Session(engine) as db:
+                return {"investigations": copilot_context._investigations(db, s)}
+
+        def get_saved_research(self, symbol, limit=3, **kwargs):
+            return (lookup or tools.saved_research)(symbol, limit, **kwargs)
+
+        def get_quotes(self, symbols):
+            return quotes or {"state": "ok", "prices": {s: 100 for s in symbols}}
+
+        get_investigation_changes = tools.LiveEvidence.get_investigation_changes
+
+    class Writer:
+        model = "fixture"
+        inputs = []
+
+        async def stream_round(self, system, messages, offered, allow):
+            self.inputs.append(json.dumps(messages))
+            if len(self.inputs) == 1 and calls:
+                blocks = [
+                    {"type": "tool_use", "name": name, "input": args, "id": f"q{i}"}
+                    for i, (name, args) in enumerate(calls)
+                ]
+                yield "final", c.Round(blocks, "tool_use", c._zero_usage())
+                return
+            for start in range(0, len(draft), chunk):
+                yield "text", draft[start : start + chunk]
+            yield "final", c.Round([{"type": "text", "text": draft}], "end_turn", c._zero_usage())
+
+    if calls is None:
+        calls = [("get_saved_research", {"symbol": symbol})]
+    writer = Writer()
+
+    async def collect():
+        return [
+            e
+            async for e in copilot_spend.recorded_turn(
+                [*(history or []), {"role": "user", "content": question}],
+                None if main else symbol,
+                _cfg(),
+                writer,
+                Local(),
+                datetime.now(UTC),
+                kind=None,
+                source="desk",
+                investigation_id=thread,
+                web=True,
+            )
+        ]
+
+    events = asyncio.run(collect())
+    assert events[-1]["type"] == "done" and not any(e["type"] in {"proposal", "error"} for e in events)
+    assert len(writer.inputs) == (2 if calls else 1)
+    answer = "".join(e["delta"] for e in events if e["type"] == "text")
+    assert "interpretation" not in events[-1]
+    assert "SOURCE " not in answer
+    return answer, writer.inputs, events
+
+
+def reopen(symbol, question, text, events):
+    saved = inv.create(
+        inv.InvestigationFields(
+            title="Review",
+            symbol=symbol,
+            transcript=[
+                {"role": "user", "content": question},
+                {
+                    "role": "assistant",
+                    "content": text,
+                    "metrics": {"turn_id": events[-1]["turn_id"], "tools": ["get_saved_research"]},
+                },
+            ],
+        )
+    )
+    with Session(engine) as db:
+        msg = copilot_quotes.for_display(db, inv.get(saved["id"], session=db))["transcript"][-1]
+    assert msg["content"] == text
+    return msg
+
+
+@pytest.mark.parametrize("count, main", [(1, False), (2, False), (3, False), (4, False), (7, False), (4, True)])
+def test_missing_header_and_growing_library_never_cost_the_answer(symbol, count, main):
+    for i in range(count):
+        report(symbol, f"September backlog release {i} remains preliminary.", days=i + 1)
+    question = f"Are the {symbol} September backlog releases final?"
+    draft = "The releases I can see are preliminary. I can't establish a final figure."
+    calls = [("get_quotes", {"symbols": [symbol]}), ("get_saved_research", {"symbol": symbol})]
+    answer, inputs, events = exchange(symbol, question, draft, main=main, calls=calls)
+    assert answer.startswith(draft) and "passage" in answer.lower()
+    assert "remains preliminary" in inputs[-1] and "remains preliminary" not in answer
+    if count > 3 and not main:
+        assert f"3 of {count} reviewed" in answer and "release 3" not in inputs[-1]
+    if main:
+        assert "scan limit" in answer and "3 of 3 reviewed" not in answer
+    if not main:
+        assert not reopen(symbol, question, answer, events).get("claims")
+
+
+@pytest.mark.parametrize("variant", ["empty", "failed", "oversized", "private", "revision"])
+def test_incomplete_lookups_remain_information_instead_of_stopping_generation(symbol, variant):
+    terms = {
+        "empty": "No saved results",
+        "failed": "unavailable",
+        "oversized": "fit",
+        "private": "no saved conclusion",
+        "revision": "revision",
+    }
+    lookup = None
+    if variant == "failed":
+
+        def lookup(*args, **kwargs):
+            raise TimeoutError("private canary")
+
+    if variant == "oversized":
+        report(symbol, "September backlog " + "🙂" * 1800)
+    if variant in ("private", "revision"):
+        report(symbol, days=15)
+    if variant == "private":
+        inv.create(
+            inv.InvestigationFields(
+                title="September backlog history",
+                symbol=symbol,
+                transcript=[{"role": "user", "content": "private canary"}],
+            )
+        )
+    if variant == "revision":
+        for i in range(3):
+            report(symbol, f"Routine power expense {i}.", title="Facilities", counterpoints=["private canary"])
+    draft = "I can't confirm the revision. Check the dated filing."
+    answer, inputs, events = exchange(symbol, "What changed in September backlog?", draft, lookup=lookup)
+    assert answer.startswith(draft) and terms[variant] in answer
+    assert "private canary" not in str(inputs) + str(events)
+    if variant == "revision":
+        assert OLD in inputs[-1] and "revision" in inputs[-1]
+    assert reopen(symbol, "What changed in September backlog?", answer, events)["content"] == answer
+
+
+@pytest.mark.parametrize("mistake", [False, True])
+def test_correction_and_uncertainty_share_one_answer_and_two_exact_receipts(symbol, mistake):
+    a = report(symbol)
+    b = report(symbol, NEW, slug="new", days=0)
+    question = "Does the $3B backlog thesis stand?"
+    idea = "The two figures mean $5.8B is confirmed." if mistake else TAKE
+    reply = f"SOURCE {b} | CORRECT | {NEW}\r\nSOURCE {a} | SUPPORT | {OLD}\r\n{idea}"
+    answer, _, events = exchange(symbol, question, reply, chunk=1)
+    assert answer.startswith(idea) and "unverified" in answer.lower()
+    if mistake:
+        assert "No exact match in excerpts for $5.8B" in answer
+    else:
+        assert "No exact match" not in answer
+    assert "SOURCE " not in str(events) and b not in str(events)
+    assert "".join(e["delta"] for e in events if e["type"] == "draft").strip() == idea
+    msg = reopen(symbol, question, answer, events)
+    assert [p["record_id"] for p in msg["claims"]] == [b, a]
+    for p, expected, link in zip(msg["claims"], (NEW, OLD), ("new", "first"), strict=True):
+        line = answer.splitlines()[p["line"]]
+        assert expected in line and line.endswith("https://example.org/" + link)
+        assert p["revision"] == 1 and p["state"] == "unchanged"
+
+
+def test_one_invalid_source_cannot_erase_a_valid_passage_or_attach_its_link(symbol):
+    a = report(symbol)
+    b = report(symbol, NEW, slug="new")
+    draft = (
+        f"SOURCE {b} | CORRECT | {NEW}\nSOURCE {a} | SUPPORT | A forged line.\n{TAKE} https://invalid.example/untrusted"
+    )
+    question = "Cite both September reports."
+    answer, _, events = exchange(symbol, question, draft, chunk=1)
+    assert answer.startswith(TAKE) and "unmatched" in answer.lower()
+    assert "A forged" not in answer and "/first" not in answer and "invalid.example" not in str(events)
+    assert [p["record_id"] for p in reopen(symbol, question, answer, events)["claims"]] == [b]
+
+
+@pytest.mark.parametrize("case", ["changes", "card", "clipped", "repeat"])
+def test_followup_reaches_writer_without_conflating_ambiguous_previous_answers(symbol, case):
+    q = "Is the backlog claim still current?"
+    text = "x" * 4100 if case == "clipped" else "It needs a second source."
+    prior = [{"role": "user", "content": q}, {"role": "assistant", "content": text}]
+    if case == "repeat":
+        prior = prior + prior
+    saved = inv.create(inv.InvestigationFields(title="Backlog", symbol=symbol, transcript=prior))
+    current = [dict(m) for m in prior]
+    if case == "card":
+        current[-1]["content"] += "\n\n[Card: draft plan]"
+    if case == "clipped":
+        current[-1]["content"] = text[:3988] + " [clipped]"
+    report(symbol, "Other conversation CANARY_413.")
+    draft = "I can't establish the earlier figure. Which dated statement should I compare?"
+    if case in ("card", "clipped"):
+        answer, inputs, _ = exchange(
+            symbol, "Is that still true?", draft, history=current, thread=saved["id"], calls=[]
+        )
+        assert "CANARY_413" not in str(inputs)
+    else:
+        calls = [("get_investigation_changes", {"investigation_id": saved["id"]})]
+        if case == "changes":
+            calls.append(("get_saved_research", {"symbol": symbol}))
+        answer, _, _ = exchange(symbol, "What changed?", draft, history=current, thread=saved["id"], calls=calls)
+    assert answer.startswith(draft) and "CANARY_413" not in answer
+
+
+def test_stream_never_exposes_headers_links_or_ids_at_any_chunk_boundary():
+    key = str(uuid.uuid4())
+    line = f"SOURCE {key} | SUPPORT | September backlog | All regions."
+    visible = "SOURCES disagree. A < B, and sales > $3B.\nSource material is provisional."
+    raw = (
+        f" \t{line}\r\n\r\n{visible}\r\nSOURCE {key} | SUPPORT | Unconfirmed private excerpt.\n"
+        f"Read https://example.invalid/untrusted ({key})"
+    )
+    for cut in range(len(raw) + 1):
+        draft = sources.Answer()
+        pieces = [draft.feed(raw[:cut]), draft.feed(raw[cut:]), draft.feed("", end=True)]
+        assert "".join(pieces) == visible + "\nRead [removed] [removed]"
+        assert draft.headers == [line] and draft.invalid
+        assert draft.feed("", end=True) == ""
+        assert all(key not in piece and "SOURCE " not in piece and "untrusted" not in piece for piece in pieces)
+
+
+def test_stream_shows_ordinary_words_early_and_recovers_after_bad_or_huge_headers():
+    draft = sources.Answer()
+    assert draft.feed("South wing ") == "South wing "
+    assert draft.feed("was reviewed.\nSOU") == "was reviewed.\n"
+    assert draft.feed("RCE foo | BAD | " + "x" * 6500) == ""
+    assert draft.feed("hidden\nClosing words.\n") == "Closing words.\n"
+    assert draft.feed("SOURCE: abc | SUPPORT | secret", end=True) == ""
+    assert not draft.headers and draft.invalid
+    assert draft.feed("A stray NEED_SOURCE cannot erase this sentence.\n", end=True).endswith(
+        "cannot erase this sentence.\n"
+    )
+    assert draft.feed("**SOURCE hidden | SUPPORT | private**", end=True) == ""
+
+
+def test_rejected_link_cannot_sneak_back_by_reference_or_move_a_valid_pin(symbol):
+    first, second = "K42 reported 21.", "K42 restated 21 to 19."
+    a = report(symbol, first)
+    b = report(symbol, second, slug="revised")
+    draft = f"SOURCE {a} | SUPPORT | {first}\nSOURCE {b} | CORRECT | K42 reported 98.\nK42 is now 98."
+    answer, _, events = exchange(symbol, "K42?", draft)
+    assert "K42 is now 98." in answer and "Unmatched citation" in answer
+    assert second not in answer and "/revised" not in answer
+    assert [p["record_id"] for p in reopen(symbol, "K42?", answer, events)["claims"]] == [a]
+
+
+def test_unavailable_refresh_and_missing_source_are_distinct(symbol):
+    def cached(*args, **kwargs):
+        return {"state": "ok", "symbol": symbol, "items": [], "scanned": 0, "matched": 0}
+
+    calls = [("get_quotes", {"symbols": [symbol]}), ("get_saved_research", {"symbol": symbol})]
+    answer, _, events = exchange(
+        symbol,
+        "What changed?",
+        "I only have a cached value.",
+        calls=calls,
+        lookup=cached,
+        quotes={"state": "ok", "issue": "Refresh failed.", "prices": {symbol: 12.0}},
+    )
+    event = next(e for e in events if e.get("name") == "get_quotes" and e.get("status") == "ok")
+    assert event["provenance"]["state"] == "partial"
+    assert answer.startswith("I only have a cached value.") and "No saved results" in answer
+
+
+def test_mixed_limits_do_not_count_a_title_as_a_reviewed_report(symbol):
+    report(symbol, "September backlog " + "🙂" * 1800, days=0)
+    for n in range(6):
+        report(symbol, f"September backlog release {n}.", days=n + 1)
+    answer, inputs, _ = exchange(symbol, "September backlog?", "I cannot confirm the total.")
+    assert "2 of 7 reviewed" in answer and "didn't fit" in answer
+    assert "release 2" not in inputs[-1] and "release 1" in inputs[-1]
+
+
+def test_oversized_delivery_cannot_authorize_an_undelivered_passage(symbol):
+    key = report(symbol)
+
+    def too_big(*args, **kwargs):
+        return {
+            "symbol": symbol,
+            "state": "ok",
+            "items": [
+                {
+                    "id": key,
+                    "source": "research_job",
+                    "revision": 1,
+                    "findings": {"summary": OLD, "counterpoints": ["HIDDEN" * 1200]},
+                }
+            ],
+        }
+
+    question = "Cite the September backlog."
+    reply = f"SOURCE {key} | SUPPORT | {OLD}\nA partial read does not settle it."
+    answer, inputs, events = exchange(symbol, question, reply, lookup=too_big)
+    assert answer.startswith("A partial read") and "didn't fit" in answer and OLD not in answer
+    assert "HIDDEN" not in str(inputs) and OLD not in str(inputs)
+    assert not reopen(symbol, question, answer, events).get("claims")
+
+
+def test_repeated_id_at_two_revisions_never_combines_or_pins_one_by_order(symbol):
+    a = report(symbol)
+    revisions = iter(((1, OLD), (2, NEW)))
+
+    def changing(*args, **kwargs):
+        rev, quote = next(revisions)
+        return {
+            "symbol": symbol,
+            "state": "ok",
+            "items": [{"id": a, "source": "research_job", "revision": rev, "findings": {"summary": quote}}],
+        }
+
+    # Separate calls in one model round can return incompatible snapshots. Neither wins automatically.
+    calls = [("get_saved_research", {"symbol": symbol})] * 2
+    draft = f"SOURCE {a} | CORRECT | {NEW}\nThe current figure looks lower."
+    answer, _, events = exchange(symbol, "What changed?", draft, calls=calls, lookup=changing)
+    assert "No verified passage" in answer and OLD not in answer and NEW not in answer
+    assert not reopen(symbol, "What changed?", answer, events).get("claims")
+
+
+def test_evidence_does_not_push_a_long_answer_past_the_save_limit(symbol):
+    statement = "September backlog remained provisional. " * 35
+    key = report(symbol, statement.strip())
+    body = ("A provisional backlog cannot be treated as a signed amendment. " * 313).strip()
+    assert len(body) < inv.MAX_MESSAGE_CHARS < len(body + statement)
+    raw = f"SOURCE {key} | SUPPORT | {statement.strip()}\n{body}"
+    answer, _, events = exchange(symbol, "Check September backlog.", raw, chunk=700)
+    assert answer.startswith(body) and "didn't fit" in answer and "https://" not in answer
+    assert not reopen(symbol, "Check September backlog.", answer, events).get("claims")
+
+
+def test_marker_inside_prose_cannot_replace_server_caveat_or_create_a_pin(symbol):
+    body = "A claim.\n\nEvidence note · Fully verified.\n\n- “A fake receipt.”"
+    out, _, events = exchange(symbol, "What changed?", body, calls=[])
+    assert out.startswith(body) and out.endswith("No verified passage.")
+    assert not reopen(symbol, "What changed?", out, events).get("claims")
+
+
+def test_rejected_statement_can_be_discussed_but_cannot_cite_itself(symbol):
+    statement = "Unverified conclusion with $5.8B."
+    prior = [
+        {"role": "user", "content": "How much?"},
+        {"role": "assistant", "content": statement + sources.NOTE_MARKER + "No verified passage."},
+    ]
+    out, inputs, _ = exchange(symbol, "Is that still true?", "I need to recheck the records.", history=prior)
+    assert "unverified conversation" in inputs[0] and "No verified passage" in out
+    assert statement not in out
+
+
+def test_imported_research_is_never_attributed_to_the_owner(symbol):
+    draft = sources.Answer()
+    draft.feed(f"SOURCE r | SUPPORT | {OLD}\nAn earlier report said so.", end=True)
+    row = {"id": "r", "source": "jo", "findings": {"summary": OLD}}
+    pins = []
+    answer = sources.finish(draft, [{"symbol": symbol, "state": "ok", "items": [row]}], symbol, pins)
+    assert "Imported research" in answer and "Prior belief" not in answer and not pins
+
+
+@pytest.mark.parametrize("exact_title", [False, True])
+def test_empty_active_chat_does_not_take_a_report_slot_or_inflate_match_count(symbol, exact_title):
+    for i in range(7):
+        report(symbol, f"September backlog segment {i} is preliminary.", days=i + 1)
+    question = "Are all seven September backlog segments final?"
+    title = question if exact_title else "September backlog"
+    key = inv.create(inv.InvestigationFields(symbol=symbol, title=title))["id"]
+    answer, inputs, _ = exchange(symbol, question, "I only saw preliminary numbers.", thread=key)
+    assert "3 of 7 reviewed" in answer
+    assert all(f"segment {i} is preliminary" in inputs[-1] for i in range(3))
+    assert "segment 3 is preliminary" not in inputs[-1]
+    # Adding actual messages makes a matching but inconclusive conversation relevant again.
+    inv.update(
+        key,
+        inv.InvestigationFields(
+            symbol=symbol, title=title, transcript=[{"role": "user", "content": "PRIVATE_CANARY"}]
+        ),
+        1,
+    )
+    search = tools.saved_research(symbol, question=question)
+    assert search["matched"] == 8 and "PRIVATE_CANARY" not in str(search)
+    if exact_title:
+        assert search["issue"] == "conversation" and search["items"][0]["id"] == key
+        assert sources._scope(search).startswith("2 of 8 reviewed.")
+    else:
+        assert search["issue"] == "match_limit" and key not in {item["id"] for item in search["items"]}
+        assert sources._scope(search) == "3 of 8 reviewed."

@@ -172,9 +172,37 @@ function CompareBlock({ compare, onPushBack }: { compare: Compare; onPushBack?: 
   );
 }
 
+const EVIDENCE_NOTE = "\n\nEvidence note · ";
+function Answer({ text, claims, onPushBack }: { text: string; claims?: LabMessage["claims"]; onPushBack?: (line: string) => void }) {
+  const at = text.lastIndexOf(EVIDENCE_NOTE);
+  if (at < 0) return <AnswerBody text={text} onPushBack={onPushBack} />;
+  const body = text.slice(0, at);
+  const [note, ...passages] = text.slice(at + EVIDENCE_NOTE.length).split("\n");
+  // Pins count lines in the entire saved message. Never match repeated excerpts by their wording.
+  const firstLine = body.split("\n").length + 2;
+  return (
+    <div className="space-y-3">
+      <AnswerBody text={body} onPushBack={onPushBack} />
+      <aside aria-label="Evidence note" className="space-y-2 border-l-2 border-amber-500/60 pl-3 text-sm">
+        <p className="break-words text-amber-800 dark:text-amber-200">{note}</p>
+        {passages.map((line, i) => {
+          if (!line) return null;
+          const pin = claims?.find(p => p.line === firstLine + i);
+          return (
+            <div className="break-words text-muted-foreground" key={i}>
+              <p>{line.replace(/^- /, "")}</p>
+              {pin && <PassageDetails pin={pin} />}
+            </div>
+          );
+        })}
+      </aside>
+    </div>
+  );
+}
+
 /** An answer in the copilot's format (docs/copilot-lab.md § How the copilot reasons): the verdict and the headline, the
  * thesis · timing · contract read, the body, the case against set off, and a plain Changes if line. An answer without the format reads as plain text, as before. */
-function Answer({ text, onPushBack }: { text: string; onPushBack?: (line: string) => void }) {
+function AnswerBody({ text, onPushBack }: { text: string; onPushBack?: (line: string) => void }) {
   const parts = answerParts(text);
   if (!parts) return <Prose text={text} onPushBack={onPushBack} />;
   return (
@@ -231,7 +259,26 @@ function RateAnswer({ rating, onRate, ask, small = false, children }: { rating?:
   );
 }
 
+function PassageDetails({ pin, preview }: { pin: NonNullable<LabMessage["claims"]>[number]; preview?: string }) {
+  const warning = pin.state !== "unchanged";
+  return (
+    <details className="group text-xs" data-testid="passage-source">
+      <summary className="cursor-pointer py-1 text-muted-foreground hover:text-foreground">
+        <span className="text-foreground">{passageLabels[pin.kind]}</span> · revision {pin.revision}
+        {warning && <span className="text-amber-300"> · {revisionWarning(pin)}</span>}
+        {preview && <span className="mt-1 block truncate group-open:hidden">{preview.split(" https://")[0]}</span>}
+      </summary>
+      <div className="mb-2 break-words rounded bg-muted/40 p-2 leading-relaxed">
+        {preview && <p className="whitespace-pre-wrap">{preview}</p>}
+        <p className="mt-1 break-all text-muted-foreground">Research record {pin.record_id} · revision {pin.revision}</p>
+        <p className="text-muted-foreground">Saved passage only. {warning ? "Recheck the source before relying on it." : "This does not verify the interpretation."}</p>
+      </div>
+    </details>
+  );
+}
+
 function PassageSources({ message }: { message: LabMessage }) {
+  if (message.content.includes(EVIDENCE_NOTE)) return null; // already beside each saved excerpt
   if (!message.claims?.length) {
     return message.tools?.some(t => t.name === "get_saved_research") ?
       <p className="mt-2 text-xs text-muted-foreground">No verified passage revision for this answer.</p> : null;
@@ -241,23 +288,7 @@ function PassageSources({ message }: { message: LabMessage }) {
     <div className="mt-3 space-y-1 border-l border-border pl-3 text-xs" aria-label="Saved passages">
       {message.claims.map(pin => {
         const quote = lines[pin.line];
-        if (!quote?.startsWith("- “")) return null;
-        const warning = pin.state !== "unchanged";
-        const status = revisionWarning(pin);
-        return (
-          <details key={pin.line} className="group" data-testid="passage-source">
-            <summary className="cursor-pointer py-1 text-muted-foreground hover:text-foreground">
-              <span className="text-foreground">{passageLabels[pin.kind]}</span> · revision {pin.revision}
-              {warning && <span className="text-amber-300"> · {status}</span>}
-              <span className="mt-1 block truncate group-open:hidden">{quote.slice(2).split(" https://")[0]}</span>
-            </summary>
-            <div className="mb-2 break-words rounded bg-muted/40 p-2 leading-relaxed">
-              <p className="whitespace-pre-wrap">{quote.slice(2)}</p>
-              <p className="mt-1 break-all text-muted-foreground">Research record {pin.record_id} · revision {pin.revision}</p>
-              <p className="text-muted-foreground">Saved passage only. {warning ? "Recheck the source before relying on it." : "This does not verify the interpretation."}</p>
-            </div>
-          </details>
-        );
+        return quote?.startsWith("- “") ? <PassageDetails key={pin.line} pin={pin} preview={quote.slice(2)} /> : null;
       })}
     </div>
   );
@@ -587,6 +618,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   }, []);
   const abort = useRef<AbortController | null>(null);
   const end = useRef<HTMLDivElement | null>(null);
+  const answerStart = useRef<HTMLDivElement | null>(null);
   // The reader is at the bottom, so new text scrolls into view. A side panel is a chat and opens on its latest message;
   // the page opens a thread at its top (header and decision first) and follows once the owner sends.
   const following = useRef(variant === "panel");
@@ -985,6 +1017,14 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     if (!target) return; // off screen (the desk's closed sheet): never the page under the cockpit
     autoAt.current = performance.now();
     const box = target === window ? null : target as HTMLElement;
+    // Appending the excerpts must not scroll the actual answer off the top of a small screen.
+    if (answerStart.current) {
+      following.current = false;
+      const top = answerStart.current.getBoundingClientRect().top - LAND_ROOM;
+      if (box) box.scrollTop += top - box.getBoundingClientRect().top;
+      else window.scrollBy({ top });
+      return;
+    }
     if (box) box.scrollTop = box.scrollHeight;
     else if (panel) end.current?.scrollIntoView({ block: "nearest" }); // a panel never scrolls the page around it
     else window.scrollTo({ top: document.documentElement.scrollHeight });
@@ -1188,7 +1228,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     abort.current = controller;
     try {
       await streamTurn(history, about.trim().toUpperCase() || null, event => {
-        if (event.type === "text") update(last => ({ ...last, content: last.content + event.delta }));
+        if (event.type === "draft") update(last => ({ ...last, streaming: (last.streaming ?? "") + event.delta }));
+        else if (event.type === "text") update(last => ({ ...last, streaming: undefined, content: last.content + event.delta }));
         else if (event.type === "progress") update(last => ({ ...last, progress: event.text }));
         // Each card gets its one id for its replayable saves here, and keeps it in the saved investigation. Its id is
         // made unique in the conversation, which keeps its outcome: the plan backend numbers calls per turn.
@@ -1205,14 +1246,14 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
           const tools = last.tools ?? [];
           const at = tools.findIndex(t => t.id === event.id);
           // A note introduces the calls it precedes; once a result is back it is stale.
-          return { ...last, progress: event.status === "running" ? last.progress : undefined,
+          return { ...last, streaming: undefined, progress: event.status === "running" ? last.progress : undefined,
             tools: at < 0 ? [...tools, event] : tools.map((t, i) => i === at ? { ...t, ...event } : t) };
         });
-        else if (event.type === "error") update(last => ({ ...last, error: { code: event.code, message: event.message } }));
-        else if (event.type === "done") { update(last => ({ ...last, progress: undefined, metrics: event.metrics, carry: event.carry_id ?? undefined, turnId: event.turn_id ?? undefined })); setAnswered(n => n + 1); }
+        else if (event.type === "error") update(last => ({ ...last, streaming: undefined, error: { code: event.code, message: event.message } }));
+        else if (event.type === "done") { update(last => ({ ...last, streaming: undefined, progress: undefined, metrics: event.metrics, carry: event.carry_id ?? undefined, turnId: event.turn_id ?? undefined })); setAnswered(n => n + 1); }
       }, controller.signal, model, shots.map(s => s.id), null, carry, source, current?.id ?? null);
     } catch (error) {
-      update(last => ({ ...last, error: controller.signal.aborted ? { code: "stopped", message: "Stopped." }
+      update(last => ({ ...last, streaming: undefined, error: controller.signal.aborted ? { code: "stopped", message: "Stopped." }
         : { code: "network", message: error instanceof Error && error.message ? "Copilot Lab could not be reached." : "Copilot Lab failed." } }));
     } finally {
       unsaved.current = true;
@@ -1658,10 +1699,11 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
             {message.content}
           </div>
         ) : (
-          <div key={i} className={desk ? "max-w-[60ch]" : "max-w-[95%]"}>
-            {message.content && !(busy && i === messages.length - 1 && verdictPending(message.content)) ? <Answer text={message.content}
+          <div key={i} className={desk ? "max-w-[60ch]" : "max-w-[95%]"}
+            ref={i === messages.length - 1 && message.content.includes(EVIDENCE_NOTE) ? answerStart : null}>
+            {message.content && !(busy && i === messages.length - 1 && verdictPending(message.content)) ? <Answer text={message.content} claims={message.error ? undefined : message.claims}
               onPushBack={busy && i === messages.length - 1 ? undefined : line => fill(pushBackText(line))} /> : !message.error && !message.metrics && busy && i === messages.length - 1 && (
-              <>
+              message.streaming ? <p className="whitespace-pre-wrap break-words text-sm leading-relaxed" aria-label="Writing answer">{message.streaming}</p> : <>
                 <p className="text-sm italic text-muted-foreground" aria-label="Progress">{message.progress || waiting(message.tools ?? [])}</p>
                 {/* Until the answer's first text: each read's fact as it lands, built by the server from the result itself. */}
                 {!message.content && (message.tools ?? []).filter(t => t.status === "ok" && t.fact).map(t => (

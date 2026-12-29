@@ -31,6 +31,7 @@ from app.models import CopilotInvestigation
 log = logging.getLogger(__name__)
 
 SYMBOL_PATTERN = r"^[A-Z][A-Z0-9.\-]{0,9}$"
+MAX_MESSAGE_CHARS = 20_000
 MAX_TRANSCRIPT_CHARS = 400_000  # message text and stored cards together
 MAX_PROPOSALS = 7  # per answer: it may make two, a week review's practice card can join them, and three desk actions
 PROPOSAL_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,120}$")
@@ -158,7 +159,7 @@ class SavedMessage(_Strict):
     plan_context: Literal[True] | None = None  # copied context for a plan; not another model answer
     exchange_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{8,64}$")  # replay key for a daily answer
     role: Literal["user", "assistant"]
-    content: str = Field(max_length=20_000)
+    content: str = Field(max_length=MAX_MESSAGE_CHARS)
     rating: Literal["helped", "didnt"] | None = None  # the owner's one-tap verdict on an answer; absent on older records
     metrics: AnswerMetrics | None = None
     proposals: list[dict] | None = Field(None, max_length=MAX_PROPOSALS)  # an answer's cards; absent on older records

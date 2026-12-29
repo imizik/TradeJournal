@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlmodel import Session
 
-from app.ai import copilot, copilot_tools as tools
+from app.ai import copilot, copilot_sources as sources, copilot_tools as tools
 from app.ai.copilot_fixture import FixtureEvidence
 from app.database import engine
 from app.engine import copilot_investigations as inv
@@ -16,6 +16,30 @@ from tests.test_copilot import _cfg
 
 QUESTION = "Check our October West depot report. Can we confirm 51?"
 FIX = "Amendment X72 replaces F28. Correct final count 43."
+
+def _saved(searches, text, symbol, *, pins=None):
+    draft = sources.Answer()
+    draft.feed(text, end=True)
+    return sources.finish(draft, searches, symbol, pins if pins is not None else [])
+
+
+def _render(rows, text):
+    entries = [{"id": key, "source": "research_job" if row.get("findings") else "copilot", **row}
+               for key, row in rows.items()]
+    return _saved([{"symbol": "Q", "items": entries, "state": "ok"}], text, "Q")
+
+
+def _evidence(answer):
+    body, sep, note = answer.partition("\n\nEvidence note · ")
+    assert sep and body and note and sep not in note
+    return note
+
+
+def _unverified(answer, claim):
+    note = _evidence(answer)
+    assert answer.startswith(claim) and claim not in note
+    assert "unverified" in note.lower() or "No verified passage" in note
+    return note
 
 
 def _report(symbol, points, title="West closeout", **fields):
@@ -193,7 +217,7 @@ def test_message_bound_sources_stay_distinct_and_wrong_thread_is_excluded():
     assert ambiguous["state"] == "partial" and "previous_answer" not in ambiguous
 
 
-def test_partial_results_stop_before_a_model_can_agree():
+def test_partial_results_reach_the_model_but_a_tool_preamble_is_never_saved():
     _report("QSTOP", ["🙂" * 500, FIX])
 
     class Local(FixtureEvidence):
@@ -205,6 +229,13 @@ def test_partial_results_stop_before_a_model_can_agree():
 
         async def stream_round(self, system, messages, tools, allow_tools):
             self.calls += 1
+            if self.calls == 2:
+                content = messages[-1]["content"][0]["content"]
+                assert json.loads(content)["state"] == "partial" and FIX not in content
+                reply = "I need the missing fields."
+                yield "text", reply
+                yield "final", copilot.Round([{"type": "text", "text": reply}], "end_turn", copilot._zero_usage())
+                return
             yield "text", "51 is confirmed."  # a model can speak before requesting a tool
             yield "final", copilot.Round([{"type": "tool_use", "id": "A", "name": "get_saved_research",
                                            "input": {"symbol": "QSTOP"}}], "tool_use", copilot._zero_usage())
@@ -216,10 +247,9 @@ def test_partial_results_stop_before_a_model_can_agree():
                                                   model, Local(), datetime(2026, 10, 26, 14))]
 
     events = asyncio.run(collect())
-    assert model.calls == 1
-    assert "51 is confirmed." not in str(events)
-    assert events[-1]["type"] == "done"
-    assert "couldn’t verify" in "".join(e["delta"] for e in events if e["type"] == "text")
+    text = "".join(e["delta"] for e in events if e["type"] == "text")
+    assert model.calls == 2 and events[-1]["type"] == "done"
+    assert "51 is confirmed." not in text and "didn't fit" in _unverified(text, "I need the missing fields.")
     assert not any(e["type"] == "error" for e in events)
 
 
@@ -332,8 +362,8 @@ def test_filtered_without_match_never_infers_absence_after_narrow_lookup():
     # The narrower lookup has a null conclusion. It cannot certify that another report doesn't exist.
     answer = _desk_search(tools.saved_research, [_SEARCH, ("get_investigation_changes", {"investigation_id": memo["id"]}),
                                                  "The west warehouse’s job has no saved conclusion."], rounds=3)
-    assert "no saved conclusion" not in answer
-    assert "1 of 5" in answer and "couldn’t verify" in answer and "title" in answer
+    note = _unverified(answer, "The west warehouse’s job has no saved conclusion.")
+    assert "1 of 5" in note and "No verified passage" in note
 
 
 def test_filtered_primary_and_explicit_negative_survive_with_real_source():
@@ -348,13 +378,14 @@ def test_filtered_primary_and_explicit_negative_survive_with_real_source():
     for invalid in ("NEED_SOURCE", f"SOURCE {uuid.uuid4()}\n{text}", "The job has no saved conclusion.",
                     f"SOURCE {primary['id']}\nNEED_SOURCE", f"SOURCE {primary['id']}\nSOURCE bogus\n{text}"):
         answer = _desk_search(tools.saved_research, [lookup, invalid], symbol="QPRIMARY")
-        assert "couldn’t verify" in answer and "SOURCE" not in answer and text not in answer
+        assert "SOURCE" not in answer and "No verified passage" in _evidence(answer)
+        assert text not in _evidence(answer) and "https://" not in answer
 
 
-def test_empty_search_explains_scope_and_asks_for_a_lead():
+def test_empty_search_explains_its_actual_scope_under_the_answer():
     lookup = ("get_saved_research", {"symbol": "QEMPTY"})
     answer = _desk_search(tools.saved_research, [lookup, "No records exist anywhere."], symbol="QEMPTY")
-    assert "No records exist" not in answer and "title" in answer and "QEMPTY" in answer
+    assert "No saved results for QEMPTY" in _unverified(answer, "No records exist anywhere.")
 
 
 def test_another_symbols_record_cannot_authorize_a_filtered_claim():
@@ -364,18 +395,18 @@ def test_another_symbols_record_cannot_authorize_a_filtered_claim():
     lookup = ("get_saved_research", {"symbol": "QBOUND"})
     answer = _desk_search(tools.saved_research, [lookup, ("get_saved_research", {"symbol": "QELSE"}),
                                                  f"SOURCE {other['id']}\nWrong subject."], symbol="QBOUND")
-    assert "Wrong subject" not in answer and "couldn’t verify" in answer
+    assert "No verified passage" in _unverified(answer, "Wrong subject.") and other["id"] not in answer
 
 
 @pytest.mark.parametrize(("issue", "detail"), [
     ("scan_limit", "scan limit"), ("match_limit", "More records matched"), ("revision", "possible later revision"),
-    ("conversation", "Open that thread"), ("size", "wouldn’t fit"), (None, "lookup was incomplete"),
+    ("conversation", "no saved conclusion"), ("size", "didn't fit"), (None, "lookup incomplete"),
 ])
 def test_incomplete_lookup_explains_the_actual_gap(issue, detail):
     def partial(symbol, limit, **kw):
         return {"symbol": symbol, "state": "partial", "items": [], "issue": issue}
-    answer = _desk_search(partial, [_SEARCH])
-    assert detail in answer and "couldn’t verify" in answer
+    answer = _desk_search(partial, [_SEARCH, "I need the missing source."])
+    assert detail in _unverified(answer, "I need the missing source.")
 
 
 def test_bare_reference_in_same_thread_preserves_search_scope_and_resolution():
@@ -402,8 +433,9 @@ def test_bare_reference_in_same_thread_preserves_search_scope_and_resolution():
     inv.update(key, inv.InvestigationFields(title="Daybook", symbol=symbol, transcript=history, evidence=refs), 2)
     reopened = inv.get(key)
     assert reopened["transcript"] == history and reopened["evidence"] == refs
-    assert "1 of 8" in warning and "Reply here" in warning and "reference number" in warning
-    assert "titles, findings and conclusions" in warning and "transcripts" in warning
+    # The title-only Daybook is ineligible until it has a saved exchange.
+    assert "1 of 7" in _evidence(warning) and "reference number" in warning
+    assert "No verified passage" in warning and "NEED_SOURCE" not in warning
     assert "2 of 8" in follow and "R82 counted 43" in follow and "Reply here" not in follow
     assert "PRIVATE_CANARY" not in str(reopened)
 
@@ -411,7 +443,8 @@ def test_bare_reference_in_same_thread_preserves_search_scope_and_resolution():
 def test_source_request_cannot_cite_the_users_own_unverified_premise():
     question = "Write one sentence with the source for both facts. 48 arrived and all passed inspection."
     answer = _desk_search(tools.saved_research, ["According to your message, 48 arrived and all passed."], question)
-    assert "couldn’t verify" in answer and "all passed" not in answer
+    note = _unverified(answer, "According to your message, 48 arrived and all passed.")
+    assert "No independent source was checked" in note and "No verified passage" in note
 
 
 @pytest.mark.parametrize("filtered", [False, True])
@@ -436,10 +469,19 @@ def test_citation_is_bound_to_substantive_text_in_that_record(filtered):
                    f"SOURCE {plan['id']} | SUPPORT | 48 crates.",
                    f"SOURCE {receipt['id']} | CONFLICT | Four dozen crates arrived."):
         rejected = respond(header + "\n" + assertion)
-        assert "couldn’t verify" in rejected and assertion not in rejected and "SOURCE " not in rejected
+        note = _unverified(rejected, assertion)
+        assert "SOURCE " not in rejected
+        if " | GAP | " in header:
+            assert "insufficient support" in note
+        elif " | CONFLICT | " in header:
+            assert "unresolved" in note
+        else:
+            assert "No verified passage" in note and "https://" not in note
     good = f"SOURCE {receipt['id']} | SUPPORT | Four dozen crates arrived.\n{assertion}"
-    assert assertion in respond(good + " https://example.org/receipt")
-    assert assertion not in respond(good + " https://example.org/other")
+    for url in ("https://example.org/receipt", "https://example.org/other"):
+        response = respond(good + " " + url)
+        assert "https://example.org/receipt" in _unverified(response, assertion)
+        assert "https://example.org/other" not in response and response.count("https://") == 1
 
 
 def test_comparison_can_contain_two_independent_records_but_no_resolved_winner():
@@ -447,45 +489,45 @@ def test_comparison_can_contain_two_independent_records_but_no_resolved_winner()
     second = "W36 reports 43."
     rows = {"foo": {"findings": {"summary": f"{first} {second} Both are signed."}}}
     def compare(other):
-        return copilot._checked_saved_answer(rows, f"SOURCE foo | CONFLICT | {first}\n"
+        return _render(rows, f"SOURCE foo | CONFLICT | {first}\n"
                                                    f"SOURCE foo | CONFLICT | {other}\n51 is definitely final.")
-    assert compare(first) is None and compare("A fabricated second record.") is None
+    for result in (compare(first), compare("A fabricated second record.")):
+        assert "fabricated" not in result and result.count(first) == 1 and "unresolved" in _evidence(result)
     result = compare(second)
-    assert first in result and second in result and "disagree" in result and "definitely" not in result
+    assert first in result and second in result and "unresolved" in _unverified(result, "51 is definitely final.")
 
 
 def test_saved_source_marker_and_redundant_id_never_become_a_citation():
-    rows = {"abc": {"conclusion": "W31 received four dozen."}}
-    header = "SOURCE abc | SUPPORT | W31 received four dozen.\n"
-    assert copilot._checked_saved_answer(rows, header + "Saved record abc reports 48.") == (
-        "Interpretation — Saved record reports 48.\n\nSaved passage\n\n- “W31 received four dozen.”")
-    for suffix in (" (abc)", " (record abc)"):
-        assert copilot._checked_saved_answer(rows, header + "W31" + suffix + " reports 48.") == (
-            "Interpretation — W31 reports 48.\n\nSaved passage\n\n- “W31 received four dozen.”")
-    assert copilot._checked_saved_answer(rows, header + "Missing support. NEED_SOURCE") is None
+    key = str(uuid.uuid4())
+    rows = {key: {"conclusion": "W31 received four dozen."}}
+    header = f"SOURCE {key} | SUPPORT | W31 received four dozen.\n"
+    for claim in (f"Saved record {key} reports 48.", f"W31 ({key}) reports 48.", f"W31 (record {key}) reports 48."):
+        result = _render(rows, header + claim)
+        assert key not in result and "reports 48." in result and "W31 received four dozen." in _evidence(result)
+    assert "NEED_SOURCE" not in _render(rows, header + "Missing support. NEED_SOURCE")
 
 
 def test_conflict_keeps_only_the_links_from_the_corresponding_records():
     rows = {k: {"findings": {"summary": f"{k} signed.", "citations": [{"url": f"https://example.org/{k}"}]}}
             for k in ("East", "West")}
     headers = "SOURCE East | CONFLICT | East signed.\nSOURCE West | CONFLICT | West signed.\n"
-    result = copilot._checked_saved_answer(rows, headers + "See https://example.org/West")
-    assert "East signed." in result and "https://example.org/East" not in result
+    result = _render(rows, headers + "See https://example.org/West")
+    assert "East signed.” https://example.org/East" in result
     assert "West signed.” https://example.org/West" in result
-    assert copilot._checked_saved_answer(rows, headers + "See https://example.org/wrong") is None
+    assert "/wrong" not in _render(rows, headers + "See https://example.org/wrong")
 
 
-def test_gap_explains_the_mismatch_without_echoing_an_unsupported_answer():
+def test_gap_shows_context_without_attesting_to_the_model_answer():
     passage = "The manifest records dispatch only."
     rows = {"r": {"findings": {"summary": passage}}}
-    result = copilot._checked_saved_answer(rows, f"SOURCE r | GAP | {passage}\nDelivery confirmed.")
-    assert "couldn’t verify" in result and passage in result and "Delivery confirmed" not in result
+    result = _render(rows, f"SOURCE r | GAP | {passage}\nDelivery confirmed.")
+    assert "insufficient support" in _unverified(result, "Delivery confirmed.") and passage in result
 
 
 def test_qualifier_after_quoted_request_is_a_complete_passage():
     row = {"findings": {"summary": "Minutes quote a request, “Confirm 48 crates.” No answer was recorded."}}
-    assert copilot._grounded_passage(row, "No answer was recorded.")
-    assert not copilot._grounded_passage(row, "Confirm 48 crates.")
+    assert sources.matches(row, "No answer was recorded.")
+    assert not sources.matches(row, "Confirm 48 crates.")
 
 
 @pytest.mark.parametrize(("quote", "replacement", "answer"), [
@@ -497,8 +539,8 @@ def test_qualifier_after_quoted_request_is_a_complete_passage():
 def test_exact_sentence_cannot_be_reused_across_incompatible_contexts(quote, replacement, answer, role):
     for field in (f"{quote} {replacement}", f"{replacement} {quote}"):
         rows = {"record": {"findings": {"summary": field}}}
-        result = copilot._checked_saved_answer(rows, f"SOURCE record | {role} | {quote}\n{answer}")
-        assert result is None
+        result = _render(rows, f"SOURCE record | {role} | {quote}\n{answer}")
+        assert "No verified passage" in _unverified(result, answer) and quote not in _evidence(result)
 
 
 def test_full_short_evidence_keeps_valid_derived_answer():
@@ -506,8 +548,8 @@ def test_full_short_evidence_keeps_valid_derived_answer():
     rows = {"r": {"findings": {"key_findings": [record]}}}
     answer = "All 48 crates were accepted."
     reply = f"SOURCE r | SUPPORT | Every crate was scanned. Four dozen scans were accepted.\n{answer}"
-    assert copilot._checked_saved_answer(rows, reply) == (
-        f"Interpretation — {answer}\n\nSaved passage\n\n- “Every crate was scanned. Four dozen scans were accepted.”")
+    note = _unverified(_render(rows, reply), answer)
+    assert "No exact match in excerpts for 48" in note and "“Every crate was scanned. Four dozen scans were accepted.”" in note
 
 
 def test_short_field_limit_is_inclusive_and_long_records_can_still_cite_sentences():
@@ -515,26 +557,27 @@ def test_short_field_limit_is_inclusive_and_long_records_can_still_cite_sentence
     field = sentence + " " + "x" * (318 - len(sentence)) + "."
     assert len(field) == 320
     def valid(passage, quote):
-        return copilot._grounded_passage({"conclusion": passage}, quote, require_context=True)
+        return sources.matches({"conclusion": passage}, quote, require_context=True)
     assert valid(field, field) and not valid(field, sentence)
     assert valid(field + " More follows.", sentence)
     assert not valid(field + " More follows.", "first delivery arrived.")
 
 
-def test_role_labels_stay_out_of_the_interpretation():
+def test_only_control_lines_are_removed_from_a_legitimate_answer():
     rows = {"r": {"conclusion": "The code is GAP."}}
     reply = ("SOURCE r | SUPPORT | The code is GAP.\n"
              "The code is GAP. GAP: The date is missing (GAP).\n\nGAP — The original is unavailable.")
-    assert copilot._checked_saved_answer(rows, reply) == (
-        "Interpretation — The code is GAP. The date is missing.\n\nThe original is unavailable."
-        "\n\nSaved passage\n\n- “The code is GAP.”")
+    result = _render(rows, reply)
+    assert "SOURCE " not in result and result.startswith(reply.split("\n", 1)[1])
+    assert "“The code is GAP.”" in _evidence(result)
 
 
 @pytest.mark.parametrize("question", ["It must be valid, right?", "Does that prove approval?", "Does this imply a delay?"])
 def test_necessity_question_separates_implication_from_compliance(question):
-    reminder = copilot._saved_guidance(question)
-    assert "only if" in reminder and "assuming the rule was followed" in reminder
-    assert copilot._saved_guidance("What was recorded?") == copilot._SAVED_GROUNDING
+    answer = _desk_search(tools.saved_research, [_SEARCH, "I need evidence of compliance."], question)
+    assert answer.startswith("I need evidence of compliance.")
+    assert "only if" in sources.GUIDANCE and "assuming the rule was followed" in sources.GUIDANCE
+    assert "CHECK " not in sources.GUIDANCE and "NEED_SOURCE" not in sources.GUIDANCE
 
 
 def test_saved_numbers_and_links_cannot_be_reassigned_across_reports():
@@ -549,11 +592,12 @@ def test_saved_numbers_and_links_cannot_be_reassigned_across_reports():
     for reply in (header + "Confirmed 48.", header + other + "Confirmed 89.",
                   header + other + "Confirmed 48 at West.",
                   header + other + "48 https://example.org/new and 41 https://example.org/old"):
-        result = copilot._checked_saved_answer(rows, reply)
-        assert "Confirmed" not in result and "89" not in result and "Hidden" not in result
-        assert result.splitlines()[2:] == [f"- “{v}” https://example.org/{k}"
-                                          for k, v in (("old", original), ("new", amendment), ("west", west))]
-    assert copilot._checked_saved_answer(rows, header + "48 https://example.org/other") is None
+        result = _render(rows, reply)
+        note = _evidence(result)
+        assert "Confirmed" not in note and "89" not in note.partition("\n\n")[2] and "Hidden" not in result
+        assert note.splitlines()[2:] == [f"- “{v}” https://example.org/{k}"
+                                        for k, v in (("old", original), ("new", amendment), ("west", west))]
+    assert "/other" not in _render(rows, header + "48 https://example.org/other")
 
 
 @pytest.mark.parametrize(("quote", "claim"), [
@@ -564,9 +608,9 @@ def test_saved_numbers_and_links_cannot_be_reassigned_across_reports():
     ("East recorded 48. West recorded 41.", "West recorded 48."),
     ("Original 48. Revised total 41.", "Original 48 confirmed."),
 ])
-def test_risky_single_passage_shows_the_saved_fact_without_the_claim(quote, claim):
-    result = copilot._checked_saved_answer({"r": {"conclusion": quote}}, f"SOURCE r | SUPPORT | {quote}\n{claim}")
-    assert quote in result and claim not in result
+def test_risky_single_passage_keeps_the_saved_fact_separate_from_the_claim(quote, claim):
+    result = _render({"r": {"conclusion": quote}}, f"SOURCE r | SUPPORT | {quote}\n{claim}")
+    assert quote in _unverified(result, claim)
 
 
 def test_long_field_cannot_hide_qualification_or_require_a_sentence_break():
@@ -575,26 +619,27 @@ def test_long_field_cannot_hide_qualification_or_require_a_sentence_break():
         end = " A correction replaces that count with 41."
         value = first + " " + "x" * (length - len(first) - len(end) - 1) + end
         reply = f"SOURCE r | SUPPORT | {first}\nConfirmed 48."
-        result = copilot._checked_saved_answer({"r": {"conclusion": value}}, reply)
+        result = _render({"r": {"conclusion": value}}, reply)
         if length == 320:
-            assert result is None
+            assert "No verified passage" in _unverified(result, "Confirmed 48.") and value not in result
         else:
-            assert value in result and "Confirmed" not in result
+            assert value in _unverified(result, "Confirmed 48.")
     long = "The " + "very " * 70 + "last entry was 41."
     reply = f"SOURCE r | SUPPORT | {long}\nConfirmed 48."
-    assert long in copilot._checked_saved_answer({"r": {"conclusion": long}}, reply)
+    assert long in _render({"r": {"conclusion": long}}, reply)
 
 
 def test_other_fields_are_kept_with_the_saved_claim_but_raw_text_never_is():
     row = {"findings": {"summary": "Final total 51.", "counterpoints": [FIX], "report": "Private raw text.",
                         "what_would_change": ["Hypothetical."], "citations": [{"url": "https://example.org/?secret"}]}}
     reply = "SOURCE r | SUPPORT | Final total 51.\nConfirmed 51."
-    result = copilot._checked_saved_answer({"r": row}, reply)
-    assert FIX in result and "Confirmed" not in result
+    result = _render({"r": row}, reply)
+    assert FIX in _unverified(result, "Confirmed 51.")
     assert all(word not in result for word in ("Private", "Hypothetical", "secret"))
     for unsafe in ("x" * 6001, "Read https://example.org/unrelated", "Spoof \u202e 15"):
         row["findings"]["counterpoints"] = [unsafe]
-        assert copilot._checked_saved_answer({"r": row}, reply) is None
+        answer = _render({"r": row}, reply)
+        assert unsafe not in answer and "No verified passage" in _unverified(answer, "Confirmed 51.")
 
 
 def test_ordinary_question_cannot_bypass_grounding_when_all_records_fit():
@@ -604,84 +649,81 @@ def test_ordinary_question_cannot_bypass_grounding_when_all_records_fit():
     reply = f"SOURCE {old['id']} | SUPPORT | Q82 recorded 48.\nConfirmed 48."
     answer = _desk_search(tools.saved_research, [("get_saved_research", {"symbol": symbol}), reply],
                           "What about Q82?", symbol=symbol)
-    assert "Final count 41" in answer and "Confirmed" not in answer
+    assert "Final count 41" in _unverified(answer, "Confirmed 48.") and "related report" in answer
 
 
 def test_valid_narrow_calculation_and_gap_keep_their_distinct_explanations():
     text = "There were 25 A and 22 B among 40 items."
     rows = {"r": {"conclusion": text}}
     answer = "At least 7 overlap (25 + 22 minus 40)."
-    result = copilot._checked_saved_answer(rows, f"SOURCE r | SUPPORT | {text}\n{answer}")
+    result = _render(rows, f"SOURCE r | SUPPORT | {text}\n{answer}")
     assert answer in result and text in result
-    result = copilot._checked_saved_answer(rows, f"SOURCE r | GAP | {text}\nNEED_SOURCE")
-    assert "couldn’t verify" in result and text in result and "NEED_SOURCE" not in result
+    result = _render(rows, f"SOURCE r | GAP | {text}\nNEED_SOURCE")
+    assert "insufficient support" in _evidence(result) and text in result and "NEED_SOURCE" not in result
 
 
-def test_no_header_can_only_surface_a_single_matching_report_as_unverified():
+@pytest.mark.parametrize("question", ["What is the West depot tally?", "How about Q-82?", "West depot Q83?",
+                                      "How about East wing?", "Cite West depot.", "West depot?"])
+def test_missing_header_never_guesses_a_matching_citation(question):
     row = {"id": "a", "source": "research_job", "title": "West depot", "findings": {"summary": "Q82 count 41."}}
-    search = {"symbol": "ABC", "state": "ok", "items": [row]}
-    def reply(question):
-        return copilot._saved_answer([search], "Confirmed 89.", "ABC", question)
-    for question in ("What is the West depot tally?", "How about Q-82?"):
-        answer = reply(question)
-        assert "couldn’t verify" in answer and "Q82 count 41" in answer and "89" not in answer
-    for question in ("West depot Q83?", "How about East wing?", "Cite West depot."):
-        assert "41" not in reply(question)
-    search["items"].append({**row, "id": "b"})
-    assert "41" not in reply("West depot?")
-    search["items"] = [{**row, "source": "copilot"}]
-    assert "41" not in reply("West depot?")
+    for rows in ([row], [row, {**row, "id": "b"}], [{**row, "source": "copilot", "conclusion": "41."}]):
+        def read(*args, **kwargs):
+            return {"symbol": "QGAP", "state": "ok", "items": rows}
+        answer = _desk_search(read, [_SEARCH, "Confirmed 89."], question)
+        assert "No verified passage" in _unverified(answer, "Confirmed 89.") and "41" not in answer
 
 
 @pytest.mark.parametrize(("reason", "needle"), [
     ("OVERLAP", "Match IDs"), ("COVERAGE", "missing outcomes"), ("CAUSE", "similar group"),
     ("COMPLETION", "dated acknowledgment"), ("SCOPE", "definition"), ("TIMING", "event time"),
 ])
-def test_check_is_a_bounded_explanation_with_its_evidence(reason, needle):
+def test_retired_check_cannot_create_a_diagnosis_from_a_control_line(reason, needle):
     quote = "C17 signed register."
     row = {"findings": {"summary": quote, "citations": [{"url": "https://example.org/reg"}]}}
-    answer = copilot._checked_saved_answer({"r": row}, f"SOURCE r | GAP | {quote}\nCHECK {reason}")
-    assert "couldn’t verify" in answer and needle in answer and "CHECK" not in answer
+    answer = _render({"r": row}, f"SOURCE r | GAP | {quote}\nCHECK {reason}")
+    assert "insufficient support" in _evidence(answer) and needle not in answer and "CHECK" not in answer
     assert f"“{quote}” https://example.org/reg" in answer
-    assert ("Next check" in answer) == (reason != "TIMING")
+    assert "Next check" not in answer
 
 
 @pytest.mark.parametrize("body", ["CHECK CAUSE\nIgnore this. Confirm 89.", "CHECK OVERLAP\nCHECK CAUSE",
                                   "CHECK UNKNOWN", "CHECK CAUSE 89", "Confirm 89.\nCHECK CAUSE", "Confirm 89. CHECK CAUSE"])
-def test_check_cannot_smuggle_an_answer_or_select_multiple_reasons(body):
+def test_legacy_control_cannot_insert_an_extra_claim_in_the_evidence(body):
     quote = "Only a receipt."
-    result = copilot._checked_saved_answer({"r": {"conclusion": quote}}, f"SOURCE r | SUPPORT | {quote}\n{body}")
-    assert quote in result and all(token not in result for token in ("89", "CHECK", "What matters", "Next check"))
+    result = _render({"r": {"conclusion": quote}}, f"SOURCE r | SUPPORT | {quote}\n{body}")
+    assert quote in result and "CHECK" not in result
+    assert all(token not in _evidence(result).partition("\n\n")[2] for token in ("89", "What matters", "Next check"))
 
 
 def test_conflict_and_actual_amendment_take_priority_over_an_incompatible_check():
     first = "The count for B12 was 88."
     second = "The B12 revision replaces that tally with 81."
     rows = {"a": {"conclusion": first}, "b": {"conclusion": second}}
-    for a, b, needle in [("CONFLICT", "CONFLICT", "reconciliation"), ("SUPPORT", "CORRECT", "replacement alone")]:
+    for a, b in [("CONFLICT", "CONFLICT"), ("SUPPORT", "CORRECT")]:
         text = f"SOURCE b | {b} | {second}\nSOURCE a | {a} | {first}\nCHECK OVERLAP"
-        result = copilot._checked_saved_answer(rows, text)
-        assert needle in result and "overlap" not in result and result.index(second) < result.index(first)
-    result = copilot._checked_saved_answer(rows, f"SOURCE a | CORRECT | {first}\n89 confirmed.")
-    assert "replacement" not in result and "89" not in result
+        result = _render(rows, text)
+        assert "unverified" in _evidence(result) and "overlap" not in result and result.index(second) < result.index(first)
+        assert ("unresolved" in result) == (a == "CONFLICT")
+    result = _render(rows, f"SOURCE a | CORRECT | {first}\n89 confirmed.")
+    assert "replacement" not in result and "No exact match in excerpts for 89" in _unverified(result, "89 confirmed.")
 
 
 def test_assistant_does_not_paper_over_an_omitted_sibling_with_a_plausible_check():
     rows = {k: {"source": "research_job", "findings": {"summary": s}} for k, s in
             [("a", "B12 logged 14."), ("b", "B12 issued a correction to 13.")]}
-    result = copilot._checked_saved_answer(rows, "SOURCE a | SUPPORT | B12 logged 14.\nCHECK OVERLAP")
-    assert "overlap" not in result and "correction to 13" in result and "couldn’t verify" in result
+    result = _render(rows, "SOURCE a | SUPPORT | B12 logged 14.\nCHECK OVERLAP")
+    assert "overlap" not in result and "correction to 13" in result and "related report" in _evidence(result)
 
 
 def test_rate_recomputes_only_the_explicit_fraction_without_using_the_models_conclusion():
     text = "J-62 lists 72 on-time completions among 100 requests."
     for claim in ("Yes, every group cleared 70%.", "72 of 100 means 89% overall."):
-        result = copilot._checked_saved_answer({"a": {"conclusion": text}}, f"SOURCE a | SUPPORT | {text}\n{claim}")
-        assert "72 out of 100 is 72%" in result and text in result and claim not in result
+        result = _render({"a": {"conclusion": text}}, f"SOURCE a | SUPPORT | {text}\n{claim}")
+        assert "72 out of 100 is 72%" in _unverified(result, claim) and text in result
     for other in ("100 of 72", "72 of 0", "71 of 99", "72 of 100. Only 90 were eligible.",
                   "72% of 100", "About 72 of 100", "Target 72 of 100", "72 visitors and 100 visits",
                   "72.4 of 100", "72 of 100,000", "72 of 100.5", "-72 of 100", "72 of 100%"):
-        assert copilot._exact_rate(other, "72%") is None
+        assert sources._exact_rate(other, "72%") is None
 
 
 def test_check_reaches_desk_beside_both_original_links_and_does_not_leak_control_text():
@@ -692,7 +734,7 @@ def test_check_reaches_desk_beside_both_original_links_and_does_not_leak_control
     headers = "".join(f"SOURCE {row['id']} | SUPPORT | {row['findings']['summary']}\n" for row in rows)
     answer = _desk_search(tools.saved_research, [("get_saved_research", {"symbol": symbol}), headers + "CHECK OVERLAP"],
                           "Did we see 95 unique visitors in R21?", symbol=symbol)
-    assert "double-counts" in answer and "Match IDs" in answer and "95" not in answer
+    assert "unverified" in _evidence(answer) and "95" not in answer
     assert all(f"“{row['findings']['summary']}” https://example.org/register/{i}" in answer for i, row in enumerate(rows))
     assert "CHECK" not in answer and "SOURCE" not in answer
 
@@ -718,9 +760,9 @@ def test_bare_followup_rechecks_only_the_saved_reference_and_catches_an_omitted_
     for question in ("Does that still hold?", "Is it still true?", "Has this changed?"):
         result = _desk_search(tools.saved_research, [lookup, reply], question, symbol=symbol, thread=saved)
         assert "P-73 revised to 79" in result and "Rechecked P73" in result and "2 of 9" in result
-        assert "Definitely" not in result and "PRIVATE" not in result
+        assert "related report" in _unverified(result, "Definitely still 81.") and "PRIVATE" not in result
     result = _desk_search(tools.saved_research, ["Still 81."], "Does that still hold?", symbol=symbol, thread=saved)
-    assert "Still 81." not in result and "reference" in result
+    assert "could not be rechecked" in _unverified(result, "Still 81.")
     _report(symbol, [], title="P74 final", summary="P74 reports 12.")
     other = tools.saved_research(symbol, question="Does P-74 still hold?", prior=prior)
     assert "rechecked_reference" not in other and "P74 reports" in str(other)
@@ -762,29 +804,42 @@ def test_recheck_cannot_be_answered_by_a_conversation_conclusion_alone():
         {"id": "chat", "source": "copilot", "conclusion": "P73 was 81."},
         {"id": "fresh", "source": "research_job", "findings": {"summary": "P73 final count 79."}}]}
     reply = "SOURCE chat | SUPPORT | P73 was 81.\nConfirmed 81."
-    answer = copilot._saved_answer([search], reply, "QOLD", "Does that still hold?")
-    assert "couldn’t verify" in answer and "81" not in answer and "Rechecked P73" in answer
+    answer = _saved([search], reply, "QOLD")
+    note = _unverified(answer, "Confirmed 81.")
+    assert "Prior belief" in note and "Rechecked P73" in note and "P73 final count 79." in note
 
 
-def test_bare_followup_after_saved_comparison_clarifies_before_any_search_or_model(monkeypatch):
+def test_bare_followup_after_saved_comparison_reaches_writer_without_crossing_scope(monkeypatch):
     symbol = "QPAIR"
     thread, _ = _saved_followup(symbol, "How did the two audits go?",
                                 "West accepted 81. East is still open. See also R-219.")
     _report(symbol, [], title="R-219", summary="R-219 East accepted 93.")
     _report(symbol, [], title="West correction", summary="West supersedes 81 with 79.")
     def forbidden(*args, **kwargs):
-        pytest.fail("A scope clarification needs no retrieval or generation")
+        pytest.fail("A scope clarification needs no retrieval")
     monkeypatch.setattr(copilot, "prefetch", forbidden)
     monkeypatch.setattr(copilot, "owner_context", forbidden)
+    class Clarifier:
+        model = "fixture"
+
+        async def stream_round(self, system, messages, tools, allow_tools):
+            assert not tools and len(messages) == 1
+            assert "Does that still hold?" in str(messages) and "No prior reference" in str(messages)
+            assert all(x not in str(messages) for x in ("West", "East", "R-219", "81."))
+            yield "text", "Which report do you mean?"
+            yield "final", copilot.Round([], "end_turn", copilot._zero_usage())
+
     async def collect():
         history = [*thread["transcript"], {"role": "user", "content": "Does that still hold?"}]
-        return [e async for e in copilot.run_turn(history, symbol, _cfg(), object(), FixtureEvidence(),
+        return [e async for e in copilot.run_turn(history, symbol, _cfg(), Clarifier(), FixtureEvidence(),
                                                   datetime.now(UTC), investigation_id=thread["id"])]
-    answer, done = asyncio.run(collect())
-    assert answer == {"type": "text", "delta": copilot._ASK_REPORT}
-    assert not any(word in answer["delta"] for word in ("R-219", "East", "West", "79", "93"))
+    events = asyncio.run(collect())
+    answer = "".join(e["delta"] for e in events if e["type"] == "text")
+    done = events[-1]
+    assert "Previous source unclear" in _unverified(answer, "Which report do you mean?")
+    assert not any(word in answer for word in ("R-219", "East", "West", "79", "93"))
     assert done["type"] == "done" and done["carry_id"] is None
-    assert done["metrics"]["rounds"] == 0 and done["metrics"]["tool_calls"] == []
+    assert done["metrics"]["rounds"] == 1 and done["metrics"]["tool_calls"] == []
     assert done["metrics"]["cost_usd"] == 0
 
 
@@ -795,7 +850,8 @@ def test_clarification_stays_in_the_reopened_thread_and_respects_explicit_subjec
     east = _report(symbol, [], title="East audit", summary="East failed.")
     for bad in [dict(saved, id=str(uuid.uuid4())),
                 dict(saved, transcript=[saved["transcript"][0], {"role": "assistant", "content": "East passed."}])]:
-        assert _desk_search(tools.saved_research, [], "Still true?", symbol=symbol, thread=bad) == copilot._ASK_REPORT
+        reply = _desk_search(tools.saved_research, ["Which one?"], "Still true?", symbol=symbol, thread=bad)
+        assert "Previous source unclear" in _unverified(reply, "Which one?")
     assert _desk_search(tools.saved_research, ["West passed."], "Explain that more simply.",
                         symbol=symbol, thread=saved) == "West passed."
     lookup = ("get_saved_research", {"symbol": symbol})
@@ -899,12 +955,12 @@ def test_passage_identity_uses_rendered_order_and_only_checked_quotes():
     pins = []
     reply = (f"SOURCE {second['id']} | CONFLICT | F28 certified 49.\n"
              f"SOURCE {first['id']} | CONFLICT | F28 certified 51.\nUse 51.")
-    answer = copilot._saved_answer([result], reply, "QCLASH", pins=pins)
+    answer = _saved([result], reply, "QCLASH", pins=pins)
     assert [(p["record_id"], p["kind"], answer.split("\n")[p["line"]]) for p in pins] == [
         (second["id"], "ambiguous", "- “F28 certified 49.”"), (first["id"], "ambiguous", "- “F28 certified 51.”")]
     pins = []
-    copilot._saved_answer([result], reply.replace("49.", "48."), "QCLASH", pins=pins)
-    assert not pins
+    _saved([result], reply.replace("49.", "48."), "QCLASH", pins=pins)
+    assert [p["record_id"] for p in pins] == [first["id"]]
 
 
 
@@ -921,8 +977,8 @@ def test_passage_identity_uses_rendered_order_and_only_checked_quotes():
 ])
 def test_rate_change_uses_the_report_not_generated_arithmetic(source, expected):
     prose = "The inputs prove 500% relative growth across all sites."
-    actual = copilot._checked_saved_answer({"r": {"conclusion": source}}, f"SOURCE r | SUPPORT | {source}\n{prose}")
-    assert expected in actual and source in actual and prose not in actual
+    actual = _render({"r": {"conclusion": source}}, f"SOURCE r | SUPPORT | {source}\n{prose}")
+    assert expected in _unverified(actual, prose) and source in actual
 
 
 @pytest.mark.parametrize("source", [
@@ -944,17 +1000,17 @@ def test_rate_change_uses_the_report_not_generated_arithmetic(source, expected):
 ])
 def test_rate_change_stays_unverified_for_unmatched_or_qualified_values(source):
     prose = "Confirmed, 20% to 25% means 5% relative growth."
-    result = copilot._checked_saved_answer({"r": {"conclusion": source}}, f"SOURCE r | SUPPORT | {source}\n{prose}")
-    assert "can’t verify" in result and source in result and prose not in result and "÷" not in result
+    result = _render({"r": {"conclusion": source}}, f"SOURCE r | SUPPORT | {source}\n{prose}")
+    assert "can’t verify" in _unverified(result, prose) and source in result and "÷" not in result
 
 
 def test_rate_change_does_not_overrule_an_evidence_gap_or_a_counterpoint():
     text = "The acceptance rate rose from 20% to 25%."
     for role, extra in [("GAP", []), ("SUPPORT", ["The denominator changed."])]:
         row = {"findings": {"summary": text, "counterpoints": extra}}
-        result = copilot._checked_saved_answer({"r": row}, f"SOURCE r | {role} | {text}\n5% relative growth.")
+        result = _render({"r": row}, f"SOURCE r | {role} | {text}\n5% relative growth.")
         assert text in result and all(note in result for note in extra)
-        assert "relative growth" not in result and "÷" not in result
+        assert "relative growth" not in _unverified(result, "5% relative growth.") and "÷" not in result
 
 
 def test_rate_change_reaches_the_desk_with_original_report_only():
@@ -967,7 +1023,7 @@ def test_rate_change_reaches_the_desk_with_original_report_only():
                           f"SOURCE {report['id']} | SUPPORT | {text}\n{prose}"],
                           "How much did the museum acceptance rate grow relative to its starting value?", symbol=symbol)
     assert "5 percentage points" in answer and "25% relative growth" in answer
-    assert "5 ÷ 20 × 100" in answer and prose not in answer and "SOURCE" not in answer
+    assert "5 ÷ 20 × 100" in _unverified(answer, prose) and "SOURCE" not in answer
     assert f"“{text}” https://example.org/museum/acceptance" in answer
 
 
@@ -981,29 +1037,29 @@ def test_rate_change_reaches_the_desk_with_original_report_only():
     ("An approximate count of ~72 of 100.", "72 of 100 equals 72%."),
 ])
 def test_repeating_inputs_cannot_justify_a_new_unverified_percentage(text, claim):
-    out = copilot._checked_saved_answer({"r": {"conclusion": text}}, f"SOURCE r | SUPPORT | {text}\n{claim}")
-    assert "couldn’t verify that percentage" in out and text in out and claim not in out
+    out = _render({"r": {"conclusion": text}}, f"SOURCE r | SUPPORT | {text}\n{claim}")
+    assert "No exact match" in _unverified(out, claim) and text in out
 
 
 def test_explicit_rate_in_words_is_recomputed():
     text = "72 of 100 entries passed."
     reply = f"SOURCE r | SUPPORT | {text}\n72 of 100 means exactly 45 percent."
-    out = copilot._checked_saved_answer({"r": {"conclusion": text}}, reply)
-    assert "72 out of 100 is 72%" in out and "45 percent" not in out and text in out
+    out = _render({"r": {"conclusion": text}}, reply)
+    assert "72 out of 100 is 72%" in _unverified(out, "72 of 100 means exactly 45 percent.") and text in out
 
 
 def test_a_subset_rate_with_other_counts_does_not_verify_a_new_population_rate():
     text = "80% of the sample passed. The sample covered 40 of 50 entries."
     claim = "80% of 40 of 50 means exactly 64% passed overall."
-    out = copilot._checked_saved_answer({"r": {"conclusion": text}}, f"SOURCE r | SUPPORT | {text}\n{claim}")
-    assert text in out and "64%" not in out
+    out = _render({"r": {"conclusion": text}}, f"SOURCE r | SUPPORT | {text}\n{claim}")
+    assert text in out and "No exact match in excerpts for 64%" in _unverified(out, claim)
 
 
 @pytest.mark.parametrize(("other", "expected"), [
     ("North Museum reported 95 unique visitors in FY 2025.", "visits versus unique visitors"),
     ("North Museum reported 120 visits in Q1 2024.", "Q1 2025 versus Q1 2024"),
-    ("North Museum reported 95 visits in FY25 Q1.", "the exact start and end dates"),
-    ("North Museum Foundation reported 250 visits in Q1 2025.", "which sites or entities are included"),
+    ("North Museum reported 95 visits in FY25 Q1.", "Q1 2025 versus FY25 Q1"),
+    ("North Museum Foundation reported 250 visits in Q1 2025.", "North Museum versus North Museum Foundation"),
     ("North Museum reported 95 visits in Q1 FY 2025.", "Q1 2025 versus Q1 FY 2025"),
     ("South Museum reported 95 visits in Q1 2025.", "North Museum versus South Museum"),
     ("North Museum reported 95 visits in Q1 2025.", "figures differ under the same labels"),
@@ -1015,10 +1071,10 @@ def test_report_comparison_checks_labels_without_selecting_a_winner(other, expec
     rows = {k: {"findings": {"summary": value, "citations": [{"url": "https://example.org/" + k}]}}
             for k, value in (("old", first), ("new", other))}
     body = f"SOURCE old | {role} | {first}\nSOURCE new | {role} | {other}\nThe newer one definitely wins."
-    answer = copilot._checked_saved_answer(rows, body)
+    answer = _render(rows, body)
     assert r"\n" not in answer
-    assert answer.startswith("Comparison unresolved.") and expected in answer
-    assert "definitely" not in answer and "passages disagree" not in answer
+    note = _unverified(answer, "The newer one definitely wins.")
+    assert "Comparison unresolved." in note and expected in note and "passages disagree" not in note
     assert answer.splitlines()[-2:] == [f"- “{first}” https://example.org/old", f"- “{other}” https://example.org/new"]
 
 
@@ -1032,9 +1088,9 @@ def test_report_comparison_checks_labels_without_selecting_a_winner(other, expec
 ])
 def test_unclear_comparisons_keep_qualifiers_without_guessing_periods(extra):
     first = "North Museum reported 120 visits in Q1 2025."
-    answer = copilot._checked_saved_answer({"a": {"conclusion": first}, "b": {"conclusion": extra}},
+    answer = _render({"a": {"conclusion": first}, "b": {"conclusion": extra}},
         f"SOURCE a | CONFLICT | {first}\nSOURCE b | CONFLICT | {extra}\nUse 95.")
-    assert first in answer and extra in answer and "Use 95" not in answer
+    assert first in _unverified(answer, "Use 95.") and extra in answer
     assert "Comparison unresolved" in answer and "under the same labels" not in answer and "versus" not in answer
 
 
@@ -1044,7 +1100,7 @@ def test_mismatched_report_labels_keep_both_original_pins_in_reverse_order():
     rows = {k: {"id": k, "source": "research_job", "revision": i, "findings": {"summary": text}}
             for i, (k, text) in enumerate([("a", one), ("b", two)], 1)}
     pins = []
-    answer = copilot._saved_answer([{"symbol": "QMUS", "items": list(rows.values())}],
+    answer = _saved([{"symbol": "QMUS", "items": list(rows.values())}],
         f"SOURCE b | SUPPORT | {two}\nSOURCE a | SUPPORT | {one}\nCHECK SCOPE", "QMUS", pins=pins)
     assert "tonnes versus kilograms" in answer
     assert [(p["record_id"], p["revision"], p["kind"]) for p in pins] == [("b", 2, "related"), ("a", 1, "related")]
@@ -1054,10 +1110,10 @@ def test_mismatched_report_labels_keep_both_original_pins_in_reverse_order():
 def test_different_unit_labels_may_represent_the_same_count():
     first = "North Museum reported 100 thousand visits in Q1 2025."
     second = "North Museum reported 100,000 visits in Q1 2025."
-    result = copilot._checked_saved_answer({"a": {"conclusion": first}, "b": {"conclusion": second}},
+    result = _render({"a": {"conclusion": first}, "b": {"conclusion": second}},
         f"SOURCE a | CONFLICT | {first}\nSOURCE b | CONFLICT | {second}\nThe count grew 1,000 times.")
     assert "thousand visits versus visits" in result and "unit scale" in result
-    assert "grew" not in result and "figures differ" not in result and "passages disagree" not in result
+    assert "figures differ" not in _unverified(result, "The count grew 1,000 times.") and "passages disagree" not in result
 
 
 def test_multiple_fields_prevent_cherry_picking_a_simple_difference():
@@ -1065,9 +1121,9 @@ def test_multiple_fields_prevent_cherry_picking_a_simple_difference():
     second = "North Museum reported 95 visits in Q2 2025."
     rows = {"a": {"findings": {"summary": first, "counterpoints": ["Reporting stopped in February."]}},
             "b": {"conclusion": second}}
-    result = copilot._checked_saved_answer(rows, f"SOURCE a | CONFLICT | {first}\nSOURCE b | CONFLICT | {second}\nUse 95.")
+    result = _render(rows, f"SOURCE a | CONFLICT | {first}\nSOURCE b | CONFLICT | {second}\nUse 95.")
     assert "Comparison unresolved" in result and "Reporting stopped in February." in result
-    assert "versus" not in result and "Use 95" not in result
+    assert "versus" not in _unverified(result, "Use 95.")
 
 
 @pytest.mark.parametrize("substitution", [
@@ -1081,8 +1137,8 @@ def test_multiple_fields_prevent_cherry_picking_a_simple_difference():
 def test_same_quantity_is_not_evidence_for_a_changed_claim(substitution):
     quote = "The West depot recorded 41 completed checks."
     rows = {"r": {"conclusion": quote}}
-    result = copilot._checked_saved_answer(rows, f"SOURCE r | SUPPORT | {quote}\n{substitution}")
-    assert quote in result and substitution not in result
+    result = _render(rows, f"SOURCE r | SUPPORT | {quote}\n{substitution}")
+    assert quote in _unverified(result, substitution)
 
 
 @pytest.mark.parametrize("limit", [3, 5])
@@ -1095,7 +1151,7 @@ def test_unmatched_exact_reference_never_sends_unrelated_reports(limit):
         assert result["items"] == [] and result["matched"] == 0
         assert result["issue"] == "missing_reference" and result["state"] == "partial"
         assert "unrelated contents" not in json.dumps(result)
-        assert "reference" in copilot._search_stop([result], True)
+        assert "reference" in sources._scope(result)
     wanted = _report(symbol, [], "Q-99", summary="Q99 recorded 51.")
     result = tools.saved_research(symbol, limit, question="Q99")
     assert [row["id"] for row in result["items"]] == [wanted["id"]]
@@ -1115,17 +1171,17 @@ def test_long_reference_is_not_an_unrelated_number(text):
 ])
 def test_derived_number_cannot_smuggle_in_a_different_subject(body):
     source = "The West depot completed 41 out of 50 checks."
-    result = copilot._checked_saved_answer({"r": {"conclusion": source}}, f"SOURCE r | SUPPORT | {source}\n{body}")
-    assert body not in result and source in result
+    result = _render({"r": {"conclusion": source}}, f"SOURCE r | SUPPORT | {source}\n{body}")
+    assert source in _unverified(result, body)
 
 
 def test_overlap_is_computed_without_reusing_the_models_claim():
     for groups in ("12 A and 13 B among 20", "12 A and 13 A among 20", "12 A and 13 B among 10"):
         source = f"There were {groups} items."
-        reply = copilot._checked_saved_answer({"r": {"conclusion": source}},
+        reply = _render({"r": {"conclusion": source}},
                                               f"SOURCE r | SUPPORT | {source}\nNorth had 99 overlap.")
         assert ("At least 5 overlap" in reply) == (groups == "12 A and 13 B among 20")
-        assert source in reply and "North" not in reply
+        assert source in _unverified(reply, "North had 99 overlap.")
 
 
 @pytest.mark.parametrize("peer", ["NBIS", "QPEER"])
@@ -1142,7 +1198,7 @@ def test_empty_price_cannot_bypass_missing_memory_or_required_source():
         answer = _desk_search(tools.saved_research, [("get_quotes", {"symbols": [ticker]}),
                               ("get_saved_research", {"symbol": ticker}), "Unearned confidence."],
                               question, symbol=ticker)
-        assert "Unearned confidence" not in answer and "couldn’t verify" in answer
+        assert "No verified passage" in _unverified(answer, "Unearned confidence.")
 
 
 def test_model_separates_current_price_from_historical_context():
@@ -1152,7 +1208,7 @@ def test_model_separates_current_price_from_historical_context():
                             ("get_saved_research", {"symbol": "CRWV"}),
                             f"SOURCE {record['id']} | SUPPORT | Tuesday was quieter.\n{text}"],
                             "How does today compare?", symbol="CRWV")
-    assert text in response and "Model analysis · unverified" in response
+    assert "unverified" in _unverified(response, text)
     assert "Tuesday was quieter." in response and "One site was closed." in response
     assert "SOURCE " not in response
 
@@ -1164,26 +1220,26 @@ def test_model_separates_current_price_from_historical_context():
     ("North improved.", "South improved."),
 ])
 def test_prior_belief_is_not_confirmation(original, misread):
-    response = copilot._checked_saved_answer({"r": {"source": "copilot", "conclusion": original}},
+    response = _render({"r": {"source": "copilot", "conclusion": original}},
                                               f"SOURCE r | SUPPORT | {original}\n{misread}")
-    assert original in response and misread not in response and "prior belief" in response
+    assert original in _unverified(response, misread) and "Prior belief" in response
 
 
 @pytest.mark.parametrize("question", ["What do the readings show?", "What did the investigation conclude?"])
-def test_price_does_not_release_a_partial_peer_claim(question):
+def test_price_does_not_verify_a_partial_peer_claim(question):
     def partial(symbol, *args, **kwargs):
         return {"symbol": symbol, "state": "partial", "issue": "size", "scanned": 1,
                 "items": [{"id": "peer", "findings": {"summary": "300 widgets shipped."}}]}
     answer = _desk_search(partial, [("get_quotes", {"symbols": ["NBIS"]}),
                                     ("get_saved_research", {"symbol": "PEER"}),
                                     "300 widgets shipped."], question, symbol="NBIS")
-    assert "300 widgets" not in answer and "couldn’t verify" in answer
+    assert "No verified passage" in _unverified(answer, "300 widgets shipped.") and "didn't fit" in answer
 
 
 @pytest.mark.parametrize("question", ["What did the investigation conclude?", "What was my conclusion?",
                                       "Remind me what I thought.", "What did I say yesterday?"])
-def test_a_price_never_answers_a_memory_request(question):
+def test_a_price_cannot_count_as_evidence_of_a_past_belief(question):
     answer = _desk_search(tools.saved_research, [("get_quotes", {"symbols": ["NBIS"]}),
                           ("get_saved_research", {"symbol": "NBIS"}), "Your thesis holds."],
                           question, symbol="NBIS")
-    assert "Your thesis holds" not in answer and "No records" in answer
+    assert "No saved results" in _unverified(answer, "Your thesis holds.")

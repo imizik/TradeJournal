@@ -113,7 +113,8 @@ def test_kind_of_is_a_fixed_order():
 
 
 @pytest.mark.parametrize("with_saved", [False, True])
-def test_a_stopped_turn_is_recorded_with_its_cost_so_far(with_saved):
+@pytest.mark.parametrize("stop_after", ["draft", "text"])
+def test_a_stopped_turn_is_recorded_with_its_cost_so_far(with_saved, stop_after):
     class Context(FixtureEvidence):
         def owner_context(self, symbol=None, bounded=True):
             data = super().owner_context(symbol, bounded)
@@ -134,16 +135,19 @@ def test_a_stopped_turn_is_recorded_with_its_cost_so_far(with_saved):
     async def stop_early():
         turn = copilot_spend.recorded_turn([{"role": "user", "content": "x"}], "NBIS", cfg, Priced(), Context(), NOW, kind=None, source="charts")
         async for event in turn:
-            if event["type"] == "text":
+            if event["type"] == stop_after:
+                assert event["delta"].startswith("Verdict: Hold")
                 break
+        else:
+            pytest.fail(f"Missing {stop_after} stream event")
         await turn.aclose()
         await asyncio.sleep(0.05)  # the row goes to the default executor
 
     asyncio.run(stop_early())
     [row] = _rows()
     assert row.error == "stopped" and row.source == "charts" and row.billing == "api"
-    if with_saved:
-        # The Desk buffers text until it knows whether the round requested saved evidence.
+    if stop_after == "text":
+        # Only the committed answer arrives after this round's usage, whether the archive is empty or full.
         assert row.rounds == 1 and row.input_tokens == 10_000 and row.cost_usd > 0
     else:
         assert row.rounds == 0 and row.cost_usd == 0  # stopped before the first round's usage landed
