@@ -6975,17 +6975,34 @@ words). Unproven live: the next answer scorecard's
 `latency.ask.first_text_ms` and tool-call counts on the owner's questions are
 the test.
 
-**Headlines before the first round (2026-12-29).** "Why is this ripping?"
-still cost a whole extra model round, because the headlines were the one read
-it needed that the pack does not carry. On a live desk turn whose words ask
-about a move or the news (`copilot.MOVE_QUESTION`), and which does not name
-only other tickers or ask for sources, the selected symbol's `get_symbol_news` is read beside the
-owner context, within 3 s, and goes in the owner's message as plain text. The
-Sources row, the turn's record and the evidence kept for a follow-up are the
-same as for the model's own call. A read that fails or is slow is left to the
-model's own call. The tools stay offered, so the model may still read more.
-Scripted tests show the answer can come in one round; how much time it saves
-live is unproven until `live_wait` has five sessions with it.
+**Reads before the first round (2026-12-29).** The instructions ask for the
+fact sheet first on a move or a decision, so those questions always paid a
+whole extra model round to ask for it. On a live desk turn the code now makes
+the read the words call for, beside the owner context, and puts it in the
+owner's message as plain text (`copilot.first_reads`, `read_first`,
+`first_block`):
+
+- a move ("why is this ripping"): the fact sheet and the headlines;
+- a decision ("should I hold this", "cut or add?"): the fact sheet;
+- the news ("any news?"): the headlines, with the fact sheet when the words
+  also mention a move or a decision ("any news? it's down 8%").
+
+Nothing is read first when the question names only other tickers or asks for
+sources. A read that fails, headlines past 3 s, or a sheet without a last
+price, his position or a contract's mark is left to the model's own call. The
+block names its symbol, since a ticker in lower case is not recognised as
+another one. Headlines about a move never
+go without the sheet, which holds his cut line. The status line says "Reading
+NBIS's fact sheet." while it waits. The Sources row, the turn's record, the
+deep turn's budget and the evidence kept for a follow-up are the same as for
+the model's own call. The tools stay offered.
+
+Measured 2026-12-29 on the API with the fixture's invented data, effort
+`medium`, one turn each, so a direction and not a rate: Sonnet 5.5 that read
+its evidence in a tool round reached first text in 6.5 s, all at once; with
+headlines sent first it took 0.6 s and then streamed for 2.2 s. Sonnet 5.6 in
+a tool round also arrived all at once, in 9.7 s, so the default did not move.
+Live reads add their own time: `live_wait` over five sessions is the test.
 
 **The desk's own reads (2026-11-12).** The book "takes a while to load" on the live desk. After #752 took the
 browser's remounts out, what remained was the server: each desk read made its provider calls one after another. The
