@@ -1531,3 +1531,41 @@ for (const [width, height] of [[1440, 900], [375, 812]] as const) {
     await page.evaluate(() => window.dispatchEvent(new Event("finish-answer")));
   });
 }
+
+for (const [width, before, after] of [[1440, 900, 760], [375, 700, 850], [375, 700, 550]] as const) {
+  test(`a window or a line above changing height while he waits still opens on the verdict (${width} px, ${before} to ${after})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: before });
+    await lab(page, "/copilot-lab?investigation=" + INV, record({ transcript: [{ role: "user", content: "Is NBIS confirming?" },
+      { role: "assistant", content: Array.from({ length: 30 }, (_, i) => `- Earlier point ${i + 1} about the group.`).join("\n") }] }));
+    const talk = conversation(page);
+    await expect(talk).toContainText("Earlier point 30");
+    await page.evaluate((body) => {
+      const fetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (!String(input instanceof Request ? input.url : input).endsWith("/copilot/chat")) return fetch(input, init);
+        window.fetch = fetch;
+        return Promise.resolve(new Response(new ReadableStream({ start(controller) {
+          window.addEventListener("answer", () => { controller.enqueue(new TextEncoder().encode(body)); controller.close(); }, { once: true });
+        } }), { headers: { "content-type": "text/event-stream" } }));
+      };
+    }, sse([...["Verdict: Hold — It still holds.\n\n", ...Array.from({ length: 40 }, (_, i) => `- Line ${i + 1} of the read, long enough to wrap on a phone screen.\n`)]
+      .map((delta) => ({ type: "text", delta })), { type: "done", turn_id: NEW, metrics: fixtureMetrics }]));
+    await page.getByLabel("Message", { exact: true }).fill("cut or hold?");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    await page.waitForTimeout(400); // past our own scroll, so the next scroll event is not taken for it
+    await page.setViewportSize({ width, height: after });
+    await page.waitForTimeout(300);
+    await talk.getByText("Earlier point 1 about").evaluate((el) => { (el as HTMLElement).style.paddingTop = "60px"; }); // a line landing above
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.dispatchEvent(new Event("answer")));
+    await expect(talk.getByText("Line 40 of")).toBeAttached();
+    await page.waitForTimeout(400);
+    const verdict = talk.getByTestId("copilot-verdict").last();
+    await expect(verdict).toBeInViewport({ ratio: 1 });
+    expect(await verdict.evaluate((el) => { // not under the message box either
+      const at = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(at.x + 20, at.y + at.height / 2));
+    })).toBe(true);
+  });
+}

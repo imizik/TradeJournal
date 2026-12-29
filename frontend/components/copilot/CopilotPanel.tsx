@@ -516,6 +516,8 @@ type Suggestion = { label: string; title?: string; run(): void };
 /** The message box's toolbar look for the voice hooks' own buttons: borderless icons, compact on a wide screen. */
 const TOOL = "[&>button]:rounded-lg [&>button]:border-transparent [&>button:hover]:bg-secondary md:[&>button]:min-h-9 md:[&>button]:min-w-9";
 
+/** How tall a scroller's content and its view are: a change means a scroll event may be the browser's own. */
+const sizeOf = (el: Element) => `${el.scrollHeight}/${el.clientHeight}`;
 /** How close to the bottom (px) still counts as reading the end of the conversation. */
 const FOLLOW_PX = 80;
 /** Scroll events this soon (ms) after the panel scrolled itself are its own, not the reader's. */
@@ -634,6 +636,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   // Only a send or another conversation goes back to "start". The page opens a thread at its top (header and decision first).
   const following = useRef<"start" | "end" | null>(variant === "panel" ? "start" : null);
   const autoAt = useRef(0); // when the panel last scrolled itself
+  const autoSize = useRef(""); // and how tall the view and what it scrolls were then
   const landing = useRef<number[]>([]); // the desk's pending landings on the latest turn
   const stopLanding = useCallback(() => { landing.current.forEach(window.clearTimeout); landing.current = []; }, []);
   /** What scrolls the conversation now: its own scroller, else the page; null while it is not on screen (the desk's sheet,
@@ -987,12 +990,19 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       const target = scrollTarget();
       if (!target || (target !== window ? event.target !== target : event.target !== document)) return;
       const el = target !== window ? target as HTMLElement : document.scrollingElement;
+      // Something above the conversation, or the window, changed height while he waits for the first words: the browser
+      // moved the view, not he, so the answer still opens on its first line.
+      if (el && following.current === "start" && autoSize.current !== sizeOf(el)) return;
       if (el) following.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_PX ? "end" : null;
     };
     const down = () => {
       const target = scrollTarget();
       const el = target === window ? document.scrollingElement : target as HTMLElement | null;
-      if (el && el.scrollHeight - el.scrollTop - el.clientHeight > 1) following.current = null;
+      if (!el) return;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) following.current = null;
+      // Already at the end with the answer's first line above the view: he is reading the end.
+      else if (following.current === "start" && answerStart.current && answerStart.current.getBoundingClientRect().top
+        < (target === window ? 0 : el.getBoundingClientRect().top)) following.current = "end";
     };
     const wheel = (event: WheelEvent) => { if (!mine(event)) return; stopLanding(); if (event.deltaY < 0) following.current = null; else if (event.deltaY > 0) down(); };
     const touch = (event: Event) => { if (!mine(event)) return; stopLanding(); following.current = null; };
@@ -1048,6 +1058,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     if (!target) return; // off screen (the desk's closed sheet): never the page under the cockpit
     autoAt.current = performance.now();
     const box = target === window ? null : target as HTMLElement;
+    autoSize.current = sizeOf(box ?? document.documentElement);
     // An answer taller than the screen stops with its first line (the verdict) at the top: the call is read first and
     // the rest is one scroll down, instead of the end showing and the call scrolled away.
     if (following.current === "start" && answerStart.current) {
