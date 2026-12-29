@@ -38,23 +38,22 @@ COMPARE_CELL_WORDS = 6  # a compare block replaces the bullets: 15 + 10 × 6 + 2
 # 150–295 words (four or five multi-sentence bullets, a closing note) on 20 of 22 eval cases. The scripted model never
 # reads it as the owner's words (``copilot_context.user_text`` strips it).
 ANSWER_SHAPE = (
-    f"[Answer shape: under {MAX_WORDS} words in all, a hard limit unless the owner asks for more (\"more\", \"why\", "
-    f"\"go deeper\") or a trade or week review. Verdict headline at most {HEADLINE_WORDS} words. The Read line. Body: "
-    f"at most 3 bullets, each one sentence of at most {BULLET_WORDS} words with figures and as-of, no bold label; a "
-    f"second sentence is cut or becomes the next bullet. A compare block replaces the bullets: none beside it, four rows at "
-    f"most, cells at most {COMPARE_CELL_WORDS} words. Against at most {AGAINST_WORDS} words. Changes if at most "
-    f"{CHANGES_WORDS} words. Nothing else: no simulated-data line (two headline words), closing note, \"nothing is "
-    "saved\" line or repeated card fields. Prose without a Verdict line keeps the limit.]"
+    "[Answer shape: Lead with the take in two to five plain sentences, no report labels. Give the deciding fact and "
+    "the one or two numbers that matter, if any. Speak up if the premise is wrong or the data is old. Say what would "
+    "change your mind when useful. Never invent a number or claim an order was placed. Keep required sources and "
+    f"as-of times. One sentence for a card alone. Stay under {MAX_WORDS} words unless the owner asks for more or a "
+    "trade or week review.]"
 )
 
 # The other jobs' own shapes (docs/copilot-lab.md § How the copilot reasons, Jobs), sent where ANSWER_SHAPE is on a desk
 # turn. Until 2026-11-10 every job got the desk's, so the morning brief was told "at most 10 plain lines, no headings"
 # and then, right after, "Verdict line, Read line, three bullets". Each starts "[Answer shape:" like the desk's.
 TELEGRAM_SHAPE = (
-    f"[Answer shape: a phone chat, plain text. Under {MAX_WORDS} words unless the owner asks for more. Verdict line "
-    f"first (headline at most {HEADLINE_WORDS} words) on a trading decision. Then at most 3 short plain lines, one "
-    "sentence each with its figure and as-of; then Against, and Changes if when one thing would change it. No Read line, "
-    "no Compare rows or table, no headings, bold or bullets markup, no closing note.]"
+    "[Answer shape: Lead with the take in two to five plain sentences, no report labels or markdown. Short phone "
+    "lines. Give the one or two numbers that matter, if any. Call out bad assumptions or stale data. Say what would "
+    "change your mind when useful. Never invent a number or claim an order was placed. Keep required sources and "
+    f"as-of times. One sentence for a card alone. Stay under {MAX_WORDS} words unless the owner asks for more or a "
+    "trade or week review.]"
 )
 PREP_SHAPE = (
     "[Answer shape: the morning brief: only the short plain lines the message lists, in its order and within its line "
