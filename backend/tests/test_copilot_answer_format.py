@@ -30,6 +30,9 @@ def test_chat_leads_with_the_take_without_turning_the_evidence_into_a_report():
         assert "unsupported" in fmt and "what evidence is missing" in fmt
         assert "as-of" in fmt and "simulated" in fmt and "that quote is old" in fmt
         assert "cut price" in fmt and "opening sentence" in fmt
+        assert "Never give an order" in fmt and "their rule" in fmt
+        assert "Never tell them to sell or hold as an order" in copilot_prompt.PROMPTS[job]
+        assert "even for a joke" in fmt and "as a hypothetical" in fmt
         assert "one short sentence" in fmt and "card fields" in fmt
         assert "never recommend a specific contract as advice" in copilot_prompt.PROMPTS[job].lower()
 
@@ -136,6 +139,8 @@ def test_chat_and_legacy_formats_keep_the_same_word_limit():
         for instruction in (copilot_prompt.FORMAT[job], shape):
             assert f"under {copilot_answer.MAX_WORDS} words" in instruction
             assert "asks for more" in instruction and "trade or week review" in instruction
+            assert "sentence and word limits" in instruction and "Deep read" in instruction and "250 words" in instruction
+            assert "full coverage" in instruction and "35 to 55 words" in instruction
         assert shape.startswith("[Answer shape:") and shape.endswith("]")
         assert copilot_answer.word_count(shape) <= copilot_answer.MAX_WORDS
         assert copilot_answer.without_shape("Why?\n\n" + shape) == "Why?"

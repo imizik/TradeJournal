@@ -38,22 +38,22 @@ COMPARE_CELL_WORDS = 6  # a compare block replaces the bullets: 15 + 10 × 6 + 2
 # 150–295 words (four or five multi-sentence bullets, a closing note) on 20 of 22 eval cases. The scripted model never
 # reads it as the owner's words (``copilot_context.user_text`` strips it).
 ANSWER_SHAPE = (
-    "[Answer shape: Lead with the take in two to five plain sentences, no report labels. Give the deciding fact and "
-    "the one or two numbers that matter, if any. Speak up if the premise is wrong or the data is old. Say what would "
-    "change your mind when useful. Never invent a number or claim an order was placed. Keep required sources and "
-    f"as-of times. One sentence for a card alone. Stay under {MAX_WORDS} words unless the owner asks for more or a "
-    "trade or week review.]"
+    "[Answer shape: Lead with the take. Ordinary chat: two to five plain sentences, no report labels. Aim for 35 to 55 "
+    f"words, stay under {MAX_WORDS} words. Use the one or two numbers that matter. Never invent a number or claim an order "
+    "was placed. Name the decisive fact or gap, with its time. Keep required sources. One sentence for a card alone. "
+    "Lift sentence and word limits when the owner asks for more or a trade or week review. Deep read: full coverage "
+    "in prose, up to 250 words.]"
 )
 
 # The other jobs' own shapes (docs/copilot-lab.md § How the copilot reasons, Jobs), sent where ANSWER_SHAPE is on a desk
 # turn. Until 2026-11-10 every job got the desk's, so the morning brief was told "at most 10 plain lines, no headings"
 # and then, right after, "Verdict line, Read line, three bullets". Each starts "[Answer shape:" like the desk's.
 TELEGRAM_SHAPE = (
-    "[Answer shape: Lead with the take in two to five plain sentences, no report labels or markdown. Short phone "
-    "lines. Give the one or two numbers that matter, if any. Call out bad assumptions or stale data. Say what would "
-    "change your mind when useful. Never invent a number or claim an order was placed. Keep required sources and "
-    f"as-of times. One sentence for a card alone. Stay under {MAX_WORDS} words unless the owner asks for more or a "
-    "trade or week review.]"
+    "[Answer shape: Lead with the take. Ordinary phone chat: two to five plain sentences, no report labels or markdown. "
+    f"Aim for 35 to 55 words, stay under {MAX_WORDS} words. Use the one or two numbers that matter. Never invent a number "
+    "or claim an order was placed. Name the decisive fact or gap, with its time. Keep required sources. One sentence "
+    "for a card alone. Lift sentence and word limits when the owner asks for more or a trade or week review. Deep read: "
+    "full coverage in prose, up to 250 words.]"
 )
 PREP_SHAPE = (
     "[Answer shape: the morning brief: only the short plain lines the message lists, in its order and within its line "
