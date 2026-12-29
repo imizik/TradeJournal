@@ -4358,6 +4358,9 @@ transaction. On a conflict or failed write the draft stays available.
 button exports the selected version with the observations saved at that time.
 New reviews preserve warnings about missing prior or current reads, unmatched
 citations and possible omitted corrections alongside the selected excerpts.
+If a prior investigation was checked, its status stays separate from the
+current search. A successful search cannot clear a partial, stale or failed
+prior check. A search stopped at the tool limit also keeps its warning.
 The review excludes the writer's answer and unselected material. Open the
 saved conversation for the answer, its full evidence note and original passages.
 Older saved versions keep the observations they recorded.

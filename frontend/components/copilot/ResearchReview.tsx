@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { WHAT_CHANGED, type LabMessage } from "@/lib/copilot";
+import { evidenceWarning, WHAT_CHANGED, type LabMessage } from "@/lib/copilot";
 
 import ConcernView from "./ConcernView";
 import SimulatedUpdate from "./SimulatedUpdate";
@@ -20,10 +20,24 @@ export const EVIDENCE_NOTE = "\n\nEvidence note · ";
 const recheckWarnings = [
   "I couldn’t verify the prior sources for this answer.",
   "I couldn’t verify a current report for that comparison.",
+  "The prior investigation could not be fully checked.",
+  "A saved lookup was unavailable.",
+  "Saved search hit the tool limit.",
+  "Previous source could not be rechecked.",
+  "Previous source unclear.",
   "Possible correction omitted from the answer. Check the cited passage.",
   "Possible correction in the returned reports. Its passage could not be verified. Check the original.",
   "Unmatched citation or unsafe text removed.",
 ];
+
+// Keep the two receipts separate. A previous investigation is optional, but an
+// attempted read must keep its status even if the current search succeeded.
+function readIssues(message: LabMessage, tool: "get_saved_research" | "get_investigation_changes") {
+  const reads = message.tools?.filter(t => t.name === tool) ?? [];
+  if (!reads.length && tool === "get_saved_research") return ["unknown"];
+  return [...new Set(reads.filter(t => t.status !== "ok" || t.provenance?.state !== "ok")
+    .map(t => evidenceWarning(t) ?? "unknown"))];
+}
 
 export function revisionWarning(pin: Pin) {
   if (pin.state === "unchanged") return "";
@@ -43,13 +57,13 @@ export function passages(messages: LabMessage[]): Passage[] {
     const at = message.content.lastIndexOf(EVIDENCE_NOTE);
     const note = at < 0 ? "" : message.content.slice(at + EVIDENCE_NOTE.length).split("\n", 1)[0];
     const attention = recheckWarnings.filter(text => note.includes(text)).join(" ");
-    const reads = message.tools?.filter(t => t.name === "get_saved_research") ?? [];
-    const states = reads.map(t => t.status === "error" ? "unavailable" : t.provenance?.state ?? "unknown");
-    const issues = [...new Set(states.length ? states.filter(s => s !== "ok") : ["unknown"])];
+    const issues = readIssues(message, "get_saved_research");
+    const prior = readIssues(message, "get_investigation_changes");
     for (const pin of message.claims) {
       const line = lines[pin.line];
       if (!line?.startsWith("- “")) continue;
       const warning = [revisionWarning(pin), issues.length ? "Answer search · " + issues.join(", ") : "",
+        prior.length ? "Prior investigation · " + prior.join(", ") : "",
         attention && "Answer warning · " + attention].filter(Boolean).join(" · ");
       entries.push({ pin, turn: message.turnId ?? message.savedMetrics?.turn_id ?? "", words: line.slice(2), answer, warning });
     }

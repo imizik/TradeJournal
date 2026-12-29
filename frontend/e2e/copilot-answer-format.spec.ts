@@ -1746,3 +1746,46 @@ test("a downloaded version retains an omitted-correction warning but excludes pr
   await expect(review).toContainText(notice);
   expect(seen).toEqual({ chats: [], posts: [], puts: [] });
 });
+
+// Keep the selected current passage separate from any failed check of the old investigation.
+for (const [name, prior, note, expected] of [
+  ["partial", "partial", "The prior investigation could not be fully checked.", "The prior investigation could not be fully checked."],
+  ["failed", "unavailable", "A saved lookup was unavailable.", "A saved lookup was unavailable."],
+  ["stale without a text warning", "stale", "", "Prior investigation · stale"],
+  ["limited without a prior receipt", null, "Saved search hit the tool limit.", "Saved search hit the tool limit."],
+  ["complete", "ok", "", "Observed · No warning shown"],
+] as const) test(`a selected passage keeps the earlier lookup status after restart and download · ${name}`, async ({ page }) => {
+  const text = "The lab signed for this shipment.";
+  const url = "https://example.org/receipt";
+  const answer = ["WRITER_CANARY", "", "Evidence note · " + note + " NOTE_CANARY", "", "- “" + text + "” " + url];
+  const saved = record({ symbol: "QMUS", transcript: [
+    { role: "user", content: "Was this shipment received?" },
+    { role: "assistant", content: answer.join("\n"), metrics: { turn_id: "current" },
+      claims: [{ kind: "quoted", state: "unchanged", revision: 2, current_revision: 2, record_id: NEW, line: 4 }] },
+  ], evidence: [
+    { message: 1, tool: "get_saved_research", state: "ok" },
+    ...(prior ? [{ message: 1, tool: "get_investigation_changes", state: prior }] : []),
+  ] });
+  const seen = await lab(page, "/copilot-lab?investigation=" + INV, saved);
+  const talk = conversation(page);
+  const review = page.getByRole("dialog", { name: "Compare saved passages" });
+  await talk.getByText("Save my condition").click();
+  await review.getByRole("button", { name: "Save in browser" }).click();
+  await expect(review.getByRole("button", { name: "Download v1" })).toBeVisible();
+  await review.getByRole("button", { name: "Close" }).click();
+  await page.reload();
+  await talk.getByText("Revisit review · v1").click();
+  const file = page.waitForEvent("download");
+  await review.getByRole("button", { name: "Download v1" }).click();
+  const content = await readFile(await (await file).path(), "utf8");
+  for (const value of [text, url, expected]) expect(content).toContain(value);
+  for (const canary of ["WRITER_CANARY", "NOTE_CANARY"]) expect(content).not.toContain(canary);
+  if (prior !== "ok") {
+    expect(content).not.toContain("No warning shown");
+    await expect(review).toContainText(expected);
+  } else {
+    expect(content).not.toContain("Prior investigation ·");
+    expect(content).not.toContain("Answer warning ·");
+  }
+  expect(seen).toEqual({ chats: [], posts: [], puts: [] });
+});
