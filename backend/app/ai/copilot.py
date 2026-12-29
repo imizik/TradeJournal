@@ -1870,7 +1870,7 @@ def prefetch(evidence, symbol: str | None, question, cfg: Settings) -> list[tupl
 # model round. The instructions already ask for the fact sheet first on a move or a decision (``copilot_prompt``), and
 # it holds the owner's cut line, so headlines never go without it. A false positive costs the wait for a sheet (8.5 s at
 # most); a miss leaves the model's own call.
-NEWS_QUESTION = re.compile(r"\b(?:news|headlines?|catalysts?)\b", re.IGNORECASE)
+NEWS_QUESTION = re.compile(r"\b(?:news|headlines?|catalysts?|rumou?rs?|priced[ -]in)\b", re.IGNORECASE)
 DECISION_QUESTION = re.compile(
     r"\b(?:should|shall|can|could|do|if|when|am) i\b.{0,40}\b(?:buy|add|cut|sell|hold|holding|keep|trim|take|enter|exit|get (?:in|out)|"
     r"close|chase|chasing|short|roll|size|wait|missing|bail|average|scale)\b|\bbail\b|\btake profits?\b|\bwhat am i missing\b|\b(?:cut|hold|sell|trim|buy|wait) or \w+\b|\badd or \w+\b"

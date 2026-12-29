@@ -213,18 +213,25 @@ def _time_stop(stop) -> dict | None:
 def _capture_thesis(db: Session, trade, capture) -> dict:
     from app.engine import capture_links, copilot_plans, desk_context, plan_nudges, plan_positions
     from app.models import PlanTimeStop, TradeCaptureNote
+    direction = "long" if capture.side in copilot_plans.LONG_SIDES else "short"
     invalidation, stop = plan_positions._plan_parts(db, capture)
     investigation = plan_nudges._investigation(capture) or (stop.investigation_id if stop else None)
     card = investigation is not None or capture.setup_label == copilot_plans.PLAN_LABEL
     entry = None
     if investigation:
         found = desk_context.plan(db, investigation)
-        if found is not None and found["symbol"] == capture.underlying:
+        # The thread's newest plan fills a gap only when it is this trade's: a later plan there, or one the other way,
+        # is not (its exit would read as his on this position).
+        other = found is not None and (found["capture"] is not None and found["capture"].id != capture.id
+                                       or found["direction"] not in (None, direction))
+        if found is not None and not other and found["symbol"] == capture.underlying:
             entry = found["entry"]
             invalidation = invalidation or found["invalidation"]
             stop = stop or found["stop"]
     if stop is None and capture.client_id:
         stop = db.exec(select(PlanTimeStop).where(PlanTimeStop.client_id == capture.client_id)).first()
+    if invalidation is not None and invalidation.direction == ("up" if direction == "long" else "down"):
+        invalidation = None  # armed the other way: a long's exit is a fall to it, a short's a rise
     text = copilot_plans._thesis(capture.note) if card else None
     text = text or capture.wording or capture.transcript_text or capture.note
     # A desk note (anchored in a trade's fill) belongs to the trade it was written on, not wherever the plan is linked
@@ -235,7 +242,7 @@ def _capture_thesis(db: Session, trade, capture) -> dict:
         "source": "plan_card" if card else "plan_sheet",
         "label": plan_nudges.plan_name(capture),
         "text": _trim(text), "text_is_guess": False,
-        "direction": "long" if capture.side in copilot_plans.LONG_SIDES else "short",
+        "direction": direction,
         "entry_trigger": _level(entry),
         "invalidation": _level(invalidation),
         "time_stop": _time_stop(stop),
@@ -384,16 +391,17 @@ def _pct(now: float, then: float) -> float:
     return (now / then - 1) * 100
 
 
-def plan_exit(thesis: dict, last: float) -> str | None:
+def plan_exit(thesis: dict, last: float, opened_at: datetime) -> str | None:
     """Whether the owner's own exit level has been passed: ``broken`` (the price is past it now), ``hit`` (its alert
-    fired and the price is back), ``past`` (beyond a level whose alert waits for a candle to close there) or None. A
+    fired while this trade was open and the price is back), ``past`` (beyond a level whose alert waits for a candle to close there) or None. A
     drafted level the owner has not confirmed is nobody's rule yet."""
     level = thesis.get("invalidation") or {}
     price, direction = level.get("price"), thesis.get("direction")
     if not price or level.get("state") == "draft" or direction not in ("long", "short"):
         return None
     if not (last < price if direction == "long" else last > price):
-        return "hit" if level.get("state") == "hit" else None
+        hit = level.get("hit_at") if level.get("state") == "hit" else None
+        return "hit" if hit and datetime.fromisoformat(hit) >= _utc_naive(opened_at).replace(tzinfo=UTC) else None
     return "past" if level.get("condition") == "closes_beyond" and level.get("state") != "hit" else "broken"
 
 
@@ -413,7 +421,7 @@ def _underlying_line(trade, thesis: dict, entry: dict, last: float | None, as_of
         gap = _pct(last, level)
         side = "above" if gap >= 0 else "below"
         parts.append(f"{abs(gap):.2f}% {side} the invalidation {level:,.2f}")
-        values.update(invalidation=level, from_invalidation_pct=round(gap, 2), plan_exit=plan_exit(thesis, last))
+        values.update(invalidation=level, from_invalidation_pct=round(gap, 2), plan_exit=plan_exit(thesis, last, trade.opened_at))
     elif thesis["source"] == "none":
         parts.append("no invalidation (no plan)")
     else:

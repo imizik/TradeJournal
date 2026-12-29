@@ -7009,8 +7009,10 @@ first, so on a plan saying "out if NBIS loses the open", with the open lost,
 one answer to "what am I missing if I hold this" was Hold. Now either exit is
 enough and one that has gone leads the answer as Broken. For a plan with a
 level, code decides (`trader_context.plan_exit`) and the owner block says it
-(`plan_exit`): BROKEN (past it now), hit earlier (the alert fired and the price
-is back), or past a level that waits for a candle's close. A level the
+(`plan_exit`): BROKEN (past it now, or reached while he held the position even
+if the price is back), or past a level that waits for a candle's close. An
+alert that fired before he entered does not count, and neither does the level
+of another plan in the same thread. A level the
 companion drafted and he has not confirmed is never called his exit. A plan
 with only wording is left to the model, which the instructions tell to check it.
 
@@ -7022,6 +7024,13 @@ the broken exit, which this change addresses: rerun after it, not judged again,
 Sonnet 5.5 led with it in 5 of 7 answers, mentioned it in a sixth and missed
 it on the rumour question; Sol led with it in 3 of 3. One scenario, so a
 direction and not a rate.
+
+GPT-6.3 Astra was then compared with Sol on the same ten questions: Sol at
+`medium` averaged 8.4 of 10, Sol at `high` 7.7 and Astra at `medium` 7.7, over
+20 blind gradings by Sol itself, so the order may favour its own style. Median
+first text was 4.0 s, 10.8 s and 4.0 s, and about $0.04, $0.05 and $0.19 a
+turn. The default did not move. Only Astra named the broken exit when asked
+which expiry to buy, so the rule now covers another contract in the name.
 
 **The desk's own reads (2026-11-12).** The book "takes a while to load" on the live desk. After #752 took the
 browser's remounts out, what remained was the server: each desk read made its provider calls one after another. The

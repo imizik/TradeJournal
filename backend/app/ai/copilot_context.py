@@ -148,7 +148,7 @@ def _since(since: dict) -> dict:
 
 
 PLAN_EXIT = {"broken": "BROKEN: the price is past the exit level in his plan",
-             "hit": "hit earlier: the exit level in his plan was reached, and the price has come back since",
+             "hit": "BROKEN: the exit level in his plan was reached while he held this, and the price has bounced since",
              "past": "past the exit level in his plan, which waits for a candle to close beyond it"}
 
 
