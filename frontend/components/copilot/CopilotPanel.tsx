@@ -21,7 +21,7 @@ import PaperOrderCard from "@/components/copilot/PaperOrderCard";
 import { markArrived } from "@/lib/deskAction";
 import ResearchLibrary from "./ResearchLibrary";
 import PastReviews from "./PastReviews";
-import ResearchReview, { passages, passageLabels, revisionWarning } from "./ResearchReview";
+import ResearchReview, { EVIDENCE_NOTE, passages, passageLabels, revisionWarning } from "./ResearchReview";
 import ResearchDeeper from "@/components/copilot/ResearchDeeper";
 import { DayRead } from "@/components/copilot/DayRead";
 import { DeskRead } from "@/components/copilot/DeskRead";
@@ -172,7 +172,6 @@ function CompareBlock({ compare, onPushBack }: { compare: Compare; onPushBack?: 
   );
 }
 
-const EVIDENCE_NOTE = "\n\nEvidence note · ";
 function Answer({ text, claims, onPushBack }: { text: string; claims?: LabMessage["claims"]; onPushBack?: (line: string) => void }) {
   const at = text.lastIndexOf(EVIDENCE_NOTE);
   if (at < 0) return <AnswerBody text={text} onPushBack={onPushBack} />;

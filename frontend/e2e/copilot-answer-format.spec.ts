@@ -1713,3 +1713,36 @@ test("revoking a simulated detail read ignores the late reply without blocking t
   for (const seen of [a, b]) expect(seen).toEqual({ chats: [], posts: [], puts: [] });
   await other.close();
 });
+
+
+test("a downloaded version retains an omitted-correction warning but excludes prose and unselected evidence", async ({ page }) => {
+  const notice = "Possible correction omitted from the answer. Check the cited passage.";
+  const bad = "Holds. The count was 96.";
+  const recordText = "Signed K-21 correction to 92 devices.";
+  const link = "https://example.org/r2";
+  const answer = [bad, "", "Evidence note · 3 of 4 records matched. " + notice + " Interpretation unverified.",
+    "", "- “" + recordText + "” " + link, "- “OTHER_REPORT_CANARY” https://example.org/other"];
+  const saved = record({ symbol: "QMUS", transcript: [
+    { role: "user", content: "Does K-21 have at least 95?" },
+    { role: "assistant", content: answer.join("\n"), metrics: { turn_id: "lab-denial" },
+      claims: [{ kind: "related", state: "unchanged", revision: 2, current_revision: 2, record_id: NEW, line: 4,
+        timing: { published: "2027-07-01T09:00:00Z", available: "2027-07-01T09:00:30Z", checked: "2027-07-01T09:01:00Z" } }] },
+  ], evidence: [{ message: 1, tool: "get_saved_research", state: "ok" }] });
+  const seen = await lab(page, "/copilot-lab?investigation=" + INV, saved);
+  const talk = conversation(page);
+  const review = page.getByRole("dialog", { name: "Compare saved passages" });
+  await expect(talk.getByText(bad, { exact: true })).toBeVisible();
+  await talk.getByText("Save my condition").click();
+  await review.getByRole("button", { name: "Save in browser" }).click();
+  await expect(review.getByRole("button", { name: "Download v1" })).toBeVisible();
+  await review.getByRole("button", { name: "Close" }).click();
+  await page.reload();
+  await talk.getByText("Revisit review · v1").click();
+  const savedFile = page.waitForEvent("download");
+  await review.getByRole("button", { name: "Download v1" }).click();
+  const exported = await readFile(await (await savedFile).path(), "utf8");
+  for (const text of [recordText, link, "Related only", "2027-07-01T09:00:00Z", notice]) expect(exported).toContain(text);
+  for (const text of [bad, "OTHER_REPORT_CANARY", "https://example.org/other", "No warning shown"]) expect(exported).not.toContain(text);
+  await expect(review).toContainText(notice);
+  expect(seen).toEqual({ chats: [], posts: [], puts: [] });
+});

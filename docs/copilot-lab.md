@@ -4356,6 +4356,11 @@ transaction. On a conflict or failed write the draft stays available.
 
 **Download review** exports a draft as plain text. In history, the download
 button exports the selected version with the observations saved at that time.
+New reviews preserve warnings about missing prior or current reads, unmatched
+citations and possible omitted corrections alongside the selected excerpts.
+The review excludes the writer's answer and unselected material. Open the
+saved conversation for the answer, its full evidence note and original passages.
+Older saved versions keep the observations they recorded.
 Keep a copy for records you need. The app cannot confirm completion after
 your browser starts the download.
 
@@ -7505,10 +7510,12 @@ day, and nothing runs when the flag is off.
   Delivery is an outbox on the row (`sending`, then `sent`, `failed` or
   `skipped`). A failed push is never retried: it may still have landed.
   Headline text is third-party data, cleaned of control characters; it is
-  plain text in the ping and quoted in the prepared question, never an
-  instruction anywhere.
-- **Tap:** opens the investigation with the What-changed question prepared
-  and unsent (`/copilot-lab?investigation=<id>&context=New since my thesis:
+  plain text in the ping and quoted as context in the link.
+- **Tap:** opens the investigation with “What changed since we last
+  looked?” prepared and unsent. The Desk shows the linked headline
+  separately. It leaves the headline and tool instruction out of the
+  question. The legacy link still carries the original parameters
+  (`/copilot-lab?investigation=<id>&context=New since my thesis:
   "…". What changed? Use get_investigation_changes for investigation <id> and
   say whether it still holds.`, at most 300 characters), or, for a thesis with
   no investigation, `/copilot-lab?symbol=X&context=New since my thesis: "…".

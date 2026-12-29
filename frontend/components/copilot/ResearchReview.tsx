@@ -13,6 +13,18 @@ import { concernsAt, concernText, recordLabel, sourceTimes, reviewText, versionT
 type Pin = NonNullable<LabMessage["claims"]>[number];
 export { passageLabels } from "./reviewHistory";
 
+export const EVIDENCE_NOTE = "\n\nEvidence note · ";
+
+// Carry material recheck warnings with every selected passage from that answer.
+// Never copy its prose, other excerpts or user-supplied text into a local review.
+const recheckWarnings = [
+  "I couldn’t verify the prior sources for this answer.",
+  "I couldn’t verify a current report for that comparison.",
+  "Possible correction omitted from the answer. Check the cited passage.",
+  "Possible correction in the returned reports. Its passage could not be verified. Check the original.",
+  "Unmatched citation or unsafe text removed.",
+];
+
 export function revisionWarning(pin: Pin) {
   if (pin.state === "unchanged") return "";
   if (pin.state !== "changed" || !pin.current_revision) return "Source unavailable";
@@ -28,13 +40,17 @@ export function passages(messages: LabMessage[]): Passage[] {
     answer++;
     if (!message.claims?.length || message.error) continue;
     const lines = message.content.split("\n");
+    const at = message.content.lastIndexOf(EVIDENCE_NOTE);
+    const note = at < 0 ? "" : message.content.slice(at + EVIDENCE_NOTE.length).split("\n", 1)[0];
+    const attention = recheckWarnings.filter(text => note.includes(text)).join(" ");
     const reads = message.tools?.filter(t => t.name === "get_saved_research") ?? [];
     const states = reads.map(t => t.status === "error" ? "unavailable" : t.provenance?.state ?? "unknown");
     const issues = [...new Set(states.length ? states.filter(s => s !== "ok") : ["unknown"])];
     for (const pin of message.claims) {
       const line = lines[pin.line];
       if (!line?.startsWith("- “")) continue;
-      const warning = [revisionWarning(pin), issues.length ? "Answer search · " + issues.join(", ") : ""].filter(Boolean).join(" · ");
+      const warning = [revisionWarning(pin), issues.length ? "Answer search · " + issues.join(", ") : "",
+        attention && "Answer warning · " + attention].filter(Boolean).join(" · ");
       entries.push({ pin, turn: message.turnId ?? message.savedMetrics?.turn_id ?? "", words: line.slice(2), answer, warning });
     }
   }
