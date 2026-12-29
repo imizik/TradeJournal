@@ -4507,9 +4507,16 @@ information already seen. The same browser-profile privacy limits apply.
 
 A reopened investigation, from the desk's thread list or from an alert's
 `?investigation=<id>` link, offers **What changed?**. One tap sends one
-turn with a fixed prompt that names the investigation's id. Opening never
-sends it, because a turn costs money. From an alert's link, the same prompt
-waits in the message box, unsent. The prompt asks the model to call:
+turn asking “What changed since we last looked?” The selected conversation ID
+travels in the request, outside the message. Opening a link never sends a turn.
+The suggestion is editable. A legacy thesis link keeps its quoted headline
+beside the composer, outside the question. A mismatched instruction does not
+prefill the composer.
+
+For this suggestion the Desk matches the subject, final saved question and
+unique answer before reading context. A mismatch asks for the original question
+without running the writer. The turn requests a check of the active conversation
+and flags missing prior sources under the answer. The read uses:
 
 - `get_investigation_changes(investigation_id)` (read-only, provenance
   `saved`). It returns:

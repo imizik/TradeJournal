@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AUTO_WEEK_REVIEW_TITLE, answerParts, asOfText, evidenceWarning, verdictPending, copilotStatus, pickedModel, rememberModel, PROVIDER_CHANGED, createInvestigation, fromSaved, getInvestigation, getPractice, listInvestigations, saveOutcome, saveRating, streamTurn, toSaved, planOrigin, updateInvestigation, whatChangedPrompt, IMAGE_PREFILL, MAX_IMAGES, imageUrl, spokenText, uploadImage,
+  AUTO_WEEK_REVIEW_TITLE, answerParts, asOfText, evidenceWarning, verdictPending, copilotStatus, pickedModel, rememberModel, PROVIDER_CHANGED, createInvestigation, fromSaved, getInvestigation, getPractice, listInvestigations, saveOutcome, saveRating, streamTurn, toSaved, planOrigin, updateInvestigation, linkedQuestion, WHAT_CHANGED, IMAGE_PREFILL, MAX_IMAGES, imageUrl, spokenText, uploadImage,
   type Compare, type CopilotStatus, type LinkOrigin, type Findings, type Investigation, type InvestigationSummary, type LabMessage, type LevelHistory, type Proposal, type ProposalOutcome, type Rating, type ToolEvent, type TradePlan, type TurnMetrics, type OptionCandidates, type DrawnPlan,
   appendMainExchange, mainPlanThread, openDailyMain, tradePlanLine, BRIEFING_TITLE, historyAnswer, INTERRUPTED, type TurnSource,
 } from "@/lib/copilot";
@@ -681,7 +681,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     selection.current++;
     activeSlot.current = key;
     setDraftSlot(key);
-    setDraft(saved?.text ?? text);
+    setDraft(entry?.investigation && saved && !saved.typed
+      ? linkedQuestion(entry.investigation, saved.text).question : saved?.text ?? text);
     setAttached(saved?.images ?? (entry?.image ? [{ id: entry.image, url: imageUrl(entry.image) }] : []));
     typed.current = saved?.typed ?? false;
     setSpoken(saved?.spoken ?? false);
@@ -731,7 +732,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
 
   function open(saved: Investigation, entry?: PanelLink | null) {
     setOpeningMain(false);
-    activateDraft(keyFor(saved.symbol ?? "", saved.id, entry), entry?.investigation ? entry.context || whatChangedPrompt(saved.id) : "", entry);
+    activateDraft(keyFor(saved.symbol ?? "", saved.id, entry), entry?.investigation ? linkedQuestion(saved.id, entry.context).question : "", entry);
     following.current = panel;
     if (desk && (saved.symbol || saved.title !== BRIEFING_TITLE)) landOnLatest();
     setMenu(false);
@@ -1463,6 +1464,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   const rated = (m: (typeof messages)[number], i: number) => m.role === "assistant" && !!m.content && !m.plan_context && (!current?.main_day || i < current.message_count)
     && !(busy && i === messages.length - 1);
   const lastRated = messages.reduce((last, m, i) => rated(m, i) ? i : last, -1);
+  const linked = current && link?.investigation === current.id && draftSlot === keyFor(symbol, current.id, link)
+    ? linkedQuestion(current.id, link.context) : null;
   const messageBox = (
     <textarea ref={box} value={draft} onChange={e => { edits.current++; typed.current = true; if (!e.target.value.trim()) setSpoken(false); setDraft(e.target.value.slice(0, 4000)); }} rows={small ? 1 : 3} wrap={small ? "off" : undefined} disabled={!enabled || openingMain || current?.main_at_capacity}
       onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(draft); } }}
@@ -1503,7 +1506,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     { label: "Why is it moving?", title: "One copilot turn: what is moving the price today, from read-only evidence",
       run: () => void send(about ? `Why is ${about} moving today?` : "Why is the market moving today?") },
     { label: "What changed since I looked?", title: "One copilot turn: what changed since this conversation was last discussed",
-      run: () => void send(current && messages.length > 0 ? whatChangedPrompt(current.id) : about ? `What changed on ${about} today?` : "What changed today across my positions and watches?") },
+      run: () => void send(current && messages.length > 0 ? WHAT_CHANGED : about ? `What changed on ${about} today?` : "What changed today across my positions and watches?") },
     { label: "What does my plan say?", title: "One copilot turn: the saved plan's entry, invalidation and time stop against where price is now",
       run: () => void send(about ? `What does my plan say on ${about}, against where it is now?` : "What do my plans say, against where each is now?") },
     planned && { label: "Size it", title: "Put a sizing question in the box, unsent: you add the dollars at risk",
@@ -1657,7 +1660,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
           <button type="button" disabled={busy} onClick={() => void persist({ status: current.status === "open" ? "closed" : "open" })}
             className="min-h-11 rounded border px-2 py-1 hover:text-foreground disabled:opacity-40 sm:min-h-0">{current.status === "open" ? "Close" : "Reopen"}</button>
           {messages.length > 0 && (
-            <button type="button" disabled={busy || !enabled} onClick={() => void send(whatChangedPrompt(current.id))}
+            <button type="button" disabled={busy || !enabled} onClick={() => void send(WHAT_CHANGED)}
               title="One copilot turn: what changed since this investigation was last discussed"
               className="min-h-11 rounded border px-2 py-1 hover:text-foreground disabled:opacity-40 sm:min-h-0">What changed?</button>
           )}
@@ -1825,6 +1828,11 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
           takes its own slim row, so the text and Send keep the width (a 1280 px desk had cut both to a sliver). The text area gets the
           full width at every size, even in a narrow dock; a phone desk keeps attach and read-aloud behind "+". */}
       {lookOnSend.current && !look && <p className="text-xs text-muted-foreground">Your chart context is in the draft. Send from Charts to include its image.</p>}
+      {linked?.warning && <p role="status" className="my-1 text-xs text-amber-500">{linked.warning}</p>}
+      {linked?.headline && draft && <div className="mb-1 break-words px-2 text-xs text-muted-foreground">
+        Linked headline · not sent with your question
+        <blockquote className="max-h-20 overflow-auto text-foreground">{linked.headline}</blockquote>
+      </div>}
       <form onSubmit={e => { e.preventDefault(); void send(draft); }}
         className={cn("rounded-xl border bg-background transition-colors focus-within:border-primary/50", small && "flex flex-wrap items-center")}>
         {desk && !current?.main_day && (
