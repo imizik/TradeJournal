@@ -4263,7 +4263,11 @@ follow external links or search for newly published reports.
 
 The server takes the revision from the same snapshot as the displayed fields.
 A separate temporary `quotes` row in `copilot_carry`, keyed by turn, holds
-digests and passage references for up to two hours. No chat association in
+digests and passage references for up to two hours. A new reference can include
+validated publication, record update and answer cutoff times. They are distinct
+from the period discussed in the text. An absent time stays unknown. The
+evidence timestamp is compared in both the compact and stored record shapes.
+No chat association in
 the carry index or reusable tool output. One matching save consumes it in
 the transcript transaction. Unchanged exchanges retain those references
 on later saves. The browser cannot supply them. Older answers, interrupted
@@ -4352,6 +4356,11 @@ transaction. On a conflict or failed write the draft stays available.
 
 **Download review** exports a draft as plain text. In history, the download
 button exports the selected version with the observations saved at that time.
+New reviews preserve warnings about missing prior or current reads, unmatched
+citations and possible omitted corrections alongside the selected excerpts.
+The review excludes the writer's answer and unselected material. Open the
+saved conversation for the answer, its full evidence note and original passages.
+Older saved versions keep the observations they recorded.
 Keep a copy for records you need. The app cannot confirm completion after
 your browser starts the download.
 
@@ -4506,10 +4515,26 @@ information already seen. The same browser-profile privacy limits apply.
 ## What changed?
 
 A reopened investigation, from the desk's thread list or from an alert's
-`?investigation=<id>` link, offers **What changed?**. One tap sends one
-turn with a fixed prompt that names the investigation's id. Opening never
-sends it, because a turn costs money. From an alert's link, the same prompt
-waits in the message box, unsent. The prompt asks the model to call:
+`?investigation=<id>` link, offers **What changed?**. This prepares the
+editable question “What changed since we last looked?” without replacing a
+custom draft. Only sending it starts a turn. The selected conversation ID
+and recheck request travel outside the message. Editing the suggestion
+keeps the recheck after a reload. Clear it or use **Ask separately** to
+start a separate question. A legacy thesis link keeps its quoted headline
+beside the composer, outside the question. A mismatched instruction does not
+prefill the composer.
+
+For this suggestion the Desk matches the subject, final saved question and
+unique answer before reading context. A mismatch asks for the original question
+without running the writer. The turn asks the writer to check both the
+active conversation and the current records. A previous lookup receipt
+cannot confirm the current report. The evidence note flags missing reads.
+If the last question itself lacks a reference, the search can reuse a
+single code shared by the verified, pinned passages from that answer.
+It ignores codes in the writer's commentary and in links.
+An omitted possible correction tied to the prior report or its one reference
+can appear as related evidence from the results already in hand. A writer
+can still ignore it or give a wrong conclusion. The read uses:
 
 - `get_investigation_changes(investigation_id)` (read-only, provenance
   `saved`). It returns:
@@ -6479,9 +6504,13 @@ provenance. An unknown kind stays unknown on the next save.
 For two distinct single-letter groups with explicit counts among a shared
 total, the server can compute a positive lower bound on their overlap.
 The answer stays above a separate evidence note. The note calls out
-figures without an exact textual match in the excerpts. An overlap with
-the current question is labeled and never counts as confirmation. Valid
-calculations and other inputs can also account for an unmatched number.
+figures without an exact textual match in the saved excerpts. That check
+does not cover fresh reads from other tools. An overlap with the current
+question never counts as confirmation. A single dated, pinned report can
+identify a reported figure when the full subject, period, measure, unit
+and amount match. A complete quoted input plus its independently checked
+point change or whole percentage can instead identify a calculation.
+Other arithmetic still needs checking. Neither label verifies an interpretation.
 An empty lookup reports just the saved search scope. When records were
 returned but no passage matched a citation, the warning says so. The
 server computes a rate change only for an explicit, unqualified pair
@@ -6516,6 +6545,42 @@ convert units, choose a winning source or infer a trend. Matching labels
 can hide differences in coverage. When a flagged conflict has unclear
 dates, additional fields or qualifications, the Desk keeps the complete
 evidence and asks for reconciliation. Existing saved answers stay unchanged.
+
+**Save my condition** starts an editable local draft from the last question
+and its saved answer's linked passages. No model conclusion is selected.
+The existing **Save in browser** action appends the version. **Track a
+question** separately adds a specific question to the local library.
+
+**Compare with v1** opens the new evidence check on the latest answer.
+The answer uses the wording in the chat. Edits to a saved condition stay
+local. The last saved decision stays in place until you choose what to do
+about new evidence. For one original passage the comparison can also show
+an intervening revision or both sides of a two-source disagreement.
+Saving appends the displayed evidence and your reason to a new version.
+The original and its evidence remain available. A later record revision
+alone does not prove a publisher correction. A tracked disagreement stays open.
+
+**Compare my note** checks only the current tracked version here in this
+browser. A possible match needs the same single reference in the claim and
+in both revisions of one record, plus distinct words from both passages
+in the note. That is a wording cue, never a judgment about the owner. A
+stopped, resolved or superseded question cannot supply the note. The
+comparison sends nothing to the model, chat or review download. Open
+**Track a question** in review history to read a note the wording check
+misses. An explicit question export includes the question's own history.
+
+In a **fake writer and fixture evidence** session only, a tracked version
+can opt into **Flag source changes on reopen**. The usual chat read checks
+its already cited records for a changed quantity and reference with a dated
+source. Only opening its details reads that cited record. Closing the
+verified details or choosing **Dismiss** acknowledges the hint locally by
+version, record and revision. Scrolling past it or a failed read leaves it
+pending. At most one change is offered per opening. A second unseen record
+can appear the next time. Turning flags off cancels an open inspection in
+other tabs. The simulation recognizes a few explicit counts only. It
+misses new documents, wording and timing changes.
+It starts no background check. It cannot establish that the change settles
+the claim.
 
 **Revisit review → Check new evidence** compares one saved passage with
 one uncited passage from the loaded chat. The button appears when both
@@ -7445,10 +7510,12 @@ day, and nothing runs when the flag is off.
   Delivery is an outbox on the row (`sending`, then `sent`, `failed` or
   `skipped`). A failed push is never retried: it may still have landed.
   Headline text is third-party data, cleaned of control characters; it is
-  plain text in the ping and quoted in the prepared question, never an
-  instruction anywhere.
-- **Tap:** opens the investigation with the What-changed question prepared
-  and unsent (`/copilot-lab?investigation=<id>&context=New since my thesis:
+  plain text in the ping and quoted as context in the link.
+- **Tap:** opens the investigation with “What changed since we last
+  looked?” prepared and unsent. The Desk shows the linked headline
+  separately. It leaves the headline and tool instruction out of the
+  question. The legacy link still carries the original parameters
+  (`/copilot-lab?investigation=<id>&context=New since my thesis:
   "…". What changed? Use get_investigation_changes for investigation <id> and
   say whether it still holds.`, at most 300 characters), or, for a thesis with
   no investigation, `/copilot-lab?symbol=X&context=New since my thesis: "…".

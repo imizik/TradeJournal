@@ -47,6 +47,7 @@ class ChatBody(BaseModel):
     carry_id: str | None = Field(None, pattern=copilot.CARRY_ID)  # the previous turn's ``done`` event: its evidence, kept here
     source: Literal["desk", "charts", "radar", "panel"] | None = None  # where the question was asked; recorded with the turn
     investigation_id: str | None = Field(None, pattern=r"^[0-9a-f-]{36}$")  # the saved conversation, when the page has one
+    revisit: bool = False  # the owner can edit the words without dropping the source check
 
 
 class ProviderChoice(BaseModel):
@@ -206,7 +207,7 @@ async def chat(body: ChatBody):
                                      "Raise COPILOT_DAILY_BUDGET_USD to keep going today.")
     try:
         evidence = copilot.evidence_for(cfg)
-        if cfg.followup_model and body.carry_id and len(body.messages) > 1:
+        if cfg.followup_model and body.carry_id and len(body.messages) > 1 and not body.revisit:
             # A follow-up whose earlier evidence is still carried runs on the follow-up model unless the owner picked one.
             carry = await asyncio.to_thread(copilot.carried, body.carry_id, getattr(evidence, "label", ""))
             cfg = copilot.as_followup(cfg, body.model, carry)
@@ -224,7 +225,7 @@ async def chat(body: ChatBody):
             now = datetime.now(ET)
             turn = copilot_spend.recorded_turn(history, body.symbol, cfg, adapter, evidence, now, kind=None, source=body.source or "desk",
                                                images=images, carry_id=body.carry_id, investigation_id=body.investigation_id,
-                                               web=True, asked_at=asked_at)  # the owner asked: the turn may search the web
+                                               web=True, asked_at=asked_at, revisit=body.revisit)  # the owner asked: the turn may search the web
             async with contextlib.aclosing(turn) as events_:
                 async for event in events_:
                     yield f"event: {event['type']}\ndata: {json.dumps(event, default=str)}\n\n"
@@ -386,7 +387,9 @@ def create_investigation(body: investigations.InvestigationFields, session: Sess
 def get_investigation(investigation_id: str, session: Session = Depends(get_session)):
     _enabled()
     try:
-        return copilot_quotes.for_display(session, investigations.get(investigation_id, session=session))
+        config = copilot.settings()
+        return copilot_quotes.for_display(session, investigations.get(investigation_id, session=session),
+                                          simulated=config.backend == "fake" and config.evidence == "fixture")
     except investigations.InvestigationError as exc:
         raise _http(exc)
 

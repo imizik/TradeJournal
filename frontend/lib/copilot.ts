@@ -183,6 +183,9 @@ export const unavailable = (part: unknown): part is { state: "unavailable" } => 
 /** Where a question is asked from; recorded with its turn. */
 export type TurnSource = "desk" | "charts" | "radar" | "panel";
 type PassageSource = {
+  /** Simulated desk only. No report content, never part of a chat request. */
+  changed_reference?: string;
+  timing?: { published: string | null; available: string | null; checked: string | null };
   record_id: string; revision: number; line: number;
   kind: "correction" | "quoted" | "ambiguous" | "unsupported" | "related";
   state: "unchanged" | "changed" | "unavailable"; current_revision: number | null;
@@ -347,11 +350,12 @@ const STREAM_IDLE_MS = 150_000;
 export async function streamTurn(history: { role: "user" | "assistant"; content: string }[], symbol: string | null,
   onEvent: (event: CopilotEvent) => void, signal: AbortSignal, model: string | null = null, imageIds: string[] = [],
   backend: Backend | null = null, carryId: string | null = null, source: TurnSource = "desk", investigationId: string | null = null,
-  idleMs = STREAM_IDLE_MS) {
+  idleMs = STREAM_IDLE_MS, revisit = false) {
   const response = await fetch(apiUrl("/copilot/chat"), {
     method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
     body: JSON.stringify({ messages: history, symbol, ...(model ? { model } : {}), ...(imageIds.length ? { image_ids: imageIds } : {}),
-      ...(backend ? { backend } : {}), ...(carryId ? { carry_id: carryId } : {}), source, ...(investigationId ? { investigation_id: investigationId } : {}) }),
+      ...(backend ? { backend } : {}), ...(carryId ? { carry_id: carryId } : {}), source, ...(investigationId ? { investigation_id: investigationId } : {}),
+      ...(revisit ? { revisit: true } : {}) }),
     signal, cache: "no-store",
   });
   if (!response.ok || !response.body) {
@@ -580,7 +584,11 @@ export const mainHistory = (before?: string) => request<{ chats: InvestigationSu
 
 export const listInvestigations = (symbol?: string) =>
   investigationRequest<{ investigations: InvestigationSummary[] }>(`?limit=8${symbol ? `&symbol=${encodeURIComponent(symbol)}` : ""}`).then(r => r.investigations);
-export const getInvestigation = (id: string) => investigationRequest<Investigation>(`/${encodeURIComponent(id)}`);
+export async function getInvestigation(id: string) {
+  const result = await investigationRequest<Investigation>(`/${encodeURIComponent(id)}`);
+  if (result.id !== id) throw new Error("This response belongs to another investigation. Please reopen the conversation.");
+  return result;
+}
 export const createInvestigation = (fields: InvestigationFields) =>
   investigationRequest<Investigation>("", { method: "POST", body: JSON.stringify(fields) });
 export const updateInvestigation = (id: string, revision: number, fields: InvestigationFields) =>
@@ -699,9 +707,19 @@ export const CONTEXT_MAX = 300;
 const SYMBOL_RE = /^[A-Z][A-Z0-9.\-]{0,9}$/;
 
 /** `/copilot-lab?symbol=X&context=...`: opens a new investigation prefilled, never sent on its own. */
-/** The "What changed?" turn for a reopened investigation: the id goes in the text, so every backend can act on it. */
-export const whatChangedPrompt = (investigationId: string) =>
-  `What changed? Use get_investigation_changes for investigation ${investigationId}, then compare it with fresh group, peer, news and quote reads, and say whether the saved conclusion still holds.`;
+export const WHAT_CHANGED = "What changed since we last looked?";
+
+/** Old links included a tool call in the composer. Keep the quoted headline as local context only.
+ * The selected conversation's structured ID is the only routing instruction. */
+export function linkedQuestion(id: string, context: string): { question: string; headline?: string; warning?: string } {
+  if (!context) return { question: WHAT_CHANGED };
+  const old = /^(?:New since my thesis: "([\s\S]*)"\. )?What changed\? Use get_investigation_changes for investigation ([a-f\d-]{36})(?: and say whether it still holds\.|, then compare it with fresh group, peer, news and quote reads, and say whether the saved conclusion still holds\.)$/i.exec(context);
+  if (old) return old[2] === id ? { question: WHAT_CHANGED, headline: old[1] }
+    : { question: "", warning: "This link names a different investigation. Check the saved question before continuing." };
+  if (/get_investigation_changes/i.test(context))
+    return { question: "", warning: "I couldn’t verify this saved link. Type your question here." };
+  return { question: context };
+}
 
 export function copilotLabHref(symbol: string, context?: string, origin?: LinkOrigin | null, plan?: DrawnPlan | null) {
   const query = new URLSearchParams({ symbol: symbol.toUpperCase() });

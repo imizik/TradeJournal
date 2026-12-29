@@ -970,6 +970,11 @@ def _prior_sources(out: dict, record: dict, prior, before: datetime | None) -> N
         out.update(state="partial", reason="Cannot uniquely match the saved answer.")
         return
     index = matches[0]
+    if len(prior) == 4 and (index != len(record["transcript"]) - 1 or index < 1
+                            or record["transcript"][index - 1]["role"] != "user"
+                            or record["transcript"][index - 1]["content"] != prior[3]):
+        out.update(state="partial", reason="The saved exchange changed. Reopen it before comparing.")
+        return
     sources = []
     for ordinal, ref in enumerate(record["evidence"]):
         if ref.get("message") != index or ref["tool"] in NOT_CURRENT_TOOLS or ref.get("kind") == "proposal":
@@ -1333,6 +1338,8 @@ def investigation_changes(investigation_id: str, before: datetime | None = None,
         "research_jobs": linked,
     }
     _prior_sources(out, record, prior, before)
+    if prior and len(prior) == 4 and out["state"] != "ok":
+        return {"investigation_id": investigation_id, "state": "partial", "reason": out["reason"]}
     if not _fits_saved(out):
         return {"investigation_id": investigation_id, "state": "partial", "reason": "Saved changes exceed the evidence limit."}
     return out

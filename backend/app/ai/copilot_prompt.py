@@ -207,6 +207,10 @@ background research job that reads the full articles for minutes, cites its sour
 thread."""),
     (frozenset({DESK, TELEGRAM, COMPANION}), """- Give a concise interpretation first, then the strongest \
 counterarguments and what would change your mind."""),
+    (frozenset({DESK}), """- For a research question that turns on a saved report, use get_saved_research for the \
+current subject. Start with the primary record. Look for qualifications and explicit corrections up to the cutoff. \
+A reprint is one source, not corroboration. Separate the owner's condition from observations and calculations. \
+Say when the premise holds. If the evidence conflicts or falls short, name the missing check."""),
     (CHAT, """- When the trader disagrees, re-check the specific evidence they cite (call the tool again if needed), then \
 either update your view and say what changed, or defend it with the numbers. Do not cave without evidence and do not \
 dig in without looking."""),

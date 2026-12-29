@@ -1,16 +1,29 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { LabMessage } from "@/lib/copilot";
+import { WHAT_CHANGED, type LabMessage } from "@/lib/copilot";
 
 import ConcernView from "./ConcernView";
+import SimulatedUpdate from "./SimulatedUpdate";
 import CheckReport from "./CheckReport";
 import { newPassages } from "./reportChange";
 import ResearchLibrary from "./ResearchLibrary";
-import { concernsAt, concernText, recordLabel, reviewText, versionText, downloadText, listenForReviewChanges, reviewVisibility, type Review, type ReviewSubject, appendReview, readReviews, ReviewConflict, samePassage, scopes, type Passage, type Scope, type Version } from "./reviewHistory";
+import { concernsAt, concernText, recordLabel, sourceTimes, reviewText, versionText, downloadText, listenForReviewChanges, reviewVisibility, type Review, type ReviewSubject, appendReview, readReviews, ReviewConflict, samePassage, scopes, type Passage, type Scope, type Version } from "./reviewHistory";
 
 type Pin = NonNullable<LabMessage["claims"]>[number];
 export { passageLabels } from "./reviewHistory";
+
+export const EVIDENCE_NOTE = "\n\nEvidence note · ";
+
+// Carry material recheck warnings with every selected passage from that answer.
+// Never copy its prose, other excerpts or user-supplied text into a local review.
+const recheckWarnings = [
+  "I couldn’t verify the prior sources for this answer.",
+  "I couldn’t verify a current report for that comparison.",
+  "Possible correction omitted from the answer. Check the cited passage.",
+  "Possible correction in the returned reports. Its passage could not be verified. Check the original.",
+  "Unmatched citation or unsafe text removed.",
+];
 
 export function revisionWarning(pin: Pin) {
   if (pin.state === "unchanged") return "";
@@ -27,13 +40,17 @@ export function passages(messages: LabMessage[]): Passage[] {
     answer++;
     if (!message.claims?.length || message.error) continue;
     const lines = message.content.split("\n");
+    const at = message.content.lastIndexOf(EVIDENCE_NOTE);
+    const note = at < 0 ? "" : message.content.slice(at + EVIDENCE_NOTE.length).split("\n", 1)[0];
+    const attention = recheckWarnings.filter(text => note.includes(text)).join(" ");
     const reads = message.tools?.filter(t => t.name === "get_saved_research") ?? [];
     const states = reads.map(t => t.status === "error" ? "unavailable" : t.provenance?.state ?? "unknown");
     const issues = [...new Set(states.length ? states.filter(s => s !== "ok") : ["unknown"])];
     for (const pin of message.claims) {
       const line = lines[pin.line];
       if (!line?.startsWith("- “")) continue;
-      const warning = [revisionWarning(pin), issues.length ? "Answer search · " + issues.join(", ") : ""].filter(Boolean).join(" · ");
+      const warning = [revisionWarning(pin), issues.length ? "Answer search · " + issues.join(", ") : "",
+        attention && "Answer warning · " + attention].filter(Boolean).join(" · ");
       entries.push({ pin, turn: message.turnId ?? message.savedMetrics?.turn_id ?? "", words: line.slice(2), answer, warning });
     }
   }
@@ -104,6 +121,7 @@ function VersionView({ history, index, entries, onSelect }: {
         return <div key={i} className="space-y-2 rounded-lg border bg-card p-3">
           <div className="text-xs font-medium">{recordLabel(entry)} · {scope}</div>
           <p className="whitespace-pre-wrap">{entry.words}</p>
+          <p className="text-xs text-muted-foreground">{sourceTimes(entry)}</p>
           <div className="break-all font-mono text-[11px] text-muted-foreground">Record {entry.pin.record_id}</div>
           <div className="border-t pt-2 text-xs leading-relaxed">
             <p>When saved · {entry.warning || "No warning shown"}</p>
@@ -150,8 +168,8 @@ function OfferReview({ subject, item, entries }: { subject: ReviewSubject; item:
 }
 
 /** A draft stays in memory until the owner explicitly saves or downloads it. */
-export default function ResearchReview({ messages, conclusion, busy, notebook, subject }: {
-  subject?: ReviewSubject; messages: LabMessage[]; conclusion?: string | null; busy: boolean; notebook: string;
+export default function ResearchReview({ simulated, messages, conclusion, busy, notebook, subject }: {
+  simulated?: boolean; subject?: ReviewSubject; messages: LabMessage[]; conclusion?: string | null; busy: boolean; notebook: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [entries, setEntries] = useState<Passage[]>([]);
@@ -165,11 +183,20 @@ export default function ResearchReview({ messages, conclusion, busy, notebook, s
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [checking, setChecking] = useState<false | "new" | "saved">(false);
+  const [checking, setChecking] = useState<false | "new" | "saved" | "recent">(false);
   const concerns = concernsAt(history, index);
   const [modified, setModified] = useState(false);
   const viewing = history[index];
   const latest = history.at(-1);
+  const question = messages.at(-2), answer = messages.at(-1);
+  const turn = answer?.role === "assistant" && !answer.error && !answer.plan_context ?
+    answer.turnId ?? answer.savedMetrics?.turn_id : undefined;
+  const words = question?.role === "user" && !question.plan_context && question.content.trim() !== WHAT_CHANGED ? question.content : "";
+  const loaded = passages(messages);
+  const recent = turn ? loaded.filter(p => p.turn === turn) : [];
+  const lastReviewed = latest ? Math.max(0, ...latest.evidence.map(([p]) => p.answer)) : 0;
+  // A follow-up, including a later answer with no sources, is never an owner decision.
+  const pending = !!latest && newPassages(latest, loaded).some(p => p.answer > lastReviewed);
   const additions = latest && viewing === latest ? newPassages(latest, entries) : [];
   const selected = Array.from(chosen.keys());
   const repeated = new Set(selected.map(p => p.pin.record_id)).size < chosen.size;
@@ -187,13 +214,21 @@ export default function ResearchReview({ messages, conclusion, busy, notebook, s
     return () => { active = false; };
   }, [notebook]);
 
-  async function open() {
+  async function open(mode?: "condition" | "recent") {
     setLoading(true);
     setError("");
     const rows = await readReviews(notebook).catch(() => { setError(unavailable); return []; });
     setHistory(rows);
     setIndex(rows.length - 1);
-    setEntries(passages(messages));
+    setEntries(loaded);
+    if (mode === "condition" && !rows.length && words.trim() && recent.length) {
+      setClaim(words);
+      setChosen(new Map(recent.map(p => [p, "Unclear"] as const)));
+      setPicking(false);
+    }
+    if (mode === "recent" && latest && rows.at(-1)?.id === latest.id && pending) {
+      setChecking("recent");
+    }
     setLoading(false);
     dialog.current?.showModal();
     dialog.current?.scrollTo(0, 0);
@@ -277,8 +312,17 @@ export default function ResearchReview({ messages, conclusion, busy, notebook, s
 
   if (!latest && !messages.some(m => m.claims?.length && !m.error)) return null;
   return (
-    <div className="py-1">
-      <button type="button" disabled={busy || loading} onClick={open} className="min-h-11 rounded-md border px-3 text-sm hover:bg-muted disabled:opacity-50 sm:min-h-9">
+    <div className="flex flex-wrap items-center gap-1 py-1">
+      {subject && latest && !loading && <div className="w-full space-y-1 border-l-2 border-primary/50 pl-2 text-xs leading-normal">
+        {pending && <p className="font-semibold text-primary">New evidence to review · saved v{latest.version} is unchanged</p>}
+        <p className="text-muted-foreground">Answers use the chat wording. Your saved v{latest.version} and local edits stay in this browser.</p>
+      </div>}
+      {simulated && subject && latest && !busy && <SimulatedUpdate key={latest.id} subject={subject} latest={latest} entries={loaded} />}
+      {subject && !loading && !latest && !!words.trim() && recent.length > 0 &&
+        <button type="button" disabled={busy} className={action + " text-primary"} onClick={() => void open("condition")}>Save my condition</button>}
+      {subject && latest && !loading && pending &&
+        <button type="button" disabled={busy} className={action + " text-primary"} onClick={() => void open("recent")}>Compare with v{latest.version}</button>}
+      <button type="button" disabled={busy || loading} onClick={() => void open()} className="min-h-11 rounded-md border px-3 text-sm hover:bg-muted disabled:opacity-50 sm:min-h-9">
         {latest ? `Revisit review · v${latest.version}` : "Compare saved passages"}
       </button>
       <dialog ref={dialog} aria-label="Compare saved passages" onCancel={e => { e.preventDefault(); close(); }}
@@ -287,7 +331,8 @@ export default function ResearchReview({ messages, conclusion, busy, notebook, s
           <h2 className="font-semibold">{checking === "saved" ? "Compare saved evidence" : checking ? "Check new evidence" : viewing ? "Review history" : picking ? "Choose saved passages" : latest ? `Revise version ${latest.version}` : "Review your claim"}</h2>
           <button type="button" onClick={close} disabled={saving} className={action}>Close</button>
         </div>
-        {checking && latest ? <CheckReport existing={checking === "saved"} concerns={concerns.items} latest={latest} entries={entries} additions={additions}
+        {checking && latest ? <CheckReport recent={checking === "recent"} existing={checking === "saved"} concerns={concerns.items} latest={latest} entries={entries} subject={subject}
+          additions={checking === "recent" ? [...additions].sort((a, b) => b.answer - a.answer) : additions}
           save={save} saving={saving} edited={() => setModified(true)}
           back={() => {
             if (modified && !window.confirm("Discard this evidence check?")) return;
@@ -300,6 +345,7 @@ export default function ResearchReview({ messages, conclusion, busy, notebook, s
             <ResearchLibrary key={"library-" + viewing.id} owner={subject.owner}
               loaded={busy ? undefined : { ...subject, passages: () => passages(messages) }}
               target={{ thread: subject.thread, symbol: subject.symbol, review: viewing, head: history.length }} />}
+          {simulated && subject && viewing === latest && <SimulatedUpdate settings key={latest.id} subject={subject} latest={latest} entries={entries} />}
           {concerns.legacy.length > 0 && <p>Concern status not recorded for earlier comparisons · v{concerns.legacy.join(", v")}</p>}
           {concerns.items.length > 0 && <fieldset disabled={saving} className="min-w-0 space-y-2">
             {[...concerns.items].sort((a, b) => Number(!!a.closed) - Number(!!b.closed)).map(item => <ConcernView key={item.origin.id + viewing.id} item={item} entries={entries}
@@ -313,6 +359,8 @@ export default function ResearchReview({ messages, conclusion, busy, notebook, s
                 placeholder="What do you think is true?" />
             </label>
           )}
+          {!picking && !latest && claim === words && !!words &&
+            <p className="text-xs text-muted-foreground">From your last message. Keep only the condition you want to revisit. Saving is optional.</p>}
           {!picking && conclusion && !claim && <button type="button" className="text-xs underline" onClick={() => setClaim(conclusion)}>Use saved conclusion</button>}
           {!picking && <p>Do these cover the same subject, period and measure as your claim?</p>}
           {!picking && repeated && <p className="text-amber-400">The same report appears more than once. Check its revisions before treating these as independent sources.</p>}

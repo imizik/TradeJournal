@@ -1,4 +1,5 @@
-import { reportChange } from "../components/copilot/reportChange";
+import { comparisonContext, reportChange } from "../components/copilot/reportChange";
+import { notePair } from "../components/copilot/ReviewNote";
 import { phraseCue } from "../components/copilot/phraseCue";
 import { readFile, writeFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
@@ -194,7 +195,8 @@ test("the thread menu keeps a lesson and closes the thread; a plan card offers S
   await page.getByRole("button", { name: "Thread actions" }).click();
   const steps = page.getByRole("group", { name: "Next steps" });
   await expect(steps.getByRole("button")).toHaveText(["Why is it moving?", "What changed since I looked?", "What does my plan say?", "Size it", "More"]);
-  await expect(page.getByLabel("Message")).toHaveValue(/^What changed\?/); // the deep link's question, unsent
+  await expect(page.getByLabel("Message")).toHaveValue("What changed since we last looked?");
+  expect(seen.chats).toEqual([]);
 
   await steps.getByRole("button", { name: "Size it" }).click();
   await expect(page.getByLabel("Message")).toHaveValue(/^Size it: with this plan's entry and invalidation, .* to \$$/);
@@ -1456,3 +1458,291 @@ for (const width of [390, 1400]) {
     }
   });
 }
+
+test("revisit one condition from my words without publishing a local note", async ({ page }) => {
+  const own = "I’ll count M-61 only if the lab signs. What settles it?";
+  const note = "Note-canary. I counted shipments as acceptances last time.";
+  const pair = (id: string, text: string, n: number) => [
+    { role: "user", content: n === 1 ? own : "Looks done, right?" },
+    { role: "assistant", content: "Unverified.\n- “" + text + "” https://example.org/" + n,
+      metrics: { turn_id: id }, claims: [{ record_id: NEW, revision: n, line: 1, kind: "quoted", state: "unchanged", current_revision: n }] },
+  ];
+  const original = pair("first", "M-61 shipments are a separate count.", 1);
+  const saved = record({ symbol: "MORW", transcript: original, evidence: [{ message: 1, tool: "get_saved_research", state: "ok" }] });
+  const seen = await lab(page, "/copilot-lab?investigation=" + INV, saved);
+  const review = page.getByRole("dialog", { name: "Compare saved passages" });
+  const trigger = conversation(page).getByRole("button", { name: "Save my condition" });
+  await expect(trigger).toBeVisible({ timeout: 5000 });
+  await trigger.click();
+  await expect(review.getByLabel("My working claim")).toHaveValue(own);
+  await review.getByLabel("What would change my mind?").fill("Which register covers M-61?");
+  await review.getByRole("button", { name: "Save in browser" }).click();
+  await review.getByRole("button", { name: "Track a question" }).click();
+  const track = page.getByRole("dialog", { name: "Track a question" });
+  await track.getByLabel("Follow-up note").fill(note);
+  await track.getByText("Track in library").click();
+  await expect(track.getByRole("status")).toContainText("Saved in this browser");
+  await track.getByRole("button", { name: "Close" }).click();
+  await review.getByRole("button", { name: "Close" }).click();
+  Object.assign(saved, { revision: 2, transcript: [...original, ...pair("later", "Lab records 92 acceptances for M-61.", 2)],
+    evidence: [1, 3].map(message => ({ message, tool: "get_saved_research", state: "ok" })) });
+  await page.reload();
+  await conversation(page).getByText("Compare with v1").click();
+  await expect(review).toContainText("92 acceptances");
+  await expect(review).not.toContainText(note);
+  await review.getByText("Compare my note").click();
+  await expect(review).toContainText(note);
+  await review.getByRole("button", { name: "Close" }).click();
+  await conversation(page).getByText("Revisit review · v1").click();
+  await expect(review.getByLabel("Saved version")).toHaveValue("0");
+  await review.getByRole("button", { name: "Track a question" }).click();
+  await track.getByText("Stop tracking in library").click();
+  await expect(track.getByRole("status")).toContainText("No longer listed");
+  await track.getByRole("button", { name: "Close" }).click();
+  await review.getByRole("button", { name: "Close" }).click();
+  await conversation(page).getByText("Compare with v1").click();
+  await review.getByText("Compare my note").click();
+  await expect(review).toContainText("No matching tracked note");
+  await expect(review).not.toContainText(note);
+  expect(seen).toEqual({ chats: [], posts: [], puts: [] });
+});
+
+test("a note needs the saved event and version, and comparison never fills a missing revision", () => {
+  function passage(n: number, words: string): Passage {
+    return { turn: "id-" + n, answer: n, words, warning: "",
+      pin: { line: 0, record_id: INV, revision: n, state: "unchanged", current_revision: n, kind: "quoted" } };
+  }
+  const first = passage(1, "M-61 shipments."),
+    middle = passage(2, "M-61 acceptances were counted twice."),
+    last = passage(3, "M-61 acceptances were corrected.");
+  const own = "Which M-61 deliveries count?";
+  const note = "I counted shipments as acceptances.";
+  expect(notePair(note, first, last, own)).toEqual(["shipments", "acceptances"]);
+  expect(notePair("Delayed shipments", first, last, own)).toBeUndefined();
+  expect(notePair("M-16 " + note, first, last, own)).toBeUndefined();
+  expect(notePair(note, first, passage(3, "M-16 acceptances. https://example.org/M-61"), own)).toBeUndefined();
+  expect(notePair(note, first, { ...last, pin: { ...last.pin, record_id: NEW } }, own)).toBeUndefined();
+  expect(notePair(note, first, last, "M-61 versus M-16")).toBeUndefined();
+  expect(comparisonContext(first, last, [first, middle, last])).toEqual(middle);
+  expect(comparisonContext(first, last, [first, last])).toBeUndefined();
+  expect(comparisonContext(first, last, [first, middle, passage(2, "replaced"), last])).toBeUndefined();
+});
+
+test("a new answer cannot silently roll a private decision forward after a correction", async ({ page }) => {
+  const owner = "I need 95 or more for S-91.";
+  const chat = "Is 90 enough for S-91?";
+  const first = "S-91 received 96 devices.";
+  const corrected = "S-91 actually received 92 devices.";
+  const last = "S-91 received 92 devices. No further corrections.";
+  const pair = (n: number, excerpt: string) => [
+    { role: "user", content: n === 1 ? chat : "Does this still hold?" },
+    { role: "assistant", content: (n === 1 ? "Initial count." : "Holds based on the chat threshold.") + "\n- “" + excerpt + "” https://example.org/d/" + n,
+      metrics: { turn_id: "answer-" + n }, claims: [{ record_id: NEW, revision: n, line: 1,
+        kind: n === 2 ? "correction" : "quoted", state: "unchanged", current_revision: n }] },
+  ];
+  const saved = record({ symbol: "ELMW", transcript: pair(1, first), evidence: [{ message: 1, tool: "get_saved_research", state: "ok" }] });
+  const seen = await lab(page, "/copilot-lab?investigation=" + INV, saved);
+  const review = page.getByRole("dialog", { name: "Compare saved passages" });
+  const talk = conversation(page);
+  await talk.getByText("Save my condition").click();
+  await review.getByLabel("My working claim").fill(owner);
+  await review.getByRole("button", { name: "Save in browser" }).click();
+  await review.getByRole("button", { name: "Close" }).click();
+  for (const n of [2, 3]) {
+    Object.assign(saved, { revision: n, transcript: [...pair(1, first), ...pair(2, corrected), ...(n === 3 ? pair(3, last) : [])],
+      evidence: [1, 3, 5].slice(0, n).map(message => ({ message, tool: "get_saved_research", state: "ok" })) });
+    await page.reload();
+    await expect(talk.getByText(/Holds based on the chat threshold/).last()).toBeVisible();
+    await expect(talk.getByText(/Answers use the chat wording/)).toBeVisible({ timeout: 4000 });
+    await expect(talk.getByText(/New evidence to review/)).toBeVisible();
+    await talk.getByText("Compare with v1").click();
+    await expect(review.getByRole("paragraph").filter({ hasText: owner })).toBeVisible();
+    await expect(review.getByLabel("Keep or edit my claim")).toHaveValue(owner);
+    await expect(review.getByText(first, { exact: false })).toBeVisible();
+    await expect(review.getByText(corrected, { exact: false })).toBeVisible();
+    if (n === 3) await expect(review.getByText(last, { exact: false })).toBeVisible();
+    await review.getByRole("button", { name: "Close" }).click();
+    await expect(talk.getByText(/New evidence to review/)).toBeVisible();
+  }
+  expect(seen).toEqual({ chats: [], posts: [], puts: [] });
+});
+
+test("simulated source flags need local consent, a deliberate read and the exact revision", async ({ page }) => {
+  const pin = { record_id: NEW, revision: 1, kind: "quoted", line: 0, state: "unchanged", current_revision: 1 };
+  const saved = record({ symbol: "QMUS", transcript: [
+    { role: "user", content: "I need 20 objects received for K-21." },
+    { role: "assistant", content: "- “K-21 received 17 devices.” https://example.org/a",
+      metrics: { turn_id: "museum-1" }, claims: [pin] },
+  ], evidence: [{ message: 1, tool: "get_saved_research", state: "ok" }] });
+  const seen = await lab(page, "/copilot-lab?investigation=" + INV, saved);
+  const review = page.getByRole("dialog", { name: "Compare saved passages" });
+  const track = page.getByRole("dialog", { name: "Track a question" });
+  const talk = conversation(page);
+  await talk.getByText("Save my condition").click();
+  await review.getByLabel("What would change my mind?").fill("Did K-21 qualify?");
+  await review.getByRole("button", { name: "Save in browser" }).click();
+  await review.getByRole("button", { name: "Track a question" }).click();
+  await track.getByRole("button", { name: "Track in library" }).click();
+  await expect(track.getByRole("status")).toContainText("Saved in this browser");
+  await track.getByRole("button", { name: "Close" }).click();
+  await review.getByRole("button", { name: "Close" }).click();
+  Object.assign(pin, { state: "changed", current_revision: 2, changed_reference: "K-21" });
+  let reads = 0;
+  await page.route("**/copilot/investigations/" + NEW, route => {
+    reads++;
+    return route.fulfill({ json: record({ id: NEW, source: "research_job", symbol: "QMUS",
+      revision: reads === 1 ? 3 : 2, findings: { summary: reads === 1 ? "WRONG_REVISION" : "K-21 received 14 devices.",
+        citations: [{ url: "https://example.org/b", publisher: "Museum", published_at: "2027-06-02T10:00:00Z" }],
+        key_findings: [], counterpoints: [] } }) });
+  });
+  const update = talk.getByRole("button", { name: "Check source update" });
+  await page.reload();
+  await expect(talk.getByText("Revisit review · v1")).toBeVisible();
+  await expect(update).toHaveCount(0);
+  await talk.getByText("Revisit review · v1").click();
+  await review.getByText("Flag source changes on reopen").click();
+  await review.getByRole("button", { name: "Close" }).click();
+  await expect(update).toBeVisible();
+  await page.reload();
+  await expect(update).toBeVisible();
+  expect(reads).toBe(0);
+  const detail = page.getByRole("dialog", { name: "Cited source update" });
+  await update.click();
+  await expect(detail).toContainText("Couldn’t confirm this exact revision");
+  await expect(detail).not.toContainText("WRONG_REVISION");
+  await detail.getByRole("button", { name: "Close" }).click();
+  await page.reload();
+  await update.click();
+  await expect(detail).toContainText("K-21 received 14 devices.");
+  await expect(detail).toContainText("K-21 received 17 devices.");
+  // A phone can suspend this page before the next dialog close event is delivered.
+  const seenOnTap = await detail.getByRole("button", { name: "Close" }).evaluate((el, id) => {
+    if (!(el instanceof HTMLButtonElement)) throw Error("Expected a close button");
+    el.click();
+    return Object.keys(localStorage).some(key => key.endsWith("." + id + ".2") && localStorage.getItem(key) === "seen");
+  }, NEW);
+  expect(seenOnTap).toBe(true);
+  await expect(update).toHaveCount(0);
+  await page.reload();
+  await expect(talk.getByText(/New documents, wording and timing changes/)).toBeVisible();
+  await expect(update).toHaveCount(0);
+  // The original 17 is still different, but the next edit keeps the 14
+  // already cited in the conversation. Do not re-announce that old change.
+  Object.assign(pin, { current_revision: 3 });
+  Object.assign(saved, { revision: 2, message_count: 4, transcript: [...saved.transcript,
+    { role: "user", content: "What changed?" },
+    { role: "assistant", content: "- “K-21 received 14 devices.” https://example.org/b",
+      metrics: { turn_id: "museum-2" }, claims: [{ record_id: NEW, revision: 2, kind: "quoted", line: 0,
+        state: "changed", current_revision: 3 }] },
+  ] });
+  await page.reload();
+  await expect(talk.getByText(/New documents, wording and timing changes/)).toBeVisible();
+  await expect(update).toHaveCount(0);
+  expect(reads).toBe(2);
+  expect(seen).toEqual({ chats: [], posts: [], puts: [] });
+});
+
+
+test("revoking a simulated detail read ignores the late reply without blocking the next eligible source", async ({ page, context }) => {
+  const second = "66666666-6666-4666-8666-666666666666";
+  const pins = [NEW, second].map((record_id, line) => ({
+    record_id, line, revision: 1, kind: "quoted", state: "unchanged", current_revision: 1,
+  }));
+  const saved = record({ symbol: "QMUS", transcript: [
+    { role: "user", content: "K-21 needs 20 devices." },
+    { role: "assistant", content: "- “K-21 received 17 devices.” https://example.org/a\n- “K-21 logged 18 devices.” https://example.org/b",
+      metrics: { turn_id: "lab-1" }, claims: pins },
+  ], evidence: [{ message: 1, tool: "get_saved_research", state: "ok" }] });
+  const url = "/copilot-lab?investigation=" + INV;
+  const a = await lab(page, url, saved);
+  const talk = conversation(page);
+  const review = page.getByRole("dialog", { name: "Compare saved passages" });
+  const track = page.getByRole("dialog", { name: "Track a question" });
+  await talk.getByText("Save my condition").click();
+  await review.getByLabel("What would change my mind?").fill("Did K-21 qualify?");
+  await review.getByRole("button", { name: "Save in browser" }).click();
+  await review.getByRole("button", { name: "Track a question" }).click();
+  await track.getByRole("button", { name: "Track in library" }).click();
+  await expect(track.getByRole("status")).toContainText("Saved in this browser");
+  await track.getByRole("button", { name: "Close" }).click();
+  await review.getByText("Flag source changes on reopen").click();
+  await review.getByRole("button", { name: "Close" }).click();
+  for (const pin of pins) Object.assign(pin, { state: "changed", current_revision: 2, changed_reference: "K-21" });
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const reads: string[] = [];
+  for (const id of [NEW, second]) {
+    await page.route("**/copilot/investigations/" + id, async route => {
+      reads.push(id);
+      const late = reads.length === 1;
+      if (late) await waiting;
+      await route.fulfill({ json: record({ id, source: "research_job", symbol: "QMUS", revision: 2,
+        findings: { summary: late ? "REVOKED_READ" : id === NEW ? "K-21 received 14 devices." : "K-21 logged 15 devices.",
+          citations: [{ url: "https://example.org/c", publisher: "Museum", published_at: "2027-07-23T14:00:00Z" }],
+          key_findings: [], counterpoints: [] } }) });
+    });
+  }
+  await page.reload();
+  const other = await context.newPage();
+  const b = await lab(other, url, saved);
+  await conversation(other).getByText("Revisit review · v1").click();
+  const update = talk.getByRole("button", { name: "Check source update" });
+  const detail = page.getByRole("dialog", { name: "Cited source update" });
+  await update.click();
+  await expect.poll(() => reads.length).toBe(1);
+  await other.getByText("Stop flagging source changes").click();
+  await expect(detail).not.toBeVisible();
+  await expect(update).toHaveCount(0);
+  const response = page.waitForResponse(res => res.url().endsWith("/" + NEW));
+  release();
+  await (await response).finished();
+  await other.getByText("Flag source changes on reopen").click();
+  await update.click();
+  await expect(detail).toContainText("K-21 received 14 devices.");
+  await expect(detail).not.toContainText("REVOKED_READ");
+  await page.keyboard.press("Escape");
+  await expect(update).toHaveCount(0);
+  await page.reload();
+  await update.click();
+  await expect(detail).toContainText("K-21 logged 15 devices.");
+  await detail.getByRole("button", { name: "Close" }).click();
+  await page.reload();
+  await expect(talk.getByText(/New documents, wording and timing changes/)).toBeVisible();
+  await expect(update).toHaveCount(0);
+  expect(reads).toEqual([NEW, NEW, second]);
+  for (const seen of [a, b]) expect(seen).toEqual({ chats: [], posts: [], puts: [] });
+  await other.close();
+});
+
+
+test("a downloaded version retains an omitted-correction warning but excludes prose and unselected evidence", async ({ page }) => {
+  const notice = "Possible correction omitted from the answer. Check the cited passage.";
+  const bad = "Holds. The count was 96.";
+  const recordText = "Signed K-21 correction to 92 devices.";
+  const link = "https://example.org/r2";
+  const answer = [bad, "", "Evidence note · 3 of 4 records matched. " + notice + " Interpretation unverified.",
+    "", "- “" + recordText + "” " + link, "- “OTHER_REPORT_CANARY” https://example.org/other"];
+  const saved = record({ symbol: "QMUS", transcript: [
+    { role: "user", content: "Does K-21 have at least 95?" },
+    { role: "assistant", content: answer.join("\n"), metrics: { turn_id: "lab-denial" },
+      claims: [{ kind: "related", state: "unchanged", revision: 2, current_revision: 2, record_id: NEW, line: 4,
+        timing: { published: "2027-07-01T09:00:00Z", available: "2027-07-01T09:00:30Z", checked: "2027-07-01T09:01:00Z" } }] },
+  ], evidence: [{ message: 1, tool: "get_saved_research", state: "ok" }] });
+  const seen = await lab(page, "/copilot-lab?investigation=" + INV, saved);
+  const talk = conversation(page);
+  const review = page.getByRole("dialog", { name: "Compare saved passages" });
+  await expect(talk.getByText(bad, { exact: true })).toBeVisible();
+  await talk.getByText("Save my condition").click();
+  await review.getByRole("button", { name: "Save in browser" }).click();
+  await expect(review.getByRole("button", { name: "Download v1" })).toBeVisible();
+  await review.getByRole("button", { name: "Close" }).click();
+  await page.reload();
+  await talk.getByText("Revisit review · v1").click();
+  const savedFile = page.waitForEvent("download");
+  await review.getByRole("button", { name: "Download v1" }).click();
+  const exported = await readFile(await (await savedFile).path(), "utf8");
+  for (const text of [recordText, link, "Related only", "2027-07-01T09:00:00Z", notice]) expect(exported).toContain(text);
+  for (const text of [bad, "OTHER_REPORT_CANARY", "https://example.org/other", "No warning shown"]) expect(exported).not.toContain(text);
+  await expect(review).toContainText(notice);
+  expect(seen).toEqual({ chats: [], posts: [], puts: [] });
+});
