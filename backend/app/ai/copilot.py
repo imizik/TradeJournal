@@ -1556,7 +1556,7 @@ async def _run_tool(evidence, block: dict, cfg: Settings, turn: dict | None = No
         event["input"] = args
         # Bind retrieval to the foreground request. Never log the question as a tool input.
         if name == "get_saved_research" and turn and turn.get("question") and args["symbol"] == turn["symbol"]:
-            args = {**args, "question": turn["question"]}
+            args = {**args, "question": turn.get("lookup") or turn["question"]}
         if name in SAVED_READS and turn and turn.get("prior"):
             args = {**args, "prior": turn["prior"]}
         data, event["timing"] = await _timed(cfg.tool_timeout_s, copilot_tools.call, evidence, name, args)
@@ -1965,20 +1965,21 @@ def web_events(content: list[dict], now: datetime, pending: dict[str, str]) -> t
     return started, rows
 
 
-def _needs_report_scope(key: uuid.UUID, symbol: str | None, question: str, answer: str, before: datetime | None) -> bool:
-    """Check the last saved exchange only. No search, title matching or inferred report ID."""
+def _rests_on_saved(key: uuid.UUID, symbol: str | None, question: str, before: datetime | None) -> tuple[bool, str | None]:
+    """Whether the last saved answer read saved research or cannot be found, and its saved words when it is found. Main
+    chats have no symbol of their own, and the browser clips long answers and appends plan cards, so words are not compared."""
     from app.engine import copilot_investigations as inv
 
     record = inv.get(key)
-    if record["symbol"] != symbol or (before and not copilot_tools._visible_at(record, before)):
-        return True
+    if record["symbol"] not in (None, symbol) or (before and not copilot_tools._visible_at(record, before)):
+        return True, None
     messages = record["transcript"]
-    if (len(messages) < 2 or messages[-2]["role"] != "user" or messages[-2]["content"] != question
-            or messages[-1]["role"] != "assistant" or messages[-1]["content"] != answer):
-        return True
-    if SAVED_READS.intersection((messages[-1].get("metrics") or {}).get("tools") or []):
-        return True
-    return any(ref.get("message") == len(messages) - 1 and ref["tool"] in SAVED_READS for ref in record["evidence"])
+    if (len(messages) < 2 or messages[-2]["role"] != "user" or messages[-2]["content"][:len(question)] != question
+            or messages[-1]["role"] != "assistant"):
+        return True, None
+    reads = set((messages[-1].get("metrics") or {}).get("tools") or [])
+    reads.update(ref["tool"] for ref in record["evidence"] if ref.get("message") == len(messages) - 1)
+    return bool(SAVED_READS & reads), messages[-1]["content"]
 
 
 async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapter, evidence,
@@ -2033,27 +2034,27 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                     "max_silence_ms": 0, "rounds": 0, "tool_calls": [], "usage": dict(usage), "cost_usd": 0.0,
                     # Where the wait went: each round's model time and, for a round that read tools, their wall clock.
                     "rounds_ms": [], "prefetch": []})
-    # If the last answer cannot be bound, let the writer ask for the reference. No
-    # prefetch, tools, carry, profile or previous messages are available in that case.
-    clarify = False
+    # A bare "is that still true?" after an answer that used saved research: ask for a recheck. A failed match only adds
+    # a note. The writer always keeps the conversation, its tools and the owner context.
+    bare = unnamed = False
+    saved_answer = None
     if (job == copilot_prompt.DESK and investigation_id and not images and len(history) >= 3
             and history[-2]["role"] == "assistant" and history[-3]["role"] == "user"
             and copilot_tools.is_saved_recheck(history[-1]["content"])
             and not copilot_tools._reference_codes(history[-3]["content"])):
+        bare = True
         key = _investigation_key(investigation_id)
         try:
-            clarify = not key or await asyncio.wait_for(asyncio.to_thread(
-                _needs_report_scope, key, symbol, history[-3]["content"], history[-2]["content"], now if replay else None),
-                cfg.tool_timeout_s)
+            unnamed, saved_answer = await asyncio.wait_for(asyncio.to_thread(
+                _rests_on_saved, key, symbol, history[-3]["content"], now if replay else None),
+                cfg.tool_timeout_s) if key else (True, None)
         except Exception as exc:
             log.warning("copilot follow-up scope unavailable: %s", type(exc).__name__)
-            clarify = True
-        if clarify:
-            messages = [messages[-1]]
-            owner_block = web = False
-            job_tools = []
-            shape += "\n[No prior reference is established. Ask which report or claim to check. Do not guess.]"
-    warming = [] if clarify else prefetch(evidence, symbol, history[-1]["content"], cfg)
+            unnamed = True
+        if unnamed:
+            shape += ("\n[The previous answer may rest on saved research. Recheck it with get_saved_research and current "
+                      "evidence, then answer. If several reports or claims fit, say which one you checked.]")
+    warming = prefetch(evidence, symbol, history[-1]["content"], cfg)
 
     async def earlier_evidence() -> list[dict]:
         # ``investigation_id``: the saved conversation, so a reload (no carry id) or a restart still finds its evidence.
@@ -2095,8 +2096,11 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     recheck = False
     if job == copilot_prompt.DESK:
         turn.update(question=history[-1]["content"], symbol=symbol, searches=[])
+        if bare:  # "is that still true?" names no subject: search with the question it follows
+            turn["lookup"] = next((m["content"] for m in reversed(history[:-1]) if m["role"] == "user"
+                                   and not copilot_tools.is_saved_recheck(m["content"])), history[-3]["content"])
         if investigation_id and len(messages) >= 3 and history[-2]["role"] == "assistant":
-            turn["prior"] = (str(investigation_id), symbol, history[-2]["content"])
+            turn["prior"] = (str(investigation_id), symbol, saved_answer or history[-2]["content"])
             if (symbol and history[-3]["role"] == "user" and copilot_tools.is_saved_recheck(turn["question"])
                     and copilot_tools._reference_codes(history[-3]["content"])):
                 recheck = True
@@ -2108,7 +2112,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     if wants_source and other_records:
         messages[-1]["content"] += "\n" + _CITE_READ
     saved_read = False
-    gap = "Previous source unclear." if clarify else ""
+    gap = ""
     last_seen = 0
 
     def elapsed() -> int:
@@ -2202,6 +2206,8 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                         lookups = turn["searches"]
                         if recheck and not any(s.get("rechecked_reference") for s in lookups):
                             gap = "Previous source could not be rechecked."
+                        elif unnamed and not gap and not any(symbol in (None, s.get("symbol")) for s in lookups):
+                            gap = "Previous source was not rechecked."
                         if wants_source and not gap and not lookups and not ran_all and not searched and not images:
                             gap = "No independent source was checked."
                         pins = []
