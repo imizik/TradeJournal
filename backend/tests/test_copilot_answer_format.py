@@ -1,12 +1,9 @@
-"""The copilot's answer format: a Verdict line first, then the body, then an optional Changes if line.
-
-The desk parses it (frontend/lib/copilot.ts ``answerParts``); the scripted model writes it so the browser path is
-exercised without an API call. See docs/copilot-lab.md § How the copilot reasons."""
+"""Desk and phone chat use prose. Saved and scripted answers still support the structured Verdict format."""
 import asyncio
 from datetime import date
 import re
 
-from app.ai import copilot
+from app.ai import copilot, copilot_answer, copilot_prompt
 from app.engine import premarket_prep, week_review_auto
 from app.models import PremarketPrep
 from tests.test_copilot import _text, _turn
@@ -20,36 +17,34 @@ def _lines(text: str) -> list[str]:
     return text.split("\n")
 
 
-def test_the_prompt_asks_for_the_verdict_line_the_fixed_words_and_changes_if():
-    prompt = copilot.SYSTEM_PROMPT
-    # The form, described; the example answer that was copied word for word left on 2026-11-10.
-    assert '"Verdict: <word> — <headline>"' in prompt and "The thesis has not broken" not in prompt
-    assert "for market reads, trade ideas, position reviews, plans" in prompt
-    assert "answer directly in natural prose without a Verdict line" in prompt
-    assert "Do not force an action word such as Pass onto an informational answer" in prompt
-    for word in VERDICTS:
-        assert f"{word} (" in prompt, word
-    assert '"Changes if: <that thing>"' in prompt and "When using the Verdict format, nothing goes ahead of that line" in prompt
-    assert "never give an order" in prompt  # Broken says what the plan says, not what to do
+def test_chat_leads_with_the_take_without_turning_the_evidence_into_a_report():
+    for job in ("desk", "telegram"):
+        fmt, shape = copilot_prompt.FORMAT[job], copilot_prompt.SHAPE[job]
+        for instruction in (fmt, shape):
+            assert "Lead with the take" in instruction and "two to five plain sentences" in instruction
+            assert "no report labels" in instruction and "one or two numbers" in instruction
+            assert "Never invent a number" in instruction and "claim an order was placed" in instruction
+            assert "Verdict:" not in instruction and "Read:" not in instruction and "Compare:" not in instruction
+        assert "Push back" in fmt and "say when they're right" in fmt
+        assert "strongest counterargument" in fmt and "what would change your mind" in fmt
+        assert "unsupported" in fmt and "what evidence is missing" in fmt
+        assert "as-of" in fmt and "simulated" in fmt and "that quote is old" in fmt
+        assert "cut price" in fmt and "opening sentence" in fmt
+        assert "Never give an order" in fmt and "their rule" in fmt
+        assert "Never tell them to sell or hold as an order" in copilot_prompt.PROMPTS[job]
+        assert "even for a joke" in fmt and "as a hypothetical" in fmt
+        assert "one short sentence" in fmt and "card fields" in fmt
+        assert "never recommend a specific contract as advice" in copilot_prompt.PROMPTS[job].lower()
 
 
-def test_the_prompt_keeps_answers_short_unless_more_is_asked_for():
-    # After a tool result the whole answer is generated before any of it streams, so length is the wait.
-    prompt = " ".join(copilot.SYSTEM_PROMPT.split())
-    assert "This is a hard limit, not a target" in prompt and "the whole answer stays under 120 words" in prompt
-    assert "The body is at most three bullets, each one sentence" in prompt
-    assert "Then the body: at most three one-sentence bullets (the length rule above)." in prompt
-    assert "do not repeat them in the text" in prompt
-    assert 'when they ask for more ("more", "why", "go deeper", "deep read") or for a trade review or a week review' in prompt
-
-
-def test_the_prompt_asks_for_the_read_line_the_case_against_and_unsupported_claims():
-    prompt = " ".join(copilot.SYSTEM_PROMPT.split())
-    assert '"Read: Thesis <word> · Timing <word> · Contract <word>"' in prompt
-    assert '"Against: <the strongest case against your verdict, with its number or source>"' in prompt
-    assert "never a strawman" in prompt and '"Against: nothing in the evidence" only when that is true' in prompt
-    assert '"Unsupported: <the claim> — <what would support it>" instead of reasoning from it' in prompt
-    assert '"Changes if: <that thing>", after any Against line' in prompt
+def test_saved_verdict_answers_still_parse_alongside_plain_chat():
+    legacy = ("Verdict: Wait — No confirmation.\nRead: Thesis intact · Timing early · Contract n/a\n"
+              "Peers are flat.\nAgainst: The group is improving.\nChanges if: Volume picks up.")
+    parts = copilot_answer.answer_parts(legacy)
+    assert parts and (parts.verdict, parts.headline, parts.body) == ("Wait", "No confirmation.", "Peers are flat.")
+    assert parts.read == (("Thesis", "intact"), ("Timing", "early"), ("Contract", "n/a"))
+    assert (parts.against, parts.changes_if) == ("The group is improving.", "Volume picks up.")
+    assert copilot_answer.answer_parts("No confirmation. Peers are flat.") is None
 
 
 def test_a_scripted_group_read_carries_the_read_line_and_the_case_against_before_changes_if():
@@ -110,16 +105,13 @@ def test_the_lock_screen_drops_the_verdict_label_and_the_saved_answer_keeps_it()
     assert premarket_prep.unlabelled("**Verdict:** Hold — Nothing expires today.") == "Hold — Nothing expires today."  # the saved conclusion too
 
 
-def test_the_prompt_asks_for_a_compare_block_when_two_choices_are_weighed():
-    prompt = " ".join(copilot.SYSTEM_PROMPT.split())
-    assert "When the owner asks you to compare two choices (A vs B, A or B, which of two" in prompt
-    assert 'the body is a compare block instead of the bullets, under the same length limit: a line "Compare: <A> | <B>"' in prompt
-    assert '"Needs: <what A needs> | <what B needs>", "Risks: … | …", "Breaks if: … | …", and, when a contract is involved, "Costs: … | …"' in prompt
-    assert "from get_option_candidates, never estimated" in prompt
-    assert ("The block is the whole body: no bullets beside it and no fifth row; what fits no cell goes in Against or Changes if, "
-            "or is cut.") in prompt
-    assert "the Verdict headline says which side the evidence favours, or that it is a coin flip" in prompt
-    assert "never a contract recommended as advice" in prompt
+def test_both_chat_jobs_explain_the_tradeoff_in_prose_without_losing_the_evidence_rules():
+    for job in ("desk", "telegram"):
+        prompt = copilot_prompt.PROMPTS[job]
+        assert "which side the evidence favours" in prompt and "if neither has an edge" in prompt
+        assert "Premium, spread and break-even move" in prompt and "chain's as-of" in prompt
+        assert "get_option_candidates" in prompt and "never estimate" in prompt
+        assert "You cannot place orders" in prompt and "propose_plan only proposes" in prompt
 
 
 def test_a_scripted_compare_names_both_sides_and_keeps_the_row_order():
@@ -136,28 +128,26 @@ def test_a_scripted_compare_names_both_sides_and_keeps_the_row_order():
 
 # --------------------------------------------------------------------------- the length rule where the answer is written
 
-def test_the_word_budgets_add_up_under_the_limit_and_both_rule_statements_quote_them():
-    from app.ai import copilot_answer, copilot_graders
+def test_chat_and_legacy_formats_keep_the_same_word_limit():
+    from app.ai import copilot_graders
     budgets = (copilot_answer.HEADLINE_WORDS, copilot_answer.BULLET_WORDS, copilot_answer.AGAINST_WORDS, copilot_answer.CHANGES_WORDS)
     assert budgets[0] + 3 * budgets[1] + budgets[2] + budgets[3] < copilot_answer.MAX_WORDS == 120
     assert budgets[0] + 10 * copilot_answer.COMPARE_CELL_WORDS + budgets[2] + budgets[3] < copilot_answer.MAX_WORDS  # five compare rows
     assert copilot_graders.MAX_WORDS is copilot_answer.MAX_WORDS  # the eval's length check measures the rule the prompt states
-    prompt = " ".join(copilot.SYSTEM_PROMPT.split())
-    assert (f"the headline at most {budgets[0]} words, each bullet at most {budgets[1]}, Against at most {budgets[2]}, "
-            f"Changes if at most {budgets[3]}") in prompt
-    assert f"a compare cell at most {copilot_answer.COMPARE_CELL_WORDS}" in prompt
-    assert "The same shape is repeated after each tool result" in prompt
-    shape = copilot_answer.ANSWER_SHAPE
-    assert shape.startswith("[Answer shape: under 120 words in all") and shape.endswith("]")
-    for n in budgets:
-        assert f"at most {n} words" in shape
-    assert f"A compare block replaces the bullets: none beside it, four rows at most, cells at most {copilot_answer.COMPARE_CELL_WORDS} words" in shape
-    assert copilot_answer.word_count(shape) <= copilot_answer.MAX_WORDS  # the reminder costs less than the answer it bounds
-    assert '"more", "why", "go deeper"' in shape and "trade or week review" in shape  # the long_ok exceptions stay
+    for job in ("desk", "telegram"):
+        shape = copilot_prompt.SHAPE[job]
+        for instruction in (copilot_prompt.FORMAT[job], shape):
+            assert f"under {copilot_answer.MAX_WORDS} words" in instruction
+            assert "asks for more" in instruction and "trade or week review" in instruction
+            assert "sentence and word limits" in instruction and "Deep read" in instruction and "250 words" in instruction
+            assert "full coverage" in instruction and "35 to 55 words" in instruction
+        assert shape.startswith("[Answer shape:") and shape.endswith("]")
+        assert copilot_answer.word_count(shape) <= copilot_answer.MAX_WORDS
+        assert copilot_answer.without_shape("Why?\n\n" + shape) == "Why?"
 
 
 def test_the_answer_shape_reminder_ends_the_owner_message_and_follows_every_tool_result():
-    from app.ai import copilot_answer, copilot_context
+    from app.ai import copilot_context
     from tests.test_copilot_adversarial import Scripted, _say, _use
     adapter = Scripted([_use("get_quotes", {"symbols": ["NBIS"]})], [_use("get_peer_moves", {"symbol": "NBIS"}, 1)],
                        [_say("Verdict: Hold — Fine.")])

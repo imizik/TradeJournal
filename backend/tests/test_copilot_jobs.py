@@ -44,16 +44,16 @@ def test_every_job_shares_the_core_and_states_its_own_format():
     assert copilot.SYSTEM_PROMPT == copilot_prompt.PROMPTS["desk"]
 
 
-def test_the_desk_keeps_its_format_and_the_others_drop_the_parts_they_contradicted():
-    desk, prep = copilot_prompt.PROMPTS["desk"], copilot_prompt.PROMPTS["prep"]
-    for part in ("Compare: <A> | <B>", "Read:", "at most three one-sentence bullets", "Changes if: <that thing>"):
-        assert part in desk
-    # The brief: plain lines, never the desk's Verdict / Read / bullets / Against shape.
+def test_only_chat_uses_the_conversational_format_and_the_phone_keeps_its_confirmation_rules():
+    for job in JOBS:
+        assert ("Lead with the take" in copilot_prompt.PROMPTS[job]) == (job in ("desk", "telegram"))
+        assert ("Lead with the take" in copilot_prompt.SHAPE[job]) == (job in ("desk", "telegram"))
+    prep = copilot_prompt.PROMPTS["prep"]
     assert "Verdict: <word>" not in prep and "Compare:" not in prep and "Keep answers short" not in prep
     assert "no Verdict, Read, Against or Changes if line" in prep
-    # Telegram: the Verdict line, but no Read line and no compare rows.
     telegram = copilot_prompt.PROMPTS["telegram"]
-    assert "Verdict: <word> — <headline>" in telegram and "No Read line" in telegram and 'no "Compare:" block' in telegram
+    assert "plain text" in telegram and "trade_plan card" in telegram and "own message with Confirm" in telegram
+    assert "other cards can only be confirmed on the desk" in telegram
     # The companion follows the shape its message gives.
     assert "exactly the shape the message gives" in copilot_prompt.PROMPTS["companion"]
     # Only the desk and Telegram are told about follow-up evidence, memories or plan cards; the brief no web-deeper-read.
@@ -106,6 +106,24 @@ def test_each_job_reads_the_owner_block_and_gets_its_own_shape(job, shape):
     assert message.endswith("\n\n" + shape) and adapter.calls[0]["system"] == copilot_prompt.PROMPTS[job]
     assert events[0]["name"] == "owner_context"
     assert copilot_answer.without_shape(message).endswith("Is NBIS lagging its group?")
+
+
+@pytest.mark.parametrize("job", ["desk", "telegram"])
+def test_plain_chat_keeps_its_job_reminder_after_tools_and_returns_the_prose(job):
+    from tests.test_copilot import _text
+    from tests.test_copilot_adversarial import Scripted, _say, _use
+
+    text = "That quote is old. The simulated tape stopped updating at noon."
+    adapter = Scripted([_use("get_quotes", {"symbols": ["NBIS"]})], [_say(text)])
+    events = run(job, adapter, "Is that a fresh quote?", "NBIS")
+    first, second = adapter.seen
+    shape = copilot_prompt.SHAPE[job]
+    assert first["messages"][-1]["content"].endswith("Is that a fresh quote?\n\n" + shape)
+    assert first["system"] == second["system"] == copilot_prompt.PROMPTS[job]
+    result, reminder = second["messages"][-1]["content"]
+    assert result["type"] == "tool_result" and result["tool_use_id"] == "s_get_quotes_0"
+    assert reminder == {"type": "text", "text": shape}
+    assert _text(events) == text and events[-1]["metrics"]["job"] == job
 
 
 def test_a_tool_outside_the_job_is_refused_and_never_runs():
