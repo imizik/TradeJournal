@@ -6425,14 +6425,13 @@ This runs within the same eligible symbol, cutoff and 50-record snapshot.
 No other conversation is searched for a code.
 
 When the previous question supplied no code, a bare validity check
-after a saved research answer asks which report or claim to revisit.
-Only the active thread's final exchange and saved tool references are
-checked. A stale or mismatched exchange also asks for clarification.
-No candidate titles, answer-only codes or other threads are used to
-guess a subject. The writer receives the current question and a request to clarify,
-without earlier messages, the owner pack, carried evidence, prefetch,
-tools or web search. Named subjects and ordinary editing requests
-follow the normal path.
+after a saved research answer asks the writer to recheck that research and
+to say which report or claim it checked. Only the active thread's final
+exchange and saved tool references decide this. A Main chat, a clipped long
+answer and an answer with a plan card still match. The writer always keeps the
+conversation, owner context, tools and web search. If the thread cannot be
+matched, or the writer answers without reading saved research, a note under
+the reply says the previous source was not rechecked.
 
 When two distinct question terms match a structured research job’s title,
 the Desk also looks for related reports in the same eligible set. Both

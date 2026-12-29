@@ -1965,16 +1965,17 @@ def web_events(content: list[dict], now: datetime, pending: dict[str, str]) -> t
     return started, rows
 
 
-def _needs_report_scope(key: uuid.UUID, symbol: str | None, question: str, answer: str, before: datetime | None) -> bool:
-    """Check the last saved exchange only. No search, title matching or inferred report ID."""
+def _rests_on_saved(key: uuid.UUID, symbol: str | None, question: str, before: datetime | None) -> bool:
+    """Whether the last saved answer read saved research, or cannot be found. Main chats have no symbol of their own, and
+    the browser clips long answers and appends plan cards, so the answer's words are not compared."""
     from app.engine import copilot_investigations as inv
 
     record = inv.get(key)
-    if record["symbol"] != symbol or (before and not copilot_tools._visible_at(record, before)):
+    if record["symbol"] not in (None, symbol) or (before and not copilot_tools._visible_at(record, before)):
         return True
     messages = record["transcript"]
-    if (len(messages) < 2 or messages[-2]["role"] != "user" or messages[-2]["content"] != question
-            or messages[-1]["role"] != "assistant" or messages[-1]["content"] != answer):
+    if (len(messages) < 2 or messages[-2]["role"] != "user" or messages[-2]["content"][:len(question)] != question
+            or messages[-1]["role"] != "assistant"):
         return True
     if SAVED_READS.intersection((messages[-1].get("metrics") or {}).get("tools") or []):
         return True
@@ -2033,27 +2034,24 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                     "max_silence_ms": 0, "rounds": 0, "tool_calls": [], "usage": dict(usage), "cost_usd": 0.0,
                     # Where the wait went: each round's model time and, for a round that read tools, their wall clock.
                     "rounds_ms": [], "prefetch": []})
-    # If the last answer cannot be bound, let the writer ask for the reference. No
-    # prefetch, tools, carry, profile or previous messages are available in that case.
-    clarify = False
+    # A bare "is that still true?" after an answer that used saved research: ask for a recheck. A failed match only adds
+    # a note. The writer always keeps the conversation, its tools and the owner context.
+    unnamed = False
     if (job == copilot_prompt.DESK and investigation_id and not images and len(history) >= 3
             and history[-2]["role"] == "assistant" and history[-3]["role"] == "user"
             and copilot_tools.is_saved_recheck(history[-1]["content"])
             and not copilot_tools._reference_codes(history[-3]["content"])):
         key = _investigation_key(investigation_id)
         try:
-            clarify = not key or await asyncio.wait_for(asyncio.to_thread(
-                _needs_report_scope, key, symbol, history[-3]["content"], history[-2]["content"], now if replay else None),
-                cfg.tool_timeout_s)
+            unnamed = not key or await asyncio.wait_for(asyncio.to_thread(
+                _rests_on_saved, key, symbol, history[-3]["content"], now if replay else None), cfg.tool_timeout_s)
         except Exception as exc:
             log.warning("copilot follow-up scope unavailable: %s", type(exc).__name__)
-            clarify = True
-        if clarify:
-            messages = [messages[-1]]
-            owner_block = web = False
-            job_tools = []
-            shape += "\n[No prior reference is established. Ask which report or claim to check. Do not guess.]"
-    warming = [] if clarify else prefetch(evidence, symbol, history[-1]["content"], cfg)
+            unnamed = True
+        if unnamed:
+            shape += ("\n[The previous answer may rest on saved research. Recheck it with get_saved_research and current "
+                      "evidence, then answer. If several reports or claims fit, say which one you checked.]")
+    warming = prefetch(evidence, symbol, history[-1]["content"], cfg)
 
     async def earlier_evidence() -> list[dict]:
         # ``investigation_id``: the saved conversation, so a reload (no carry id) or a restart still finds its evidence.
@@ -2108,7 +2106,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     if wants_source and other_records:
         messages[-1]["content"] += "\n" + _CITE_READ
     saved_read = False
-    gap = "Previous source unclear." if clarify else ""
+    gap = ""
     last_seen = 0
 
     def elapsed() -> int:
@@ -2202,6 +2200,8 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                         lookups = turn["searches"]
                         if recheck and not any(s.get("rechecked_reference") for s in lookups):
                             gap = "Previous source could not be rechecked."
+                        elif unnamed and not saved_read and not gap:
+                            gap = "Previous source was not rechecked."
                         if wants_source and not gap and not lookups and not ran_all and not searched and not images:
                             gap = "No independent source was checked."
                         pins = []

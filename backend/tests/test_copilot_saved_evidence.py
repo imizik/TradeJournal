@@ -809,53 +809,62 @@ def test_recheck_cannot_be_answered_by_a_conversation_conclusion_alone():
     assert "Prior belief" in note and "Rechecked P73" in note and "P73 final count 79." in note
 
 
-def test_bare_followup_after_saved_comparison_reaches_writer_without_crossing_scope(monkeypatch):
-    symbol = "QPAIR"
-    thread, _ = _saved_followup(symbol, "How did the two audits go?",
-                                "West accepted 81. East is still open. See also R-219.")
-    _report(symbol, [], title="R-219", summary="R-219 East accepted 93.")
-    _report(symbol, [], title="West correction", summary="West supersedes 81 with 79.")
-    def forbidden(*args, **kwargs):
-        pytest.fail("A scope clarification needs no retrieval")
-    monkeypatch.setattr(copilot, "prefetch", forbidden)
-    monkeypatch.setattr(copilot, "owner_context", forbidden)
-    class Clarifier:
+def _followup_turn(symbol, transcript, thread_id, reply="Yes. The setup still holds.", question="Is that still true?"):
+    """What the writer was given for a bare follow-up, and what the desk showed."""
+    given = {}
+
+    class Writer:
         model = "fixture"
 
         async def stream_round(self, system, messages, tools, allow_tools):
-            assert not tools and len(messages) == 1
-            assert "Does that still hold?" in str(messages) and "No prior reference" in str(messages)
-            assert all(x not in str(messages) for x in ("West", "East", "R-219", "81."))
-            yield "text", "Which report do you mean?"
-            yield "final", copilot.Round([], "end_turn", copilot._zero_usage())
+            given.update(messages=str(messages), count=len(messages), tools={t["name"] for t in tools})
+            yield "text", reply
+            yield "final", copilot.Round([{"type": "text", "text": reply}], "end_turn", copilot._zero_usage())
 
     async def collect():
-        history = [*thread["transcript"], {"role": "user", "content": "Does that still hold?"}]
-        return [e async for e in copilot.run_turn(history, symbol, _cfg(), Clarifier(), FixtureEvidence(),
-                                                  datetime.now(UTC), investigation_id=thread["id"])]
+        return [e async for e in copilot.run_turn([*transcript, {"role": "user", "content": question}], symbol, _cfg(),
+                                                  Writer(), FixtureEvidence(), datetime.now(UTC), investigation_id=thread_id)]
     events = asyncio.run(collect())
-    answer = "".join(e["delta"] for e in events if e["type"] == "text")
-    done = events[-1]
-    assert "Previous source unclear" in _unverified(answer, "Which report do you mean?")
-    assert not any(word in answer for word in ("R-219", "East", "West", "79", "93"))
-    assert done["type"] == "done" and done["carry_id"] is None
-    assert done["metrics"]["rounds"] == 1 and done["metrics"]["tool_calls"] == []
-    assert done["metrics"]["cost_usd"] == 0
+    return given, "".join(e["delta"] for e in events if e["type"] == "text")
 
 
-def test_clarification_stays_in_the_reopened_thread_and_respects_explicit_subjects():
+def test_bare_followup_after_saved_comparison_keeps_the_conversation_and_asks_for_a_recheck():
+    thread, _ = _saved_followup("QPAIR", "How did the two audits go?", "West accepted 81. East is still open.")
+    given, answer = _followup_turn("QPAIR", thread["transcript"], thread["id"], "West still holds.", "Does that still hold?")
+    assert given["count"] == 3 and "East is still open." in given["messages"]
+    assert {"get_saved_research", "get_quotes"} <= given["tools"]
+    assert "say which one you checked" in given["messages"] and "unverified conversation" in given["messages"]
+    assert "not rechecked" in _unverified(answer, "West still holds.")
+
+
+@pytest.mark.parametrize("case", ["card", "clipped", "main"])
+def test_bare_followup_keeps_context_when_the_browser_text_or_symbol_differs(case):
+    symbol, question = "QKEEP", "Plan a long?"
+    saved = "Buy the reclaim. " * 260 if case == "clipped" else "Buy the reclaim."
+    sent = {"card": saved + "\n\n[Card: trade plan]", "clipped": saved[:3988] + " [clipped]", "main": saved}[case]
+    ask = {"role": "user", "content": question}
+    thread = inv.create(inv.InvestigationFields(title="Plan", symbol=None if case == "main" else symbol,
+                                                transcript=[ask, {"role": "assistant", "content": saved}]))
+    given, answer = _followup_turn(symbol, [ask, {"role": "assistant", "content": sent}], thread["id"])
+    assert given["count"] == 3 and "Buy the reclaim." in given["messages"] and "get_quotes" in given["tools"]
+    assert answer == "Yes. The setup still holds."  # nothing saved was read, so there is nothing to warn about
+
+
+def test_unmatched_followup_is_a_note_and_explicit_subjects_stay_in_scope():
     symbol = "QSUBJ"
     saved, _ = _saved_followup(symbol, "Which warehouse passed?", "West passed.", state="ok")
     west = _report(symbol, [], title="West audit", summary="West passed.")
     east = _report(symbol, [], title="East audit", summary="East failed.")
-    for bad in [dict(saved, id=str(uuid.uuid4())),
-                dict(saved, transcript=[saved["transcript"][0], {"role": "assistant", "content": "East passed."}])]:
-        reply = _desk_search(tools.saved_research, ["Which one?"], "Still true?", symbol=symbol, thread=bad)
-        assert "Previous source unclear" in _unverified(reply, "Which one?")
+    for bad in [str(uuid.uuid4()), "not-an-id"]:
+        given, reply = _followup_turn(symbol, saved["transcript"], bad, "West passed.")
+        assert given["count"] == 3 and "get_saved_research" in given["tools"]
+        assert "not rechecked" in _unverified(reply, "West passed.")
     assert _desk_search(tools.saved_research, ["West passed."], "Explain that more simply.",
                         symbol=symbol, thread=saved) == "West passed."
     lookup = ("get_saved_research", {"symbol": symbol})
     text = f"SOURCE {west['id']} | SUPPORT | West passed.\nWest passed."
+    rechecked = _desk_search(tools.saved_research, [lookup, text], "Still true?", symbol=symbol, thread=saved)
+    assert "“West passed.”" in rechecked and "not rechecked" not in rechecked
     answer = _desk_search(tools.saved_research, [lookup, text], "West audit. Cite the source.", symbol=symbol, thread=saved)
     assert "West passed" in answer and east["findings"]["summary"] not in answer
 
