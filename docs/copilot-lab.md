@@ -1022,10 +1022,11 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
   story and never count toward the tab's new number; what a chatter source did not deliver is said only under it.
 - **Right: the copilot**, always open from 1180 px: today's Main chat or the open thread (its header, decision bar,
   close pass or checklist on top), scoped to its ticker, with **Why is it moving?**, **What changed since I looked?**
-  and **What does my plan say?** first above the box (one turn each in that conversation; then the thread's own next
-  steps, five in all), led by **Cut or hold?** on a ticker he holds. A new answer taller than the screen stops with its
-  first line at the top, so the verdict is read first, and the message box shrinks back once a question is sent (since
-  2026-12-29; it used to scroll to the end). Answers keep the verdict-first format: the verdict set off with a rule, the Thesis ·
+  and **What does my plan say?** first above the box (one turn each in that conversation; then at most two of the
+  thread's own next steps), led by **Cut or hold?** on a ticker he holds. A new answer taller than the screen stops with its
+  first line at the top, so the verdict is read first; his own scroll always wins, and only at the end does the view
+  follow new text. "Draft · Answer may change" sits with the message box until the answer is done, and that box
+  shrinks back once a question is sent (since 2026-12-29; it used to scroll to the end). Answers keep the verdict-first format: the verdict set off with a rule, the Thesis ·
   Timing · Contract read as three tiles, the body, **Against** and **Changes if** labelled; what is sent to or stored
   from the model is unchanged.
 
@@ -1557,8 +1558,8 @@ through `onActive`; `DeskThreadTop` places it (`hero`, `compact`).
 **A saved conversation opens on its latest question.** When that question
 would sit under the message box, the pane scrolls it to the top, under the
 breadcrumb (pinned on a wide screen), and a short conversation stays where it
-is. A decision still asking, or an alert sent today and not yet answered, keeps
-the thread at its top instead (`DeskHooks.holdTop`). The reader's own scroll or
+is. A decision still asking keeps the thread at its top instead
+(`DeskHooks.holdTop`); an alert's optional rating does not. The reader's own scroll or
 send stops this. The idle message box is one line, in a row with its tools; a
 tap in it or any words in it open it to its full size, with the settings and the
 read-only note (on a phone, Send too, and an "Across everything" scope).

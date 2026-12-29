@@ -1484,6 +1484,50 @@ for (const [width, height] of [[1440, 900], [375, 812]] as const) {
     await page.waitForTimeout(500); // whatever grows under a finished answer must not move it
     await expect(answer.getByTestId("copilot-verdict")).toBeInViewport({ ratio: 1 });
     await expect(answer.getByText("Point 24")).not.toBeInViewport();
+    // Read to the end, then type: the last line stays, instead of being thrown back to the first.
+    await answer.getByText("Point 24").hover();
+    for (let i = 0; i < 12; i++) await page.mouse.wheel(0, 400);
+    await expect(answer.getByText("Changes if")).toBeInViewport();
+    await page.waitForTimeout(200);
+    await page.getByLabel("Message", { exact: true }).fill("n");
+    await page.waitForTimeout(300);
+    await expect(answer.getByText("Changes if")).toBeInViewport();
     expect(seen.chats.at(-1)?.messages.at(-1)?.content).toBe("NBIS: cut or hold?");
+  });
+}
+
+for (const [width, height] of [[1440, 900], [375, 812]] as const) {
+  test(`while a long answer is written its draft label shows and he can scroll down it (${width} px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await lab(page, "/copilot-lab?investigation=" + INV, record({ message_count: 0, transcript: [] }));
+    const talk = conversation(page);
+    await expect(talk).toContainText("NBIS");
+    await page.evaluate((lines) => {
+      const fetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (!String(input instanceof Request ? input.url : input).endsWith("/copilot/chat")) return fetch(input, init);
+        window.fetch = fetch;
+        return Promise.resolve(new Response(new ReadableStream({ start(controller) {
+          const encoder = new TextEncoder();
+          let i = 0;
+          const timer = window.setInterval(() => controller.enqueue(encoder.encode(lines[Math.min(i++, lines.length - 1)])), 40);
+          window.addEventListener("finish-answer", () => { window.clearInterval(timer); controller.close(); }, { once: true });
+        } }), { headers: { "content-type": "text/event-stream" } }));
+      };
+    }, ["Verdict: Hold — It still holds.\n\n", ...Array.from({ length: 40 }, (_, i) => `- Line ${i + 1} of the read, long enough to wrap on a phone screen.\n`), " more"]
+      .map((delta) => sse([{ type: "text", delta }])));
+    await page.getByLabel("Message", { exact: true }).fill("NBIS price?");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(talk.getByText("Line 40 of")).toBeAttached();
+    await expect(talk.getByTestId("copilot-verdict")).toBeInViewport({ ratio: 1 });
+    const label = page.getByText("Draft · Answer may change", { exact: true });
+    expect(await label.evaluate((el) => { // seen, not only inside the viewport under the message box
+      const at = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2));
+    })).toBe(true);
+    await talk.getByTestId("copilot-verdict").hover();
+    for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, 150); await page.waitForTimeout(60); }
+    await expect(talk.getByTestId("copilot-verdict")).not.toBeInViewport(); // text still arriving does not pull him back
+    await page.evaluate(() => window.dispatchEvent(new Event("finish-answer")));
   });
 }
