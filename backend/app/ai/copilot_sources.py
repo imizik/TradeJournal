@@ -138,7 +138,8 @@ def _scope(search: dict) -> str:
     return ""
 
 
-def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, *, gap: str = "") -> str:
+def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, *, gap: str = "",
+           question: str = "") -> str:
     """Keep one answer. Match each citation independently, and pin only the rendered evidence lines."""
     body = draft.text.strip()
     # Prefer an incomplete result over a routine filter notice, independent of tool completion order.
@@ -235,7 +236,11 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
     if invalid:
         notes.append("Unmatched citation or unsafe text removed.")
     if not lines:
-        notes.append("No verified passage.")
+        # An empty lookup says nothing about independent evidence on this turn.
+        if not searches:
+            notes.append("No verified passage.")
+        elif invalid or gap or any(s.get("items") or s.get("issue") or s.get("state") != "ok" for s in searches):
+            notes.append("No verified passage from saved research.")
     elif rendered_related:
         notes.append("Also showing a related report the answer omitted.")
     elif comparison and len(lines) == 2:
@@ -246,7 +251,7 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
         notes.append("These passages are insufficient support.")
     elif len(roles) == 1 and len(matched) == 1 and list(roles.values()) == [{"SUPPORT"}]:
         # Keep independent, narrow arithmetic checks as annotations. Never substitute them for the prose.
-        check = (_minimum_overlap(matched[0], body) or _saved_rate_change(matched[0], body)
+        check = (_minimum_overlap(matched[0], body) or _saved_rate_change(matched[0])
                  or _exact_rate(matched[0], body))
         if check:
             notes.append(check)
@@ -256,10 +261,14 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
         known = set(_NUMBER.findall(" ".join(matched)))
         missing = list(dict.fromkeys(n for n in _NUMBER.findall(body) if n not in known))
         if missing:
-            examples = ", ".join(missing[:3])
-            if len(examples) > 64:
-                examples = "some figures"
-            notes.append(f"No exact match in excerpts for {examples}" + (" and more." if len(missing) > 3 else "."))
+            # Only disclose overlaps with the current question. A premise never clears a warning.
+            asked = set(_NUMBER.findall(question))
+            examples = "some figures"
+            if len(", ".join(missing[:3])) <= 64:
+                examples = ", ".join(n + " (also in your question)" if n in asked else n for n in missing[:3])
+                if len(missing) > 3:
+                    examples += f" and {len(missing) - 3} more"
+            notes.append(f"No exact match in excerpts for {examples}. Check the math or other inputs.")
         notes.append("Interpretation unverified.")
     answer = body + NOTE_MARKER + " ".join(notes)
     # Never let optional excerpts make an otherwise savable answer exceed the message limit.
@@ -308,26 +317,21 @@ _RATE_CAVEAT = re.compile(
 )
 
 
-def _saved_rate_change(field: str, body: str) -> str | None:
-    """Never let fluent prose choose the arithmetic for a pair of reported rates."""
-    marks = len(_PERCENT_MARK.findall(field))
-    if marks < 2 and not (re.search(r"\bfrom\b.+\bto\b", field, re.I) and _PERCENT_MARK.search(body)):
-        return None
-    unclear = ("I can’t verify a single rate change from this passage. "
-               "Check the starting value, period and whether both rates cover the same group.")
+def _saved_rate_change(field: str) -> str | None:
+    """Two percentages alone do not establish a change. Require an explicit, unqualified pair."""
     match = _RATE_CHANGE.fullmatch(field)
     if not match or _RATE_CAVEAT.search(field):
-        return unclear
+        return None
     first, last = match["first_year"], match["last_year"]
     if bool(first) != bool(last) or (first and last <= first):
-        return unclear
+        return None
     start, end = Decimal(match["start"]), Decimal(match["end"])
     delta = end - start
     direction = match["direction"].lower()
     if (max(start, end) > 100
             or (direction in {"rose", "increased", "grew", "climbed"} and delta <= 0)
             or (direction in {"fell", "decreased", "declined", "dropped"} and delta >= 0)):
-        return unclear
+        return None
 
     def number(value: Decimal) -> str:
         return format(value.normalize(), "f")

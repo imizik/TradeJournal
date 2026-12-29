@@ -6479,9 +6479,14 @@ provenance. An unknown kind stays unknown on the next save.
 For two distinct single-letter groups with explicit counts among a shared
 total, the server can compute a positive lower bound on their overlap.
 The answer stays above a separate evidence note. The note calls out
-figures without an exact textual match in the excerpts. This includes
-numbers from the question, other tools and valid calculations. An exact
-match cannot prove meaning, account for synonyms or rule out a reversal
+figures without an exact textual match in the excerpts. An overlap with
+the current question is labeled and never counts as confirmation. Valid
+calculations and other inputs can also account for an unmatched number.
+An empty lookup reports just the saved search scope. When records were
+returned but no passage matched a citation, the warning says so. The
+server computes a rate change only for an explicit, unqualified pair
+of endpoints. Two unrelated percentages cannot trigger a rate comparison.
+An exact match cannot prove meaning, account for synonyms or rule out a reversal
 of subject, unit, period or sign. An incorrect answer can still be saved.
 
 Each quoted report groups its eligible fields and any single safe HTTPS

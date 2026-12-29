@@ -385,7 +385,7 @@ def test_filtered_primary_and_explicit_negative_survive_with_real_source():
 def test_empty_search_explains_its_actual_scope_under_the_answer():
     lookup = ("get_saved_research", {"symbol": "QEMPTY"})
     answer = _desk_search(tools.saved_research, [lookup, "No records exist anywhere."], symbol="QEMPTY")
-    assert "No saved results for QEMPTY" in _unverified(answer, "No records exist anywhere.")
+    assert answer == "No records exist anywhere." + sources.NOTE_MARKER + "No saved results for QEMPTY."
 
 
 def test_another_symbols_record_cannot_authorize_a_filtered_claim():
@@ -1001,7 +1001,9 @@ def test_rate_change_uses_the_report_not_generated_arithmetic(source, expected):
 def test_rate_change_stays_unverified_for_unmatched_or_qualified_values(source):
     prose = "Confirmed, 20% to 25% means 5% relative growth."
     result = _render({"r": {"conclusion": source}}, f"SOURCE r | SUPPORT | {source}\n{prose}")
-    assert "can’t verify" in _unverified(result, prose) and source in result and "÷" not in result
+    note = _unverified(result, prose)
+    assert "Interpretation unverified." in note and source in note and "÷" not in result
+    assert "percentage point" not in note and "relative growth" not in note
 
 
 def test_rate_change_does_not_overrule_an_evidence_gap_or_a_counterpoint():
@@ -1198,7 +1200,11 @@ def test_empty_price_cannot_bypass_missing_memory_or_required_source():
         answer = _desk_search(tools.saved_research, [("get_quotes", {"symbols": [ticker]}),
                               ("get_saved_research", {"symbol": ticker}), "Unearned confidence."],
                               question, symbol=ticker)
-        assert "No verified passage" in _unverified(answer, "Unearned confidence.")
+        assert answer.startswith("Unearned confidence.")
+        if question == "What about Q-998?":
+            assert "No matching reference" in _evidence(answer) and "No verified passage" in _evidence(answer)
+        else:
+            assert _evidence(answer) == f"No saved results for {ticker}."
 
 
 def test_model_separates_current_price_from_historical_context():
@@ -1242,4 +1248,4 @@ def test_a_price_cannot_count_as_evidence_of_a_past_belief(question):
     answer = _desk_search(tools.saved_research, [("get_quotes", {"symbols": ["NBIS"]}),
                           ("get_saved_research", {"symbol": "NBIS"}), "Your thesis holds."],
                           question, symbol="NBIS")
-    assert "No saved results" in _unverified(answer, "Your thesis holds.")
+    assert answer == "Your thesis holds." + sources.NOTE_MARKER + "No saved results for NBIS."

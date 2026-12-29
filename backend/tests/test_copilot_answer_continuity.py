@@ -387,7 +387,8 @@ def test_rejected_statement_can_be_discussed_but_cannot_cite_itself(symbol):
         {"role": "assistant", "content": statement + sources.NOTE_MARKER + "No verified passage."},
     ]
     out, inputs, _ = exchange(symbol, "Is that still true?", "I need to recheck the records.", history=prior)
-    assert "unverified conversation" in inputs[0] and "No verified passage" in out
+    assert "unverified conversation" in inputs[0]
+    assert out == "I need to recheck the records." + sources.NOTE_MARKER + f"No saved results for {symbol}."
     assert statement not in out
 
 
@@ -472,3 +473,71 @@ def test_decorated_internal_lines_never_show_the_control_or_the_payload(prefix):
         shown = draft.feed(raw[:split]) + draft.feed(raw[split:], end=True)
         assert shown == "- Sources remain limited." and draft.invalid
         assert draft.text == shown and not draft.headers
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_saved_lookup_label_cannot_discredit_an_independent_observation(symbol, present):
+    if present:
+        report(symbol, "The prior session was quiet.")
+    question = "What is the current quote?"
+    draft = "The current quote is 18."
+    calls = [("get_quotes", {"symbols": [symbol]}), ("get_saved_research", {"symbol": symbol})]
+    reply, _, events = exchange(symbol, question, draft, calls=calls, quotes={"state": "ok", "prices": {symbol: 18}})
+    note = reply.split(sources.NOTE_MARKER)[1]
+    assert reply.startswith(draft)
+    assert note == ("No verified passage from saved research." if present else f"No saved results for {symbol}.")
+    msg = reopen(symbol, question, reply, events)
+    assert msg["content"] == reply and not msg.get("claims")
+
+
+@pytest.mark.parametrize("in_question", [True, False])
+def test_question_is_never_corroboration_for_an_unquoted_number(symbol, in_question):
+    source = "Only 64 visitors were admitted."
+    key = report(symbol, source)
+    question = "Did they admit 70 visitors?" if in_question else "How many visitors?"
+    draft = f"SOURCE {key} | SUPPORT | {source}\nThey admitted 70 visitors."
+    reply, _, events = exchange(symbol, question, draft)
+    note = reply.split(sources.NOTE_MARKER)[1].splitlines()[0]
+    assert "No exact match in excerpts for 70" in note and "unverified" in note.lower()
+    assert ("also in your question" in note) == in_question
+    assert "math or other inputs" in note
+    msg = reopen(symbol, question, reply, events)
+    assert msg["content"] == reply and msg["claims"][0]["record_id"] == key
+
+
+@pytest.mark.parametrize("body", ["These are two different conditions.", "That proves 25% relative growth."])
+def test_two_unrelated_percentages_are_not_a_rate_change(symbol, body):
+    text = "Require less than 8% waste and at least 92% uptime."
+    key = report(symbol, text)
+    question = "What were the two factory checks?"
+    reply, _, events = exchange(symbol, question, f"SOURCE {key} | SUPPORT | {text}\n{body}")
+    note = reply.split(sources.NOTE_MARKER)[1].splitlines()[0]
+    assert "rate change" not in note and "percentage points" not in note and "unverified" in note.lower()
+    assert ("25%" in note) == ("25%" in body)
+    assert reopen(symbol, question, reply, events)["content"] == reply
+
+
+@pytest.mark.parametrize("additional", ["", " Other departments had 3% and 99%."])
+def test_calculation_is_bound_to_the_saved_endpoints_not_the_draft(symbol, additional):
+    text = "The defect rate rose from 10% to 20%."
+    key = report(symbol, text)
+    question = "Did this increase by only 10%?"
+    reply, _, events = exchange(symbol, question, f"SOURCE {key} | SUPPORT | {text}\nYes, 10% relative.{additional}")
+    note = reply.split(sources.NOTE_MARKER)[1].splitlines()[0]
+    assert note.startswith("Up 10 percentage points (10% → 20%). That’s 100% relative growth")
+    assert "Interpretation unverified." in note
+    assert ("3%, 99%" in note) == bool(additional)
+    assert reopen(symbol, question, reply, events)["content"] == reply
+
+
+def test_annotating_question_overlap_never_leaks_an_unrepeated_value_or_hides_other_figures(symbol):
+    text = "Audit volume was 18."
+    key = report(symbol, text)
+    question = "Compare 75400, 86100 and 93200. Confidential assumption 25177."
+    body = "The volumes are 75400, 86100, 93200, 72, 83."
+    reply, _, events = exchange(symbol, question, f"SOURCE {key} | SUPPORT | {text}\n{body}")
+    note = reply.split(sources.NOTE_MARKER)[1].splitlines()[0]
+    assert "25177" not in reply and "and 2 more" in note and "Interpretation unverified." in note
+    for n in ("75400", "86100", "93200"):
+        assert f"{n} (also in your question)" in note
+    assert reopen(symbol, question, reply, events)["content"] == reply

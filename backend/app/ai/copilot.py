@@ -2180,7 +2180,8 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                         pins = []
                         if tail := draft.feed("", end=True):
                             yield {"type": "draft", "delta": tail}
-                        answer = copilot_sources.finish(draft, lookups, symbol, pins, gap=gap)
+                        answer = copilot_sources.finish(draft, lookups, symbol, pins, gap=gap,
+                                                        question=turn["question"])
                         if receipt_id and pins and symbol and not images:
                             from app.engine.copilot_quotes import make_receipt
                             receipt = make_receipt(investigation_id, symbol, history[-1]["content"], answer, pins)
