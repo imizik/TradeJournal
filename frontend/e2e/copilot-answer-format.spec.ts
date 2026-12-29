@@ -1,4 +1,5 @@
-import { reportChange } from "../components/copilot/reportChange";
+import { comparisonContext, reportChange } from "../components/copilot/reportChange";
+import { notePair } from "../components/copilot/ReviewNote";
 import { phraseCue } from "../components/copilot/phraseCue";
 import { readFile, writeFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
@@ -1456,3 +1457,72 @@ for (const width of [390, 1400]) {
     }
   });
 }
+
+test("revisit one condition from my words without publishing a local note", async ({ page }) => {
+  const own = "I’ll count M-61 only if the lab signs. What settles it?";
+  const note = "Note-canary. I counted shipments as acceptances last time.";
+  const pair = (id: string, text: string, n: number) => [
+    { role: "user", content: n === 1 ? own : "Looks done, right?" },
+    { role: "assistant", content: "Unverified.\n- “" + text + "” https://example.org/" + n,
+      metrics: { turn_id: id }, claims: [{ record_id: NEW, revision: n, line: 1, kind: "quoted", state: "unchanged", current_revision: n }] },
+  ];
+  const original = pair("first", "M-61 shipments are a separate count.", 1);
+  const saved = record({ symbol: "MORW", transcript: original, evidence: [{ message: 1, tool: "get_saved_research", state: "ok" }] });
+  const seen = await lab(page, "/copilot-lab?investigation=" + INV, saved);
+  const review = page.getByRole("dialog", { name: "Compare saved passages" });
+  const trigger = conversation(page).getByRole("button", { name: "Save my condition" });
+  await expect(trigger).toBeVisible({ timeout: 5000 });
+  await trigger.click();
+  await expect(review.getByLabel("My working claim")).toHaveValue(own);
+  await review.getByLabel("What would change my mind?").fill("Which register covers M-61?");
+  await review.getByRole("button", { name: "Save in browser" }).click();
+  await review.getByRole("button", { name: "Track a question" }).click();
+  const track = page.getByRole("dialog", { name: "Track a question" });
+  await track.getByLabel("Follow-up note").fill(note);
+  await track.getByText("Track in library").click();
+  await expect(track.getByRole("status")).toContainText("Saved in this browser");
+  await track.getByRole("button", { name: "Close" }).click();
+  await review.getByRole("button", { name: "Close" }).click();
+  Object.assign(saved, { revision: 2, transcript: [...original, ...pair("later", "Lab records 92 acceptances for M-61.", 2)],
+    evidence: [1, 3].map(message => ({ message, tool: "get_saved_research", state: "ok" })) });
+  await page.reload();
+  await conversation(page).getByText("Compare with v1").click();
+  await expect(review).toContainText("92 acceptances");
+  await expect(review).not.toContainText(note);
+  await review.getByText("Compare my note").click();
+  await expect(review).toContainText(note);
+  await review.getByRole("button", { name: "Close" }).click();
+  await conversation(page).getByText("Revisit review · v1").click();
+  await expect(review.getByLabel("Saved version")).toHaveValue("0");
+  await review.getByRole("button", { name: "Track a question" }).click();
+  await track.getByText("Stop tracking in library").click();
+  await expect(track.getByRole("status")).toContainText("No longer listed");
+  await track.getByRole("button", { name: "Close" }).click();
+  await review.getByRole("button", { name: "Close" }).click();
+  await conversation(page).getByText("Compare with v1").click();
+  await review.getByText("Compare my note").click();
+  await expect(review).toContainText("No matching tracked note");
+  await expect(review).not.toContainText(note);
+  expect(seen).toEqual({ chats: [], posts: [], puts: [] });
+});
+
+test("a note needs the saved event and version, and comparison never fills a missing revision", () => {
+  function passage(n: number, words: string): Passage {
+    return { turn: "id-" + n, answer: n, words, warning: "",
+      pin: { line: 0, record_id: INV, revision: n, state: "unchanged", current_revision: n, kind: "quoted" } };
+  }
+  const first = passage(1, "M-61 shipments."),
+    middle = passage(2, "M-61 acceptances were counted twice."),
+    last = passage(3, "M-61 acceptances were corrected.");
+  const own = "Which M-61 deliveries count?";
+  const note = "I counted shipments as acceptances.";
+  expect(notePair(note, first, last, own)).toEqual(["shipments", "acceptances"]);
+  expect(notePair("Delayed shipments", first, last, own)).toBeUndefined();
+  expect(notePair("M-16 " + note, first, last, own)).toBeUndefined();
+  expect(notePair(note, first, passage(3, "M-16 acceptances. https://example.org/M-61"), own)).toBeUndefined();
+  expect(notePair(note, first, { ...last, pin: { ...last.pin, record_id: NEW } }, own)).toBeUndefined();
+  expect(notePair(note, first, last, "M-61 versus M-16")).toBeUndefined();
+  expect(comparisonContext(first, last, [first, middle, last])).toEqual(middle);
+  expect(comparisonContext(first, last, [first, last])).toBeUndefined();
+  expect(comparisonContext(first, last, [first, middle, passage(2, "replaced"), last])).toBeUndefined();
+});

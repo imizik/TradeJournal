@@ -183,6 +183,9 @@ export const unavailable = (part: unknown): part is { state: "unavailable" } => 
 /** Where a question is asked from; recorded with its turn. */
 export type TurnSource = "desk" | "charts" | "radar" | "panel";
 type PassageSource = {
+  /** Simulated desk only. No report content, never part of a chat request. */
+  changed_reference?: string;
+  timing?: { published: string | null; available: string | null; checked: string | null };
   record_id: string; revision: number; line: number;
   kind: "correction" | "quoted" | "ambiguous" | "unsupported" | "related";
   state: "unchanged" | "changed" | "unavailable"; current_revision: number | null;

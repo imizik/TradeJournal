@@ -13,6 +13,11 @@ export type Scope = typeof scopes[number];
 export type Review = { reviewEvent?: ReviewEvent; comparisonNote?: string; claim: string; check: string; evidence: [Passage, Scope][] };
 export type Version = Review & { schema: 1; id: string; version: number; saved: string };
 
+/** Exact event identifiers in prose, never in a reference URL. */
+export function eventCodes(words: string) {
+  return new Set(words.replace(/https?:\/\/\S+/g, "").match(/(?<![\w-])[A-Z]-[1-9]\d{1,7}(?![\w-])/g));
+}
+
 export function samePassage(a: Passage, b: Passage) {
   return !!a.turn && a.turn === b.turn && a.pin.record_id === b.pin.record_id &&
     a.pin.revision === b.pin.revision && a.words === b.words;
@@ -218,12 +223,18 @@ export function recordLabel({ pin, answer }: Passage) {
   return `Answer ${answer} · ${passageLabels[pin.kind]} · revision ${pin.revision}`;
 }
 
+export function sourceTimes({ pin }: Passage) {
+  const time = pin.timing;
+  return "Published " + (time?.published || "unknown") + " · Revision stored " + (time?.available || "unknown") +
+    " · Answer as of " + (time?.checked || "unknown");
+}
+
 export function reviewText(claim: string, check: string, chosen: Map<Passage, Scope>, repeated: boolean) {
   return ["Research review", "Original saved excerpts. Source status as shown when opened. No fresh search.",
     ...(repeated ? ["Repeated report. Check revisions before treating the excerpts as independent."] : []),
     "", "My working claim", claim || "(open)", "", "What would change my mind", check || "(open)",
     ...Array.from(chosen, ([entry, scope], i) => [
-      "", `[${i + 1}] ${recordLabel(entry)}`, "Research record " + entry.pin.record_id,
+      "", `[${i + 1}] ${recordLabel(entry)}`, "Research record " + entry.pin.record_id, sourceTimes(entry),
       "Observed · " + (entry.warning || "No warning shown"), "My scope check · " + scope, "", entry.words,
     ]).flat(), ""].join("\n");
 }
@@ -399,6 +410,7 @@ export async function saveQuestion(owner: string, entry: LibraryEntry,
     };
   });
   if (!saved) throw new ReviewConflict();
+  invalidate();
   return saved;
 }
 

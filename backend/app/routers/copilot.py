@@ -386,7 +386,9 @@ def create_investigation(body: investigations.InvestigationFields, session: Sess
 def get_investigation(investigation_id: str, session: Session = Depends(get_session)):
     _enabled()
     try:
-        return copilot_quotes.for_display(session, investigations.get(investigation_id, session=session))
+        config = copilot.settings()
+        return copilot_quotes.for_display(session, investigations.get(investigation_id, session=session),
+                                          simulated=config.backend == "fake" and config.evidence == "fixture")
     except investigations.InvestigationError as exc:
         raise _http(exc)
 

@@ -4263,7 +4263,11 @@ follow external links or search for newly published reports.
 
 The server takes the revision from the same snapshot as the displayed fields.
 A separate temporary `quotes` row in `copilot_carry`, keyed by turn, holds
-digests and passage references for up to two hours. No chat association in
+digests and passage references for up to two hours. A new reference can include
+validated publication, record update and answer cutoff times. They are distinct
+from the period discussed in the text. An absent time stays unknown. The
+evidence timestamp is compared in both the compact and stored record shapes.
+No chat association in
 the carry index or reusable tool output. One matching save consumes it in
 the transcript transaction. Unchanged exchanges retain those references
 on later saves. The browser cannot supply them. Older answers, interrupted
@@ -6527,6 +6531,35 @@ convert units, choose a winning source or infer a trend. Matching labels
 can hide differences in coverage. When a flagged conflict has unclear
 dates, additional fields or qualifications, the Desk keeps the complete
 evidence and asks for reconciliation. Existing saved answers stay unchanged.
+
+**Save my condition** starts an editable local draft from the last question
+and its saved answer's linked passages. No model conclusion is selected.
+The existing **Save in browser** action appends the version. **Track a
+question** separately adds a specific question to the local library.
+
+**Compare with v1** opens the new evidence check on the latest answer.
+For a single original passage it can put an adjacent cited record revision
+or the other side of a two-source disagreement beside the selected passage.
+Saving explicitly adds the displayed pair and a reason to the next version.
+The original and its evidence remain available. A later record revision is
+not proof of a publisher correction. A tracked disagreement stays open.
+
+**Compare my note** checks only the current tracked version here in this
+browser. A possible match needs the same single reference in the claim and
+in both revisions of one record, plus distinct words from both passages
+in the note. That is a wording cue, never a judgment about the owner. A
+stopped, resolved or superseded question cannot supply the note. The
+comparison sends nothing to the model, chat or review download. An explicit
+question export includes the question's own history.
+
+In a **fake writer and fixture evidence** session only, a tracked version
+can opt into **Flag source changes on reopen**. The usual chat read checks
+its already cited records for a changed quantity and reference with a dated
+source. A visible hint is acknowledged locally by version, record and
+revision. Only opening its details reads that cited record. A mismatch
+requires reopening. This limited simulation neither discovers outside events
+nor starts a background check. It cannot establish that the change settles
+the claim.
 
 **Revisit review → Check new evidence** compares one saved passage with
 one uncited passage from the loaded chat. The button appears when both

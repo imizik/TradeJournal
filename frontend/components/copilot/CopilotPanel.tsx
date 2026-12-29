@@ -1774,6 +1774,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
         ))}
         {owner && identifier && current?.source === "copilot" && !current.main_day && (
           <ResearchReview key={JSON.stringify([identifier, current.id])} notebook={JSON.stringify([identifier, current.id])}
+            simulated={status?.enabled && status.backend === "fake" && status.evidence === "fixture"}
             subject={reviewSubject} messages={messages} conclusion={current.conclusion} busy={busy || saveState?.state === "saving"} />
         )}
         {reviewSubject && (
