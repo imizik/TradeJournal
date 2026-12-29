@@ -65,3 +65,20 @@ def test_a_dated_first_count_and_signed_revision_are_distinct_developments():
     assert change(first, amended.replace("of 24", "of 36")) is None
     assert change(first, "K-21. N-11 had 9 acceptances of 24.") is None
     assert change(first, first + " K-21 repeated a later count of 22 acceptances out of 24.") is None
+
+
+@pytest.mark.parametrize("text,flag", [
+    ("K-21 received 14 devices out of 20.", "K-21"),
+    ("K-21 rejected 14 devices out of 20.", None),
+    ("K-21 may receive 14 devices out of 20.", None),
+    ("K-21 received 14 devices out of 20 in Q2.", None),
+    ("In Q2, K-21 received 14 devices out of 20.", None),
+    ("K-21 received 14 devices out of 20, provisionally.", None),
+    ("K-21 received 14 devices out of 20. The result is provisional.", None),
+    ("K-21 received 14 devices out of 21.", None),
+    ("K-21 received 14 devices out of 20 cases.", None),
+])
+def test_simulated_denominator_does_not_hide_changed_scope_or_predicate(text, flag):
+    value = {"findings": {"summary": text, "citations": [CITE]}}
+    base = "- “K-21 received 17 devices out of 20.” https://example.org/r1"
+    assert _changed_reference(base, value, datetime(2027, 6, 25, 10, 0)) == flag

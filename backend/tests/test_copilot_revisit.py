@@ -177,3 +177,38 @@ def test_context_only_citation_does_not_negate_the_deciding_passage():
     assert register in answer and sent in answer
     assert "These passages are insufficient support." not in answer
     assert "context only" in answer.lower() and "Interpretation unverified" in answer
+
+
+def test_second_revisit_uses_the_verified_passage_after_the_question_becomes_generic():
+    symbol = "X" + uuid.uuid4().hex[:7].upper()
+    original = "K-21 received 96 devices."
+    key = report(symbol, original, slug="B-45", title="K-21 signed register", days=8)
+    for i in range(4):
+        report(symbol, "Other lot B-45. DISTRACTION", title="What changed since the last check?", days=i + 1)
+    saved = inv.create(inv.InvestigationFields(title="First visit", symbol=symbol,
+        transcript=[{"role": "user", "content": "How many K-21 devices were received?"},
+                    {"role": "assistant", "content": "The signed register will settle it."}],
+        evidence=[{"message": 1, "tool": "get_saved_research", "kind": "saved", "state": "ok"}]))
+    calls = [("get_investigation_changes", {"investigation_id": saved["id"]}),
+             ("get_saved_research", {"symbol": symbol})]
+    answer, inputs, events = exchange(symbol, ASK, f"SOURCE {key} | SUPPORT | {original}\n96 received. Exclude B-45.",
+                                    thread=saved["id"], history=saved["transcript"], calls=calls)
+    assert original in inputs[-1] and "DISTRACTION" not in inputs[-1]
+    updated = inv.update(saved["id"], inv.InvestigationFields(title="First visit", symbol=symbol,
+        transcript=[*saved["transcript"], {"role": "user", "content": ASK},
+                    {"role": "assistant", "content": answer,
+                     "metrics": {"turn_id": events[-1]["turn_id"], "tools": ["get_saved_research"]}}],
+        evidence=[*saved["evidence"], {"message": 3, "tool": "get_saved_research", "kind": "saved", "state": "ok"}]),
+        saved["revision"])
+    assert updated["transcript"][-1]["claims"][0]["record_id"] == key
+    correction = "Lab corrected the K-21 total to 92 devices."
+    newer = report(symbol, correction, title="Updated lab register", days=7)
+    for header in ("", f"SOURCE {newer} | SUPPORT | Unfaithful paraphrase\n"):
+        reply, seen, _ = exchange(symbol, ASK, header + "Holds. The count remains 96.",
+                                  thread=saved["id"], history=updated["transcript"], calls=calls)
+        assert "DISTRACTION" not in seen[-1] and original in seen[-1] and correction in seen[-1]
+        assert "Possible correction" in reply and "current report for that comparison" not in reply
+        if header:
+            assert "Unmatched citation" in reply and correction not in reply and "Unfaithful paraphrase" not in reply
+        else:
+            assert correction in reply

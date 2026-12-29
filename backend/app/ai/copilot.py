@@ -1565,7 +1565,7 @@ async def _run_tool(evidence, block: dict, cfg: Settings, turn: dict | None = No
             if turn.get("revisit") and not copilot_tools._reference_codes(question):
                 # The owner may edit the prompt. Retrieve using the verified subject of the
                 # saved exchange, never the generic words of the suggested follow-up.
-                question = turn["prior"][3]
+                question = turn["revisit_query"]
             args = {**args, "question": question}
         if name in SAVED_READS and turn and turn.get("prior"):
             if name == "get_investigation_changes" and args["investigation_id"] != turn["prior"][0]:
@@ -2000,14 +2000,26 @@ def _latest_exchange(key: uuid.UUID, symbol: str | None, question: str, answer: 
     return record
 
 
-def _revisit_sources(key: uuid.UUID, symbol: str | None, question: str, answer: str, before: datetime | None):
+def _revisit_sources(key: uuid.UUID, symbol: str | None, question: str, answer: str,
+                     before: datetime | None) -> tuple[set[str], str] | None:
     record = _latest_exchange(key, symbol, question, answer, before)
     if not record or sum(m["role"] == "assistant" and m["content"] == answer for m in record["transcript"]) != 1:
         return None
     # Keep the server-owned report IDs out of user words. An exact citation is a
     # better scope check on a second revisit than a generic follow-up question.
-    claims = record["transcript"][-1].get("claims") or []
-    return {c["record_id"] for c in claims if c["kind"] in ("quoted", "ambiguous", "correction")}
+    claims = [c for c in record["transcript"][-1].get("claims") or []
+              if c["kind"] in ("quoted", "ambiguous", "correction")]
+    # Repeating the generic follow-up loses the original wording. Recover one
+    # unambiguous lookup key only from the server-pinned lines, never the writer's
+    # prose or a URL. Preserve the real question separately for exchange checks.
+    query = question
+    if claims and not copilot_tools._reference_codes(question):
+        lines = answer.split("\n")
+        codes = [copilot_tools._reference_codes(lines[c["line"]].split("” https://", 1)[0])
+                 for c in claims if 0 <= c["line"] < len(lines)]
+        if len(codes) == len(claims) and len(codes[0]) == 1 and all(s == codes[0] for s in codes):
+            query = next(iter(codes[0]))
+    return {c["record_id"] for c in claims}, query
 
 
 def _needs_report_scope(key: uuid.UUID, symbol: str | None, question: str, answer: str, before: datetime | None) -> bool:
@@ -2075,14 +2087,16 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     # This is the visible, editable Desk suggestion. Never infer its target from prose or a cached carry.
     revisit = job == copilot_prompt.DESK and (
         revisit or history[-1]["content"].strip().casefold() == "what changed since we last looked?")
-    prior_reports = None
+    prior_reports, revisit_query = None, ""
     if revisit:
         key = _investigation_key(investigation_id)
         if key and len(history) >= 3 and history[-3]["role"] == "user" and history[-2]["role"] == "assistant":
             try:
-                prior_reports = await asyncio.wait_for(asyncio.to_thread(
+                bound = await asyncio.wait_for(asyncio.to_thread(
                     _revisit_sources, key, symbol, history[-3]["content"], history[-2]["content"],
                     now if replay else None), cfg.tool_timeout_s)
+                if bound is not None:
+                    prior_reports, revisit_query = bound
             except Exception as exc:
                 log.warning("copilot revisit unavailable: %s", type(exc).__name__)
         if prior_reports is None:
@@ -2164,6 +2178,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
             turn["prior"] = (str(investigation_id), symbol, history[-2]["content"])
             if revisit:
                 turn["prior"] += (history[-3]["content"],)
+                turn["revisit_query"] = revisit_query
             elif (symbol and history[-3]["role"] == "user" and copilot_tools.is_saved_recheck(turn["question"])
                     and copilot_tools._reference_codes(history[-3]["content"])):
                 recheck = True
@@ -2270,7 +2285,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                         if revisit:
                             if not turn.get("checked_prior"):
                                 gap = f"I couldn’t verify the prior sources for this answer. {gap}".rstrip()
-                            if not copilot_sources.current_report(lookups, symbol, turn["prior"][3], prior_reports):
+                            if not copilot_sources.current_report(lookups, symbol, revisit_query, prior_reports):
                                 gap = (gap + " I couldn’t verify a current report for that comparison.").strip()
                         if recheck and not any(s.get("rechecked_reference") for s in lookups):
                             gap = "Previous source could not be rechecked."
@@ -2282,7 +2297,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                         answer = copilot_sources.finish(draft, lookups, symbol, pins, gap=gap,
                                                         question=turn["question"], as_of=now,
                                                         prior_reports=prior_reports,
-                                                        prior_question=turn["prior"][3] if revisit else "")
+                                                        prior_question=revisit_query)
                         if receipt_id and pins and symbol and not images:
                             from app.engine.copilot_quotes import make_receipt
                             receipt = make_receipt(investigation_id, symbol, history[-1]["content"], answer, pins)

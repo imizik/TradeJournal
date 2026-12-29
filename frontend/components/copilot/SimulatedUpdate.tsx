@@ -8,18 +8,24 @@ import { eventCodes, listenForReviewChanges, readLibrary, samePassage, type Revi
 type Props = { subject: ReviewSubject; latest: Version; entries: Passage[]; settings?: boolean };
 const button = "min-h-11 rounded-lg border px-3 text-sm hover:bg-muted";
 
-function candidate(latest: Version, entries: Passage[]) {
+function candidates(latest: Version, entries: Passage[], key: string) {
+  const matches = new Map<string, Passage>();
   const refs = eventCodes(latest.claim);
-  if (refs.size !== 1) return;
+  if (refs.size !== 1) return matches;
   for (const [prior, scope] of latest.evidence) {
     const found = entries.filter(p => samePassage(p, prior));
     if (scope === "Different scope" || found.length !== 1) continue;
     const { pin } = found[0];
     if (!pin.changed_reference || !refs.has(pin.changed_reference) || pin.state !== "changed" ||
-        !pin.current_revision || pin.current_revision <= pin.revision ||
-        entries.some(p => p.pin.record_id === pin.record_id && p.pin.revision === pin.current_revision)) continue;
-    return found[0];
+        !pin.current_revision || pin.current_revision <= pin.revision) continue;
+    const newest = Math.max(...entries.filter(p => p.pin.record_id === pin.record_id).map(p => p.pin.revision));
+    // A later cited count may have settled this change already. A wording-only
+    // revision must not be announced just because the original count is older.
+    if (newest >= pin.current_revision || entries.some(p => p.pin.record_id === pin.record_id &&
+        p.pin.revision === newest && p.pin.changed_reference !== pin.changed_reference)) continue;
+    matches.set(key + "." + pin.record_id + "." + pin.current_revision, found[0]);
   }
+  return matches;
 }
 
 export default function SimulatedUpdate({ subject, latest, entries, settings }: Props) {
@@ -33,11 +39,22 @@ export default function SimulatedUpdate({ subject, latest, entries, settings }: 
   const sequence = useRef(0);
   const key = "review.fixture." + latest.id;
   const { owner, symbol, thread } = subject;
-  const prior = candidate(latest, entries);
+  const options = candidates(latest, entries, key);
+  const events = [...options.keys()].join("|");
+  const offered = useRef("");
+  const prior = options.get(shown);
   const pin = prior?.pin;
-  const event = pin ? key + "." + pin.record_id + "." + pin.current_revision : "";
+  const event = pin ? shown : "";
   useEffect(() => {
     let generation = 0;
+    const clearInspection = () => {
+      sequence.current++;
+      view.current?.close();
+      setShown("");
+      setReport(undefined);
+      setBusy(false);
+      setFailed(false);
+    };
     const refresh = async () => {
       const request = ++generation;
       try {
@@ -47,23 +64,26 @@ export default function SimulatedUpdate({ subject, latest, entries, settings }: 
         const item = row && row.head === latest.version && row.item.listed && row.item.status !== "Resolved" ? row.item : null;
         setTracking(item?.revision || "");
         setEnabled(!!item && opt === item.revision);
-        if (opt && item && opt === item.revision && event && !localStorage.getItem(event)) setShown(event);
         if (!item || opt !== item.revision) {
-          setShown("");
-          view.current?.close();
-          sequence.current++;
+          clearInspection();
+          return;
         }
-      } catch { if (request === generation) { setTracking(""); setShown(""); } }
+        // Offer at most one update per opening. On the next opening a previously
+        // acknowledged record must not hide an unseen second record.
+        const eligible = events.split("|").filter(Boolean);
+        offered.current ||= eligible.find(k => !localStorage.getItem(k)) || "";
+        if (eligible.includes(offered.current) && !localStorage.getItem(offered.current)) setShown(offered.current);
+        else clearInspection();
+      } catch { if (request === generation) { setTracking(""); setEnabled(false); clearInspection(); } }
     };
     void refresh();
     const stop = listenForReviewChanges(refresh);
     const onStorage = (e: StorageEvent) => {
-      if (e.key === key) void refresh();
-      if (event && e.key === event && !view.current?.open) setShown("");
+      if (!e.key || e.key === key || e.key === offered.current) void refresh();
     };
     window.addEventListener("storage", onStorage);
     return () => { generation++; stop(); window.removeEventListener("storage", onStorage); };
-  }, [key, event, latest, owner, settings, symbol, thread]);
+  }, [key, events, latest, owner, settings, symbol, thread]);
 
   function acknowledge() {
     // Scrolling past a source, a failed read or a late response is not a decision.
@@ -115,7 +135,7 @@ export default function SimulatedUpdate({ subject, latest, entries, settings }: 
   const cite = report?.findings?.citations[0];
   const earlier = precedingRevision(entries, pin.record_id, pin.current_revision!) ?? prior;
   return <div className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 p-2 text-sm">
-    <p className="flex-1 min-w-40">{pin.changed_reference} · new count in a cited record. Your claim is unchanged.</p>
+    <p className="flex-1 min-w-40">{pin.changed_reference} · check the count in an updated record. Your claim is unchanged.</p>
     <button type="button" className={button} onClick={inspect}>Check source update</button>
     <button type="button" className="min-h-11 px-2" onClick={acknowledge}>Dismiss</button>
     {scope}

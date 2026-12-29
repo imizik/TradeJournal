@@ -238,13 +238,13 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
     if prior_reports is not None:
         anchors = copilot_tools._reference_codes(prior_question)
         for key, row in rows.items():
-            if key in roles or key in rejected or key in changed or row.get("source") != "research_job":
+            if key in roles or key in changed or row.get("source") != "research_job":
                 continue
             text = " ".join(fields(row))
             same_code = len(anchors) == 1 and anchors <= copilot_tools._reference_codes(text)
             if (key in prior_reports or same_code) and (_AMENDMENT.search(text) or _POSSIBLE_CHANGE.search(text)):
                 omitted.add(key)
-                if key not in related:
+                if key not in related and key not in rejected:
                     related.append(key)
     for key in related:
         roles[key] = {"RELATED"}
@@ -294,6 +294,8 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
     accounted = False
     if invalid:
         notes.append("Unmatched citation or unsafe text removed.")
+    if omitted and not any(pin["record_id"] in omitted for pin in pins):
+        notes.append("Possible correction in the returned reports. Its passage could not be verified. Check the original.")
     if not lines:
         # An empty lookup says nothing about independent evidence on this turn.
         if not searches:

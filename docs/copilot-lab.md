@@ -4524,6 +4524,9 @@ unique answer before reading context. A mismatch asks for the original question
 without running the writer. The turn asks the writer to check both the
 active conversation and the current records. A previous lookup receipt
 cannot confirm the current report. The evidence note flags missing reads.
+If the last question itself lacks a reference, the search can reuse a
+single code shared by the verified, pinned passages from that answer.
+It ignores codes in the writer's commentary and in links.
 An omitted possible correction tied to the prior report or its one reference
 can appear as related evidence from the results already in hand. A writer
 can still ignore it or give a wrong conclusion. The read uses:
@@ -6567,7 +6570,10 @@ its already cited records for a changed quantity and reference with a dated
 source. Only opening its details reads that cited record. Closing the
 verified details or choosing **Dismiss** acknowledges the hint locally by
 version, record and revision. Scrolling past it or a failed read leaves it
-pending. The simulation misses new documents, wording and timing changes.
+pending. At most one change is offered per opening. A second unseen record
+can appear the next time. Turning flags off cancels an open inspection in
+other tabs. The simulation recognizes a few explicit counts only. It
+misses new documents, wording and timing changes.
 It starts no background check. It cannot establish that the change settles
 the claim.
 

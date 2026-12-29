@@ -94,7 +94,7 @@ def _changed_reference(line: str, item: dict, available: datetime) -> str | None
     except (AttributeError, KeyError, ValueError, OverflowError):
         return None
     text = findings.get("summary") or ""
-    old = line.split("” https://", 1)[0]
+    old = line.split("” https://", 1)[0].removeprefix("- “").removesuffix("”")
     refs = set(_CODE.findall(old)) & set(_CODE.findall(text))
     if len(refs) != 1 or text in old:
         return None
@@ -102,22 +102,33 @@ def _changed_reference(line: str, item: dict, available: datetime) -> str | None
     # Compare only a quantity belonging to this reference. A second subject, a new
     # date or an extra quantity in a subordinate phrase cannot generate the hint.
     def quantity(words: str):
+        # Only a complete, asserted measurement can supply an ordinary change.
+        # No free-floating ratio, changed verb, appended qualifier or reporting period.
+        simple = re.fullmatch(re.escape(code) + r" (received|registered|logged|recorded) (\d{1,9}) ([a-z]+)"
+                              r"(?: out of (\d{1,9}))?\.?", words)
+        if simple:
+            verb, n, unit, total = simple.groups()
+            if not total or 0 <= int(n) <= int(total) and int(total) > 0:
+                return verb, unit, total, n
+            return None
+        # In a dated register accept a cumulative count at a stated time or its
+        # explicit correction. A new count is a reason to inspect, never a verdict.
+        if re.search(r"\b(?:Q[1-4]|FY\d*|tentative|preliminary|provisional\w*|may|might|estimate\w*)\b", words, re.I):
+            return None
         parts = re.split(r"[.!?]\s+", words)
         indexes = [i for i, part in enumerate(parts) if code in _CODE.findall(part)]
         if len(indexes) != 1 or set(_CODE.findall(parts[indexes[0]])) != {code}:
             return None
         i = indexes[0]
-        tail = parts[i].split(code, 1)[-1]
-        if not tail and i + 1 < len(parts) and not _CODE.search(parts[i + 1]):
-            tail = parts[i + 1]
-        match = re.match(r" (received|registered|logged|recorded) (\d+) ([a-z]+)(?:[.!”]|$)", tail)
-        if match:
-            return match[1], match[3], None, match[2]
-        rates = re.findall(r"\b(\d{1,9}) ([a-z]+) (?:out )?of (\d{1,9})\b", tail)
-        if len(rates) == 1:
-            n, unit, total = rates[0]
-            if 0 <= int(n) <= int(total) and int(total) > 0:
-                return "count", unit, total, n
+        tail = parts[i].split(code, 1)[-1].rstrip(".")
+        ratio = r"(\d{1,9}) ([a-z]+) out of (\d{1,9})"
+        clock = r"(?:[01]\d|2[0-3]):[0-5]\d(?: UTC)?"
+        match = re.fullmatch(r" had " + ratio + r"(?: [a-z]+)? by " + clock, tail)
+        if not tail and i + 1 < len(parts) and re.search(r"\b(?:correction|replaces)\b", parts[i], re.I):
+            match = re.fullmatch(r"At " + clock + r"(?: on \d{1,2} [A-Z][a-z]+)? the final count was " +
+                                 ratio + r"(?:, down from \d{1,9}|, up from \d{1,9})?\.?", parts[i + 1])
+        if match and int(match[1]) <= int(match[3]) and int(match[3]) > 0:
+            return "count", match[2], match[3], match[1]
         return None
 
     earlier, current = quantity(old), quantity(text)
