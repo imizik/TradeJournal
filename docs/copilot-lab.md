@@ -6486,9 +6486,13 @@ provenance. An unknown kind stays unknown on the next save.
 For two distinct single-letter groups with explicit counts among a shared
 total, the server can compute a positive lower bound on their overlap.
 The answer stays above a separate evidence note. The note calls out
-figures without an exact textual match in the excerpts. An overlap with
-the current question is labeled and never counts as confirmation. Valid
-calculations and other inputs can also account for an unmatched number.
+figures without an exact textual match in the saved excerpts. That check
+does not cover fresh reads from other tools. An overlap with the current
+question never counts as confirmation. A single dated, pinned report can
+identify a reported figure when the full subject, period, measure, unit
+and amount match. A complete quoted input plus its independently checked
+point change or whole percentage can instead identify a calculation.
+Other arithmetic still needs checking. Neither label verifies an interpretation.
 An empty lookup reports just the saved search scope. When records were
 returned but no passage matched a citation, the warning says so. The
 server computes a rate change only for an explicit, unqualified pair

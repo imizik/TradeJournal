@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 
 from app.ai import copilot_tools
@@ -233,6 +234,7 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
     if not body:
         body = "I couldn't establish an answer. Share the source or a reference number."
     notes = [scope] if scope else []
+    accounted = False
     if invalid:
         notes.append("Unmatched citation or unsafe text removed.")
     if not lines:
@@ -253,22 +255,30 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
         # Keep independent, narrow arithmetic checks as annotations. Never substitute them for the prose.
         check = (_minimum_overlap(matched[0], body) or _saved_rate_change(matched[0])
                  or _exact_rate(matched[0], body))
-        if check:
-            notes.append(check)
+        label = None
+        if (not invalid and not gap and len(pins) == 1 and pins[0]["kind"] == "quoted"
+                and all(s.get("state") == "ok" and not s.get("issue") and not s.get("more_exist") for s in searches)
+                and len(rows) == 1):
+            label, accounted = _figure_check(rows[pins[0]["record_id"]], matched[0], body, check)
+        if label or check:
+            notes.append(label or check)
     if lines and not invalid and any(k not in roles and fields(row) for k, row in rows.items()):
         notes.append("Some returned passages were not cited.")
     if lines:
         known = set(_NUMBER.findall(" ".join(matched)))
         missing = list(dict.fromkeys(n for n in _NUMBER.findall(body) if n not in known))
-        if missing:
+        asked = set(_NUMBER.findall(question))
+        if missing and not accounted:
             # Only disclose overlaps with the current question. A premise never clears a warning.
-            asked = set(_NUMBER.findall(question))
             examples = "some figures"
             if len(", ".join(missing[:3])) <= 64:
                 examples = ", ".join(n + " (also in your question)" if n in asked else n for n in missing[:3])
                 if len(missing) > 3:
                     examples += f" and {len(missing) - 3} more"
-            notes.append(f"No exact match in excerpts for {examples}. Check the math or other inputs.")
+            notes.append(f"No exact match in excerpts for {examples}. Only saved passages were checked. "
+                         "Check the current report, math or other inputs.")
+        elif not accounted and asked.intersection(_NUMBER.findall(body)):
+            notes.append("A figure in your question is a premise. Check the cited scope before relying on it.")
         notes.append("Interpretation unverified.")
     answer = body + NOTE_MARKER + " ".join(notes)
     # Never let optional excerpts make an otherwise savable answer exceed the message limit.
@@ -317,7 +327,7 @@ _RATE_CAVEAT = re.compile(
 )
 
 
-def _saved_rate_change(field: str) -> str | None:
+def _rate_pair(field: str) -> tuple[Decimal, Decimal] | None:
     """Two percentages alone do not establish a change. Require an explicit, unqualified pair."""
     match = _RATE_CHANGE.fullmatch(field)
     if not match or _RATE_CAVEAT.search(field):
@@ -332,6 +342,16 @@ def _saved_rate_change(field: str) -> str | None:
             or (direction in {"rose", "increased", "grew", "climbed"} and delta <= 0)
             or (direction in {"fell", "decreased", "declined", "dropped"} and delta >= 0)):
         return None
+
+    return start, end
+
+
+def _saved_rate_change(field: str) -> str | None:
+    pair = _rate_pair(field)
+    if not pair:
+        return None
+    start, end = pair
+    delta = end - start
 
     def number(value: Decimal) -> str:
         return format(value.normalize(), "f")
@@ -353,7 +373,15 @@ def _saved_rate_change(field: str) -> str | None:
 
 def _exact_rate(field: str, body: str) -> str | None:
     """Recover only the arithmetic of a single explicit part/whole. Never endorse a wider claim."""
-    if len(field) > 320 or not _PERCENT_MARK.search(body) or _RATE_CAVEAT.search(field):
+    fraction = _fraction(field) if _PERCENT_MARK.search(body) else None
+    if not fraction:
+        return None
+    part, total, rate = fraction
+    return f"For that fraction alone, {part} out of {total} is {rate}%."
+
+
+def _fraction(field: str) -> tuple[int, int, int] | None:
+    if len(field) > 320 or _RATE_CAVEAT.search(field):
         return None
     text = re.sub(r"\b[a-z]-?\d{2,8}\b", "", field, flags=re.I)
     if len(re.findall(r"\d+", text)) != 2 or re.search(
@@ -367,7 +395,7 @@ def _exact_rate(field: str, body: str) -> str | None:
     rate, remainder = divmod(100 * part, total)
     if part > total or remainder:
         return None
-    return f"For that fraction alone, {part} out of {total} is {rate}%."
+    return part, total, rate
 
 
 _REPORT_OBSERVATION = re.compile(
@@ -380,19 +408,64 @@ _REPORT_OBSERVATION = re.compile(
 )
 
 
+def _observation(text: str) -> tuple[str, str, str, Decimal] | None:
+    match = _REPORT_OBSERVATION.fullmatch(text)
+    if not match or _RATE_CAVEAT.search(text[:match.start("period")]) or len(match["amount"]) > 24:
+        return None
+    measure = " ".join(filter(None, (match["metric"], match["pct"], match["unit"])))
+    if not measure or measure == "%":
+        return None
+    return match["entity"], match["period"], measure, Decimal(match["amount"].replace(",", ""))
+
+
+def _figure_check(row: dict, field: str, body: str, check: str | None) -> tuple[str | None, bool]:
+    """Account for a whole, scoped observation or the quoted field plus its exact arithmetic.
+    Never clear other quantities just because a result appears somewhere in the answer.
+    """
+    if len(body) > 640 or len(field) > 320:
+        return None, False
+    source, claim = _observation(field), _observation(body)
+    if source and claim:
+        for i, label in enumerate(("subject", "period", "measure, unit or denominator", "amount")):
+            if source[i] != claim[i]:
+                return f"Check the {label}. The answer differs from the quoted report.", False
+    citations = (row.get("findings") or {}).get("citations", [])
+    if len(citations) != 1 or not re.fullmatch(r"https://[^\s?#@\\<>()\[\]]+", citations[0].get("url") or ""):
+        return None, False
+    try:
+        date = datetime.fromisoformat(citations[0].get("published_at") or "").date().isoformat()
+    except (TypeError, ValueError):
+        return None, False
+    ref = f"the quoted report ({date}, revision {row['revision']})"
+    if source and claim:
+        return f"Reported in {ref}.", True
+    if not check:
+        return None, False
+    quoted = re.escape(field.removesuffix("."))
+    # Match the complete labelled inputs. A second sentence or a different population cannot pass.
+    if pair := _rate_pair(field):
+        delta = pair[1] - pair[0]
+        move = "up" if delta > 0 else "down"
+        m = re.fullmatch(quoted + rf", {move} (\d{{1,3}}(?:\.\d{{1,6}})?) percentage points?\.?", body)
+        if delta and m and Decimal(m[1]) == abs(delta):
+            return f"Calculated from {ref}. {check}", True
+    if fraction := _fraction(field):
+        m = re.fullmatch(quoted + r" \((\d{1,3})%\)\.?", body)
+        if m and int(m[1]) == fraction[2]:
+            return f"Calculated from {ref}. {check}", True
+    return None, False
+
+
 def _comparison_lead(fields: dict[str, list[str]]) -> str | None:
     """Describe differences in labels, in citation order. Equal labels do not prove equal definitions."""
     if len(fields) != 2 or any(len(values) != 1 for values in fields.values()):
         return None
     labels = []
     for (text,) in fields.values():
-        match = _REPORT_OBSERVATION.fullmatch(text)
-        if not match or _RATE_CAVEAT.search(text[:match.start("period")]) or len(match["amount"]) > 24:
+        observation = _observation(text)
+        if not observation:
             return None
-        measure = " ".join(filter(None, (match["metric"], match["pct"], match["unit"])))
-        if not measure or measure == "%":
-            return None
-        labels.append((match["entity"], match["period"], measure, Decimal(match["amount"].replace(",", ""))))
+        labels.append(observation)
     left, right = labels
     differences = [f"{a} versus {b}" for a, b in zip(left[:3], right[:3]) if a != b]
     if differences:
