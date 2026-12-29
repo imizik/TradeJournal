@@ -222,3 +222,23 @@ def test_the_pack_fits_its_budget_with_several_positions_in_the_symbol(db, monke
     assert pack["memories"].get("memories")  # the owner's memories outlast the extra contracts' lines
     rows = pack["positions"]["positions"]
     assert len(rows[0]["since_entry"]["lines"]) == 6 and all(len(r["since_entry"]["lines"]) == 1 for r in rows[1:])
+
+
+def test_a_passed_plan_exit_is_named_and_a_draft_or_a_waiting_close_is_not_broken():
+    from app.ai.copilot_context import PLAN_EXIT, _render
+    from app.engine.trader_context import plan_exit
+
+    def plan(direction="long", state="armed", condition="crosses"):
+        return {"source": "plan_card", "direction": direction, "invalidation": {"price": 97.0, "state": state, "condition": condition}}
+    assert plan_exit(plan(), 94.0) == "broken" and plan_exit(plan(), 98.0) is None
+    assert plan_exit(plan("short"), 98.0) == "broken" and plan_exit(plan("short"), 94.0) is None
+    assert plan_exit(plan(state="hit"), 98.0) == "hit" and plan_exit(plan(state="hit"), 94.0) == "broken"
+    assert plan_exit(plan(condition="closes_beyond"), 94.0) == "past"
+    assert plan_exit(plan(state="hit", condition="closes_beyond"), 94.0) == "broken"
+    assert plan_exit(plan(state="draft"), 94.0) is None  # the companion's guess, not confirmed
+    assert plan_exit({"source": "none"}, 94.0) is None and plan_exit(plan(direction=None), 94.0) is None
+
+    line = {"key": "underlying", "text": "NBIS 94.00", "source": "quote", "as_of": "x", "plan_exit": "broken"}
+    record = {"symbol": "NBIS", "since_entry": {"as_of": "x", "lines": [line]}, "thesis": plan()}
+    assert _render(record)["plan_exit"] == PLAN_EXIT["broken"]
+    assert "plan_exit" not in _render({**record, "since_entry": {"as_of": "x", "lines": [{**line, "plan_exit": None}]}})

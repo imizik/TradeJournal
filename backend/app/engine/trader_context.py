@@ -384,6 +384,19 @@ def _pct(now: float, then: float) -> float:
     return (now / then - 1) * 100
 
 
+def plan_exit(thesis: dict, last: float) -> str | None:
+    """Whether the owner's own exit level has been passed: ``broken`` (the price is past it now), ``hit`` (its alert
+    fired and the price is back), ``past`` (beyond a level whose alert waits for a candle to close there) or None. A
+    drafted level the owner has not confirmed is nobody's rule yet."""
+    level = thesis.get("invalidation") or {}
+    price, direction = level.get("price"), thesis.get("direction")
+    if not price or level.get("state") == "draft" or direction not in ("long", "short"):
+        return None
+    if not (last < price if direction == "long" else last > price):
+        return "hit" if level.get("state") == "hit" else None
+    return "past" if level.get("condition") == "closes_beyond" and level.get("state") != "hit" else "broken"
+
+
 def _underlying_line(trade, thesis: dict, entry: dict, last: float | None, as_of: str | None, failed: bool) -> dict:
     source = "quote (≤60 s cache); entry: " + (entry.get("underlying_source") or "none on file")
     if last is None:
@@ -400,7 +413,7 @@ def _underlying_line(trade, thesis: dict, entry: dict, last: float | None, as_of
         gap = _pct(last, level)
         side = "above" if gap >= 0 else "below"
         parts.append(f"{abs(gap):.2f}% {side} the invalidation {level:,.2f}")
-        values.update(invalidation=level, from_invalidation_pct=round(gap, 2))
+        values.update(invalidation=level, from_invalidation_pct=round(gap, 2), plan_exit=plan_exit(thesis, last))
     elif thesis["source"] == "none":
         parts.append("no invalidation (no plan)")
     else:

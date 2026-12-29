@@ -1868,21 +1868,19 @@ def prefetch(evidence, symbol: str | None, question, cfg: Settings) -> list[tupl
 
 # What a question needs before anything can be said, read ahead of the first round: asking for it costs a whole extra
 # model round. The instructions already ask for the fact sheet first on a move or a decision (``copilot_prompt``), and
-# it holds the owner's cut line, so headlines about a move never go without it. A false positive costs the wait for a
-# sheet (8.5 s at most); a miss leaves the model's own call.
+# it holds the owner's cut line, so headlines never go without it. A false positive costs the wait for a sheet (8.5 s at
+# most); a miss leaves the model's own call.
 NEWS_QUESTION = re.compile(r"\b(?:news|headlines?|catalysts?)\b", re.IGNORECASE)
 DECISION_QUESTION = re.compile(
     r"\b(?:should|shall|can|could|do|if|when|am) i\b.{0,40}\b(?:buy|add|cut|sell|hold|holding|keep|trim|take|enter|exit|get (?:in|out)|"
     r"close|chase|chasing|short|roll|size|wait|missing|bail|average|scale)\b|\bbail\b|\btake profits?\b|\bwhat am i missing\b|\b(?:cut|hold|sell|trim|buy|wait) or \w+\b|\badd or \w+\b"
     r"|\bwhat(?:['\u2019]?s| is) (?:the|your) (?:read|take|call|play)\b|\b(?:good|bad|decent) (?:entry|trade|idea|time|spot)\b"
     r"|\b(?:hold|holding|keep|sell|cut|trim|buy|add to) (?:this|it|these|them|here)\b|\bthoughts\b", re.IGNORECASE | re.DOTALL)
-MOVED = (r"\b(?:up|down|red|green|weak|strong|mov(?:e|es|ed|ing)|r(?:ip|ipping|un|unning)|pump(?:ed|ing)?|dump(?:ed|ing)?|"
-         r"drop(?:ped|ping|s)?|fall(?:ing)?|fell|rall(?:y|ied|ying)|spik(?:e|ed|ing)|sell(?:ing)? ?off|tank(?:ed|ing)?|"
-         r"jump(?:ed|ing)?|gap(?:ped|ping)?|crash(?:ed|ing)?|crush(?:ed|ing)?|halted)\b")
 MOVE_QUESTION = re.compile(
     r"\bwhat(?:['\u2019]?s| is) (?:happening|going on|moving|driving|pushing)\b|\bwhat happened\b"
-    r"|\b(?:why|what caused)\b.{0,60}" + MOVED, re.IGNORECASE | re.DOTALL)
-MOVED_WORD = re.compile(MOVED, re.IGNORECASE)
+    r"|\b(?:why|what caused)\b.{0,60}\b(?:up|down|red|green|weak|strong|mov(?:e|es|ed|ing)|r(?:ip|ipping|un|unning)|pump(?:ed|ing)?|"
+    r"dump(?:ed|ing)?|drop(?:ped|ping|s)?|fall(?:ing)?|fell|rall(?:y|ied|ying)|spik(?:e|ed|ing)|sell(?:ing)? ?off|tank(?:ed|ing)?|"
+    r"jump(?:ed|ing)?|gap(?:ped|ping)?|crash(?:ed|ing)?|crush(?:ed|ing)?|halted)\b", re.IGNORECASE | re.DOTALL)
 TICKER_IN_QUESTION = re.compile(r"\$[A-Za-z]{1,5}\b|\b[A-Z]{2,5}\b")
 NOT_TICKERS = frozenset("AI AH PM ET EST EOD CEO CFO CPI PPI GDP FOMC FED FDA SEC DOJ EPS ER ETF IPO IV OI VWAP EMA SMA RSI ATH HOD LOD "
                         "US USA UK EU".split())
@@ -1900,10 +1898,10 @@ def first_reads(evidence, symbol: str | None, question) -> tuple[str, ...]:
     # A request for sources is judged on the reads the model makes: leave them all to it.
     if _CITE_REQUEST.search(words) or (named and symbol.upper() not in named):
         return ()
-    news = NEWS_QUESTION.search(words)
-    move = MOVE_QUESTION.search(words) or (news and MOVED_WORD.search(words))  # "any news? it's down 8%"
-    wanted = [name for name, asked in (("get_fact_sheet", move or DECISION_QUESTION.search(words)),
-                                       ("get_symbol_news", move or news)) if asked]
+    # The headlines always come with the sheet: it holds the day's filings, his cut line and his position. On headlines
+    # alone the model said there was no company news on a morning with an 8-K (docs/copilot-lab.md, 2026-12-29).
+    news = NEWS_QUESTION.search(words) or MOVE_QUESTION.search(words)
+    wanted = ["get_fact_sheet"] * bool(news or DECISION_QUESTION.search(words)) + ["get_symbol_news"] * bool(news)
     return tuple(wanted) if all(hasattr(evidence, name) for name in wanted) else ()
 
 

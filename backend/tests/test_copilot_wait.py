@@ -216,7 +216,7 @@ def _ask(evidence, adapter, history, **kw):
     return asyncio.run(collect())
 
 
-BOTH, SHEET, HEADLINES = ["get_fact_sheet", "get_symbol_news"], ["get_fact_sheet"], ["get_symbol_news"]
+BOTH, SHEET = ["get_fact_sheet", "get_symbol_news"], ["get_fact_sheet"]
 
 
 def _first(evidence, question, **kw):
@@ -248,7 +248,7 @@ def test_each_question_reads_only_what_it_needs_first():
     for question, want in (("Why did NBIS drop when SPY is up?", BOTH), ("what's going on here", BOTH), ("why is nbis down", BOTH),
                            ("why did it drop below VWAP", BOTH), ("any news? it's down 8%", BOTH), ("any news on this dump", BOTH),
                            ("news? should i bail", BOTH), ("what caused the drop", BOTH), ("why so weak", BOTH),
-                           ("any news?", HEADLINES), ("any catalysts this week", HEADLINES),
+                           ("any news?", BOTH), ("any catalysts this week", BOTH), ("is the news priced in", BOTH),
                            ("should i hold this into the close", SHEET), ("cut or add?", SHEET), ("what am i missing", SHEET),
                            ("what's the read", SHEET), ("is this a good entry", SHEET), ("do I sell NBIS here", SHEET),
                            ("should i average down", SHEET), ("take profits?", SHEET),
@@ -285,13 +285,13 @@ def test_a_first_read_that_cannot_stand_in_is_left_to_the_models_own_call(monkey
             return super().get_symbol_news(symbol, limit)
 
     monkeypatch.setattr(copilot, "HEADLINES_TIMEOUT_S", 0.1)
-    for evidence in (Raises(), NoPosition(), NoPrice(), NoLast(), NoMark()):  # headlines about a move never go without the sheet's cut line
+    for evidence in (Raises(), NoPosition(), NoPrice(), NoLast(), NoMark()):  # headlines never go without the sheet's cut line
         read, sent, events = _first(evidence, "why is this dropping")
         assert read == [] and copilot.FIRST_END not in sent, type(evidence).__name__
         assert not [e for e in events if e["type"] == "error"] and "secret detail" not in str(events)
     for evidence in (NoNews(), SlowNews()):
         assert _first(evidence, "why is this dropping")[0] == SHEET
-        assert _first(evidence, "any news?")[0] == []
+        assert _first(evidence, "any news?")[0] == SHEET
 
     class Partial(News):  # an ordinary sheet: something minor is missing, and it says so
         sheet = {"state": "partial", "missing": ["like_now"]}
@@ -337,7 +337,7 @@ def test_the_models_own_repeat_is_kept_once_and_a_failed_one_replaces_nothing():
 
     for evidence in (News(), Once()):
         events = _run(Asks([("get_symbol_news", {"symbol": "NBIS"})]), evidence, question="any news?")
-        [kept] = copilot.carried(events[-1]["carry_id"], "live")
+        [kept] = [item for item in copilot.carried(events[-1]["carry_id"], "live") if "get_symbol_news" in item["key"]]
         assert "shares rebound" in kept["text"]
 
 
@@ -346,7 +346,7 @@ def test_the_sheet_read_first_gives_the_turn_the_same_room_as_the_models_own_cal
     real = copilot.turn_cap
     monkeypatch.setattr(copilot, "turn_cap", lambda cfg, web, deep=False: asked.append(deep) or real(cfg, web, deep))
     _first(News(), "should i hold this")
-    _first(News(), "any news?")
+    _first(News(), "how did my week go")
     assert asked == [True, False]
 
 
