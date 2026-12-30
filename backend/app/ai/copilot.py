@@ -1664,6 +1664,7 @@ _CITE_REQUEST = re.compile(
 
 def _change_question(text: str) -> bool:
     """The desk button or the existing watch link. An edited question gets ordinary handling."""
+    text = text.removeprefix("[shared a screenshot] ")  # spokenText marks the transcript, not a change in intent
     return text == "What changed?" or (text.startswith('New since my thesis: "')
                                       and text.endswith('". What changed? Does it still hold?'))
 
@@ -2277,6 +2278,8 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                             seen()
                             yield {"type": "draft", "delta": delta}
                     elif kind == "progress":
+                        if draft is not None and copilot_sources.contains_reminder(value):
+                            continue
                         seen("first_progress_ms")
                         yield {"type": "progress", "text": value[:400]}
                     elif kind == "final":

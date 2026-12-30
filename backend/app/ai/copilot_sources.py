@@ -32,6 +32,7 @@ _REMINDERS = ("[Answer shape:", _GUIDANCE_START, CITE_READ.split(".", 1)[0],
               RECHECK_REFERENCE.split(" for this", 1)[0], RECHECK_SAVED.split(".", 1)[0],
               "[Previous assistant answers are unverified conversation", "[Reopened investigation ",
               "[For this change check call get_investigation_changes")
+_CLOSE_QUOTE = str.maketrans("“‘(", "”’)")
 _GAPS = {
     "match_limit": "More records matched than fit.",
     "missing_reference": "No matching reference found.",
@@ -49,10 +50,11 @@ _AMENDMENT = re.compile(r"\b(?:supersed|replac|void|overturn|errat|amend|retract
 _UNSAFE = re.compile(r"(?i:https?:|www\.|mailto:|javascript:|data:text/|\]\(|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})"
                      r"|<[/!a-zA-Z]|[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]")
 _NON_FIGURE = re.compile(
-    r"(?m)^[ \t]*[1-9][.)][ \t]+|\[\d+\]|\b[A-Z][A-Z0-9]{0,7}-\d+\b(?!\.\d|%)"
-    r"|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b")
+    r"(?m)^[ \t]*[1-9][.)][ \t]+|\[\d+\]|\b[A-Z][A-Z0-9]{0,7}-\d+\b(?!\.\d|%)")
 _NUMBER = re.compile(
-    r"(?<![\w.])([+−-]?)([$€£]?)(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)"
+    r"(?P<when>(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?::\d{2})?"
+    r"(?:[ \t]*[ap]m\b)?(?:[ \t]*(?:[ECMP][SD]?T|GMT|UTC|Z)\b)?)(?!\d))"
+    r"|(?<![\w.])([$€£][+−-]?|[+−-]?[$€£]?)(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)"
     r"([ \t]*%|[ \t]+(?:percent|per cent|thousand|million|billion|trillion)\b|[kmbt]\b)?", re.I)
 
 
@@ -60,12 +62,23 @@ def _figures(text: str) -> dict:
     """First spelling of each figure. Compare formatting, never convert currencies, scales or rates."""
     figures = {}
     for match in _NUMBER.finditer(_NON_FIGURE.sub(" ", text)):
-        sign, currency, value, unit = match.groups("")
+        when, prefix, value, unit = match.groups("")
+        if when:  # A time or date must match as a whole. Its components cannot support other figures.
+            timestamp = "".join(when.upper().split())
+            figures.setdefault(("when", timestamp.removeprefix("0") if ":" in when else timestamp), when)
+            continue
+        sign, currency = prefix.strip("$€£"), prefix.strip("+−-")
         unit = unit.strip().lower()
         unit = {"percent": "%", "per cent": "%", "thousand": "k", "million": "m", "billion": "b", "trillion": "t"}.get(unit, unit)
         key = (currency, Decimal(sign.replace("−", "-") + value.replace(",", "")), unit)
         figures.setdefault(key, match[0])
     return figures
+
+
+def contains_reminder(snapshot: str) -> bool:
+    """Progress updates replace the whole note. Wait for a clear one if the last bracket is ambiguous."""
+    _, bracket, tail = snapshot.rpartition("[")
+    return bool(bracket) and any(marker in snapshot or marker.startswith(bracket + tail) for marker in _REMINDERS)
 
 
 class Answer:
@@ -77,6 +90,7 @@ class Answer:
         self._pending = ""
         self._skip = self._cr = False
         self._reminder_end = None
+        self._wrapper = ""
 
     def feed(self, chunk: str, *, end: bool = False) -> str:
         if self._cr:
@@ -85,13 +99,22 @@ class Answer:
         pending = self._pending + chunk.replace("\r\n", "\n").replace("\r", "\n")
         start = len(self.text)
         while pending:
-            if not self._skip and pending.startswith("[") and not self._reminder_end:
-                if not end and any(marker.startswith(pending) for marker in _REMINDERS):
+            if not self._skip and not self._reminder_end:
+                # A writer can wrap a reminder in Markdown. Its closing marks can arrive in a later chunk.
+                if self._wrapper:
+                    if not end and self._wrapper.startswith(pending):
+                        break
+                    pending = pending.removeprefix(self._wrapper)
+                    self._wrapper = ""
+                    continue
+                inner = pending.lstrip("*_`~>\"'“‘(")
+                if inner.startswith("[") and not end and any(marker.startswith(inner) for marker in _REMINDERS):
                     break
-                if pending.startswith(_REMINDERS):
+                if inner.startswith(_REMINDERS):
+                    self._wrapper = pending[:len(pending) - len(inner)][::-1].translate(_CLOSE_QUOTE)
                     # The source template spans three lines. Other reminders end on their own line,
                     # even when the writer left off the closing bracket.
-                    self._reminder_end = r"\]" if pending.startswith(_GUIDANCE_START) else r"[\]\n]"
+                    self._reminder_end = r"\]" if inner.startswith(_GUIDANCE_START) else r"[\]\n]"
             if self._reminder_end:
                 close = re.search(self._reminder_end, pending)
                 if not close:

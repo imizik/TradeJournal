@@ -4563,6 +4563,7 @@ investigation field. Opening never sends it, because a turn costs money.
 The question waits in the message box on an alert link. A quoted headline
 stays visible. A tool instruction from an older link or saved question for
 this same thread stays out of view without editing the original transcript.
+Sharing a screenshot keeps the change check tied to that investigation.
 The server gives the writer the change-check instruction separately. A
 different investigation is refused on this check. If the lookup is skipped
 or unavailable, the reply says so. The prompt asks the model to call:
@@ -6535,13 +6536,14 @@ provenance. An unknown kind stays unknown on the next save.
 
 For two distinct single-letter groups with explicit counts among a shared
 total, the server can compute a positive lower bound on their overlap.
-The saved-source note stays below the answer. The server filters echoes
-of the desk reminders before showing the draft or saving it. The note
+The saved-source note stays below the answer. The server filters known
+desk reminders from progress, the draft and the saved answer. The note
 calls out figures without a matching value in the excerpts. Equivalent
 decimal padding, digit grouping and percentage spellings match. Currency,
-sign and scale matter. List markers and reference codes are not values.
-An overlap with
-the current question is labeled and never counts as confirmation. Valid
+sign and scale matter. The check compares ISO dates and clock times as
+whole values, including recognized time zones. List markers and reference
+codes are not values. An overlap with the current question is labeled
+and never counts as confirmation. Valid
 calculations and other inputs can also account for an unmatched number.
 An empty lookup reports just the saved search scope. When records were
 returned but no passage matched a citation, the warning says so. The

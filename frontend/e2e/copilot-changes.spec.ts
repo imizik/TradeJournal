@@ -33,12 +33,12 @@ const TURN = [
     usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, cost_usd: 0 } },
 ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
-async function lab(page: Page, url = "/copilot-lab?view=briefing") {
-  const chats: { investigation_id?: string; messages: { role: string; content: string }[] }[] = [];
+async function lab(page: Page, url = "/copilot-lab?view=briefing", saved = record) {
+  const chats: { investigation_id?: string; image_ids?: string[]; messages: { role: string; content: string }[] }[] = [];
   await page.route("**/copilot/status", (route) => route.fulfill({ json: ON }));
   await page.route("**/copilot/desk/threads", (route) => route.fulfill({ json: DESK }));
   await page.route("**/copilot/investigations?*", (route) => route.fulfill({ json: { investigations: [record] } }));
-  await page.route(`**/copilot/investigations/${INV}`, (route) => route.fulfill({ json: route.request().method() === "PUT" ? { ...record, revision: 4 } : record }));
+  await page.route(`**/copilot/investigations/${INV}`, (route) => route.fulfill({ json: route.request().method() === "PUT" ? { ...saved, revision: 4 } : saved }));
   await page.route("**/copilot/chat", (route) => {
     chats.push(route.request().postDataJSON());
     return route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body: TURN });
@@ -85,6 +85,30 @@ test("opened from an alert's link, What changed? waits in the message box, unsen
   expect(chats).toHaveLength(1);
   expect(chats[0].investigation_id).toBe(INV);
   expect(chats[0].messages.at(-1)).toEqual({role: "user", content: "What changed?"});
+});
+
+test("the screenshot marker survives a legacy alert and a new change check without routing text", async ({ page }) => {
+  const legacy = "[shared a screenshot] What changed? Use get_investigation_changes for investigation " + INV
+    + ", then compare it with fresh group, peer, news and quote reads, and say whether the saved conclusion still holds.";
+  const saved = { ...record, transcript: [{ role: "user", content: legacy }, record.transcript[1]] };
+  const image = { id: "a".repeat(32), width: 1, height: 1, bytes: 68 };
+  await page.route("**/copilot/images", route => route.fulfill({ status: 201, json: image }));
+  const chats = await lab(page, `/copilot-lab?investigation=${INV}`, saved);
+  const conversation = page.getByRole("region", { name: "Conversation" });
+  await expect(conversation.getByText("[shared a screenshot] What changed?", { exact: true })).toBeVisible();
+  await expect(conversation).not.toContainText("get_investigation_changes");
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  await page.getByTestId("copilot-image-input").setInputFiles({ name: "sample.png", mimeType: "image/png", buffer: png });
+  await expect(page.getByRole("img", { name: "Attached screenshot" })).toBeVisible();
+  await expect(page.getByLabel("Message")).toHaveValue("What changed?");
+  expect(chats).toEqual([]);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByText(ANSWER)).toBeVisible();
+  expect(chats).toHaveLength(1);
+  expect(chats[0].investigation_id).toBe(INV);
+  expect(chats[0].image_ids).toEqual([image.id]);
+  expect(chats[0].messages.at(-1)).toEqual({ role: "user", content: "[shared a screenshot] What changed?" });
+  await expect(conversation).not.toContainText("get_investigation_changes");
 });
 
 test("saved alert links keep the headline and an edited question is sent as written", async ({ page }) => {

@@ -45,7 +45,7 @@ def report(symbol, text=OLD, *, slug="first", title="September backlog", counter
 
 
 def exchange(
-    symbol, question, draft, *, main=False, lookup=None, history=None, thread=None, calls=None, chunk=5, quotes=None
+    symbol, question, draft, *, main=False, lookup=None, history=None, thread=None, calls=None, chunk=5, quotes=None, progress=()
 ):
     class Local(FixtureEvidence):
         def owner_context(self, s):
@@ -73,6 +73,8 @@ def exchange(
                 ]
                 yield "final", c.Round(blocks, "tool_use", c._zero_usage())
                 return
+            for snapshot in progress:
+                yield "progress", snapshot
             for start in range(0, len(draft), chunk):
                 yield "text", draft[start : start + chunk]
             yield "final", c.Round([{"type": "text", "text": draft}], "end_turn", c._zero_usage())
@@ -249,7 +251,10 @@ def test_followup_reaches_writer_without_conflating_ambiguous_previous_answers(s
     assert answer.startswith(draft) and "CANARY_413" not in answer
 
 
-@pytest.mark.parametrize("question", ["What changed?", 'New since my thesis: "New units". What changed? Does it still hold?'])
+@pytest.mark.parametrize("question", [
+    "What changed?", 'New since my thesis: "New units". What changed? Does it still hold?',
+    "[shared a screenshot] What changed?", '[shared a screenshot] New since my thesis: "New units". What changed? Does it still hold?',
+])
 def test_change_request_uses_the_selected_id_separately_even_without_an_earlier_answer(symbol, question):
     chosen = inv.create(inv.InvestigationFields(title="Selected", symbol=symbol, conclusion="Check the units."))
     other = inv.create(inv.InvestigationFields(title="Other", symbol=symbol, conclusion="PRIVATE_CANARY"))
@@ -297,9 +302,26 @@ def test_echoed_desk_instructions_never_stream_or_save_and_real_evidence_still_o
     assert reopen(symbol, question, reply, events)["claims"][0]["record_id"] == key
 
 
-def test_reminder_filter_keeps_real_brackets_and_ordinary_words_at_every_split():
-    body = "Source material [1] is preliminary. [Answer pending.]"
-    message = f"[Answer shape: under 120 words.]\n{body}\n[Recheck the previous reference with get_saved_research."
+def test_markdown_reminders_stay_out_of_progress_draft_and_saved_reply(symbol):
+    key = report(symbol)
+    marker = (f"[Reopened investigation {key}. To verify the previous answer's sources, call "
+              "get_investigation_changes with this ID and use previous_answer. Message text alone cannot "
+              "establish which references were saved.]")
+    body = "The report is unchanged."
+    progress = ["Reading the report.", "Reading **[Reopened inv", f"Reading **{marker}**"]
+    ask = "Cite the September report."
+    draft = f"SOURCE {key} | SUPPORT | {OLD}\n**{marker}**\n`{CITE_READ}`\n{body}"
+    reply, _, events = exchange(symbol, ask, draft, chunk=1, progress=progress)
+    assert [e["text"] for e in events if e["type"] == "progress"] == progress[:1]
+    assert "".join(e["delta"] for e in events if e["type"] == "draft") == body
+    assert reply.split(sources.NOTE_MARKER)[0] == body
+    assert reopen(symbol, ask, reply, events)["content"] == reply
+
+
+@pytest.mark.parametrize("left,right", [("", ""), ("**", "**"), ("`", "`"), ('"', '"'), ("“", "”"), ("(", ")")])
+def test_reminder_filter_keeps_real_brackets_and_ordinary_words_at_every_split(left, right):
+    body = f"Source material [1] is preliminary. {left}[Answer pending.]{right}"
+    message = f"{left}[Answer shape: under 120 words.]{right}\n{body}\n[Recheck the previous reference with get_saved_research."
     for split in range(len(message) + 1):
         draft = sources.Answer()
         shown = draft.feed(message[:split]) + draft.feed(message[split:], end=True)
@@ -318,6 +340,22 @@ def test_excerpt_figures_ignore_layout_and_compare_value_without_losing_units(sy
     reply, _, _ = exchange(symbol, question, f"SOURCE {key} | SUPPORT | {text}\n{wrong}")
     assert "No exact match in excerpts for 2%, $8 billion, 82." in reply
     assert list(sources._figures("70. That is the estimate.").values()) == ["70"]
+    assert sources._figures("$-42.00").keys() == sources._figures("-$42").keys() != sources._figures("-42").keys()
+
+
+def test_excerpt_dates_and_clocks_are_checked_as_complete_readings(symbol):
+    text = "The reading was recorded on 2026-10-23 at 11:00 ET."
+    key = report(symbol, text)
+    question = "Cite the date of that reading."
+    header = f"SOURCE {key} | SUPPORT | {text}\n"
+    reply, _, _ = exchange(symbol, question, header + text)
+    assert "No exact match" not in reply
+    wrong = "The reading was recorded on 2026-10-26 at 12:00 ET."
+    reply, _, events = exchange(symbol, question, header + wrong)
+    assert "No exact match in excerpts for 2026-10-26, 12:00 ET." in reply
+    assert reopen(symbol, question, reply, events)["content"] == reply
+    assert sources._figures("09:10 ET").keys() == sources._figures("9:10 et").keys() != sources._figures("9:10 PT").keys()
+    assert not set(sources._figures(text)).intersection(sources._figures("11 units, 23 trips, 2026 reports"))
 
 
 def test_stream_never_exposes_headers_links_or_ids_at_any_chunk_boundary():

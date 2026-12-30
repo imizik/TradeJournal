@@ -705,12 +705,14 @@ const SYMBOL_RE = /^[A-Z][A-Z0-9.\-]{0,9}$/;
 // The request already has an investigation_id. Keep routing instructions out of the editor and transcript.
 export const WHAT_CHANGED = "What changed?";
 export function visibleQuestion(text: string, id: string) {
+  const marker = text.startsWith(SHARED_MARKER + " ") ? SHARED_MARKER + " " : "";
+  const question = text.slice(marker.length);
   const legacy = `What changed? Use get_investigation_changes for investigation ${id}`;
-  if (text === legacy + ", then compare it with fresh group, peer, news and quote reads, and say whether the saved conclusion still holds.")
-    return WHAT_CHANGED;
+  if (question === legacy + ", then compare it with fresh group, peer, news and quote reads, and say whether the saved conclusion still holds.")
+    return marker + WHAT_CHANGED;
   // Old watch links include a quoted headline. Only replace the generated tail for this exact thread.
   const tail = legacy + " and say whether it still holds.";
-  if (text.startsWith('New since my thesis: "') && text.endsWith('". ' + tail))
+  if (question.startsWith('New since my thesis: "') && question.endsWith('". ' + tail))
     return text.slice(0, -tail.length) + "What changed? Does it still hold?";
   return text;
 }
