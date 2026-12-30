@@ -7028,9 +7028,20 @@ client can save it. An older client renaming a thread preserves the
 field on an unchanged exchange in the same scope.
 
 The check is narrow. It can miss paraphrases and misread qualifications.
-Related replies without a detected conflict keep the writer visible with
-the dated note. For those and older split readings, speech and the next
-model prompt use the observations. The browser extracts them before
+For a reply that only restates the signed changes or their measured gap,
+the dated **Paired sample** below the answer opens to show both figures
+and their baseline. A leading yes or no must also match a direct question.
+This is a source reference, not a certificate of correctness. An additional
+claim or an uncertain period keeps a caution visible. A conversational
+question outside the usual comparison scope can still get a caution when
+the reply explicitly dates a reversed comparison or mixes separate quotes.
+That check never replaces the answer. Source limits and passage links stay
+separate and visible. Older saved notes retain their original presentation.
+
+For both the compact reference and split warnings, speech and the next
+model prompt use the observations. The spoken clock matches the Eastern
+time on screen. History keeps the full timestamp. The browser extracts
+these observations before
 clipping history so a long reply cannot lose the warning and carry only
 the unverified claim. Other questions keep their own answer. Synthetic
 writer replays exercise this behavior in `backend/tests/test_copilot_market_pack.py` and
