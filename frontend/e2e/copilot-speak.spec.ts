@@ -26,6 +26,24 @@ test("history keeps separate readings even when clipping would leave only the un
 });
 
 test.describe("what is spoken", () => {
+  test("a paired sample speaks its local time and signed readings, retaining the exact timestamp in history", () => {
+    const stamp = "2026-10-23T19:59:00Z";
+    const prefix = "Do not repeat this draft.";
+    const note = "\n\nEvidence note · Separate readings · Sample at " + stamp
+      + " (prior session) — FENN -1.50%, BASK -2.00% vs the previous close. · Coverage partial.";
+    const content = prefix + note;
+    const spoken = speechText({ content });
+    expect(spoken).toContain("Oct 23, 3:59 P M E T (prior session)");
+    expect(spoken).toContain("F E N N minus 1.50 percent");
+    expect(spoken).toContain("B A S K minus 2.00 percent");
+    expect(spoken).toContain("Coverage partial.");
+    expect(spoken).not.toContain(prefix);
+    expect(historyAnswer(content, undefined, 4000)).toContain(note);
+    const checked = speechText({ content: "Measured at " + stamp + ".", original_wording: prefix });
+    expect(checked).toContain("Oct 23, 3:59 P M E T");
+    expect(checked).not.toContain(prefix);
+  });
+
   test("speech uses the measured comparison even for older replies with the wrong sentence first", () => {
     const wrong = "It held flat at the close.";
     const content = "The measured lead was half a point.";

@@ -330,10 +330,13 @@ function speakLine(line: string): string {
 /** A finished answer as the phone reads it aloud: the simulated-model head skipped, list items read as sentences, and
  * one closing sentence when cards wait to be confirmed (never confirmed by voice). Tool rows and metrics are not
  * part of the text. An answer with no text says its error instead; a stopped turn says nothing. */
-export function speechText(message: Pick<LabMessage, "content" | "proposals" | "error">): string {
+export function speechText(message: Pick<LabMessage, "content" | "proposals" | "error" | "original_wording">): string {
   const sentences: string[] = [];
   // Older split readings can contain a contradictory first line. Read the observations, never that draft.
-  const text = separateReadings(message.content) ?? message.content;
+  const readings = separateReadings(message.content);
+  // Resolve ISO clocks before the range reader interprets hyphens as "to".
+  const text = readings ? datedReadings(readings).replace(/^Separate readings · Sample at /, "Paired sample at ")
+    : message.original_wording ? datedReadings(message.content) : message.content;
   for (const block of text.split(/\n{2,}/)) {
     if (/^_?\(Simulated model[\s\S]*\)_?$/.test(block.trim())) continue;
     for (const raw of block.split("\n")) {
@@ -421,6 +424,10 @@ export function asOfText(value: string | number | null | undefined): string {
   const date = typeof value === "number" ? new Date(value * 1000) : new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
   return date.toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
+}
+
+export function datedReadings(text: string) {
+  return text.replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g, stamp => asOfText(stamp));
 }
 
 // --------------------------------------------------------------------------- the answer format

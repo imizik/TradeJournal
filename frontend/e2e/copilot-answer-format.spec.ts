@@ -384,6 +384,42 @@ test("a reopened comparison puts the dated pair before the writer and keeps a se
   expect(text.indexOf("Interpretation unverified")).toBeGreaterThan(text.indexOf(prose));
 });
 
+test("a matching sample stays below the answer, with its own figures and a separate source warning after reopen", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const prose = "FENN outperformed BASK by 0.50 percentage points.";
+  const sample = "Sample at 2026-10-23T19:59:00Z (prior session) — FENN -1.50%, BASK -2.00% vs the previous close.";
+  const note = "Only part of this report was checked.";
+  const saved = record({ symbol: "FENN", transcript: [
+    { role: "user", content: "Compare the readings." },
+    { role: "assistant", content: prose + "\n\nEvidence note · Separate readings · " + sample + " · " + note
+      + "\n\n- “Delivery dates were provisional.”", claims: [
+        { record_id: NEW, line: 4, kind: "quoted", revision: 2, state: "unchanged", current_revision: 2 },
+      ] },
+  ] });
+  await lab(page, "/copilot-lab?investigation=" + INV, saved);
+  const here = conversation(page);
+  const summary = here.locator("summary").filter({ hasText: "Paired sample" });
+  const source = here.getByRole("complementary", { name: "Evidence note" });
+  await expect(here.getByText(prose, { exact: true })).toBeVisible();
+  await expect(here.getByRole("complementary", { name: "Separate readings" })).toHaveCount(0);
+  await expect(summary).toContainText("Oct 23, 3:59 PM ET (prior session)");
+  await expect(source).toContainText(note);
+  await expect(source.getByTestId("passage-source")).toContainText("revision 2");
+  expect((await here.innerText()).indexOf(prose)).toBeLessThan((await here.innerText()).indexOf("Paired sample"));
+  const figures = here.getByText("FENN -1.50%, BASK -2.00% vs the previous close.", { exact: true });
+  await expect(figures).toBeHidden();
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  await expect(figures).toBeVisible();
+  await summary.click();
+  await expect(figures).toBeHidden();
+  await expect(source.getByText(note)).toBeVisible();
+  await page.reload();
+  await expect(summary).toBeVisible();
+  await expect(figures).toBeHidden();
+  await expect(source.getByTestId("passage-source")).toContainText("revision 2");
+});
+
 test("two identical excerpts keep their distinct revision receipts next to the right lines", async ({ page }) => {
   const statement = "Reported backlog remains provisional.";
   const answer = "The two releases agree.\n\nI cannot confirm a final figure.\n\nEvidence note · Interpretation unverified."

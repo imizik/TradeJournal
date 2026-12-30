@@ -572,6 +572,7 @@ def market_section(symbol: str | None, reads: dict, label: str = "", *, cutoff: 
         current = bool(not regime.get("prior_session") and as_of and observed <= as_of and observed.date() == as_of.date())
         out["comparison_scope"] = {"etf": sector["etf"], "gap": sector.get("symbol_vs_sector_pct"),
                                    "observed": observed.isoformat(), "quoted": trade.isoformat() if trade else None,
+                                   "sample": f"{stamp}{prior}", "own_pct": sector["symbol_day_pct"], "peer_pct": sector["day_pct"],
                                    "current_session": current}
     if radar.get("state") == "ok":
         at = radar.get("as_of")

@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AUTO_WEEK_REVIEW_TITLE, answerParts, asOfText, evidenceWarning, verdictPending, copilotStatus, pickedModel, rememberModel, PROVIDER_CHANGED, createInvestigation, fromSaved, getInvestigation, getPractice, listInvestigations, saveOutcome, saveRating, streamTurn, toSaved, planOrigin, updateInvestigation, WHAT_CHANGED, visibleQuestion, IMAGE_PREFILL, MAX_IMAGES, imageUrl, spokenText, uploadImage,
+  AUTO_WEEK_REVIEW_TITLE, answerParts, asOfText, datedReadings, evidenceWarning, verdictPending, copilotStatus, pickedModel, rememberModel, PROVIDER_CHANGED, createInvestigation, fromSaved, getInvestigation, getPractice, listInvestigations, saveOutcome, saveRating, streamTurn, toSaved, planOrigin, updateInvestigation, WHAT_CHANGED, visibleQuestion, IMAGE_PREFILL, MAX_IMAGES, imageUrl, spokenText, uploadImage,
   type Compare, type CopilotStatus, type LinkOrigin, type Findings, type Investigation, type InvestigationSummary, type LabMessage, type LevelHistory, type Proposal, type ProposalOutcome, type Rating, type ToolEvent, type TradePlan, type TurnMetrics, type OptionCandidates, type DrawnPlan,
   appendMainExchange, mainPlanThread, openDailyMain, tradePlanLine, BRIEFING_TITLE, CONTEXT_MAX, historyAnswer, INTERRUPTED, type TurnSource,
 } from "@/lib/copilot";
@@ -182,10 +182,6 @@ function CompareBlock({ compare, onPushBack }: { compare: Compare; onPushBack?: 
 const EVIDENCE_NOTE = "\n\nEvidence note · ";
 const SEPARATE_READINGS = "Separate readings · ";
 
-function datedReadings(text: string) {
-  return text.replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g, stamp => asOfText(stamp));
-}
-
 function SnapshotNote({ text }: { text: string }) {
   return <aside aria-label="Separate readings" title={text} className="mb-2 break-words border-l-2 border-amber-500/60 pl-3 text-sm text-amber-800 dark:text-amber-200">{datedReadings(text)}</aside>;
 }
@@ -220,12 +216,25 @@ function Answer({ text, claims, original, onPushBack }: { text: string; claims?:
   const [snapshot, ...rest] = allNotes.startsWith(SEPARATE_READINGS)
     ? allNotes.slice(SEPARATE_READINGS.length).split(" · ") : ["", allNotes];
   const note = rest.join(" · ");
+  // Only the server's short, dated pair can fold. Keep old notes, source limitations and uncertain readings visible.
+  const sample = !original && snapshot.match(
+    /^Sample at (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)(?: \(prior session\))?) — ([A-Z0-9.-]+ [+-]\d+\.\d\d%, [A-Z0-9.-]+ [+-]\d+\.\d\d% vs the previous close\.)$/,
+  );
   // Pins count lines in the entire saved message. Never match repeated excerpts by their wording.
   const firstLine = body.split("\n").length + 2;
   return (
     <div className="space-y-3">
-      {snapshot && <SnapshotNote text={SEPARATE_READINGS + snapshot} />}
+      {snapshot && !sample && <SnapshotNote text={SEPARATE_READINGS + snapshot} />}
       {main}
+      {sample && (
+        <details className="group break-words text-xs text-muted-foreground">
+          <summary className="flex min-h-11 w-fit cursor-pointer list-none items-center gap-1.5 hover:text-foreground [&::-webkit-details-marker]:hidden">
+            <span aria-hidden className="group-open:rotate-90">▸</span>
+            Paired sample · {datedReadings(sample[1])}
+          </summary>
+          <p className="text-sm text-foreground/90">{sample[2]}</p>
+        </details>
+      )}
       {(note || passages.length > 0) && <aside aria-label="Evidence note" className="space-y-2 border-l-2 border-amber-500/60 pl-3 text-sm">
         {note && <p className="break-words text-amber-800 dark:text-amber-200">{note}</p>}
         {passages.map((line, i) => {

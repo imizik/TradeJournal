@@ -1,6 +1,7 @@
 """Desk-only scope and conflict checks for a dated pair and a separate zero quote."""
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -77,6 +78,20 @@ gave clean separate separates word words sentence sentences line lines
 """.split())
 
 
+def _figure(value: float) -> str:
+    """Only the displayed magnitude or its exact equivalent without trailing zeros."""
+    shown = f"{abs(value):.2f}"
+    return rf"(?:{re.escape(shown)}|{re.escape(shown.rstrip('0').rstrip('.'))})"
+
+
+def _move(value: float) -> str:
+    if not value:
+        return r"(?:0(?:\.00)?%|was unchanged|was flat)"
+    direction = (r"(?:(?:(?:was )?down|fell|dropped|declined|lost) |(?:was )?[-−])" if value < 0
+                 else r"(?:(?:(?:was )?up|rose|gained|climbed) |(?:was )?\+)")
+    return direction + _figure(value) + "%"
+
+
 @dataclass(frozen=True)
 class ReadingCheck:
     """Scope the observation and look for concrete conflicts. Silence here never certifies prose."""
@@ -87,8 +102,114 @@ class ReadingCheck:
     observed: datetime
     quoted: datetime | None
     question: str
+    sample: str
+    own_pct: float
+    peer_pct: float
     prior_questions: tuple[str, ...] = ()
     current_session: bool = False
+
+    @property
+    def _values(self) -> str:
+        return f"{self.symbol} {self.own_pct:+.2f}%, {self.etf} {self.peer_pct:+.2f}% vs the previous close."
+
+    def _dated_caution(self, body: str) -> str:
+        """A conversational prompt can miss the scope check. A reply quoting the exact sample
+        may still need a caution. Never substitute prose or infer a window from similar numbers.
+        """
+        if (len(body) > 1200 or self.earlier_scope or self._other_subject(self.question)
+                or _OTHER_WINDOW.search(self.question) or _OTHER_WINDOW.search(body)
+                or re.search(r"\b(?:volume|sales|revenue|margin|valuation|minutes?|hours?|week|absolute)\b",
+                             self.question + " " + body, re.I)
+                or re.search(r'["“”?]|\b(?:not|never|wrong|incorrect|claim|according|report|if|would|could)\b'
+                             r'|n[’\x27]t\b', body, re.I)):
+            return ""
+        own, peer = (rf"(?<![\w.-]){re.escape(code)}(?![\w-]|\.\w)" for code in (self.symbol, self.etf))
+        if not re.search(own, body) or not re.search(peer, body):
+            return ""
+        refs = _references(body)
+        if not refs or not refs <= _labels(self.observed) | _labels(self.quoted):
+            return ""
+
+        def stamped(at: datetime) -> bool:
+            date = rf"(?:{at:%b}|{at:%B}) {at.day}(?:,? {at.year})?"
+            return bool(re.search(rf"\b{date},? (?:at )?{at:%H:%M}\b(?![:+-]\d)", body, re.I))
+
+        if self.quoted and stamped(self.quoted) and _FLAT.search(body):
+            if re.search(rf"{own} (?:closed|finished|ended) (?:flat|unchanged|at 0%)", body, re.I):
+                return "This quote is not a closing record."
+            if re.search(rf"\balongside {peer} (?:at )?[+−-]?\d+(?:\.\d+)?%", body, re.I):
+                return f"The separate zero quote has no paired {self.etf} reading."
+        if not stamped(self.observed) or (self.quoted and stamped(self.quoted)):
+            return ""
+        if self.gap:
+            leader, other = (own, peer) if self.gap > 0 else (peer, own)
+            if re.search(rf"{other} (?:was )?(?:ahead of|led|beat) {leader}|{leader} (?:trailed|lagged) {other}", body, re.I):
+                return f"Check the direction at {self.sample} — {self._values}"
+        for code, value in ((own, self.own_pct), (peer, self.peer_pct)):
+            if value < 0 and re.search(rf"{code} (?:was|read|stood at|was at|at) \+?{_figure(value)}%", body, re.I):
+                return f"Check the sign at {self.sample} — {self._values}"
+        return ""
+
+    def _agrees_with_sample(self, denial: bool, statement: str) -> bool:
+        """A yes or no can endorse an unsupported premise even if the rest is correct."""
+        if self.gap is None:
+            return False
+        own, peer = re.escape(self.symbol), re.escape(self.etf)
+        direction = rf"Was {own} (?:actually )?(above|below) zero(?: at {self.observed:%H:%M})?\?"
+        if sign := re.fullmatch(direction, self.question, re.I):
+            correct = (sign[1].lower() == "above") == (self.own_pct > 0)
+            return correct != denial and bool(re.match(rf"{own} {_move(self.own_pct)}", statement))
+        # A single leg cannot establish relative performance. "Both" has a separate tie check below.
+        if not statement.startswith("Both ") and not all(
+                re.search(rf"\b{code}\b", statement) for code in (own, peer)):
+            return False
+        for subject, other, lead in ((rf"(?:{own}|It)", peer, self.gap), (peer, own, -self.gap)):
+            order = rf"(?:Did )?{subject} (?:(outperform(?:ed)?|beat|lead|led)|trail(?:ed)?|lag(?:ged)?)"
+            if match := re.fullmatch(rf"{order}(?: {other})?(?:, though| on the paired sample)?\?", self.question, re.I):
+                return (lead > 0 if match[1] else lead < 0) != denial
+        return False
+
+    def _restates_sample(self, body: str) -> bool:
+        """Allow a neutral source line only for complete statements built from the measured values.
+
+        Each number belongs to a named leg or a directed spread. A partial match, qualification
+        or extra assertion keeps the caution. No claim is certified by this presentation choice.
+        """
+        if (len(body) > 400 or self.gap is None or not math.isfinite(self.gap) or _FLAT.search(self.question)
+                # The published spread is rounded to three decimals by radar_backdrop.
+                or round(self.own_pct - self.peer_pct, 3) != round(self.gap, 3)
+                or _FINISH.search(_BASELINE.sub("", self.question))
+                or any(v and abs(v) < 0.005 for v in (self.own_pct, self.peer_pct, self.gap))):
+            return False
+        if body.startswith(("No. ", "Yes, ")):
+            denial = body.startswith("No. ")
+            body = body.partition(" ")[2]
+            if not self._agrees_with_sample(denial, body):
+                return False
+        by = rf" by {_figure(self.gap)} percentage points?"
+        shapes = []
+        if (not self.gap and self.own_pct == self.peer_pct
+                and set(re.findall(r"\b[A-Z][A-Z0-9.-]*\b", self.question)) == {self.symbol, self.etf}):
+            shapes.append(f"Both {_move(self.own_pct)}(?:, resulting in equal performance)?")
+        for x, y, first, other, ahead in (
+            (self.symbol, self.etf, self.own_pct, self.peer_pct, self.gap > 0),
+            (self.etf, self.symbol, self.peer_pct, self.own_pct, self.gap < 0),
+        ):
+            x, y = re.escape(x), re.escape(y)
+            mx, my = _move(first), _move(other)
+            shapes.extend((f"{x} {mx}", f"{x} {mx}(?:,|;| and|, and|, while) {y} {my}"))
+            if not self.gap:
+                shapes.append(f"(?:{x} matched {y}|{x} and {y} were tied)")
+                continue
+            verb = "(?:outperformed|beat|led|was ahead of)" if ahead else "(?:underperformed|trailed|lagged|was behind)"
+            doing = "(?:outperforming|beating|leading)" if ahead else "(?:underperforming|trailing|lagging)"
+            shapes.append(f"{x} {verb} {y}{by}")
+            shapes.append(f"{x} {mx}, {doing} {y}(?:, which {my},)?{by}")
+        clock, day = self.observed.strftime("%H:%M"), self.observed.strftime("%A")
+        when = rf"(?: in the paired sample)?(?: at (?:the |{day}['’]s )?{clock}(?: paired (?:observation|sample))?)?"
+        sentence = f"(?:At {clock}, )?(?:{'|'.join(shapes)}){when}"
+        parts = body.removesuffix(".").split(". ")
+        return len(parts) <= 3 and all(re.fullmatch(sentence, part) for part in parts)
 
     def _legs(self, words: str) -> list[re.Match]:
         return list(re.finditer(rf"\b(?P<own>{re.escape(self.symbol)}|it|stock|price|name)\b"
@@ -179,9 +300,8 @@ class ReadingCheck:
             period = "close"
         if (period and not self._other_subject(self.question) and self._plain(self.question, question=True)
                 and (self._applies(self.question) or self._applies(body))):
-            reason = ("A sampled pass cannot establish the closing result. Check a closing record for both symbols."
-                      if period == "close" else "The available pass cannot confirm the requested session. "
-                      "Check both symbols in that session.")
+            reason = ("This sample has no closing record." if period == "close"
+                      else "This sample cannot confirm the requested session.")
             return "", "Separate readings · " + reason
         if self.earlier_scope and self.conflicts(body):
             return "", (f"Separate readings · This pass does not cover the {self.earlier_scope} in your earlier question. "
@@ -193,8 +313,16 @@ class ReadingCheck:
                 # but never read the unverified join aloud or carry it as evidence.
                 return "", ("Separate readings · I cannot verify that these values cover the same time and measure. "
                             "The zero quote alone has no paired sector reading.")
-            return "", ""
-        return (self.text, "") if self.conflicts(body) else ("", self.note)
+            caution = self._dated_caution(body)
+            return "", "Separate readings · " + caution if caution else ""
+        if self.conflicts(body):
+            return self.text, ""
+        if self._restates_sample(body.strip()):
+            return "", f"Separate readings · Sample at {self.sample} — {self._values}"
+        if not (_FLAT.search(body) or _FLAT.search(self.question) or _FINISH.search(body)
+                or re.search(r"\bquotes?\b", body, re.I)):
+            return "", f"Separate readings · Compare only at {self.sample} — {self._values}"
+        return "", self.note
 
     def _uses_both_values(self, words: str) -> bool:
         own = rf"\b{re.escape(self.symbol)}\b\s+(?:(?:was|is|stands?|stood)\s+)?(?:at\s+)?0(?:\.0+)?%"
