@@ -537,7 +537,8 @@ def market_section(symbol: str | None, reads: dict, label: str = "", *, cutoff: 
             day = f"{_pct_text(mine.get('change_pct'))} on the day"
             if (paired and type(mine.get("change_pct")) in (float, int) and mine["change_pct"] == 0
                     and _pct_text(sector["symbol_day_pct"])[1:] != "0.00%"):
-                day = "separate quote shows zero day change. Closing move unconfirmed"
+                day = ("separate quote shows zero day change, with no paired sector return. "
+                       "From this quote alone the close and the whole session are unknown")
                 when = " (trade time unknown)"
                 if _observation(quote_at, cutoff):
                     when = f" at {quote_at}" if mine.get("trade_time") else f" fetched at {quote_at} (trade time unknown)"
@@ -553,10 +554,13 @@ def market_section(symbol: str | None, reads: dict, label: str = "", *, cutoff: 
             if paired:
                 if sector.get("symbol_vs_sector_pct") is not None:
                     line += f"; {symbol} {sector['symbol_vs_sector_pct']:+.2f} pts vs {sector['etf']}"
-                line += f"; {symbol} {_pct_text(sector['symbol_day_pct'])} on the same Radar pass"
+                line += f"; {symbol} {_pct_text(sector['symbol_day_pct'])} on the same Radar pass{prior}"
+                if comparison_note:
+                    line += (f". Keep the sign of {symbol}'s move separate from its performance relative to {sector['etf']}. "
+                             "These readings alone do not establish a cause.")
             else:
-                line += "; same-pass comparison unavailable"
-            lines.append(_line(line + prior, stamp, "Radar pass"))
+                line += "; same-pass comparison unavailable" + prior
+            lines.append(_line(line, stamp, "Radar pass"))
         elif sector.get("reason"):
             missing["sector"] = sector["reason"]
         line = _group_line(symbol, group) if group else None

@@ -42,6 +42,39 @@ def _references(words: str) -> set[str]:
     return {re.sub(r"\s+(?=[ap]m$)", "", match[0].lower().replace(".", "")) for match in _WHEN.finditer(words)}
 
 
+def _stamp(at: datetime) -> str:
+    return (rf"(?:(?:{at:%a}|{at:%A}),? )?(?:{at:%b}|{at:%B}) {at.day}(?:,? {at.year})?"
+            rf",? (?:at )?{at:%H:%M}(?: ET)?")
+
+
+def _clocks(text: str) -> str:
+    # Only normalize dotted meridiems for the advisory path. They split sentences otherwise.
+    return re.sub(r"\b(\d{1,2}:\d\d)\s*([ap])\.m\.", r"\1\2m", text, flags=re.I)
+
+
+# A quoted, denied or hypothetical proposition is not the writer's assertion.
+_QUALIFIED = re.compile(
+    r"[?\"“”‘\x60]|(?<!\w)'|\b(?:if|possibly|might|could|would|may(?! \d)|likely|perhaps|hypothes\w+|suggests?|"
+    r"unconfirmed|unsupported|uncertain|unknown|unclear|incorrect|false|wrong|mistake|error|draft|wrote|written|"
+    r"claims?|reported|according|said|alleged|suppose|assum\w*|whether|cannot|not|never|no evidence|no proof)\b|n['’]t\b", re.I)
+_ANOTHER_MEASURE = re.compile(
+    r"\b(?:(?:since|from|against|versus|relative to|compared (?:with|to)|at) (?:the |its |\w+['’]s )?"
+    r"(?:open|opening|low|high|noon)|"
+    r"prices?(?! (?:change|move|return))|revenue|volume|earnings|margin|orders|fees?|sales|profit(?!-)|"
+    r"valuation|dollars?|shipments?|"
+    r"minutes?|hour|weeks?|months?|years?|(?:over|in|for|past|last) (?!the )\w+ (?:hours|days)|"
+    r"BST|CET|PST|CST|PDT|CDT|IST|JST|earlier|previously|previous (?:value|sample|reading))\b", re.I)
+_SPAN = re.compile(
+    r"\b(?:(?:stayed|remained|held|kept) (?:flat|unchanged|that lead|the lead|its lead) (?:over|for|in|through\w*)|"
+    r"(?:no change|flat|unchanged|led|ahead|behind) (?:for |over |throughout )?(?:the )?(?:whole |full |entire )"
+    r"(?:day|session)|confirm\w* no change for the session|all day|throughout the session|from start to finish|"
+    r"ended the day)\b", re.I)
+_CAUSE = re.compile(
+    r"\b(?:because(?: of)?|due to|driven by|thanks to|attributable to|caused by)\b.{0,55}"
+    r"\b(?:pressure|demand|buyers?|sellers?|traders?|buying|selling|sentiment|news|outage)\b|"
+    r"\b(?:demand|buyers?|sellers?|traders?|buying|selling|sentiment)\b.{0,42}\b(?:drove|driving|caused)\b", re.I)
+
+
 _POINT_WORDS = {word: str(n) for n, word in enumerate("zero one two three four five six seven eight nine ten".split())}
 _POINTS = re.compile(r"(?<![\w.])([+-]?\d+(?:\.\d+)?|" + "|".join(_POINT_WORDS)
                      + r")[ -](?:percentage[ -])?(?:points?|pts?|pp)\b", re.I)
@@ -126,20 +159,16 @@ class ReadingCheck:
             return ""
         own, peer = (rf"(?<![\w.-]){re.escape(code)}(?![\w-]|\.\w)" for code in (self.symbol, self.etf))
 
-        def stamp(at: datetime) -> str:
-            return (rf"(?:(?:{at:%a}|{at:%A}),? )?(?:{at:%b}|{at:%B}) {at.day}(?:,? {at.year})?"
-                    rf",? (?:at )?{at:%H:%M}(?: ET)?")
-
         value = r"[+−-]?\d+(?:\.\d+)?%"
         if self.quoted:
-            quote = stamp(self.quoted)
+            quote = _stamp(self.quoted)
             close = rf"{own} (?:closed|finished|ended) (?:flat|unchanged)(?: at 0(?:\.0+)?%)?"
             if re.fullmatch(rf"At {quote},? {close} with no {peer} (?:quote|reading)\.?", body, re.I):
                 return "This quote is not a closing record."
             zero = rf"{own} (?:was )?(?:at )?0(?:\.0+)?% (?:on|at|as of) {quote}"
             if re.fullmatch(rf"{zero},? alongside {peer} (?:at )?{value}\.?", body, re.I):
                 return f"The separate zero quote has no paired {self.etf} reading."
-        when = stamp(self.observed)
+        when = _stamp(self.observed)
         lead = (rf"(?:(?:at|as of|in the) {when}(?: paired (?:snapshot|reading))?,? "
                 rf"|the {when} (?:reading|snapshot) (?:shows|showed) )")
         verb = r"(?:was|read|stood at|was at|at)"
@@ -164,6 +193,164 @@ class ReadingCheck:
         for code, pct in ((own, self.own_pct), (peer, self.peer_pct)):
             if pct < 0 and re.search(rf"{code} {verb} \+?{_figure(pct)}%", body, re.I):
                 return f"Check the sign at {self.sample} — {self._values}"
+        return ""
+
+    @property
+    def _lead(self) -> str:
+        """Use the published gap, at its stated precision, only when the two legs agree."""
+        if (not self.gap or not math.isfinite(self.gap) or abs(self.gap) < 0.005
+                or round(self.own_pct - self.peer_pct, 3) != round(self.gap, 3)):
+            return ""
+        leader, other = (self.symbol, self.etf) if self.gap > 0 else (self.etf, self.symbol)
+        unit = "point" if abs(self.gap) == 1 else "points"
+        return f"{leader} led {other} by {abs(self.gap):.2f} percentage {unit}."
+
+    def _gap_check(self, claim: str, own: str, peer: str, at_pair: bool) -> tuple[str, str]:
+        """Bind the subject, direction and units before comparing at the writer's precision."""
+        ask = re.sub(r"\b(?:big|large|early)\b", " ", self.question, flags=re.I)
+        if (not self._lead or not self._plain(claim) or len(_POINTS.findall(claim)) != 1
+                or not self._plain(ask, question=True) or self._missing_period(ask)
+                or (at_pair and not self._covers(ask))):
+            return "", ""
+        for x, y, sign in ((own, peer, 1), (peer, own, -1)):
+            gap = re.search(rf"{x} (led|trailed|was ahead of|was behind) {y} by "
+                            r"(\d+(?:\.\d+)?) percentage points?\b", claim, re.I)
+            if not gap:
+                continue
+            stated = Decimal(gap[2])
+            signed = stated * sign * (1 if gap[1].lower() in ("led", "was ahead of") else -1)
+            if at_pair:
+                tolerance = Decimal("0.5").scaleb(stated.as_tuple().exponent)
+                if abs(signed - Decimal(str(self.gap))) <= tolerance:
+                    break
+                # The reply can disprove its own arithmetic. Require both signed operands,
+                # one explicit spread and one recorded instant, with no other conclusion.
+                operands = ((own, self.own_pct), (peer, self.peer_pct))
+                shown = [Decimal(f"{v:.2f}") for _, v in operands]
+                if (self._applies(self.question)
+                        and not _FINISH.search(_BASELINE.sub("", claim))
+                        and claim.count("%") == 2 and abs(signed - (shown[0] - shown[1])) > tolerance
+                        and all(re.search(rf"{code} (?:at |was )?{re.escape(f'{v:+.2f}')}%", claim)
+                                for code, v in operands)):
+                    return self.text, ""
+                return "", f"Check the gap at {self.sample}. {self._lead} {self._values}"
+            elif self.quoted and self.quoted > self.observed and signed == -Decimal(str(self.peer_pct)):
+                return "", f"The {self.quoted.isoformat()} quote has no paired {self.etf} reading. At {self.sample}, {self._lead}"
+        return "", ""
+
+    def _timeline(self, body: str, own: str, peer: str) -> str:
+        """The current question can supply a pronoun's subject or a date for a reference.
+        It cannot supply missing operands for a correction.
+        """
+        words = _clocks(self.question) + " " + body
+        if (not self.quoted or not self._lead or _OTHER_WINDOW.search(body) or _ANOTHER_MEASURE.search(body)
+                or not re.search(own, words) or not _FLAT.search(words)):
+            return ""
+        refs = _references(words)
+        pair, quote = _labels(self.observed), _labels(self.quoted)
+        # Two observations on the same day need a distinguishing clock. A year or
+        # a day part cannot identify the quote. Never use the time it was fetched.
+        dated = refs - {"morning", "afternoon", str(self.observed.year), str(self.quoted.year)}
+        if refs - pair - quote or not dated & (quote - pair):
+            return ""
+        # Either the pair has its own date and named peer or a nonzero leg recurs.
+        measured = any(re.search(rf"(?<![\w.]){_figure(v)}%", words)
+                       for v in (self.own_pct, self.peer_pct) if abs(v) >= 0.005)
+        if not measured and not (dated & (pair - quote) and re.search(peer, words)):
+            return ""
+        return (f"Pair at {self.sample} — {self._lead} Quote at {self.quoted.isoformat()} — "
+                f"{self.symbol} 0%, no paired {self.etf} reading. {self._values} "
+                "Two snapshots alone cannot establish the path, close or cause.")
+
+    def _timed_check(self, body: str, *, show_timeline: bool) -> tuple[str, str]:
+        """Bind claims within one sentence. Only a self-contradictory calculation can replace prose here."""
+        if (len(body) > 2000 or self.earlier_scope or self._other_subject(self.question)
+                or _OTHER_WINDOW.search(self.question) or _ANOTHER_MEASURE.search(self.question)):
+            return "", ""
+        paired, solo = _labels(self.observed), _labels(self.quoted)
+        if _references(_clocks(self.question)) - paired - solo:
+            return "", ""
+        body = _clocks(body)
+        named = set(re.findall(r"\b[A-Z][A-Z0-9]*(?:[.-][A-Z0-9]+)*\b", self.question + " " + body))
+        if named - {self.symbol, self.etf, "AM", "PM", "ET", "ETF", "VS", "I"}:
+            return "", ""
+        own, peer = (rf"(?<![\w.-]){re.escape(code)}(?![\w-]|\.\w)" for code in (self.symbol, self.etf))
+        for claim in re.split(r"(?<!\bvs\.)(?<=[.!?])\s+|[;\n]", body.strip(), flags=re.I):
+            if (len(claim) > 520 or _OTHER_WINDOW.search(claim) or _ANOTHER_MEASURE.search(claim)
+                    or self._other_subject(claim)
+                    or not (re.search(own, claim) or re.search(peer, claim))):
+                continue
+            refs = _references(claim)
+            if not refs or refs - paired - solo:
+                continue
+            # A shared weekday, year or clock alone does not distinguish two observations.
+            clock = any(":" in ref for ref in refs)
+            at_pair = clock and refs <= paired and bool(refs - solo)
+            at_quote = clock and refs <= solo and bool(refs - paired)
+            if at_pair and _ORDER.search(claim) and re.search(peer, claim):
+                denial = r"(?:fall|drop|decline|lose ground)" if self.own_pct < 0 else r"(?:rise|gain|gain ground|go up)"
+                denied = rf"{own} did not {denial} (?:{_BASELINE.pattern}|in absolute terms)"
+                if re.search(denied, claim) and not _QUALIFIED.search(re.sub(denied, "", claim)):
+                    return "", f"At {self.sample} — {self._values} {self._lead}".strip()
+            if _QUALIFIED.search(claim):
+                continue
+            if (at_pair or at_quote) and claim == body.strip():
+                checked, limit = self._gap_check(claim, own, peer, at_pair)
+                if checked or limit:
+                    return checked, limit
+            if self.quoted and self.quoted != self.observed:
+                if limit := self._quote_limit(claim, own, peer, at_quote):
+                    return "", limit
+            if clock and re.search(own, claim) and ("%" in claim or "zero change" in claim) and _CAUSE.search(claim):
+                return "", "These timed readings show changes. They cannot establish what caused them."
+            if at_pair and (limit := self._pair_limit(claim, own, peer)):
+                return "", limit
+        return "", self._timeline(body, own, peer) if show_timeline else ""
+
+    def _pair_limit(self, claim: str, own: str, peer: str) -> str:
+        if "%" in claim and _SPAN.search(claim):
+            return f"The sample at {self.sample} cannot establish the close or the whole session."
+        # A matching magnitude is not identity. Require the previous-close baseline here.
+        baseline = r"(?:prior|previous) close\b"
+        if not re.search(baseline, claim, re.I):
+            return ""
+        for code, pct in ((own, self.own_pct), (peer, self.peer_pct)):
+            if abs(pct) < 0.005:
+                continue
+            move = rf"{code} (?:(?:was|is|at|showed|stood at) )?"
+            wrong = r"(?:minus |down |[−-])" if pct > 0 else r"(?:plus |up |\+)"
+            side = "below" if pct > 0 else "above"
+            local = rf"\d+(?:\.\d+)?% {side} (?:its )?(?:own )?{baseline}"
+            signed = rf"{wrong}{_figure(pct)}%(?:, [^,]{{1,24}},)? {_BASELINE.pattern}"
+            if re.search(rf"{move}(?:{signed}|{local})", claim, re.I):
+                return f"Check the sign at {self.sample} — {self._values}"
+            if re.search(rf"{move}(?:0(?:\.0+)?%|zero change\b) {_BASELINE.pattern}", claim, re.I):
+                return f"Check the timestamp at {self.sample} — {self._values}"
+        return ""
+
+    def _quote_limit(self, claim: str, own: str, peer: str, at_quote: bool) -> str:
+        """With two dates in one sentence, require a direct link to the quote's own timestamp."""
+        assert self.quoted
+        at = _stamp(self.quoted)
+        zero = r"0(?:\.0+)?(?: ?%| percent)"
+        quote = rf"{own}(?:['’]s)? (?:is |was )?(?:flat )?(?:at )?{zero}(?: (?:quote|reading))?"
+        close = rf"{own} (?:closed|finished|ended|settled) (?:flat|unchanged|at {zero})(?: at {zero})?"
+        shown = f"The {self.quoted.isoformat()} quote shows {self.symbol} at 0%."
+        if re.search(rf"{close} (?:as of|on|at) {at}\b|{at} (?:confirms?|proves?|shows?) (?:that )?{close}\b", claim, re.I):
+            return f"{shown} It cannot establish a flat close."
+        join = rf"(?:alongside|with|while|and|against) {peer}(?:['’]s)? (?:was |at )?[+−-]?\d+(?:\.\d+)?%"
+        if (re.search(rf"{quote} (?:came )?(?:as of|on|at|from) {at},? (?:came )?{join}", claim, re.I)
+                or (at_quote and re.search(own, claim) and re.search(join, claim, re.I))):
+            return f"{shown} There is no paired {self.etf} reading."
+        if (at_quote and re.search(r"\b(?:quote|reading|record|day change|previous close)\b", claim, re.I)
+                and re.search(rf"{own} (?:was |is |at )?(?:up |down |plus |minus |[+−-]){_figure(self.own_pct)}%", claim, re.I)):
+            return f"Check the timestamp. {shown}"
+        if not at_quote and self.quoted.date() != self.observed.date():
+            date = rf"\b(?:{self.quoted:%b}|{self.quoted:%B}) {self.quoted.day}\b"
+            at_quote = bool(re.search(date, claim, re.I) and _references(claim) <= _labels(self.quoted))
+        if at_quote and re.search(own, claim) and re.search(rf"{zero}|zero change", claim, re.I):
+            if re.search(close, claim, re.I) or _SPAN.search(claim):
+                return f"{shown} One reading cannot establish the close or the whole session."
         return ""
 
     def _agrees_with_sample(self, denial: bool, statement: str) -> bool:
@@ -305,7 +492,7 @@ class ReadingCheck:
     def relevant(self, body: str) -> bool:
         return self.in_scope and self._covers(body) and (self.asked or self._applies(body))
 
-    def resolve(self, body: str) -> tuple[str, str]:
+    def resolve(self, body: str, *, other_evidence: bool = False) -> tuple[str, str]:
         """Return the checked answer or a separate qualification. A time mismatch cannot refute a claim."""
         period = self._missing_period(self.question) or self._missing_period(body)
         # An unqualified spread in a reply inherits a closing question's endpoint.
@@ -322,17 +509,24 @@ class ReadingCheck:
         if self.earlier_scope and self.conflicts(body):
             return "", (f"Separate readings · This pass does not cover the {self.earlier_scope} in your earlier question. "
                         "Check a source for that comparison.")
-        if not self.relevant(body):
+        related = self.relevant(body)
+        if related and self.conflicts(body):
+            return self.text, ""
+        if not related:
             if (not self._other_subject(self.question) and self._covers(self.question)
                     and self._uses_both_values(body) and self.conflicts(body)):
                 # A pair of numbers alone doesn't identify a measure. Preserve the wording,
                 # but never read the unverified join aloud or carry it as evidence.
                 return "", ("Separate readings · I cannot verify that these values cover the same time and measure. "
                             "The zero quote alone has no paired sector reading.")
-            caution = self._dated_caution(body)
-            return "", "Separate readings · " + caution if caution else ""
-        if self.conflicts(body):
-            return self.text, ""
+            if caution := self._dated_caution(body):
+                return "", "Separate readings · " + caution
+        if not other_evidence:
+            checked, note = self._timed_check(body, show_timeline=not related)
+            if checked or note:
+                return checked, "Separate readings · " + note if note else ""
+        if not related:
+            return "", ""
         if self._restates_sample(body.strip()):
             return "", f"Separate readings · Sample at {self.sample} — {self._values}"
         if not (_FLAT.search(body) or _FLAT.search(self.question) or _FINISH.search(body)

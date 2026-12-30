@@ -183,6 +183,27 @@ const EVIDENCE_NOTE = "\n\nEvidence note · ";
 const SEPARATE_READINGS = "Separate readings · ";
 
 function SnapshotNote({ text }: { text: string }) {
+  // A two-clock reference makes no judgment about the writer's claim. An older or
+  // incomplete note must remain fully visible, including any separate caveat.
+  const pair = text.slice(SEPARATE_READINGS.length).match(
+    /^Pair at (\d{4}-\S+(?: \(prior session\))?) — ([A-Z0-9.-]+ led [A-Z0-9.-]+ by \d+\.\d\d percentage points?)\. Quote at (\d{4}-\S+) — ([A-Z0-9.-]+ 0%, no paired [A-Z0-9.-]+ reading)\. ([A-Z0-9.-]+ [+-]\d+\.\d\d%, [A-Z0-9.-]+ [+-]\d+\.\d\d% vs the previous close\.) (Two snapshots alone cannot establish the path, close or cause\.)$/,
+  );
+  if (pair) return (<>
+    <details aria-label="Timed readings" className="group mb-2 rounded-lg border border-border/70 bg-muted/30 px-3 text-xs leading-relaxed">
+      <summary className="flex min-h-11 cursor-pointer list-none items-start gap-2 py-2 [&::-webkit-details-marker]:hidden">
+        <span aria-hidden className="text-muted-foreground group-open:rotate-90">▸</span>
+        <span className="min-w-0 grow space-y-1.5 break-words">
+          {[1, 3].map(i => <span className="block" key={i}>
+            <span className="block text-muted-foreground tabular-nums" title={pair[i]}>{datedReadings(pair[i])}</span>
+            <span className="font-medium">{pair[i + 1]}</span>
+          </span>)}
+          <span className="block text-muted-foreground">{pair[6]}</span>
+        </span>
+      </summary>
+      <p className="border-t border-border/70 py-2 text-muted-foreground">{pair[5]}</p>
+    </details>
+    <p className="mb-1 text-xs font-medium text-muted-foreground">Unverified interpretation</p>
+  </>);
   return <aside aria-label="Separate readings" title={text} className="mb-2 break-words border-l-2 border-amber-500/60 pl-3 text-sm text-amber-800 dark:text-amber-200">{datedReadings(text)}</aside>;
 }
 

@@ -2364,7 +2364,10 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                         pins = []
                         if (tail := draft.feed("", end=True)) and not check:
                             yield {"type": "draft", "delta": tail}
-                        checked, note = check.resolve(draft.text) if check else ("", "")
+                        # A tool, attachment or carried source may supply the missing fact. A
+                        # writer's SOURCE line by itself is not evidence.
+                        other_evidence = bool(first or ran_all or searched or lookups or images or earlier)
+                        checked, note = check.resolve(draft.text, other_evidence=other_evidence) if check else ("", "")
                         answer = copilot_sources.finish(draft, lookups, symbol, pins, gap=gap,
                                                         question=turn["question"], checked=checked, comparison_note=note)
                         if receipt_id and pins and symbol and not images:

@@ -420,6 +420,40 @@ test("a matching sample stays below the answer, with its own figures and a separ
   await expect(source.getByTestId("passage-source")).toContainText("revision 2");
 });
 
+test("two clocks expose the missing comparison without certifying the interpretation or hiding source limits", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const prose = "The lead changed hands.";
+  const pair = "Pair at 2026-11-16T18:46:00Z — RILL led MESA by 0.70 percentage points. "
+    + "Quote at 2026-11-16T15:18:00-05:00 — RILL 0%, no paired MESA reading. "
+    + "RILL +1.70%, MESA +1.00% vs the previous close. Two snapshots alone cannot establish the path, close or cause.";
+  const saved = record({ symbol: "RILL", transcript: [
+    { role: "user", content: "Did they switch places?" },
+    { role: "assistant", content: prose + "\n\nEvidence note · Separate readings · " + pair + " · An earlier report was incomplete." },
+  ] });
+  await lab(page, "/copilot-lab?investigation=" + INV, saved);
+  const here = conversation(page);
+  const panel = here.getByRole("group", { name: "Timed readings" });
+  const summary = panel.locator("summary");
+  await expect(summary).toContainText("Nov 16, 1:46 PM ET");
+  await expect(summary).toContainText("RILL led MESA by 0.70 percentage points");
+  await expect(summary).toContainText("Nov 16, 3:18 PM ET");
+  await expect(summary).toContainText("no paired MESA reading");
+  await expect(summary).toContainText("cannot establish");
+  const visible = await here.innerText();
+  expect(visible.indexOf("Unverified interpretation")).toBeGreaterThan(visible.indexOf("no paired MESA"));
+  expect(visible.indexOf(prose)).toBeGreaterThan(visible.indexOf("Unverified interpretation"));
+  await expect(here.getByRole("complementary", { name: "Evidence note" })).toContainText("An earlier report was incomplete.");
+  const legs = panel.getByText(/RILL \+1\.70%/);
+  await expect(legs).toBeHidden();
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  await expect(legs).toBeVisible();
+  await page.reload();
+  await expect(summary).toBeVisible();
+  await expect(legs).toBeHidden();
+  expect(await here.evaluate(e => e.scrollWidth <= e.clientWidth)).toBeTruthy();
+});
+
 test("two identical excerpts keep their distinct revision receipts next to the right lines", async ({ page }) => {
   const statement = "Reported backlog remains provisional.";
   const answer = "The two releases agree.\n\nI cannot confirm a final figure.\n\nEvidence note · Interpretation unverified."
