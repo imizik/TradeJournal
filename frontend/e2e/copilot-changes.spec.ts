@@ -34,7 +34,7 @@ const TURN = [
 ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
 async function lab(page: Page, url = "/copilot-lab?view=briefing") {
-  const chats: { messages: { role: string; content: string }[] }[] = [];
+  const chats: { investigation_id?: string; messages: { role: string; content: string }[] }[] = [];
   await page.route("**/copilot/status", (route) => route.fulfill({ json: ON }));
   await page.route("**/copilot/desk/threads", (route) => route.fulfill({ json: DESK }));
   await page.route("**/copilot/investigations?*", (route) => route.fulfill({ json: { investigations: [record] } }));
@@ -64,7 +64,9 @@ test("a reopened investigation's What changed since I looked? runs one turn with
   expect(chats).toHaveLength(1);
   const sent = chats[0].messages;
   expect(sent.slice(0, 2)).toEqual(record.transcript); // the saved conversation goes with it
-  expect(sent.at(-1)).toEqual({ role: "user", content: expect.stringMatching(new RegExp(`^What changed\\? Use get_investigation_changes for investigation ${INV}`)) });
+  expect(chats[0].investigation_id).toBe(INV);
+  expect(sent.at(-1)).toEqual({ role: "user", content: "What changed?" });
+  await expect(page.getByRole("region", {name: "Conversation"})).not.toContainText("get_investigation_changes");
   // The answer's one source, folded; opening it names the source and its kind.
   const sources = page.getByTestId("copilot-sources").last();
   await expect(sources.locator("summary")).toHaveText(/^Sources · 1\b/);
@@ -75,10 +77,26 @@ test("a reopened investigation's What changed since I looked? runs one turn with
 test("opened from an alert's link, What changed? waits in the message box, unsent", async ({ page }) => {
   const chats = await lab(page, `/copilot-lab?investigation=${INV}`);
   await expect(page.getByText("Not yet: it lags CRWV.")).toBeVisible();
-  await expect(page.getByLabel("Message")).toHaveValue(new RegExp(`^What changed\\? Use get_investigation_changes for investigation ${INV}`));
+  await expect(page.getByLabel("Message")).toHaveValue("What changed?");
   await page.waitForTimeout(300);
   expect(chats).toEqual([]);
   await page.getByRole("button", { name: "Send" }).click();
   await expect(page.getByText(ANSWER)).toBeVisible();
   expect(chats).toHaveLength(1);
+  expect(chats[0].investigation_id).toBe(INV);
+  expect(chats[0].messages.at(-1)).toEqual({role: "user", content: "What changed?"});
+});
+
+test("saved alert links keep the headline and an edited question is sent as written", async ({ page }) => {
+  const link = 'New since my thesis: "Revised count". What changed? Use get_investigation_changes for investigation ' + INV + ' and say whether it still holds.';
+  const chats = await lab(page, "/copilot-lab?investigation=" + INV + "&context=" + encodeURIComponent(link));
+  const editor = page.getByLabel("Message", {exact:true});
+  await expect(editor).toHaveValue('New since my thesis: "Revised count". What changed? Does it still hold?');
+  expect(chats).toEqual([]);
+  await editor.fill("What did the earlier report say?");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByText(ANSWER)).toBeVisible();
+  expect(chats).toHaveLength(1);
+  expect(chats[0].investigation_id).toBe(INV);
+  expect(chats[0].messages.at(-1)).toEqual({role: "user", content: "What did the earlier report say?"});
 });

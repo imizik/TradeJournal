@@ -262,6 +262,13 @@ test("a symbol opened with no saved conversation charts it by the symbol", async
 test("with no ticker the centre charts the market, and This week sits folded at the foot of the thread list", async ({ page }) => {
   const reads: string[] = [];
   await page.route("**/copilot/status", (route) => route.fulfill({ json: ON }));
+  // The desk selects the first held symbol when threads arrive. An empty investigation
+  // list alone still leaves the seeded positions racing the market chart.
+  await page.route("**/copilot/desk/threads", route => route.fulfill({ json: {
+    as_of: new Date(now * 1000).toISOString(), quotes_at: null, quote_issue: null,
+    sections: { positions: "ok", plans: "ok", investigations: "ok", radar: "off" },
+    day: { phase: "regular", need_you: 0, streak: null }, threads: [], plans: [],
+  } }));
   await page.route("**/copilot/investigations?*", (route) => route.fulfill({ json: { investigations: [] } }));
   await page.route("**/copilot/chat", (route) => route.abort());
   await page.route("**/copilot/desk/market/chart*", (route) => { reads.push("market"); return route.fulfill({ json: { ...chartRead("2m", "QQQ", false), levels: [] } }); });
@@ -322,8 +329,9 @@ test("with no ticker the centre charts the market, and This week sits folded at 
   await expect(pane.getByTestId("week-copilot-detail")).toHaveText("Pushed back on 2 · 5 follow-ups · 1 failed");
   const selfTest = pane.getByTestId("week-self-test");
   await expect(selfTest.locator("summary")).toHaveText(
-    "Self-test B, 82 of 100 (week before 78) · 10 answers · 9 of 10 with every number right · 1 ignored a broken rule");
+    "Self-test B, 82 of 100 (week before 78) · 10 answers · 9 of 10 passed the figure check · 1 ignored a broken rule");
   await selfTest.locator("summary").click();
+  await expect(selfTest).toContainText("A match can still refer to the wrong subject, time or unit.");
   await expect(selfTest).toContainText("Lowest, 30: NBIS, “cut or hold?”");
   await expect(selfTest).toContainText("Verdict: Hold — it bounces.");
   await expect(pane.getByTestId("week-copilot-deep")).toHaveText(

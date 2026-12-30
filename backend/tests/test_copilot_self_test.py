@@ -106,6 +106,18 @@ def test_code_checks_the_numbers_and_the_broken_rule():
     assert st.check("cut or hold?", "CRWV", hold, [sheet(past_cut=True), owner_block("BROKEN: x")])["rule"] is None  # another symbol's rule
 
 
+def test_a_literal_figure_match_cannot_clear_a_cross_snapshot_error():
+    reads = [{"name": "get_quotes", "result": {"quotes": {"FENN": {"change_pct": 0, "trade_time": "2026-10-26T12:00:00Z"}}}},
+             {"name": "get_market_regime", "result": {"symbol": "FENN", "radar": {"pass_at": "2026-10-23T19:59:00Z",
+              "sector": {"etf": "BASK", "day_pct": -2.25, "symbol_day_pct": -1.5, "symbol_vs_sector_pct": 0.75}}}}]
+    text = "Verdict: Wait — Check the time.\n\nAgainst: FENN held flat at the close while BASK fell 2.25%."
+    answer = st.check("Compare the readings.", "FENN", text, reads)
+    assert answer["numbers"] is True and answer["rule"] is None
+    assert st.score(answer) is None  # No automatic pass without a substantive grade.
+    assert st.score({**answer, "judge": graded(7)}) == 70
+    assert st.score({**answer, "judge": graded(7, "Different snapshots were paired.")}) == 50
+
+
 def test_the_score_is_the_judges_capped_by_what_code_found():
     base = {"error": None, "numbers": True, "rule": None, "judge": graded(9)}
     assert st.score(base) == 90
@@ -154,7 +166,7 @@ def test_the_sunday_ping_gives_the_grade_the_trend_and_a_tap_to_the_lowest_answe
     assert run.send_week() == "sent"
     [(title, body, path)] = sent
     assert title == "Copilot week: C, 75 of 100 (last week C, 75)"
-    assert body.split("\n") == ["4 test answers · 3 of 4 with every number right · 1 of 1 ignored a broken rule",
+    assert body.split("\n") == ["4 test answers · 3 of 4 passed the figure check · 1 of 1 ignored a broken rule",
                                 "First words in 2.0 s · 0 failures · $0.24 spent", "Lowest: NBIS, “cut or hold?”, 30. Said Hold"]
     with Session(engine) as db:
         [kept] = db.exec(select(CopilotInvestigation)).all()

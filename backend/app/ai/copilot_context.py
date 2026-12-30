@@ -49,9 +49,10 @@ import re
 import time
 from contextlib import nullcontext
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from app.ai import copilot_book
-from app.ai.copilot_answer import ANSWER_SHAPE
+from app.ai.copilot_answer import without_shape
 
 log = logging.getLogger(__name__)
 
@@ -482,22 +483,42 @@ def market_section(symbol: str | None, reads: dict, label: str = "") -> dict:
         source = "quotes" if q.get("SPY") or q.get("QQQ") else "Radar pass"
         lines.append(_line("day change " + " · ".join(parts), quotes.get("fetched_at") if source == "quotes" else
                            (regime.get("radar") or {}).get("pass_at"), source + (", VIX index quote" if vix.get("state") == "ok" else "")))
+    comparison_note = None
     if symbol:
         mine = q.get(symbol)
+        backdrop = regime.get("radar") or {}
+        sector = backdrop.get("sector") or {}
+        if sector and (regime.get("symbol") != symbol or backdrop.get("state") != "ok"
+                       or regime.get("issue") or backdrop.get("issue") or sector.get("issue")):
+            sector = {"reason": "No Radar pass for this symbol."}
+        stamp = backdrop.get("pass_at")
+        paired = (sector.get("state") == "ok" and stamp and sector.get("day_pct") is not None
+                  and sector.get("symbol_day_pct") is not None)
+        prior = " (prior session)" if regime.get("prior_session") else ""
         if mine and mine.get("last") is not None:
-            lines.append(_line(f"{symbol} last {mine['last']}, {_pct_text(mine.get('change_pct'))} on the day",
-                               mine.get("trade_time") or quotes.get("fetched_at"), quotes.get("source_note") or "quote"))
+            quote_at = mine.get("trade_time") or quotes.get("fetched_at")
+            day = f"{_pct_text(mine.get('change_pct'))} on the day"
+            if paired and mine.get("change_pct") == 0 and _pct_text(sector["symbol_day_pct"])[1:] != "0.00%":
+                day = "separate quote shows zero day change. Closing move unconfirmed"
+                when = f" at {quote_at}" if mine.get("trade_time") else f" fetched at {quote_at}" if quote_at else " (time unavailable)"
+                comparison_note = (f"Separate readings · Radar at {stamp}{prior} recorded "
+                                   f"{symbol} {_pct_text(sector['symbol_day_pct'])} and {sector['etf']} {_pct_text(sector['day_pct'])}. "
+                                   f"The 0% quote{when} does not establish a flat close.")
+            lines.append(_line(f"{symbol} last {mine['last']}, {day}", quote_at, quotes.get("source_note") or "quote"))
         elif quotes and "quotes" not in missing:
             missing.setdefault("quote", f"no quote for {symbol}")
         ext = _extended_line(symbol, quotes.get("extended")) or _extended_line(symbol, regime.get("extended"))
         if ext:
             lines.append(ext)
-        sector = (regime.get("radar") or {}).get("sector") or {}
         if sector.get("state") == "ok":
-            lines.append(_line(f"sector {sector['etf']} {_pct_text(sector.get('day_pct'))}; {symbol} "
-                               f"{sector.get('symbol_vs_sector_pct'):+.2f} pts vs {sector['etf']}" if sector.get("symbol_vs_sector_pct") is not None
-                               else f"sector {sector['etf']} {_pct_text(sector.get('day_pct'))}",
-                               (regime.get("radar") or {}).get("pass_at"), "Radar pass"))
+            line = f"sector {sector['etf']} {_pct_text(sector.get('day_pct'))}"
+            if paired:
+                if sector.get("symbol_vs_sector_pct") is not None:
+                    line += f"; {symbol} {sector['symbol_vs_sector_pct']:+.2f} pts vs {sector['etf']}"
+                line += f"; {symbol} {_pct_text(sector['symbol_day_pct'])} on the same Radar pass"
+            else:
+                line += "; same-pass comparison unavailable"
+            lines.append(_line(line + prior, stamp, "Radar pass"))
         elif sector.get("reason"):
             missing["sector"] = sector["reason"]
         line = _group_line(symbol, group) if group else None
@@ -506,6 +527,8 @@ def market_section(symbol: str | None, reads: dict, label: str = "") -> dict:
         elif group and group.get("state") not in ("ok", None):
             missing["group"] = group.get("reason") or group.get("state")
     out: dict = {"state": "ok" if lines or radar.get("state") == "ok" else "unavailable", "lines": lines}
+    if comparison_note:
+        out["comparison_note"] = comparison_note
     if radar.get("state") == "ok":
         at = radar.get("as_of")
         events = [e for e in radar.get("events") or [] if not symbol or symbol in (e.get("symbols") or [])]
@@ -727,11 +750,17 @@ def desk_quote(symbol: str, question: str) -> tuple[str, dict] | None:
 
 def desk_quote_note(symbol: str, summary: str, prose: str) -> str:
     """Avoid repeating the symbol, price and time. A literal match says nothing about interpretation."""
-    figures = re.compile(r"[+−-]?\d+(?:[.,:]\d+)*%?")
+    last, _, clock = summary.removeprefix(f"{symbol} last ").partition(" at ")
     # Dots and hyphens join share classes. A period ending a sentence is punctuation.
-    names_symbol = re.search(rf"(?<![\w.-]){re.escape(symbol)}(?![\w-]|\.[\w.-])", prose)
-    if names_symbol and figures.findall(prose) == figures.findall(summary) and re.search(r"\bET\b", prose):
-        return ""
+    rest, named = re.subn(rf"(?<![\w.-]){re.escape(symbol)}(?![\w-]|\.[\w.-])", " ", prose)
+    if named and re.fullmatch(r"\d+(?:\.\d+)?", last) and re.fullmatch(r"\d{2}:\d{2}:\d{2} ET", clock):
+        rest, timed = re.subn(rf"(?<![\d:]){re.escape(clock)}\b", " ", rest)
+        # Order is immaterial. Require the exact instant and one dollar price, with no other figures.
+        amounts = re.findall(r"[+−-]?[$€£]?\d+(?:[.,:]\d+)*%?", rest)
+        if (timed == 1 and len(amounts) == 1 and not re.search(r"[€£%]", rest)
+                and re.fullmatch(r"\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?", amounts[0])
+                and Decimal(amounts[0].lstrip("$").replace(",", "")) == Decimal(last)):
+            return ""
     return f"\n\nEvidence note · Check against the desk quote. {summary}."
 
 
@@ -743,14 +772,15 @@ def block(pack: dict) -> str:
             "\"saved\" = earlier copilot conclusions and armed watches, possibly stale. Use it before answering. The market "
             "section's lines were read for this turn, each with its as-of: fresh enough to answer from, so do not re-read "
             "them; use the tools for anything beyond them (charts, news, other symbols, older windows) or for a line marked "
-            "unavailable. Do not re-read positions, trades or memories it already shows.]\n")
+            "unavailable. Compare a symbol with its sector only on the same Radar pass. Never pair a separate quote "
+            "with the sector or assume a pass is the close. Do not re-read positions, trades or memories it already shows.]\n")
     return head + json.dumps(pack, default=str, separators=(",", ":")) + "\n" + BLOCK_END + "\n\n"
 
 
 def user_text(content: str) -> str:
     """The owner's own words in a prepared user message: after the context line and the owner block, and before the
     answer-shape reminder, when present."""
-    content = content.removesuffix("\n\n" + ANSWER_SHAPE)
+    content = without_shape(content)
     if BLOCK_END in content:
         content = content.split(BLOCK_END + "\n\n", 1)[-1]
     if content.startswith("[Copilot Lab context:") and "]\n\n" in content:

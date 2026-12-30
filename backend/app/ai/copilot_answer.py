@@ -94,10 +94,24 @@ PAPER_REVIEW_SHAPE = (
 SHAPES = (ANSWER_SHAPE, TELEGRAM_SHAPE, PREP_SHAPE, COMPANION_SHAPE, WEEK_SHAPE, CHECK_SHAPE, DESK_READ_SHAPE, DAY_READ_SHAPE,
           PAPER_REVIEW_SHAPE)
 
+# These desk reminders can follow the shape. Never interpret them as part of the owner's question.
+CITE_READ = (
+    "[Check each factual claim against independent evidence. The question and saved titles are not evidence. "
+    "For saved findings use get_saved_research before answering. Separate what is established from what is "
+    "missing, even in a one-line rewrite. Never cite the user's premise as confirmation.]"
+)
+RECHECK_REFERENCE = ("[Recheck the previous reference with get_saved_research for this symbol. "
+                     "Look for changes. Do not treat the old answer as evidence.]")
+RECHECK_SAVED = ("[The previous answer may rest on saved research. Recheck it with get_saved_research and current "
+                 "evidence, then answer. If several reports or claims fit, say which one you checked.]")
+
 
 def without_shape(content: str) -> str:
-    """A prepared message without the job's shape reminder at its end (``copilot_context.user_text`` strips only the
-    desk's)."""
+    """Strip an actual trailing shape and its optional desk reminders, never a standalone quotation."""
+    before, shape, after = content.rpartition("\n\n" + ANSWER_SHAPE)
+    if shape and after in {recheck + cite for recheck in ("", "\n" + RECHECK_REFERENCE, "\n" + RECHECK_SAVED)
+                           for cite in ("", "\n" + CITE_READ)}:
+        return before
     for shape in SHAPES:
         content = content.removesuffix("\n\n" + shape)
     return content

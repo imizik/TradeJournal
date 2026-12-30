@@ -112,10 +112,11 @@ function WeekCopilot() {
           <summary className="flex min-h-11 cursor-pointer items-center sm:min-h-0">
             <span>Self-test{test.current === false && " last week"}{test.score == null ? " not graded" : <> <span className="font-medium text-foreground">{test.grade}, {test.score} of 100</span></>}
               {test.last_score != null && <> (week before {test.last_score})</>} · {test.answers} answer{test.answers === 1 ? "" : "s"}
-              {test.numbers_checked > 0 && <> · {test.numbers_right} of {test.numbers_checked} with every number right</>}
+              {test.numbers_checked > 0 && <> · {test.numbers_right} of {test.numbers_checked} passed the figure check</>}
               {test.rule_ignored > 0 && <> · {test.rule_ignored} ignored a broken rule</>}
               {test.failed > 0 && <> · {test.failed} failed</>}</span>
           </summary>
+          {test.numbers_checked > 0 && <p className="pt-1">The figure check looks for numbers in the inputs or simple calculations. A match can still refer to the wrong subject, time or unit.</p>}
           {test.lowest && <div className="space-y-1 pt-1">
             <p className="break-words text-foreground">Lowest, {test.lowest.score}: {test.lowest.symbol}, “{test.lowest.question}”</p>
             {test.lowest.why && <p className="break-words">{test.lowest.why}</p>}

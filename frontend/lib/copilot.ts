@@ -702,11 +702,20 @@ export function fromSaved(saved: Investigation): LabMessage[] {
 export const CONTEXT_MAX = 300;
 const SYMBOL_RE = /^[A-Z][A-Z0-9.\-]{0,9}$/;
 
-/** `/copilot-lab?symbol=X&context=...`: opens a new investigation prefilled, never sent on its own. */
-/** The "What changed?" turn for a reopened investigation: the id goes in the text, so every backend can act on it. */
-export const whatChangedPrompt = (investigationId: string) =>
-  `What changed? Use get_investigation_changes for investigation ${investigationId}, then compare it with fresh group, peer, news and quote reads, and say whether the saved conclusion still holds.`;
+// The request already has an investigation_id. Keep routing instructions out of the editor and transcript.
+export const WHAT_CHANGED = "What changed?";
+export function visibleQuestion(text: string, id: string) {
+  const legacy = `What changed? Use get_investigation_changes for investigation ${id}`;
+  if (text === legacy + ", then compare it with fresh group, peer, news and quote reads, and say whether the saved conclusion still holds.")
+    return WHAT_CHANGED;
+  // Old watch links include a quoted headline. Only replace the generated tail for this exact thread.
+  const tail = legacy + " and say whether it still holds.";
+  if (text.startsWith('New since my thesis: "') && text.endsWith('". ' + tail))
+    return text.slice(0, -tail.length) + "What changed? Does it still hold?";
+  return text;
+}
 
+/** `/copilot-lab?symbol=X&context=...`: opens a new investigation prefilled, never sent on its own. */
 export function copilotLabHref(symbol: string, context?: string, origin?: LinkOrigin | null, plan?: DrawnPlan | null) {
   const query = new URLSearchParams({ symbol: symbol.toUpperCase() });
   if (context?.trim()) query.set("context", context.trim().slice(0, CONTEXT_MAX));

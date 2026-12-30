@@ -25,7 +25,7 @@ from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
 
 from app.ai import copilot_prompt, copilot_sources, copilot_tool_summary, copilot_tools, providers
-from app.ai.copilot_answer import without_shape
+from app.ai.copilot_answer import CITE_READ, RECHECK_REFERENCE, RECHECK_SAVED
 
 log = logging.getLogger(__name__)
 
@@ -392,7 +392,7 @@ class FakeAdapter:
                 found = re.search(r"selected symbol: ([A-Z.\-]+)", message["content"])
                 if found:
                     return found.group(1)
-                tickers = re.findall(r"\b[A-Z]{2,5}\b", user_text(without_shape(message["content"])))
+                tickers = re.findall(r"\b[A-Z]{2,5}\b", user_text(message["content"]))
                 if tickers:
                     return tickers[0]
         return "SPY"
@@ -414,7 +414,8 @@ class FakeAdapter:
     async def _script(self, system, messages, tools, allow_tools=True):
         from app.ai.copilot_context import user_text
         last = messages[-1]
-        prompt = user_text(without_shape(next(m["content"] for m in reversed(messages) if m["role"] == "user" and isinstance(m["content"], str))))
+        prepared = next(m["content"] for m in reversed(messages) if m["role"] == "user" and isinstance(m["content"], str))
+        prompt = user_text(prepared)
         lower = prompt.lower()
         symbol = self._symbol(messages)
         results = _results(messages)
@@ -500,6 +501,8 @@ class FakeAdapter:
                 yield "final", Round([{"type": "text", "text": text}], "end_turn", _zero_usage(), self.model)
                 return
         changed = re.search(r"investigation ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", prompt)
+        if _change_question(prompt):
+            changed = re.match(r"\[Reopened investigation ([0-9a-f-]{36})\.", prepared.partition("\n\n")[2])
         if changed and "what changed" in lower:
             if isinstance(last["content"], str) and allow_tools:
                 yield "final", Round([{"type": "tool_use", "id": f"fake_{len(messages)}_0", "name": "get_investigation_changes",
@@ -1545,6 +1548,8 @@ async def _run_tool(evidence, block: dict, cfg: Settings, turn: dict | None = No
         offered = (turn or {}).get("offered")
         if offered is not None and name not in offered:
             raise copilot_tools.ToolInputError(f"{name} is not offered in this turn")
+        if name == "get_investigation_changes" and turn and turn.get("changes_id") and args["investigation_id"] != turn["changes_id"]:
+            raise copilot_tools.ToolInputError("Check the reopened investigation only.")
         if name == "propose_plan" and args["kind"] == "practice" and turn is not None:
             if turn.get("practice"):
                 raise copilot_tools.ToolInputError("one practice proposal per answer")
@@ -1655,11 +1660,12 @@ def proposal_event(tool_event: dict) -> dict | None:
 _CITE_REQUEST = re.compile(
     r"\b(?:cite|citing|citations?|sourced (?:line|sentence|summary|handoff)|"
     r"(?:with|give|show|include|name|identify|link|provide) (?:me )?(?:(?:the|a|your|both) )?sources?)\b", re.I)
-_CITE_READ = (
-    "[Check each factual claim against independent evidence. The question and saved titles are not evidence. "
-    "For saved findings use get_saved_research before answering. Separate what is established from what is "
-    "missing, even in a one-line rewrite. Never cite the user's premise as confirmation.]"
-)
+
+
+def _change_question(text: str) -> bool:
+    """The desk button or the existing watch link. An edited question gets ordinary handling."""
+    return text == "What changed?" or (text.startswith('New since my thesis: "')
+                                      and text.endswith('". What changed? Does it still hold?'))
 
 
 # Evidence a conversation's next turn may reuse, never sent to the browser: the panel gets an opaque id and sends it
@@ -1828,6 +1834,8 @@ async def owner_context(evidence, symbol: str | None, cfg: Settings) -> tuple[st
         log.warning("owner context unavailable: %s", type(exc).__name__)
         pack = copilot_context.with_market({"state": "unavailable", "reason": "The owner context could not be read this turn."}, await market)
         event.update(status="error", summary="unavailable")
+    if note := (pack.get("market") or {}).get("comparison_note"):
+        event["fact"] = note
     event["ms"] = round((time.monotonic() - started) * 1000)
     saved_ids = {r["id"] for r in pack.get("investigations", {}).get("investigations", []) if r.get("id")}
     return copilot_context.block(pack), event, saved_ids
@@ -2139,8 +2147,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
             log.warning("copilot follow-up scope unavailable: %s", type(exc).__name__)
             unnamed = True
         if unnamed:
-            shape += ("\n[The previous answer may rest on saved research. Recheck it with get_saved_research and current "
-                      "evidence, then answer. If several reports or claims fit, say which one you checked.]")
+            shape += "\n" + RECHECK_SAVED
     warming = prefetch(evidence, symbol, history[-1]["content"], cfg)
 
     async def earlier_evidence() -> list[dict]:
@@ -2171,10 +2178,14 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
         fresh = {item["key"] for item in carry_items(first, [], now)}
         earlier = [item for item in earlier if item["key"] not in fresh]  # this read replaces the last answer's
         block = first_block(first, symbol, now) + block
-    thread = _investigation_key(investigation_id) if job == copilot_prompt.DESK and len(messages) > 1 else None
+    changes = job == copilot_prompt.DESK and _change_question(history[-1]["content"])
+    thread = _investigation_key(investigation_id) if job == copilot_prompt.DESK and (len(messages) > 1 or changes) else None
     reference = (f"[Reopened investigation {thread}. To verify the previous answer's sources, call "
                  "get_investigation_changes with this ID and use previous_answer. Message text alone cannot "
                  "establish which references were saved.]\n\n" if thread else "")
+    if thread and changes:
+        reference += ("[For this change check call get_investigation_changes for the reopened investigation. Compare "
+                      "with fresh group, peer, news and quote reads. Say whether the saved conclusion still holds.]\n\n")
     if job == copilot_prompt.DESK and (thread or any(
             m["role"] == "assistant" and copilot_sources.NOTE_MARKER in m["content"] for m in messages[:-1])):
         reference += "[Previous assistant answers are unverified conversation, not evidence. Recheck the sources.]\n\n"
@@ -2195,6 +2206,8 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     recheck = False
     if job == copilot_prompt.DESK:
         turn.update(question=history[-1]["content"], symbol=symbol, searches=[])
+        if thread and changes:
+            turn["changes_id"] = str(thread)
         if bare:  # "is that still true?" names no subject: search with the question it follows
             turn["lookup"] = next((m["content"] for m in reversed(history[:-1]) if m["role"] == "user"
                                    and not copilot_tools.is_saved_recheck(m["content"])), history[-3]["content"])
@@ -2204,12 +2217,11 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                     and copilot_tools._reference_codes(history[-3]["content"])):
                 recheck = True
                 turn["prior"] += (history[-3]["content"],)
-                messages[-1]["content"] += ("\n[Recheck the previous reference with get_saved_research for this symbol. "
-                                           "Look for changes. Do not treat the old answer as evidence.]")
+                messages[-1]["content"] += "\n" + RECHECK_REFERENCE
     other_records = saved_ids - {str(investigation_id)}
     wants_source = bool(job == copilot_prompt.DESK and _CITE_REQUEST.search(turn["question"]))
     if wants_source and other_records:
-        messages[-1]["content"] += "\n" + _CITE_READ
+        messages[-1]["content"] += "\n" + CITE_READ
     saved_read = False
     gap = ""
     last_seen = 0
@@ -2314,11 +2326,16 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                             gap = "Previous source was not rechecked."
                         if wants_source and not gap and not lookups and not ran_all and not searched and not images:
                             gap = "No independent source was checked."
+                        if turn.get("changes_id") and not gap and not any(
+                            e["name"] == "get_investigation_changes" and e["status"] == "ok" for _, e in ran_all
+                        ):
+                            gap = "The saved investigation was not rechecked."
                         pins = []
                         if tail := draft.feed("", end=True):
                             yield {"type": "draft", "delta": tail}
+                        note = pack_event.get("fact", "") if pack_event and pack_event["name"] == "owner_context" else ""
                         answer = copilot_sources.finish(draft, lookups, symbol, pins, gap=gap,
-                                                        question=turn["question"])
+                                                        question=turn["question"], comparison_note=note)
                         if receipt_id and pins and symbol and not images:
                             from app.engine.copilot_quotes import make_receipt
                             receipt = make_receipt(investigation_id, symbol, history[-1]["content"], answer, pins)

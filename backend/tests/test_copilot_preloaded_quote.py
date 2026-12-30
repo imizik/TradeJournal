@@ -220,6 +220,15 @@ def test_a_fresh_last_does_not_establish_a_comparable_prior_close(desk, question
 
 
 @pytest.mark.parametrize("prose", [
+    "NBIS last traded at $42.180 at 11:11:59 ET.", "At 11:11:59 ET NBIS was $42.18.",
+])
+def test_same_price_and_tick_do_not_need_a_second_quote(prose):
+    assert copilot_context.desk_quote_note("NBIS", "NBIS last 42.18 at 11:11:59 ET", prose) == ""
+
+
+@pytest.mark.parametrize("prose", [
+    "NBIS €42.18 at 11:11:59 ET.", "NBIS 42.18% at 11:11:59 ET.",
+    "NBIS $42.18 at 11:11:59 PT, quoted in ET.", "NBIS $42.181 at 11:11:59 ET.",
     "NBIS last traded at 49.18 at 11:11:59 ET.", "NBIS last traded at 42.18 at 11:10:59 ET.",
     "FENN last traded at 42.18 at 11:11:59 ET.", "NBIS.B last 42.18 at 11:11:59 ET.",
     "NBIS-A last 42.18 at 11:11:59 ET.", "A-NBIS last 42.18 at 11:11:59 ET.",
