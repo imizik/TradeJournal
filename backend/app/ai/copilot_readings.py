@@ -1,0 +1,306 @@
+"""Desk-only scope and conflict checks for a dated pair and a separate zero quote."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from functools import cached_property
+
+# An explicit window outside this observation cannot be refuted by it. Match ET labels only.
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+          r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+_WHEN = re.compile(
+    rf"\b(?:{_MONTH}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?|\d{{1,2}}\s+{_MONTH}|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?"
+    r"|(?:19|20)\d{2}(?:-\d{1,2}-\d{1,2})?|\d{1,2}/\d{1,2}(?:/\d{2,4})?|\d{1,2}:\d{2}(?:\s*[ap]m)?|morning|afternoon)\b", re.I)
+_OTHER_WINDOW = re.compile(
+    rf"\b(?:today|yesterday|tomorrow|(?:in|for|during)\s+{_MONTH}(?!\.?\s+\d)"
+    r"|(?:last|past|previous|prior|this|next)\s+(?:\d+\s+)?(?:weeks?|months?|quarters?|years?)"
+    r"|(?:this|last|previous|prior|next|since|from|over) (?:the )?(?:morning|afternoon)"
+    r"|weekly|monthly|quarterly|annual|yearly|YTD|MTD|Q[1-4]|UTC|GMT|PT|CT|(?<!:)\d{1,2}\s*[ap]m)\b"
+    r"|\d{2}T\d{2}:|\d{1,2}:\d{2}:\d{2}", re.I)
+_SESSION = re.compile(r"\b(?:this|current|last|previous|prior|next) (?:trading )?(?:day|session)\b", re.I)
+_BASELINE = re.compile(r"\b(?:vs\.?|versus|since|from|against|relative to|compared (?:with|to)) "
+                       r"(?:the )?(?:prior|previous|last) close\b", re.I)
+_FINISH = re.compile(r"\b(?:clos(?:e[ds]?|ing)|finish(?:ed|ing)?|end(?:ed|ing)?|at the bell)\b", re.I)
+_FLAT = re.compile(r"\b(?:flat|unchanged|held (?:its )?ground|no loss|zero percent)\b|"
+                   r"\b(?:closed|finished|ended) even\b|(?<![\d.])0(?:\.0+)?\s*%", re.I)
+_AGREES = re.compile(r"[\s*_>]*(?:yes|yeah|correct|right|agreed|exactly|it did|that's right)\b", re.I)
+
+
+def _labels(at: datetime | None) -> frozenset[str]:
+    if not at:
+        return frozenset()
+    part = {"morning"} if at.hour < 12 else {"afternoon"} if at.hour < 18 else set()
+    return frozenset(at.strftime(fmt).lower() for fmt in (
+        "%a", "%A", "%b %-d", "%B %-d", "%-d %b", "%-d %B", "%Y", "%Y-%m-%d", "%-m/%-d", "%m/%d",
+        "%m/%d/%Y", "%-m/%-d/%Y", "%-m/%-d/%y", "%H:%M", "%-H:%M", "%-I:%M%p")) | part
+
+
+def _references(words: str) -> set[str]:
+    return {re.sub(r"\s+(?=[ap]m$)", "", match[0].lower().replace(".", "")) for match in _WHEN.finditer(words)}
+
+
+_POINT_WORDS = {word: str(n) for n, word in enumerate("zero one two three four five six seven eight nine ten".split())}
+_POINTS = re.compile(r"(?<![\w.])([+-]?\d+(?:\.\d+)?|" + "|".join(_POINT_WORDS)
+                     + r")[ -](?:percentage[ -])?(?:points?|pts?|pp)\b", re.I)
+
+# Resolve the order separately from the size. Either leg can be the subject. Absolute
+# higher/lower prices are not relative returns, even for the same pair of symbols.
+_ORDER = re.compile(
+    r"\b(?:(?P<ahead>ahead|(?:out )?in front|lead(?:s|ing)?|led|beat(?:s|ing)?|outperform(?:ed|s|ing)?|"
+    r"edge[ds]? out|topped|better|(?:fell|dropped|slipped) less)"
+    r"|(?P<behind>behind|trail(?:ed|s|ing)?|lag(?:ged|s|ging)?|underperform(?:ed|s|ing)?|worse|"
+    r"(?:fell|dropped|slipped) (?:further|more))"
+    r"|(?P<tied>tied|even with|zero gap)|(?P<level>above|below|higher|lower))\b", re.I)
+
+# Only plain comparisons can inherit the packet's day-change baseline. An extra qualifier can
+# change the measure, denominator or horizon. Decline to infer what an unfamiliar word means.
+_COMPARISON = frozenset("""
+a an the its their at on of as by to in into from for against between with while and or vs versus than over
+it they them that this those these both is was were are has have had does did do be been so then though there
+stock name sector peer peers etf day daily session close closed closing finish finished finishing
+end ended bell time morning afternoon late earlier last latest prior previous current most recent et am pm
+change move fell down lost no loss rose up gained flat even unchanged held ground stayed steady holding
+relative performance strength wins win gap margin difference spread front advantage out
+performed moves returns return gain gains saw stands stood standing sits sitting putting left giving comfortably
+more less further slip dropped stay come came gauge gauges index indices
+percent percentage point points pt pts pp half only full zero one two three four five six seven eight nine ten
+pair paired pass radar reading readings quote reference observation sample snapshot same shared baseline compared
+right yes yeah exactly correct matches recorded reported validated figure figures
+""".split())
+_QUESTION = _COMPARISON | frozenset("""
+how why what where which when who can much far wide about compare show check quick confirm confirming
+agreed agree draft note notes write tell me you we your our question claim chat record answer heard please
+actual actually confirmed ever still since manage settled resilient puts out result not really recap based
+gave clean separate separates word words sentence sentences line lines
+""".split())
+
+
+@dataclass(frozen=True)
+class ReadingCheck:
+    """Scope the observation and look for concrete conflicts. Silence here never certifies prose."""
+    symbol: str
+    etf: str
+    text: str
+    gap: float | None
+    observed: datetime
+    quoted: datetime | None
+    question: str
+    prior_questions: tuple[str, ...] = ()
+    current_session: bool = False
+
+    def _legs(self, words: str) -> list[re.Match]:
+        return list(re.finditer(rf"\b(?P<own>{re.escape(self.symbol)}|it|stock|price|name)\b"
+                                rf"|\b(?:{re.escape(self.etf)}|sector|peers?)\b", words, re.I))
+
+    def _missing_period(self, words: str) -> str:
+        """A sampled spread is neither a final return nor proof of a different session."""
+        for session in _SESSION.finditer(words):
+            if not self.current_session or not session[0].lower().startswith(("this ", "current ")):
+                return "session"
+        # A pass can measure a return FROM the previous close. A claim AT a close
+        # needs a closing record. The split quote still warrants challenging a bare
+        # flat-close inference, without asserting what the closing value actually was.
+        if _FINISH.search(_BASELINE.sub("", words)):
+            flat = _FLAT.search(words)
+            if (not flat or _ORDER.search(words) or _POINTS.search(words)
+                    or _own_leg(self._legs(words), flat.start()) is False):
+                return "close"
+        return ""
+
+    def _plain(self, words: str, *, question: bool = False) -> bool:
+        """An unfamiliar scope is a reason to leave the reply visible, even with matching names and numbers."""
+        if question:
+            # A separate citation request can accompany a complete comparison.
+            words = re.split(r"\band cite\b|[.?!]\s*cite\b", words, maxsplit=1, flags=re.I)[0]
+        words = re.sub(rf"\b(?:{re.escape(self.symbol)}|{re.escape(self.etf)})\b", "", _WHEN.sub(" ", words), flags=re.I)
+        words = re.sub(r"n['’]t\b", " not", re.sub(r"['’]s\b", "", words.lower()))
+        # Consume measured numbers with their units. Discarding bare digits would reduce
+        # "30-day return" to "day return", a wholly different comparison.
+        words = _POINTS.sub(" ", words)
+        words = re.sub(r"\b\d+(?:\.\d+)?\s*(?:%|percent\b)|\bprice (?=change|move|return)", "", words)
+        if re.search(r"[$€£\d]|\b(?:last|past|previous|prior|one|two|three|four|five|six|seven|eight|nine|ten)[ -](?:day|session)\b", words):
+            return False
+        rest = set(re.findall(r"[^\W\d_]+", _ORDER.sub(" ", words)))
+        return rest <= (_QUESTION if question else _COMPARISON)
+
+    def _covers(self, words: str) -> bool:
+        """The quote can qualify the pass. On its own it cannot establish a different session's comparison."""
+        if _OTHER_WINDOW.search(words) or self._missing_period(words):
+            return False
+        refs = _references(words)
+        if not refs:
+            return True
+        paired = _labels(self.observed)
+        if refs <= paired:
+            return bool(refs - {str(self.observed.year)})
+        # Permit an explanation naming both sessions, but never pair Friday with Monday's clock.
+        quoted = _labels(self.quoted)
+        dates = {ref for ref in refs if ":" not in ref} - {"morning", "afternoon"}
+        return refs <= paired | quoted and bool(dates & (paired - quoted)) and bool(dates & (quoted - paired))
+
+    @cached_property
+    def earlier_scope(self) -> str:
+        """Only the user's own consecutive comparison questions can scope an undated follow-up."""
+        for index, words in enumerate((self.question, *self.prior_questions)):
+            if self._other_subject(words) or re.search(r"\b(?:latest|most recent|current) (?:pass|reading|snapshot)\b", words, re.I):
+                break
+            if not self._applies(words) and not re.match(r"^(?:and on|what about|how about|on)\b", words, re.I):
+                break
+            if index and not self._covers(words):
+                return "time"
+            if index and not self._plain(words, question=True):
+                return "measure"
+            if _WHEN.search(words) or _OTHER_WINDOW.search(words):
+                break
+        return ""
+
+    @cached_property
+    def in_scope(self) -> bool:
+        return (not self.earlier_scope and self._covers(self.question) and not self._other_subject(self.question)
+                and self._plain(self.question, question=True))
+
+    @cached_property
+    def asked(self) -> bool:
+        return self.in_scope and self._applies(self.question)
+
+    def relevant(self, body: str) -> bool:
+        return self.in_scope and self._covers(body) and (self.asked or self._applies(body))
+
+    def resolve(self, body: str) -> tuple[str, str]:
+        """Return the checked answer or a separate qualification. A time mismatch cannot refute a claim."""
+        period = self._missing_period(self.question) or self._missing_period(body)
+        # An unqualified spread in a reply inherits a closing question's endpoint.
+        # Retain the narrow check for a direct endorsement of the flat-close premise.
+        if (not period and _FINISH.search(_BASELINE.sub("", self.question)) and not _AGREES.match(body)
+                and (_POINTS.search(body) or _ORDER.search(body))
+                and not re.search(r"\b(?:pass|snapshot|sample|reading)\b", body, re.I)):
+            period = "close"
+        if (period and not self._other_subject(self.question) and self._plain(self.question, question=True)
+                and (self._applies(self.question) or self._applies(body))):
+            reason = ("A sampled pass cannot establish the closing result. Check a closing record for both symbols."
+                      if period == "close" else "The available pass cannot confirm the requested session. "
+                      "Check both symbols in that session.")
+            return "", "Separate readings · " + reason
+        if self.earlier_scope and self.conflicts(body):
+            return "", (f"Separate readings · This pass does not cover the {self.earlier_scope} in your earlier question. "
+                        "Check a source for that comparison.")
+        if not self.relevant(body):
+            if (not self._other_subject(self.question) and self._covers(self.question)
+                    and self._uses_both_values(body) and self.conflicts(body)):
+                # A pair of numbers alone doesn't identify a measure. Preserve the wording,
+                # but never read the unverified join aloud or carry it as evidence.
+                return "", ("Separate readings · I cannot verify that these values cover the same time and measure. "
+                            "The zero quote alone has no paired sector reading.")
+            return "", ""
+        return (self.text, "") if self.conflicts(body) else ("", self.note)
+
+    def _uses_both_values(self, words: str) -> bool:
+        own = rf"\b{re.escape(self.symbol)}\b\s+(?:(?:was|is|stands?|stood)\s+)?(?:at\s+)?0(?:\.0+)?%"
+        peer = rf"\b{re.escape(self.etf)}\b\s+(?:(?:was|is|sits?|sat)\s+)?(?:at\s+)?[+-]?\d+(?:\.\d+)?%"
+        return bool(re.search(own, words, re.I) and re.search(peer, words, re.I))
+
+    @property
+    def note(self) -> str:
+        return "Separate readings · " + self.text.replace("\n\n", " ")
+
+    def _other_subject(self, words: str) -> bool:
+        named = set(re.findall(r"\b[A-Z]{2,10}\b", words)) - {"ET", "PM", "AM", "ETF", "VS"}
+        pair = {self.symbol, self.etf}
+        return bool(named - pair and not pair <= named)
+
+    def _applies(self, words: str) -> bool:
+        # Do not announce the previous pair on an unrelated report or a different subject.
+        if self._other_subject(words):
+            return False
+        subject = re.search(rf"\b(?:{re.escape(self.symbol)}|it|stock|price)\b", words, re.I)
+        peer = re.search(rf"\b{re.escape(self.etf)}\b", words, re.I)
+        if subject and (peer or (re.search(r"\b(?:sector|peers?)\b", words, re.I)
+                                 and re.search(r"%|\b(?:flat|ahead|behind|relative)\b", words, re.I))):
+            return True
+        if subject and (_ORDER.search(words) or re.search(
+                r"\b(?:close[ds]?|closing|finish\w*|ended|bell|held|compare[ds]?|versus|vs)\b", words, re.I)):
+            return True
+        return bool(re.search(
+            rf"\bhow (?:did|does) (?:{re.escape(self.symbol)}|it) compare[.?!\s]*$"
+            r"|\b(?:at the close|into the (?:bell|close)|closing (?:move|print|price|change)|"
+            r"two readings|paired (?:gap|pass)|points? (?:ahead|behind)|relative (?:strength|performance))\b",
+            words, re.I))
+
+    def conflicts(self, body: str) -> bool:
+        # The question can supply the predicate for a short answer, and the second leg may be
+        # in the following sentence. Do not turn a bare quote into a claim about the close.
+        if self._contrary(body):
+            return True
+        return bool(_AGREES.match(body) and self._plain(body) and self._contrary(self.question, question=True))
+
+    def _contrary(self, text: str, *, question: bool = False) -> bool:
+        own = rf"(?:{re.escape(self.symbol)}|it|stock|price|name)"
+        separate = _labels(self.quoted) - _labels(self.observed)
+        distinguished = re.search(r"\b(?:different|separate|distinct) (?:sessions|observations|snapshots|readings|dates|days|times)\b", text, re.I)
+        # Separate claims before checking qualifications. A denial cannot clear the next claim.
+        plain = re.sub(r"[*_\x60]", "", text.replace("’", "'").replace("−", "-"))
+        for clause in re.split(r"[;\n!]|(?<=\?)|(?<!\bvs)\.(?!\d)|\b(?:but|yet|however|no,)\s+"
+                               r"|\band (?=the \w+ (?:is|was|has|had)\b)", plain, flags=re.I):
+            if not question and re.search(r'["“”?>]', clause):
+                continue
+            if not self._plain(clause, question=question) or not self._covers(clause):
+                continue
+            # Monday's own comparison cannot be contradicted by Friday's. Check a mixed-date
+            # assertion only when it actually combines the zero quote and the other leg.
+            if _references(clause) & separate and not self._uses_both_values(clause):
+                continue
+            if self._other_subject(clause) or re.search(
+                    r"\b(?:not|never|no(?! loss)|unknown|whether|unverified|unsupported|unconfirmed|cannot)\b|n't\b", clause, re.I):
+                continue
+            # The nearest named leg can have a number and a timestamp between it and its verb.
+            legs = self._legs(clause)
+            paired = any(not leg["own"] for leg in legs)
+            close = re.search(r"\b(?:close[ds]?|closing|finish(?:ed|ing)?|bell|end(?:ed|ing))\b", clause, re.I)
+            zero = _FLAT.search(clause)
+            if zero:
+                own_zero = _own_leg(legs, zero.start())
+                # Attribute a bare value only to a nearby subject. “FENN kept its budget flat”
+                # does not describe the move. A dated quote is allowed to show zero.
+                direct = re.search(rf"\b{own}\b(?:\s+(?:was|is|at|stands?|stood|held|remained|finished|ended|closed))*"
+                                   r"[\s:,=+-]*$", clause[:zero.start()], re.I)
+                quote = re.search(r"\b(?:quote|separate|different sessions?)\b", clause, re.I) or _references(clause) & separate
+                if (close and own_zero is not False) or (direct and not quote and not distinguished):
+                    return True
+            if self.gap is None:
+                continue
+            direction = _ORDER.search(clause)
+            if direction and direction["tied"]:
+                if self.gap != 0:
+                    return True
+            elif direction and (subject := _own_leg(legs, direction.start())) is not None:
+                ahead = bool(direction["ahead"])
+                if direction["level"]:
+                    pair = self.question + " " + clause
+                    if (not re.search(r"\b(?:day|change|reading|pass|snapshot)\b", pair, re.I)
+                            or re.search(r"\bprice\b", pair, re.I)
+                            or not any(leg.start() >= direction.end() and bool(leg["own"]) != subject for leg in legs)):
+                        continue
+                    ahead = direction["level"].lower() in {"above", "higher"}
+                elif re.search(r"\b(?:was|is|were|got)\s+(?:out|under)performed by\b", clause, re.I):
+                    ahead = not ahead
+                leading = self.gap > 0 if subject else self.gap < 0
+                if self.gap == 0 or ahead != leading:
+                    return True
+            # Compare only a stated spread, never unrelated points (e.g. a score in a second sentence).
+            if not (direction or paired or re.search(r"\b(?:gap|lead|margin)\b", clause, re.I)):
+                continue
+            for match in _POINTS.finditer(clause):
+                magnitude = _POINT_WORDS.get(match[1].lower(), match[1])
+                if abs(Decimal(magnitude)) not in {abs(Decimal(str(self.gap))), abs(Decimal(f"{self.gap:.2f}"))}:
+                    return True
+                if magnitude.startswith(("+", "-")) and self.gap != 0:
+                    leg = _own_leg(legs, match.start())
+                    if leg is not None and (magnitude[0] == "+") != (self.gap > 0 if leg else self.gap < 0):
+                        return True
+        return False
+
+
+def _own_leg(legs: list[re.Match], before: int) -> bool | None:
+    return next((bool(leg["own"]) for leg in reversed(legs) if leg.end() <= before), None)

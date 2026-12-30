@@ -45,6 +45,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 from contextlib import nullcontext
@@ -458,7 +459,37 @@ def _group_line(symbol: str, found: dict) -> dict | None:
     return _line(text, found.get("generated_at"), "Radar group comparison (sampled passes)")
 
 
-def market_section(symbol: str | None, reads: dict, label: str = "") -> dict:
+def _observation(stamp, cutoff: datetime | None) -> datetime | None:
+    """A fetch time or a local clock without an offset cannot date a Radar pass."""
+    if not isinstance(stamp, str):
+        return None
+    try:
+        observed = datetime.fromisoformat(stamp)
+        if observed.tzinfo is None or (cutoff is not None and (cutoff.tzinfo is None or observed > cutoff)):
+            return None
+        return _et_now(observed)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _paired_reading(symbol: str, sector: dict, stamp: str, prior: str, when: str) -> str:
+    """Describe the spread already measured by radar_backdrop. A separate quote never supplies either leg."""
+    own, other, etf = sector["symbol_day_pct"], sector["day_pct"], sector["etf"]
+    gap = sector.get("symbol_vs_sector_pct")
+    direction = "down" if own < 0 else "up"
+    lead = f"{symbol} was {direction}"
+    if gap is not None and math.isfinite(gap) and abs(gap) >= 0.005:
+        side = "ahead of" if gap > 0 else "behind"
+        unit = "point" if abs(gap) == 1 else "points"
+        lead += f" and {abs(gap):.2f} percentage {unit} {side} {etf}"
+    elif gap == 0:
+        lead += f" and even with {etf}"
+    return (f"{lead} on that pass.\n\nRadar at {stamp}{prior} showed {symbol} {_pct_text(own)} and "
+            f"{etf} {_pct_text(other)} versus the previous close. "
+            f"The separate 0% quote for {symbol}{when} does not establish a flat close or {etf}'s move then.")
+
+
+def market_section(symbol: str | None, reads: dict, label: str = "", *, cutoff: datetime | None = None) -> dict:
     """The pack's ``market`` section from the turn's reads: ``reads`` maps ``quotes``, ``regime``, ``group`` and
     ``radar`` to a tool result, or to a short reason when that read failed or was slow. Pure: tests feed it results."""
     lines: list[dict] = []
@@ -488,29 +519,36 @@ def market_section(symbol: str | None, reads: dict, label: str = "") -> dict:
         mine = q.get(symbol)
         backdrop = regime.get("radar") or {}
         sector = backdrop.get("sector") or {}
-        if sector and (regime.get("symbol") != symbol or backdrop.get("state") != "ok"
+        if sector and (regime.get("symbol") != symbol or regime.get("state", "ok") != "ok" or backdrop.get("state") != "ok"
                        or regime.get("issue") or backdrop.get("issue") or sector.get("issue")):
             sector = {"reason": "No Radar pass for this symbol."}
         stamp = backdrop.get("pass_at")
-        paired = (sector.get("state") == "ok" and stamp and sector.get("day_pct") is not None
-                  and sector.get("symbol_day_pct") is not None)
+        observed = _observation(stamp, cutoff)
+        paired = (sector.get("state") == "ok" and observed is not None and observed.date().isoformat() == regime.get("session")
+                  and re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", sector.get("etf") or "") and sector["etf"] != symbol
+                  and all(type(sector.get(k)) in (float, int) and math.isfinite(sector[k])
+                          for k in ("day_pct", "symbol_day_pct")))
         prior = " (prior session)" if regime.get("prior_session") else ""
-        if mine and mine.get("last") is not None:
+        if mine and (mine.get("issue") or mine.get("state", "ok") != "ok"
+                     or (cutoff and mine.get("trade_time") and not _observation(mine["trade_time"], cutoff))):
+            missing["quote"] = "quote unavailable at this time"
+        elif mine and mine.get("last") is not None:
             quote_at = mine.get("trade_time") or quotes.get("fetched_at")
             day = f"{_pct_text(mine.get('change_pct'))} on the day"
-            if paired and mine.get("change_pct") == 0 and _pct_text(sector["symbol_day_pct"])[1:] != "0.00%":
+            if (paired and type(mine.get("change_pct")) in (float, int) and mine["change_pct"] == 0
+                    and _pct_text(sector["symbol_day_pct"])[1:] != "0.00%"):
                 day = "separate quote shows zero day change. Closing move unconfirmed"
-                when = f" at {quote_at}" if mine.get("trade_time") else f" fetched at {quote_at}" if quote_at else " (time unavailable)"
-                comparison_note = (f"Separate readings · Radar at {stamp}{prior} recorded "
-                                   f"{symbol} {_pct_text(sector['symbol_day_pct'])} and {sector['etf']} {_pct_text(sector['day_pct'])}. "
-                                   f"The 0% quote{when} does not establish a flat close.")
+                when = " (trade time unknown)"
+                if _observation(quote_at, cutoff):
+                    when = f" at {quote_at}" if mine.get("trade_time") else f" fetched at {quote_at} (trade time unknown)"
+                comparison_note = _paired_reading(symbol, sector, stamp, prior, when)
             lines.append(_line(f"{symbol} last {mine['last']}, {day}", quote_at, quotes.get("source_note") or "quote"))
         elif quotes and "quotes" not in missing:
             missing.setdefault("quote", f"no quote for {symbol}")
         ext = _extended_line(symbol, quotes.get("extended")) or _extended_line(symbol, regime.get("extended"))
         if ext:
             lines.append(ext)
-        if sector.get("state") == "ok":
+        if sector.get("state") == "ok" and sector.get("etf"):
             line = f"sector {sector['etf']} {_pct_text(sector.get('day_pct'))}"
             if paired:
                 if sector.get("symbol_vs_sector_pct") is not None:
@@ -529,6 +567,12 @@ def market_section(symbol: str | None, reads: dict, label: str = "") -> dict:
     out: dict = {"state": "ok" if lines or radar.get("state") == "ok" else "unavailable", "lines": lines}
     if comparison_note:
         out["comparison_note"] = comparison_note
+        trade = _observation(mine.get("trade_time"), cutoff)
+        as_of = _observation(regime.get("as_of"), cutoff)
+        current = bool(not regime.get("prior_session") and as_of and observed <= as_of and observed.date() == as_of.date())
+        out["comparison_scope"] = {"etf": sector["etf"], "gap": sector.get("symbol_vs_sector_pct"),
+                                   "observed": observed.isoformat(), "quoted": trade.isoformat() if trade else None,
+                                   "current_session": current}
     if radar.get("state") == "ok":
         at = radar.get("as_of")
         events = [e for e in radar.get("events") or [] if not symbol or symbol in (e.get("symbols") or [])]
@@ -593,7 +637,7 @@ async def market(evidence, symbol: str | None, timeout: float = MARKET_TIMEOUT_S
                 reads[name] = "the read failed"
             else:
                 reads[name] = task.result()
-        return market_section(symbol, reads, getattr(evidence, "label", ""))
+        return market_section(symbol, reads, getattr(evidence, "label", ""), cutoff=getattr(evidence, "at", None))
     except Exception as exc:  # noqa: BLE001 - the market lines are a head start; the tools still answer
         log.warning("copilot market section unavailable: %s", type(exc).__name__)
         return {"state": "unavailable", "unavailable": {"market": "the market read failed"}}
@@ -774,6 +818,11 @@ def block(pack: dict) -> str:
             "them; use the tools for anything beyond them (charts, news, other symbols, older windows) or for a line marked "
             "unavailable. Compare a symbol with its sector only on the same Radar pass. Never pair a separate quote "
             "with the sector or assume a pass is the close. Do not re-read positions, trades or memories it already shows.]\n")
+    if (pack.get("market") or {}).get("comparison_note"):
+        head = head.removesuffix("]\n") + (
+            " If asked about those readings, challenge any premise at odds with comparison_note, even if an earlier "
+            "answer agreed. Separate the absolute move, relative gap and unknown close. Answer unrelated questions "
+            "without repeating this comparison.]\n")
     return head + json.dumps(pack, default=str, separators=(",", ":")) + "\n" + BLOCK_END + "\n\n"
 
 

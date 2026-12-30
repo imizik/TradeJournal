@@ -4702,8 +4702,11 @@ While the lab is on, **Review my week** sits on the Dashboard header and on a
 Friday's Daily Review (`components/copilot/ReviewMyWeek.tsx`), opening
 `/copilot-lab?context=Review my week` (a Friday's adds `of <its Monday>`) with
 the text in the message box, unsent. On the desk it is a ⌘K command beside "What
-matters right now?" and sends the turn at once. The system prompt asks the
-model to call:
+matters right now?" and sends the turn at once. Both commands show why
+they are unavailable while the conversation opens or cannot accept a
+message. A blocked click or Enter leaves the menu open. Nothing queues
+or sends later without another choice. The system prompt asks the model
+to call:
 
 - `get_week_review(week_start?)` (read-only, provenance `saved`;
   `copilot_review.week_review`). `week_start` is any `YYYY-MM-DD` in the week
@@ -6986,14 +6989,53 @@ the meaning of a sentence. The saved
 `get_quotes` reference carries the cached origin and trade time. There is
 no additional provider, model selection or shared cache.
 
-**Two readings.** The regular desk context pairs the symbol and sector
-returns from the same dated Radar pass and marks a prior session. Without
-both moves and a pass time it marks the comparison unavailable. If a
-separate current quote reports zero day change while the paired symbol
-move is visibly nonzero, the desk shows both readings above the answer
-and preserves them on reopen. The writer can still misinterpret them.
-Neither a sampled pass nor a zero in another quote establishes a flat
-close. No extra read or model call is needed.
+**Two readings.** The Desk pairs the symbol and sector only on one dated
+Radar pass in the stated New York session. It uses the spread already
+reported by Radar for each day's move from the previous close. It labels a prior session and distinguishes the
+observation time from the time a quote was fetched. Neither a sampled
+pass nor a separate zero quote establishes a flat close.
+
+When a zero day change accompanies a visibly nonzero move on that pass,
+the Desk holds draft and model progress until the reply can be checked.
+The writer sees the comparison up front when the question fits that
+observation. The measured comparison can appear immediately for a
+related question. A different named pair, date or time can rule it out.
+An explicit quote time alone cannot establish a paired observation.
+An undated follow-up to a comparison for another time keeps that boundary.
+The Desk flags the gap separately and cannot substitute the current pass.
+Only a plain day-change comparison qualifies for substitution. An
+unrecognized qualifier in a question or claim leaves the wording
+visible. A move since the open, a 15-minute return or a different
+measure can tell a different story on the same date.
+A pass can measure a change from the previous close. It cannot decide
+the final spread at the closing bell. An explicit current-session
+comparison requires the regime's own timestamp on the same New York
+date, at or after the pass, and no prior-session flag. Without the
+required coverage, keep the writer's wording and flag the missing
+closing record or session separately.
+Other turns keep streaming. There is no extra read or model call.
+
+If the reply treats the separate zero reading as a flat close, or gets
+the relative direction or gap wrong on the sampled pass, the dated
+comparison becomes the answer. A bare endorsement of a flat close gets
+an explicit uncertainty statement. The actual closing move remains unknown.
+**Show original wording** reveals the writer's unverified prose. A mixed
+reply opens as a whole. Source warnings and linked excerpts remain visible
+and pinned to the lines in the answer. The optional assistant field
+"original_wording" counts toward the transcript limit and stays out of
+speech and follow-up prompts. The API must accept the field before a
+client can save it. An older client renaming a thread preserves the
+field on an unchanged exchange in the same scope.
+
+The check is narrow. It can miss paraphrases and misread qualifications.
+Related replies without a detected conflict keep the writer visible with
+the dated note. For those and older split readings, speech and the next
+model prompt use the observations. The browser extracts them before
+clipping history so a long reply cannot lose the warning and carry only
+the unverified claim. Other questions keep their own answer. Synthetic
+writer replays exercise this behavior in `backend/tests/test_copilot_market_pack.py` and
+`frontend/e2e/copilot-answer-format.spec.ts`. They cannot establish how
+often a live model makes the error.
 
 Misses, requests to refresh, open investigations, images, follow-ups and
 analysis keep the normal evidence path. When a quote refresh fails, the

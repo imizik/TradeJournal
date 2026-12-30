@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 from app.ai import copilot_prompt, copilot_sources, copilot_tool_summary, copilot_tools, providers
 from app.ai.copilot_answer import CITE_READ, RECHECK_REFERENCE, RECHECK_SAVED
+from app.ai.copilot_readings import ReadingCheck
 
 log = logging.getLogger(__name__)
 
@@ -1808,8 +1809,8 @@ def context_line(symbol: str | None, now: datetime, replay: bool = False, simula
     return f"[Copilot Lab context: {focus}; server time {now:%Y-%m-%d %H:%M} ET]\n\n"
 
 
-async def owner_context(evidence, symbol: str | None, cfg: Settings) -> tuple[str, dict, set[str]]:
-    """The context block, its event and the saved IDs it references, read once before the first round. The block
+async def owner_context(evidence, symbol: str | None, cfg: Settings, history: list[dict]) -> tuple[str, dict, set[str], ReadingCheck | None]:
+    """Context block, event, saved IDs and any comparison that needs checking, read once before the first round. The block
     goes in front of the owner's message; the event is the UI's evidence row. A failure or timeout reads as
     unavailable and never stops the turn."""
     from app.ai import copilot_context
@@ -1835,11 +1836,21 @@ async def owner_context(evidence, symbol: str | None, cfg: Settings) -> tuple[st
         log.warning("owner context unavailable: %s", type(exc).__name__)
         pack = copilot_context.with_market({"state": "unavailable", "reason": "The owner context could not be read this turn."}, await market)
         event.update(status="error", summary="unavailable")
-    if note := (pack.get("market") or {}).get("comparison_note"):
-        event["fact"] = note
+    section = pack.get("market") or {}
+    check = None
+    scope = section.pop("comparison_scope", None)
+    if symbol and section.get("comparison_note") and scope:
+        check = ReadingCheck(symbol, scope["etf"], section["comparison_note"], scope["gap"],
+                             datetime.fromisoformat(scope["observed"]),
+                             datetime.fromisoformat(scope["quoted"]) if scope["quoted"] else None, history[-1]["content"],
+                             tuple(m["content"] for m in reversed(history[:-1]) if m["role"] == "user"),
+                             current_session=scope["current_session"])
+        if not check.in_scope:
+            # Do not instruct the writer to challenge another date with the current pass.
+            section.pop("comparison_note")
     event["ms"] = round((time.monotonic() - started) * 1000)
     saved_ids = {r["id"] for r in pack.get("investigations", {}).get("investigations", []) if r.get("id")}
-    return copilot_context.block(pack), event, saved_ids
+    return copilot_context.block(pack), event, saved_ids, check
 
 
 # A price in the owner's words: "$142", "142.50", or a whole number of two to five digits that is not part of a time, a
@@ -2155,10 +2166,11 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
         # ``investigation_id``: the saved conversation, so a reload (no carry id) or a restart still finds its evidence.
         return await asyncio.to_thread(carried, carry_id, mode, investigation_id) if len(messages) > 1 else []
 
-    async def no_owner_context() -> tuple[str, None, set[str]]:
-        return "", None, set()
+    async def no_owner_context() -> tuple[str, None, set[str], None]:
+        return "", None, set(), None
 
     first: list[tuple[dict, dict]] = []
+    check = None
     if quote:
         block, pack_event = quote
         pack_event["ms"] = round((time.monotonic() - started) * 1000)
@@ -2170,8 +2182,8 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
         if "get_fact_sheet" in wanted:  # it can take seconds: say what the wait is for
             metrics["first_feedback_ms"] = metrics["first_progress_ms"] = round((time.monotonic() - started) * 1000)
             yield {"type": "progress", "text": f"Reading {symbol}'s fact sheet."}
-        earlier, (block, pack_event, saved_ids), first = await asyncio.gather(
-            earlier_evidence(), owner_context(evidence, symbol, cfg) if owner_block else no_owner_context(),
+        earlier, (block, pack_event, saved_ids, check), first = await asyncio.gather(
+            earlier_evidence(), owner_context(evidence, symbol, cfg, history) if owner_block else no_owner_context(),
             read_first(evidence, symbol, wanted, cfg))
     ran_all: list[tuple[dict, dict]] = []
     if first:
@@ -2190,6 +2202,13 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     if job == copilot_prompt.DESK and (thread or any(
             m["role"] == "assistant" and copilot_sources.NOTE_MARKER in m["content"] for m in messages[:-1])):
         reference += "[Previous assistant answers are unverified conversation, not evidence. Recheck the sources.]\n\n"
+        # Older saves put a potentially contradictory claim above the two observations. Recheck the readings
+        # without priming the writer with that claim. Never mutate the transcript or a user's own words.
+        for previous in messages[:-1]:
+            if previous["role"] == "assistant":
+                _, marker, note = previous["content"].rpartition(copilot_sources.NOTE_MARKER)
+                if marker and note.startswith("Separate readings · "):
+                    previous["content"] = "Previous unverified observations. " + note
     messages[-1] = {"role": "user", "content": context_line(symbol, now, replay, simulated) + reference + carry_block(earlier) + block
                     + history[-1]["content"] + "\n\n" + shape}
     if images:
@@ -2241,7 +2260,11 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                 metrics[k] = now_ms
 
     quote_deltas: list[str] = []
+    if job != copilot_prompt.DESK:
+        check = None
     if pack_event is not None:
+        if check and check.asked:
+            pack_event["fact"] = check.text
         metrics["tool_calls"].append(call_metrics(pack_event))
         pack_event.pop("timing", None)  # the split is the record's; the UI's row stays as it was
         seen()
@@ -2273,12 +2296,16 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                             seen("first_text_ms")
                             yield {"type": "text", "delta": value}
                         elif delta := draft.feed(value):
+                            # Only a split snapshot waits for the whole reply. Even an unrelated question can
+                            # elicit a bad comparison. Tool preambles and model progress can make the same claim.
+                            if check:
+                                continue
                             if first_word is None:
                                 first_word = elapsed()
                             seen()
                             yield {"type": "draft", "delta": delta}
                     elif kind == "progress":
-                        if draft is not None and copilot_sources.hide_progress(value):
+                        if check or (draft is not None and copilot_sources.hide_progress(value)):
                             continue
                         seen("first_progress_ms")
                         yield {"type": "progress", "text": value[:400]}
@@ -2334,11 +2361,11 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                         ):
                             gap = "The saved investigation was not rechecked."
                         pins = []
-                        if tail := draft.feed("", end=True):
+                        if (tail := draft.feed("", end=True)) and not check:
                             yield {"type": "draft", "delta": tail}
-                        note = pack_event.get("fact", "") if pack_event and pack_event["name"] == "owner_context" else ""
+                        checked, note = check.resolve(draft.text) if check else ("", "")
                         answer = copilot_sources.finish(draft, lookups, symbol, pins, gap=gap,
-                                                        question=turn["question"], comparison_note=note)
+                                                        question=turn["question"], checked=checked, comparison_note=note)
                         if receipt_id and pins and symbol and not images:
                             from app.engine.copilot_quotes import make_receipt
                             receipt = make_receipt(investigation_id, symbol, history[-1]["content"], answer, pins)
@@ -2346,7 +2373,10 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                             metrics["first_text_ms"] = first_word
                         if answer:
                             seen("first_text_ms")
-                            yield {"type": "text", "delta": answer}
+                            event = {"type": "text", "delta": answer}
+                            if checked and draft.text.strip() and draft.text.strip() != checked:
+                                event["original_wording"] = draft.original_wording()
+                            yield event
                     if final.stop_reason == "max_tokens":
                         yield {"type": "error", "code": "truncated", "message": "The answer hit its length limit."}
                     elif quote and final.stop_reason == "end_turn" and metrics["first_text_ms"] is not None:

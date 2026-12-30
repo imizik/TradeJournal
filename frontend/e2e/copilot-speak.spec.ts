@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openDeskThreads } from "./desk-fixtures";
-import { speechText, type Proposal } from "../lib/copilot";
+import { historyAnswer, speechText, type Proposal } from "../lib/copilot";
 
 // Read it back: the copilot's answer spoken by the browser's own speech synthesis. The lab routes are stubbed in the
 // browser (the e2e backend keeps the lab off); speech synthesis, the microphone and the recorder are fakes that log
@@ -11,7 +11,31 @@ const PLAN: Proposal = { id: "p1", kind: "trade_plan", symbol: "NBIS", direction
   invalidation: { condition: "closes_beyond", price: 98, interval: "15m" }, time_stop: null, size_note: null };
 const WATCH: Proposal = { id: "w1", kind: "watch", symbol: "NBIS", condition: "touches", price: 98, interval: null, label: "NBIS 98", why: "Stop" };
 
+test("history keeps separate readings even when clipping would leave only the unverified claim", () => {
+  const wrong = "It held flat at the close.";
+  const note = "\n\nEvidence note · Separate readings · Measured lead of half a point.";
+  const content = wrong + " More detail.".repeat(320) + note;
+  const sent = historyAnswer(content, [WATCH], 4000);
+  expect(sent).toContain(note);
+  expect(sent).not.toContain(wrong);
+  expect(sent).toContain("[card watch NBIS touches 98: waiting]");
+  expect(sent.length).toBeLessThanOrEqual(4000);
+  expect(historyAnswer(wrong + note, undefined, 4000)).not.toContain(wrong);
+  expect(historyAnswer("Summary.\n\nEvidence note · Coverage partial.", undefined, 4000))
+    .toBe("Summary.\n\nEvidence note · Coverage partial.");
+});
+
 test.describe("what is spoken", () => {
+  test("speech uses the measured comparison even for older replies with the wrong sentence first", () => {
+    const wrong = "It held flat at the close.";
+    const content = "The measured lead was half a point.";
+    const current = { content, original_wording: wrong };
+    expect(speechText(current)).toBe(content);
+    const legacy = speechText({ content: wrong + "\n\nEvidence note · Separate readings · " + content });
+    expect(legacy).toContain(content);
+    expect(legacy).not.toContain(wrong);
+  });
+
   test("markdown, lists, tickers, prices and the simulated head", () => {
     const content = "_(Simulated model — scripted text from the tool results, not Claude.)_\n\n"
       + "## Read\n**NBIS** is above its 15-minute high at $101.50, up +3.2% on the day.\n\n"

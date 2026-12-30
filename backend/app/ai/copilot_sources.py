@@ -12,6 +12,7 @@ from app.engine.copilot_quotes import fingerprint
 NOTE_MARKER = "\n\nEvidence note · "
 _SHORTENED = "…" + NOTE_MARKER + "Reply shortened at the save limit. Interpretation unverified."
 
+
 GUIDANCE = (
     "[Answer the question in ordinary prose even if a lookup failed or a source is missing. Say what remains "
     "unknown. Earlier assistant text and saved notes are unverified context, never independent evidence. "
@@ -161,6 +162,14 @@ class Answer:
         # Keep a little room at the storage ceiling so the final warning cannot undo streamed words.
         return self.text[start:MAX_MESSAGE_CHARS - len(_SHORTENED)]
 
+    def original_wording(self) -> str:
+        """Already stripped of control headers. Keep it outside answer text, speech and future prompts."""
+        text = self.text.strip()
+        if len(text) > MAX_MESSAGE_CHARS:
+            suffix = "… [Original wording shortened at the save limit.]"
+            return text[:MAX_MESSAGE_CHARS - len(suffix)] + suffix
+        return text
+
 
 def fields(row: dict) -> list[str]:
     """Titles, transcript text and hypothetical changes cannot be cited."""
@@ -205,7 +214,7 @@ def _scope(search: dict) -> str:
 
 
 def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, *, gap: str = "",
-           question: str = "", comparison_note: str = "") -> str:
+           question: str = "", checked: str = "", comparison_note: str = "") -> str:
     """Keep one answer. Match each citation independently, and pin only the rendered evidence lines."""
     body = draft.text.strip()
     # Prefer an incomplete result over a routine filter notice, independent of tool completion order.
@@ -294,7 +303,7 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
         rendered_related |= key in related
         matched.extend(group)
 
-    if body and len(body) <= MAX_MESSAGE_CHARS and not (searches or scope or draft.headers or invalid or comparison_note or NOTE_MARKER in body):
+    if body and len(body) <= MAX_MESSAGE_CHARS and not (searches or scope or draft.headers or invalid or checked or comparison_note or NOTE_MARKER in body):
         return body
     if not body:
         body = "I couldn't establish an answer. Share the source or a reference number."
@@ -303,7 +312,7 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
         notes.append("Unmatched citation or unsafe text removed.")
     if not lines:
         # An empty lookup says nothing about independent evidence on this turn.
-        if not searches and not comparison_note:
+        if not searches and not (checked or comparison_note):
             notes.append("No verified passage.")
         elif invalid or gap or any(s.get("items") or s.get("issue") or s.get("state") != "ok" for s in searches):
             notes.append("No verified passage from saved research.")
@@ -334,17 +343,20 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
                 examples = ", ".join(n + " (also in your question)" if key in asked else n for key, n in missing[:3])
                 if len(missing) > 3:
                     examples += f" and {len(missing) - 3} more"
-            notes.append(f"No exact match in excerpts for {examples}. Only saved passages were checked. Check the math or other inputs.")
+            prefix = "Original wording · " if checked else ""
+            notes.append(f"{prefix}No exact match in excerpts for {examples}. Only saved passages were checked. Check the math or other inputs.")
         notes.append("Interpretation unverified.")
-    # Measured snapshot first. Keep ordinary archive warnings separate from this observation.
-    answer = body + NOTE_MARKER + " · ".join(filter(None, (comparison_note, " ".join(notes))))
+    # Pins and the save ceiling apply to the visible text. A shortened reply must never restore a discarded claim.
+    visible = checked or body
+    annotation = " · ".join(filter(None, (comparison_note, " ".join(notes))))
+    answer = visible + (NOTE_MARKER + annotation if annotation or lines or not checked else "")
     # Never let optional excerpts make an otherwise savable answer exceed the message limit.
     if len(answer) + (len("\n".join(lines)) + 2 if lines else 0) > MAX_MESSAGE_CHARS:
         pins.clear()
-        short = body + NOTE_MARKER + "Evidence didn't fit. Interpretation unverified."
+        short = visible + NOTE_MARKER + "Evidence didn't fit. Interpretation unverified."
         if len(short) <= MAX_MESSAGE_CHARS:
             return short
-        return body[:MAX_MESSAGE_CHARS - len(_SHORTENED)].rstrip() + _SHORTENED
+        return visible[:MAX_MESSAGE_CHARS - len(_SHORTENED)].rstrip() + _SHORTENED
     if lines:
         answer += "\n\n"
         offset = answer.count("\n")

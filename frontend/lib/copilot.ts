@@ -80,7 +80,7 @@ export type TurnMetrics = {
 };
 
 export type CopilotEvent =
-  | { type: "text"; delta: string }
+  | { type: "text"; delta: string; original_wording?: string }
   | { type: "draft"; delta: string }
   | { type: "progress"; text: string }
   | ToolEvent
@@ -139,12 +139,24 @@ export function cardLine(card: Proposal): string {
   return `[card ${card.kind} ${what}: ${card.outcome?.state ?? "waiting"}]`;
 }
 
+const EVIDENCE_NOTE = "\n\nEvidence note · ";
+
+function separateReadings(content: string): string | undefined {
+  const at = content.lastIndexOf(EVIDENCE_NOTE);
+  if (at < 0) return;
+  const note = content.slice(at + EVIDENCE_NOTE.length);
+  if (note.startsWith("Separate readings · ")) return note;
+}
+
 /** An answer as the history sends it: its text clipped to leave room for its card lines, the lines after it, all within
  * ``most`` characters (the server's per-message limit). */
 export function historyAnswer(content: string, cards: Proposal[] | undefined, most: number): string {
   const lines = (cards ?? []).map(cardLine).join("\n").slice(0, Math.floor(most / 2));
   const room = lines ? most - lines.length - 2 : most;
-  const text = content.length <= room ? content : `${content.slice(0, room - 12)} [clipped]`;
+  // Keep the server's recheck marker. Clipping the prose first can leave only the unverified claim.
+  const readings = separateReadings(content);
+  const answer = readings ? "Recheck the previous comparison." + EVIDENCE_NOTE + readings : content;
+  const text = answer.length <= room ? answer : `${answer.slice(0, room - 12)} [clipped]`;
   return lines ? `${text}\n\n${lines}` : text;
 }
 export type TradePlan = Extract<Proposal, { kind: "trade_plan" }>;
@@ -191,7 +203,7 @@ type PassageSource = {
   kind: "correction" | "quoted" | "ambiguous" | "unsupported" | "related";
   state: "unchanged" | "changed" | "unavailable"; current_revision: number | null;
 };
-export type LabMessage = { claims?: PassageSource[]; plan_context?: true; exchange_id?: string; role: "user" | "assistant"; content: string; rating?: Rating; savedMetrics?: SavedMetrics; images?: string[]; progress?: string; proposals?: Proposal[]; tools?: ToolEvent[]; error?: { code: string; message: string }; metrics?: TurnMetrics; turnId?: string;
+export type LabMessage = { claims?: PassageSource[]; plan_context?: true; exchange_id?: string; role: "user" | "assistant"; content: string; original_wording?: string; rating?: Rating; savedMetrics?: SavedMetrics; images?: string[]; progress?: string; proposals?: Proposal[]; tools?: ToolEvent[]; error?: { code: string; message: string }; metrics?: TurnMetrics; turnId?: string;
   /** Words still arriving in this model round. Only the final text belongs to the transcript. */
   streaming?: string;
   /** The server's id for the evidence this answer read, sent with the next message; never saved. */
@@ -320,7 +332,9 @@ function speakLine(line: string): string {
  * part of the text. An answer with no text says its error instead; a stopped turn says nothing. */
 export function speechText(message: Pick<LabMessage, "content" | "proposals" | "error">): string {
   const sentences: string[] = [];
-  for (const block of message.content.split(/\n{2,}/)) {
+  // Older split readings can contain a contradictory first line. Read the observations, never that draft.
+  const text = separateReadings(message.content) ?? message.content;
+  for (const block of text.split(/\n{2,}/)) {
     if (/^_?\(Simulated model[\s\S]*\)_?$/.test(block.trim())) continue;
     for (const raw of block.split("\n")) {
       // The answer format's labels: "Verdict: Hold — The thesis…" reads "Hold. The thesis…", "Changes if: …" as a clause.
@@ -532,7 +546,7 @@ export type InvestigationSummary = {
   revision: number; message_count: number; created_at: string; updated_at: string;
 };
 export type Investigation = InvestigationSummary & {
-  transcript: { claims?: PassageSource[]; plan_context?: true; exchange_id?: string; role: "user" | "assistant"; content: string; proposals?: Proposal[]; rating?: Rating; metrics?: SavedMetrics }[]; evidence: EvidenceRef[]; findings: Findings | null;
+  transcript: { claims?: PassageSource[]; plan_context?: true; exchange_id?: string; role: "user" | "assistant"; content: string; original_wording?: string; proposals?: Proposal[]; rating?: Rating; metrics?: SavedMetrics }[]; evidence: EvidenceRef[]; findings: Findings | null;
 };
 export type InvestigationFields = Pick<Investigation, "title" | "symbol" | "status" | "conclusion" | "transcript" | "evidence">;
 
@@ -658,6 +672,7 @@ export async function uploadImage(file: Blob): Promise<SharedImage> {
 export function toSaved(messages: LabMessage[]): Pick<InvestigationFields, "transcript" | "evidence"> {
   return {
     transcript: messages.map(m => ({ role: m.role, content: spokenText(m), ...(m.exchange_id ? { exchange_id: m.exchange_id } : {}), ...(m.plan_context ? { plan_context: true } : {}),
+      ...(m.role === "assistant" && m.original_wording ? { original_wording: m.original_wording } : {}),
       ...(m.role === "assistant" && m.rating ? { rating: m.rating } : {}),
       ...(m.role === "assistant" && savedMetrics(m) ? { metrics: savedMetrics(m) } : {}),
       // A card from the stream still carries its event type, which is not part of the proposal.
