@@ -7035,10 +7035,28 @@ This is a source reference, not a certificate of correctness. An additional
 claim or an uncertain period keeps a caution visible. A conversational
 question outside the usual comparison scope can still get a caution when
 the reply explicitly dates a reversed comparison or mixes separate quotes.
-That check never replaces the answer. Source limits and passage links stay
-separate and visible. Older saved notes retain their original presentation.
+That caution leaves the wording visible. For a single timed comparison
+that gives both signed values and an incompatible gap, the Desk can
+put the measured answer first and keep the original on request. It
+allows for rounding at the stated precision. A clock in another
+sentence cannot settle an earlier comparison. Before or after the
+close, a timestamp can help qualify an observation without authorizing
+replacement of the whole reply.
 
-For both the compact reference and split warnings, speech and the next
+When the current question and reply point to both readings, a neutral
+**Timed readings** reference can show the recorded lead and which
+reading lacks a comparison. Open it to see both signed day changes.
+The interpretation stays visible and unverified. A pair of snapshots
+cannot show a continuous move, a final result or a cause. Some explicit
+overclaims get a separate caution. These checks can miss unsupported
+conclusions. The extra checks stand down for additional tools, carried
+evidence, attachments, and a separate extended-hours reading for the
+same symbol. A shared clock cannot distinguish those sources. An explicit
+off-hours or adjusted series also stays outside the timed check.
+Source limits and passage links stay separate
+and visible. Older saved notes retain their original presentation.
+
+For the compact reference, timed readings and split warnings, speech and the next
 model prompt use the observations. The spoken clock matches the Eastern
 time on screen. History keeps the full timestamp. The browser extracts
 these observations before

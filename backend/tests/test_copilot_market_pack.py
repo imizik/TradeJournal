@@ -289,6 +289,277 @@ def test_a_matching_fragment_never_quiets_an_unsupported_or_qualified_claim():
         assert "Separate readings · " in result["delta"] or result.get("original_wording") == body, body
 
 
+def test_conversational_prompt_keeps_observation_limits_without_presuming_the_question_is_answered():
+    reads = _split_read()
+    (sent,), events = _split_turn(reads, "Can you give me a quick read of both timestamps?", "There are two.")
+    assert "comparison_scope" not in sent and "comparison_note" not in sent and "fact" not in events[0]
+    assert "this quote alone" in sent and "whole session" in sent and "no paired sector" in sent
+    assert "relative to BASK" in sent and "cause" in sent
+    assert "2026-10-23T19:59:00Z" in sent and "2026-10-26T12:00:00Z" in sent
+    assert [e["delta"] for e in events if e["type"] == "text"] == ["There are two."]
+    reads["quotes"]["quotes"]["FENN"]["change_pct"] = -1.5
+    (normal,), _ = _split_turn(reads, "What changed?", "Reading.")
+    assert "this quote alone" not in normal and "no paired sector" not in normal
+
+
+def test_long_replies_cannot_turn_a_quote_into_a_close_or_borrow_the_other_leg():
+    for question, answer, reason in (
+        ("What does that zero in Monday's quote actually tell us?",
+         "Monday Oct 26 at 08:00 shows FENN at 0%, proving it stayed flat the entire session.", "session"),
+        ("Can you recap the readings in one sentence?",
+         "Friday Oct 23 15:59 showed FENN down. Mon Oct 26 08:00 confirms FENN closed flat at 0%.", "clos"),
+        ("Walk me through those numbers for the morning.",
+         "FENN's 0% quote at Mon Oct 26 08:00 came alongside BASK at -2.00%. Friday was a different day.", "BASK"),
+    ):
+        _, events = _split_turn(_split_read(), question, answer)
+        result, = [e for e in events if e["type"] == "text"]
+        prose, _, note = result["delta"].partition(copilot_sources.NOTE_MARKER)
+        assert prose == answer and "original_wording" not in result
+        assert note.startswith("Separate readings · ") and reason in note, (answer, note)
+        assert not any(e["type"] in ("draft", "progress") for e in events)
+        history = [{"role": "user", "content": question}, {"role": "assistant", "content": result["delta"]}]
+        sent, _ = _split_turn(_split_read(), "What can we verify?", "Checking.", history)
+        assert sent[1] == "Previous unverified observations. " + note
+
+
+def test_conversational_cautions_bind_to_the_named_measurement_in_either_time_order():
+    reads = _split_read()
+    reads["regime"]["radar"]["sector"].update(symbol_day_pct=0.6, day_pct=1.1, symbol_vs_sector_pct=-0.5)
+    question = "Give me the short version in plain English."
+    for answer, reason in (
+        ("At 15:59 ET on Friday, FENN lagged BASK, leaving FENN 0.50% below its own previous close.", "sign"),
+        ("The Oct 23 sample has FENN at minus 0.60% versus the previous close at 15:59 ET.", "sign"),
+        ("At 3:59 PM on Friday, FENN showed zero change versus the prior close.", "timestamp"),
+        ("The readings tell us why. FENN led at 08:00 ET on Oct 26 with BASK at +1.10%.", "no paired BASK"),
+        ("The Oct 26 quote at 08:00 shows FENN at +0.60%.", "0%"),
+        ("In the 15:59 Friday sample, BASK rose 1.10% and FENN 0.60%, with buyers driving the gap.", "caused"),
+        ("At 15:59 on Friday BASK was up 1.10% against FENN at 0.60%, and it held the lead all day.", "session"),
+    ):
+        _, events = _split_turn(reads, question, answer)
+        result, = [e for e in events if e["type"] == "text"]
+        text, _, note = result["delta"].partition(copilot_sources.NOTE_MARKER)
+        assert text == answer and "original_wording" not in result
+        assert note.startswith("Separate readings · ") and reason in note, (answer, note)
+
+
+def test_wordy_comparisons_keep_qualifications_and_other_sources():
+    question = "Give me the short version in plain English."
+    for answer in (
+        "At 15:59 ET on Friday FENN fell 1.50%, yet led BASK because it fell less.",
+        "At 15:59 ET on Friday, FENN was up 1.50% from the open and still down from the prior close.",
+        "At 15:59 on Friday FENN was up 1.50% in order volume. The prior close was unrelated.",
+        "At 15:59 on Friday, FENN was down 1.50%, possibly due to selling pressure.",
+        "The 08:00 ET quote for Monday shows FENN at 0%. There is no reading for BASK then.",
+        "At 08:00 ET on Monday FENN showed 0%, with BASK absent.",
+        "The Monday 08:00 quote cannot prove FENN closed flat at 0%.",
+        "At 08:00 on Monday, FENN delivery fees stayed flat the entire day at 0%.",
+        "At 08:00 on Monday the report said ‘FENN closed flat at 0%’. That was wrong.",
+        "At 15:59 BST on Friday, FENN was up 1.50% against the previous close.",
+        "At 15:59 on Friday, FENN was down 1.50%. At 08:00 on Monday FENN showed zero change.",
+    ):
+        _, events = _split_turn(_split_read(), question, answer)
+        assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": answer}], answer
+
+
+def test_a_clock_in_another_statement_cannot_replace_an_earlier_comparison():
+    question = "How did FENN and BASK compare?"
+    claim = "FENN led BASK by 1.50 percentage points."
+    earlier = "Here is the earlier reading just before the close. " + claim
+    latest = "The latest reading was at 15:59."
+    for answer in (earlier, earlier + " " + latest, latest + " " + earlier,
+                   earlier + " " + latest.replace("15:59", "14:37"),
+                   earlier + "\n" + latest, earlier[:-1] + "; " + latest,
+                   "Here is the earlier reading. " + claim + " " + latest,
+                   "Earlier, " + claim + " " + latest):
+        _, events = _split_turn(_split_read(), question, answer)
+        result, = [e for e in events if e["type"] == "text"]
+        wording, _, note = result["delta"].partition(copilot_sources.NOTE_MARKER)
+        assert wording == answer and "original_wording" not in result, answer
+        assert note.startswith("Separate readings · ") and "0.50 percentage" not in note, answer
+        assert "different time" in note and "closing record" not in note
+        past = [{"role": "user", "content": question}, {"role": "assistant", "content": result["delta"]}]
+        sent, _ = _split_turn(_split_read(), "What was verified?", "Checking.", past)
+        assert sent[1] == "Previous unverified observations. " + note
+    # A complete comparison of the recorded pair is still checked.
+    timed = "At 15:59 ET on Friday, " + claim[:-1] + ", with FENN at -1.50% and BASK at -2.00%."
+    _, events = _split_turn(_split_read(), question, timed)
+    result, = [e for e in events if e["type"] == "text"]
+    assert result.get("original_wording") == timed and "0.50 percentage points ahead" in result["delta"]
+
+
+def test_extra_session_reading_cannot_be_displaced_by_a_regular_quote_at_the_same_clock():
+    plain = "Can you recap the readings?"
+    for source, period, label, clock, utc in (("quotes", "premarket", "pre-market", "08:00", "12:00"),
+                                             ("regime", "today", "after-hours", "17:00", "21:00")):
+        reads = _split_read()
+        reported = f"At {clock} ET on Monday, FENN was up 1.50% versus the previous close."
+        stamp = f"2026-10-26T{utc}:00Z"
+        reads["quotes"]["quotes"]["FENN"]["trade_time"] = stamp
+        part = {"change_pct": 1.5, "last": 40.6, "last_at": clock}
+        reads[source]["extended"] = {"as_of": stamp, "symbols": {"FENN": {period: part}}}
+        phase = "before the open" if period == "premarket" else "after the close"
+        for q, body in ((f"Can you recap the {label} readings?", reported), (plain, reported),
+                        (plain, reported[:-1] + f" in {label} trading."), (plain, reported[:-1] + f" {phase}.")):
+            (prompt,), events = _split_turn(reads, q, body)
+            assert f"FENN {label} +1.50%" in prompt and "zero day change" in prompt
+            assert "comparison_scope" not in prompt
+            assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": body}]
+            past = [{"role": "user", "content": q}, {"role": "assistant", "content": body}]
+            sent, _ = _split_turn(reads, "Please check.", "Checking.", past)
+            assert sent[1] == body
+        # Off-hours data for a different subject cannot mask a conflict for FENN.
+        reads[source]["extended"]["symbols"] = {"OTHER": {period: part}}
+        _, events = _split_turn(reads, plain, reported)
+        reply, = [e for e in events if e["type"] == "text"]
+        assert "Check the timestamp" in reply["delta"]
+
+
+def test_explicit_alternative_series_in_either_turn_cannot_be_refuted_by_the_ordinary_pair():
+    plain = "Can you recap the readings?"
+    reported = "At 15:59 ET on Friday, FENN was up 1.50% versus the previous close."
+    for scope in ("premarket", "post–market", "after hours", "overnight", "dividend-adjusted", "total return"):
+        for question, answer in ((f"Can you recap the {scope} series?", reported),
+                                 (plain, f"These are the {scope} figures. " + reported),
+                                 (plain, reported[:-1] + f" on a {scope} basis.")):
+            _, events = _split_turn(_split_read(), question, answer)
+            assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": answer}], scope
+    for answer in (reported, "Just before the close. " + reported):
+        _, events = _split_turn(_split_read(), plain, answer)
+        reply, = [e for e in events if e["type"] == "text"]
+        assert "Check the sign" in reply["delta"]
+    _, events = _split_turn(_split_read(), plain, "Just before the close. " + reported + " It closed up too.")
+    reply, = [e for e in events if e["type"] == "text"]
+    assert "no closing record" in reply["delta"]
+    _, events = _split_turn(_split_read(), plain, reported.replace("15:59", "14:49") + " Just before the close.")
+    reply, = [e for e in events if e["type"] == "text"]
+    assert "Check the sign" not in reply["delta"] and "original_wording" not in reply
+
+
+def test_the_same_time_gap_must_agree_with_both_signed_legs_before_replacing_prose():
+    question = "How big was FENN's lead over BASK that Friday afternoon?"
+    wrong = ("At 15:59 ET on Friday, FENN was ahead of BASK by 1.50 percentage points, "
+             "with FENN at -1.50% and BASK at -2.00%.")
+    _, events = _split_turn(_split_read(), question, wrong)
+    result, = [e for e in events if e["type"] == "text"]
+    assert result["original_wording"] == wrong and "0.50 percentage points ahead" in result["delta"]
+    assert "1.50 percentage points" not in result["delta"]
+    for body in (wrong.replace("1.50 percentage", "0.50 percentage"),
+                 "At 15:59 ET on Friday, FENN led BASK by 1 percentage point.",
+                 "Here is a mistaken claim. FENN led BASK by 1.50 percentage points at 15:59 ET.",
+                 "At 14:119 ET on Friday, FENN led BASK by 1.50 percentage points.",
+                 "If confirmed, FENN led BASK by 1.50 percentage points at 15:59 ET."):
+        _, events = _split_turn(_split_read(), question, body)
+        assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": body}], body
+    for scope in ("on reinvested returns", "since the last report", "on a 20-day basis", "at the close", "in the premarket"):
+        _, events = _split_turn(_split_read(), f"How did FENN and BASK compare {scope}?", wrong)
+        reply, = [e for e in events if e["type"] == "text"]
+        assert "original_wording" not in reply and "Check the gap" not in reply["delta"]
+        assert reply["delta"].partition(copilot_sources.NOTE_MARKER)[0] == wrong
+    for ask, body in (
+        (question, wrong.replace("-2.00%", "-1.90%")),
+        (question, wrong.split(", with")[0] + "."),
+        (question, "At 8:00 AM Monday, FENN led BASK by 2.00 percentage points."),
+    ):
+        _, events = _split_turn(_split_read(), ask, body)
+        reply, = [e for e in events if e["type"] == "text"]
+        assert reply["delta"].startswith(body + copilot_sources.NOTE_MARKER)
+        assert "original_wording" not in reply
+
+
+def test_gap_check_does_not_swallow_a_new_denominator_or_a_second_conclusion():
+    question = "How big was FENN's lead over BASK that Friday afternoon?"
+    wrong = ("At 15:59 ET on Friday, FENN was ahead of BASK by 1.50 percentage points, "
+             "with FENN at -1.50% and BASK at -2.00%")
+    for suffix in (" from their last quote.", " since their last reading.",
+                   ", and both were up in the session.", " while BASK was flat."):
+        body = wrong + suffix
+        _, events = _split_turn(_split_read(), question, body)
+        assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": body}], suffix
+    body = wrong + " from their last quote."
+    _, events = _split_turn(_split_read(), "Compare FENN vs BASK.", body)
+    reply, = [e for e in events if e["type"] == "text"]
+    assert "original_wording" not in reply and reply["delta"].split(copilot_sources.NOTE_MARKER)[0] == body
+
+
+def test_rounding_at_the_stated_precision_is_not_a_conflict_on_an_ordinary_question():
+    reads = _split_read()
+    reads["regime"]["radar"]["sector"].update(symbol_day_pct=-1.44, symbol_vs_sector_pct=0.56)
+    for magnitude, replace in (("0.6", False), ("0.56", False), ("0.60", True), ("0.5", True)):
+        body = f"FENN led BASK by {magnitude} percentage points."
+        _, events = _split_turn(reads, "How much did FENN lead BASK by?", body)
+        result, = [e for e in events if e["type"] == "text"]
+        assert (result.get("original_wording") == body) is replace, (body, result)
+        if not replace:
+            assert result["delta"].startswith(body)
+
+
+def test_a_peer_with_its_own_time_does_not_inherit_the_zero_quotes_time():
+    for join in ("while BASK was -2.00% on Fri Oct 23 15:59", "alongside BASK at -2.00% from Friday",
+                 "and BASK was -2.00% at 15:59 ET Friday"):
+        body = "FENN was at 0% on Mon Oct 26 08:00, " + join + "."
+        _, events = _split_turn(_split_read(), "Can you recap the readings?", body)
+        result, = [e for e in events if e["type"] == "text"]
+        assert result["delta"] == body + copilot_sources.NOTE_MARKER + "Separate readings · " + (
+            copilot_context.market_section("FENN", _split_read())["comparison_note"].replace("\n\n", " "))
+        assert "original_wording" not in result
+
+
+def test_separate_clock_reference_never_declares_a_path_or_an_unobserved_gap():
+    reads = _split_read()
+    reads["quotes"]["quotes"]["FENN"]["trade_time"] = "2026-10-23T19:32:00Z"
+    q = "How did FENN move during the Friday afternoon?"
+    body = "At 3:32 p.m. ET FENN was at 0% and by 15:59 ET it was at -1.50%."
+    for conclusion in (" It must have fallen steadily.", " The path in between is unknown."):
+        _, events = _split_turn(reads, q, body + conclusion)
+        result, = [e for e in events if e["type"] == "text"]
+        prose, _, note = result["delta"].partition(copilot_sources.NOTE_MARKER)
+        assert prose == body + conclusion and "original_wording" not in result
+        assert note.startswith("Separate readings · Pair at 2026-10-23T19:59:00Z")
+        assert "FENN led BASK by 0.50 percentage points." in note
+        assert "Quote at 2026-10-23T15:32:00-04:00 — FENN 0%, no paired BASK reading" in note
+        history = [{"role": "user", "content": q}, {"role": "assistant", "content": result["delta"]}]
+        sent, _ = _split_turn(reads, "Please check.", "Checking.", history)
+        assert sent[1] == "Previous unverified observations. " + note
+    for changed in (body.replace("3:32", "3:33"), body.replace("-1.50%", "2 points"),
+                    body.replace("ET", "UTC"), body.replace("ET", "BST"), body.replace("FENN", "FENNEL")):
+        _, events = _split_turn(reads, q, changed)
+        assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": changed}]
+    for stamp in (None, "2026-10-23T19:59:30Z"):
+        reads["quotes"]["quotes"]["FENN"]["trade_time"] = stamp
+        _, events = _split_turn(reads, q, body)
+        assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": body}]
+
+
+def test_a_question_can_scope_a_pronoun_for_a_reference_but_cannot_supply_a_correction():
+    question = "Did FENN catch up to BASK by 08:00 ET on Oct 26?"
+    body = "It went from -1.50% to 0%, so it must have passed the other one."
+    _, events = _split_turn(_split_read(), question, body)
+    answer, = [e for e in events if e["type"] == "text"]
+    assert answer["delta"].startswith(body + copilot_sources.NOTE_MARKER + "Separate readings · Pair at ")
+    assert "no paired BASK reading" in answer["delta"] and "original_wording" not in answer
+    for other in (question.replace("08:00", "08:10"), question.replace("FENN", "FENN.A"),
+                  question.replace("Oct 26", "Oct 27"), question.replace("BASK", "OTHER")):
+        _, events = _split_turn(_split_read(), other, body)
+        assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": body}]
+
+
+def test_a_missing_peer_in_the_quote_does_not_override_a_separate_source(monkeypatch):
+    q = "Can you give me a quick read of Monday morning?"
+    body = "At 08:00 ET Monday, FENN was at 0% alongside BASK at -2.00%."
+    _, events = _split_turn(_split_read(), q, body)
+    assert "no paired BASK" in next(e["delta"] for e in events if e["type"] == "text")
+    # An unverified header alone must not silence the check.
+    _, events = _split_turn(_split_read(), q, "SOURCE invented | SUPPORT | A statement.\n" + body)
+    answer, = [e for e in events if e["type"] == "text"]
+    assert "no paired BASK" in answer["delta"] and "Unmatched citation" in answer["delta"]
+    earlier = [{"role": "user", "content": "Check the second report."}, {"role": "assistant", "content": "Found it."}]
+    monkeypatch.setattr(copilot, "carried", lambda *args: [
+        {"key": "second report", "read_at": "Mon 08:05 ET", "text": "BASK was at -2.00% at 08:00 ET Monday."}])
+    sent, events = _split_turn(_split_read(), q, body, earlier)
+    assert "second report" in sent[-1]
+    assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": body}]
+
+
 def test_a_date_cannot_supply_a_different_baseline_clock_or_sentence():
     plain = "Can you walk me through how FENN stacked up against BASK?"
     opening = plain[:-1] + " since the open?"

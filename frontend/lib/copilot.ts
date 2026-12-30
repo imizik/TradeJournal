@@ -336,6 +336,7 @@ export function speechText(message: Pick<LabMessage, "content" | "proposals" | "
   const readings = separateReadings(message.content);
   // Resolve ISO clocks before the range reader interprets hyphens as "to".
   const text = readings ? datedReadings(readings).replace(/^Separate readings · Sample at /, "Paired sample at ")
+    .replace(/^Separate readings · Pair at /, "Paired reading at ")
     : message.original_wording ? datedReadings(message.content) : message.content;
   for (const block of text.split(/\n{2,}/)) {
     if (/^_?\(Simulated model[\s\S]*\)_?$/.test(block.trim())) continue;

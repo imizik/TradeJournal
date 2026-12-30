@@ -1845,7 +1845,8 @@ async def owner_context(evidence, symbol: str | None, cfg: Settings, history: li
                              datetime.fromisoformat(scope["quoted"]) if scope["quoted"] else None, history[-1]["content"],
                              prior_questions=tuple(m["content"] for m in reversed(history[:-1]) if m["role"] == "user"),
                              current_session=scope["current_session"], sample=scope["sample"],
-                             own_pct=scope["own_pct"], peer_pct=scope["peer_pct"])
+                             own_pct=scope["own_pct"], peer_pct=scope["peer_pct"],
+                             has_extended_quote=scope["has_extended_quote"])
         if not check.in_scope:
             # Do not instruct the writer to challenge another date with the current pass.
             section.pop("comparison_note")
@@ -2364,7 +2365,10 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                         pins = []
                         if (tail := draft.feed("", end=True)) and not check:
                             yield {"type": "draft", "delta": tail}
-                        checked, note = check.resolve(draft.text) if check else ("", "")
+                        # A tool, attachment or carried source may supply the missing fact. A
+                        # writer's SOURCE line by itself is not evidence.
+                        other_evidence = bool(first or ran_all or searched or lookups or images or earlier)
+                        checked, note = check.resolve(draft.text, other_evidence=other_evidence) if check else ("", "")
                         answer = copilot_sources.finish(draft, lookups, symbol, pins, gap=gap,
                                                         question=turn["question"], checked=checked, comparison_note=note)
                         if receipt_id and pins and symbol and not images:
