@@ -67,6 +67,9 @@ test("a position ping's thread asks about today's alerts for it, and an answer s
   await page.setViewportSize({ width: 1440, height: 900 });
   const { feedback } = await desk(page, "/copilot-lab?symbol=NBIS");
   const asked = page.getByRole("region", { name: "Today's alerts" });
+  await expect(asked.getByTestId("alert-answer").first()).toBeHidden(); // one line until he opens it
+  await asked.getByText("Were today's 2 alerts useful?").click();
+  await expect(asked.getByTestId("alert-answer").first()).toBeVisible();
   await expect(asked.getByTestId("alert-answer")).toHaveCount(2); // NBIS today only: not APLD's from earlier in the week
   const giveback = asked.getByTestId("alert-answer").filter({ hasText: "Give-back" });
   await expect(asked.getByTestId("alert-answer").filter({ hasText: "Open an hour" })).toContainText("Answered: Already aware");

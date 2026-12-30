@@ -82,12 +82,15 @@ test("at 1440 px two choices sit side by side under their names, rows labelled o
   await page.screenshot({ path: test.info().outputPath("compare-1440.png") });
 });
 
-test("at 375 px the choices stack as two labelled cards, A then B, and nothing scrolls sideways", async ({ page }) => {
+test("at 375 px the choices are one line that opens two labelled cards, A then B, and nothing scrolls sideways", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const answer = await lab(page);
   await expect(answer.getByTestId("copilot-compare-grid")).toBeHidden();
   const first = answer.getByRole("region", { name: "A: enter now" });
   const second = answer.getByRole("region", { name: "B: wait for 95.9" });
+  await expect(first).toBeHidden();
+  await expect(answer.getByTestId("copilot-against")).toBeInViewport(); // the case against needs no tap
+  await answer.getByText("Compare enter now with wait for 95.9").click();
   await expect(first).toContainText("Needs" + "the group to keep leading");
   await expect(second).toContainText("Breaks if" + "95.9 never closes above");
   expect((await first.boundingBox())!.y).toBeLessThan((await second.boundingBox())!.y);

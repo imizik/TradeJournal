@@ -1023,7 +1023,10 @@ plus one small one for the book's sparklines (`GET /copilot/desk/sparks`) and on
 - **Right: the copilot**, always open from 1180 px: today's Main chat or the open thread (its header, decision bar,
   close pass or checklist on top), scoped to its ticker, with **Why is it moving?**, **What changed since I looked?**
   and **What does my plan say?** first above the box (one turn each in that conversation; then at most two of the
-  thread's own next steps). Answers keep the verdict-first format: the verdict set off with a rule, the Thesis ·
+  thread's own next steps), led by **Cut or hold?** on a ticker he holds. A new answer taller than the screen stops with its
+  first line at the top, so the verdict is read first; his own scroll always wins, and only at the end does the view
+  follow new text. "Draft · Answer may change" sits with the message box until the answer is done, and that box
+  shrinks back once a question is sent (since 2026-12-29; it used to scroll to the end). Answers keep the verdict-first format: the verdict set off with a rule, the Thesis ·
   Timing · Contract read as three tiles, the body, **Against** and **Changes if** labelled; what is sent to or stored
   from the model is unchanged.
 
@@ -1533,7 +1536,8 @@ optional, offered only where the item itself is seen and never counted as
 waiting (since 2026-11-10). A position's thread (a ping opens the desk on its
 decision bar) lists the alerts sent today for its symbol under the decision
 bar, each with Prompted a review, Already aware, Too late and Not useful and an
-optional reason saved with the tap. A Radar hit's thread puts Useful, Already
+optional reason saved with the tap. They are one folded line until opened, and
+no longer make a conversation open at its top. A Radar hit's thread puts Useful, Already
 knew, Too late and Irrelevant in its own box under the hit's decision, not
 inside it. The Telegram ping buttons stay too. Now, the thread list, Close the
 day and the evening review never ask for them. An answer is a line with
@@ -1554,8 +1558,8 @@ through `onActive`; `DeskThreadTop` places it (`hero`, `compact`).
 **A saved conversation opens on its latest question.** When that question
 would sit under the message box, the pane scrolls it to the top, under the
 breadcrumb (pinned on a wide screen), and a short conversation stays where it
-is. A decision still asking, or an alert sent today and not yet answered, keeps
-the thread at its top instead (`DeskHooks.holdTop`). The reader's own scroll or
+is. A decision still asking keeps the thread at its top instead
+(`DeskHooks.holdTop`); an alert's optional rating does not. The reader's own scroll or
 send stops this. The idle message box is one line, in a row with its tools; a
 tap in it or any words in it open it to its full size, with the settings and the
 read-only note (on a phone, Send too, and an "Across everything" scope).
@@ -3889,7 +3893,8 @@ or the panel:
   least two rows parse (otherwise the lines stay in the body); the desk shows
   a two-column grid with the scenario names as headers and the row labels on
   the left, and where the answer is narrower than 28rem (a phone, the chart's
-  side panel) two labelled cards, A then B, with nothing scrolling sideways.
+  side panel) one line, "Compare A with B", that opens two labelled cards, A
+  then B, with nothing scrolling sideways.
   Each cell carries Push back on this (`Push back on "Needs (<side>): …": `).
   Read aloud a row is "Needs: A, …; B, …". The `fake` backend answers a
   message with " vs " or " or " plus "which" or "compare" with a scripted
@@ -6382,7 +6387,7 @@ as the thread's next question: the prompt reads [the fact sheet](#fact-sheet) fi
 `get_catalysts` did not carry, and answers in up to 250 words labelled Cause, Tape, Options, Peers and You, with the
 deep turn's doubled budget once the fact sheet is read (`copilot.DEEP_TOOLS`). Research deeper stays the background
 job for a question that needs minutes of reading (e2e `frontend/e2e/copilot-desk-deep-read.spec.ts`). The desk's suggestion chips show only
-on an empty conversation; after the first answer the same steps (Why is it moving?, What changed since I looked?, What
+on an empty conversation; after the first answer the same steps (Cut or hold? when he holds it, Why is it moving?, What changed since I looked?, What
 does my plan say?, Size it, More) are the thread's ⋯ menu's **Next steps**, beside Close with a lesson.
 A tap chooses, the other switches, the chosen one clears. The saved message
 carries the optional `rating` (`helped` or `didnt`) and `metrics`: that turn's

@@ -1456,3 +1456,116 @@ for (const width of [390, 1400]) {
     }
   });
 }
+
+for (const [width, height] of [[1440, 900], [375, 812]] as const) {
+  test(`on a held ticker Cut or hold? leads, and the long answer opens on its verdict (${width} px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const seen = await lab(page, "/copilot-lab?symbol=NBIS");
+    const held = { key: "trade:t1", group: "watch", symbol: "NBIS", title: "NBIS 11/20/26 100C", instrument: "11/20/26 100C", trade_id: "t1",
+      value: { text: "−$310.00", tone: "loss" }, status: { text: "", tone: "muted" }, path: "/trades/t1", hidden: false, meter: null,
+      investigation_id: null, radar_event_id: null, changed_at: null, book: null };
+    await page.route("**/copilot/desk/threads", (route) => route.fulfill({ json: { ...DESK, threads: [held] } }));
+    const long = "Verdict: Broken — Your plan says cut after losing the open.\nRead: Thesis untested · Timing invalidated · Contract underwater\n\n"
+      + Array.from({ length: 24 }, (_, i) => `- Point ${i + 1}: NBIS lags its group on the 15-minute read and has not taken back the open.`).join("\n")
+      + "\n\nAgainst: It bounced.\n\nChanges if: A new trade.";
+    await page.route("**/copilot/chat", (route) => {
+      seen.chats.push(route.request().postDataJSON());
+      return route.fulfill({ contentType: "text/event-stream", body: sse([...long.match(/\S+\s*/g)!.map((delta) => ({ type: "text", delta })),
+        { type: "done", turn_id: NEW, metrics: { backend: "fake", evidence: "fixture", model: "fake-scripted", first_text_ms: 1, total_ms: 2, rounds: 1,
+          tool_calls: [], usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, cost_usd: 0 } }]) });
+    });
+    await page.reload();
+    const chips = page.getByRole("group", { name: "Suggestions" });
+    await expect(chips.getByRole("button").first()).toHaveText("Cut or hold?");
+    await chips.getByRole("button", { name: "Cut or hold?" }).click();
+    const answer = conversation(page).getByTestId("copilot-answer");
+    await expect(answer).toContainText("Point 24");
+    await expect(answer.getByRole("button", { name: "Push back on this" }).first()).toBeAttached(); // the turn has finished
+    await page.waitForTimeout(500); // whatever grows under a finished answer must not move it
+    await expect(answer.getByTestId("copilot-verdict")).toBeInViewport({ ratio: 1 });
+    await expect(answer.getByText("Point 24")).not.toBeInViewport();
+    // Read to the end, then type: the last line stays, instead of being thrown back to the first.
+    await answer.getByText("Point 24").hover();
+    for (let i = 0; i < 12; i++) await page.mouse.wheel(0, 400);
+    await expect(answer.getByText("Changes if")).toBeInViewport();
+    await page.waitForTimeout(200);
+    await page.getByLabel("Message", { exact: true }).fill("n");
+    await page.waitForTimeout(300);
+    await expect(answer.getByText("Changes if")).toBeInViewport();
+    expect(seen.chats.at(-1)?.messages.at(-1)?.content).toBe("NBIS: cut or hold?");
+  });
+}
+
+for (const [width, height] of [[1440, 900], [375, 812]] as const) {
+  test(`while a long answer is written its draft label shows and he can scroll down it (${width} px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await lab(page, "/copilot-lab?investigation=" + INV, record({ message_count: 0, transcript: [] }));
+    const talk = conversation(page);
+    await expect(talk).toContainText("NBIS");
+    await page.evaluate((lines) => {
+      const fetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (!String(input instanceof Request ? input.url : input).endsWith("/copilot/chat")) return fetch(input, init);
+        window.fetch = fetch;
+        return Promise.resolve(new Response(new ReadableStream({ start(controller) {
+          const encoder = new TextEncoder();
+          let i = 0;
+          const timer = window.setInterval(() => controller.enqueue(encoder.encode(lines[Math.min(i++, lines.length - 1)])), 40);
+          window.addEventListener("finish-answer", () => { window.clearInterval(timer); controller.close(); }, { once: true });
+        } }), { headers: { "content-type": "text/event-stream" } }));
+      };
+    }, ["Verdict: Hold — It still holds.\n\n", ...Array.from({ length: 40 }, (_, i) => `- Line ${i + 1} of the read, long enough to wrap on a phone screen.\n`), " more"]
+      .map((delta) => sse([{ type: "text", delta }])));
+    await page.getByLabel("Message", { exact: true }).fill("NBIS price?");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(talk.getByText("Line 40 of")).toBeAttached();
+    await expect(talk.getByTestId("copilot-verdict")).toBeInViewport({ ratio: 1 });
+    const label = page.getByText("Draft · Answer may change", { exact: true });
+    expect(await label.evaluate((el) => { // seen, not only inside the viewport under the message box
+      const at = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2));
+    })).toBe(true);
+    await talk.getByTestId("copilot-verdict").hover();
+    for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, 150); await page.waitForTimeout(60); }
+    await expect(talk.getByTestId("copilot-verdict")).not.toBeInViewport(); // text still arriving does not pull him back
+    await page.evaluate(() => window.dispatchEvent(new Event("finish-answer")));
+  });
+}
+
+for (const [width, before, after] of [[1440, 900, 760], [375, 700, 850], [375, 700, 550]] as const) {
+  test(`a window or a line above changing height while he waits still opens on the verdict (${width} px, ${before} to ${after})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: before });
+    await lab(page, "/copilot-lab?investigation=" + INV, record({ transcript: [{ role: "user", content: "Is NBIS confirming?" },
+      { role: "assistant", content: Array.from({ length: 30 }, (_, i) => `- Earlier point ${i + 1} about the group.`).join("\n") }] }));
+    const talk = conversation(page);
+    await expect(talk).toContainText("Earlier point 30");
+    await page.evaluate((body) => {
+      const fetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (!String(input instanceof Request ? input.url : input).endsWith("/copilot/chat")) return fetch(input, init);
+        window.fetch = fetch;
+        return Promise.resolve(new Response(new ReadableStream({ start(controller) {
+          window.addEventListener("answer", () => { controller.enqueue(new TextEncoder().encode(body)); controller.close(); }, { once: true });
+        } }), { headers: { "content-type": "text/event-stream" } }));
+      };
+    }, sse([...["Verdict: Hold — It still holds.\n\n", ...Array.from({ length: 40 }, (_, i) => `- Line ${i + 1} of the read, long enough to wrap on a phone screen.\n`)]
+      .map((delta) => ({ type: "text", delta })), { type: "done", turn_id: NEW, metrics: fixtureMetrics }]));
+    await page.getByLabel("Message", { exact: true }).fill("cut or hold?");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    await page.waitForTimeout(400); // past our own scroll, so the next scroll event is not taken for it
+    await page.setViewportSize({ width, height: after });
+    await page.waitForTimeout(300);
+    await talk.getByText("Earlier point 1 about").evaluate((el) => { (el as HTMLElement).style.paddingTop = "60px"; }); // a line landing above
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.dispatchEvent(new Event("answer")));
+    await expect(talk.getByText("Line 40 of")).toBeAttached();
+    await page.waitForTimeout(400);
+    const verdict = talk.getByTestId("copilot-verdict").last();
+    await expect(verdict).toBeInViewport({ ratio: 1 });
+    expect(await verdict.evaluate((el) => { // not under the message box either
+      const at = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(at.x + 20, at.y + at.height / 2));
+    })).toBe(true);
+  });
+}

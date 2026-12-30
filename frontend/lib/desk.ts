@@ -36,6 +36,8 @@ export type DeskThreadRef = { id: string; symbol: string | null; title: string; 
 export type DeskHooks = { command: DeskCommand | null; onThread(thread: DeskThreadRef | null): void; planDone?: { symbol: string; done(): void } | null;
   /** Something at the top of the thread still asks for an answer: a conversation opens there, not on its latest turn. */
   holdTop?: boolean;
+  /** The tickers he holds, space separated: a new conversation on one offers Cut or hold? first. */
+  held?: string;
   /** The latest question and its finished answer, so the Context pane can follow the ticker they are about. */
   onAnswer?(text: string | null): void;
   /** The conversation being loaded, before it shows; null when it was not opened after all (a turn is running, a failed read). */

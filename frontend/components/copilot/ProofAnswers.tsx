@@ -121,9 +121,18 @@ export function ThreadAlertAnswers({ symbol, rows }: { symbol: string | null; ro
   const today = (rows ?? []).filter(r => r.today && r.symbol === symbol);
   if (!symbol || !today.length) return null;
   return (
-    <section aria-label="Today's alerts" data-testid="thread-alert-answers" className={cn(SECTION, "space-y-3")}>
-      <p className="text-xs text-muted-foreground">Was {today.length === 1 ? "this alert" : "each alert"} useful? Optional; an answer counts on Proof.</p>
-      {today.map(alert => <AlertAnswer key={alert.id} alert={alert} />)}
+    <section aria-label="Today's alerts" data-testid="thread-alert-answers">
+      {/* One line until he wants it: the question box comes first on a phone. */}
+      <details className={cn(SECTION, "group py-0")}>
+        <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground sm:min-h-9 [&::-webkit-details-marker]:hidden">
+          {today.length === 1 ? "Was today's alert useful?" : `Were today's ${today.length} alerts useful?`}
+          <span aria-hidden className="ml-auto group-open:rotate-90">▸</span>
+        </summary>
+        <div className="space-y-3 pb-3">
+          <p className="text-xs text-muted-foreground">Optional; an answer counts on Proof.</p>
+          {today.map(alert => <AlertAnswer key={alert.id} alert={alert} />)}
+        </div>
+      </details>
     </section>
   );
 }

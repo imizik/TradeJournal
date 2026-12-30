@@ -127,7 +127,7 @@ function Prose({ text, onPushBack }: { text: string; onPushBack?: (line: string)
 }
 
 /** Two choices side by side: the scenario names as headers, the row labels on the left. Where the answer is narrower
- * than 28rem (a phone, the chart's side panel) it stacks as two labelled cards, A then B, so nothing scrolls sideways.
+ * than 28rem (a phone, the chart's side panel) it is one line that opens two labelled cards, A then B.
  * With ``onPushBack``, each cell gets a Push back button. */
 function CompareBlock({ compare, onPushBack }: { compare: Compare; onPushBack?: (line: string) => void }) {
   const sides = [{ key: "A", name: compare.a, cell: (row: Compare["rows"][number]) => row.a },
@@ -153,7 +153,13 @@ function CompareBlock({ compare, onPushBack }: { compare: Compare; onPushBack?: 
           </div>
         ))}
       </div>
-      <div data-testid="copilot-compare-cards" className="space-y-2 [@container(min-width:28rem)]:hidden">
+      {/* Narrow, the two cards would push the rest of the answer off the screen: one line, opened with a tap. */}
+      <details data-testid="copilot-compare-cards" className="group [@container(min-width:28rem)]:hidden">
+        <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded border px-2 text-sm text-foreground [&::-webkit-details-marker]:hidden">
+          <span className="min-w-0 break-words">Compare <span className="font-semibold">{compare.a}</span> with <span className="font-semibold">{compare.b}</span></span>
+          <span aria-hidden className="ml-auto text-muted-foreground group-open:rotate-90">▸</span>
+        </summary>
+        <div className="mt-2 space-y-2">
         {sides.map(side => (
           <section key={side.key} aria-label={`${side.key}: ${side.name}`} className="rounded border px-2 py-1.5 text-sm">
             <h4 className="break-words font-semibold text-foreground"><span className="text-muted-foreground">{side.key}</span> {side.name}</h4>
@@ -167,7 +173,8 @@ function CompareBlock({ compare, onPushBack }: { compare: Compare; onPushBack?: 
             </dl>
           </section>
         ))}
-      </div>
+        </div>
+      </details>
     </div>
   );
 }
@@ -509,6 +516,8 @@ type Suggestion = { label: string; title?: string; run(): void };
 /** The message box's toolbar look for the voice hooks' own buttons: borderless icons, compact on a wide screen. */
 const TOOL = "[&>button]:rounded-lg [&>button]:border-transparent [&>button:hover]:bg-secondary md:[&>button]:min-h-9 md:[&>button]:min-w-9";
 
+/** How tall a scroller's content and its view are: a change means a scroll event may be the browser's own. */
+const sizeOf = (el: Element) => `${el.scrollHeight}/${el.clientHeight}`;
 /** How close to the bottom (px) still counts as reading the end of the conversation. */
 const FOLLOW_PX = 80;
 /** Scroll events this soon (ms) after the panel scrolled itself are its own, not the reader's. */
@@ -622,10 +631,12 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   const abort = useRef<AbortController | null>(null);
   const end = useRef<HTMLDivElement | null>(null);
   const answerStart = useRef<HTMLDivElement | null>(null);
-  // The reader is at the bottom, so new text scrolls into view. A side panel is a chat and opens on its latest message;
-  // the page opens a thread at its top (header and decision first) and follows once the owner sends.
-  const following = useRef(variant === "panel");
+  // What the view holds as the conversation grows: "start", the latest answer from its first line (after a send, and as
+  // a side panel opens); "end", its last line, once the reader has scrolled there himself; null, wherever he left it.
+  // Only a send or another conversation goes back to "start". The page opens a thread at its top (header and decision first).
+  const following = useRef<"start" | "end" | null>(variant === "panel" ? "start" : null);
   const autoAt = useRef(0); // when the panel last scrolled itself
+  const autoSize = useRef(""); // and how tall the view and what it scrolls were then
   const landing = useRef<number[]>([]); // the desk's pending landings on the latest turn
   const stopLanding = useCallback(() => { landing.current.forEach(window.clearTimeout); landing.current = []; }, []);
   /** What scrolls the conversation now: its own scroller, else the page; null while it is not on screen (the desk's sheet,
@@ -732,7 +743,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   function open(saved: Investigation, entry?: PanelLink | null) {
     setOpeningMain(false);
     activateDraft(keyFor(saved.symbol ?? "", saved.id, entry), entry?.investigation ? entry.context || whatChangedPrompt(saved.id) : "", entry);
-    following.current = panel;
+    following.current = panel ? "start" : null;
     if (desk && (saved.symbol || saved.title !== BRIEFING_TITLE)) landOnLatest();
     setMenu(false);
     pendingOutcomes.current.clear();
@@ -796,7 +807,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
 
   /** A new conversation on ``target``, with the page's context line ready, unless the owner has typed their own. */
   function fresh(target: string) {
-    following.current = panel;
+    following.current = panel ? "start" : null;
     stopLanding();
     pendingOutcomes.current.clear();
     pendingRatings.current.clear();
@@ -964,9 +975,9 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   }, [busy]); // eslint-disable-line react-hooks/exhaustive-deps -- save once per finished turn, with that render's messages
 
   // A panel scrolls its own list, never the page around it.
-  // Follow a streaming answer only while the reader is at the bottom: scrolled up to read, they stay where they are.
-  // Wheel, touch and paging keys stop following at once (a scroll event can arrive after the next chunk already scrolled
-  // down); the position re-pins when they come back to the end. Their own send follows again, as does opening a conversation in a side panel.
+  // Any scroll of the reader's lets go of the answer's first line; only back at the end does the view follow again, there.
+  // Wheel, touch, the scrollbar and paging keys let go at once (a scroll event can arrive after the next chunk already
+  // moved the view); down lets go only when there is something below, so a reader at the end keeps following it. Their own send follows again, as does opening a conversation in a side panel.
   // Listened for on the document, since what scrolls the conversation changes as the desk's sheet opens and closes; each
   // event counts only from that scroller (or the page), and nothing while the conversation is off screen.
   useEffect(() => {
@@ -979,19 +990,46 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
       const target = scrollTarget();
       if (!target || (target !== window ? event.target !== target : event.target !== document)) return;
       const el = target !== window ? target as HTMLElement : document.scrollingElement;
-      if (el) following.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_PX;
+      // Something above the conversation, or the window, changed height while he waits for the first words: the browser
+      // moved the view, not he, so the answer still opens on its first line.
+      if (el && following.current === "start" && autoSize.current !== sizeOf(el)) return;
+      if (el) following.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_PX ? "end" : null;
     };
-    const wheel = (event: WheelEvent) => { if (!mine(event)) return; stopLanding(); if (event.deltaY < 0) following.current = false; };
-    const touch = (event: Event) => { if (!mine(event)) return; stopLanding(); following.current = false; };
-    const key = (event: KeyboardEvent) => { if (["ArrowUp", "PageUp", "Home"].includes(event.key) && !(event.target as HTMLElement)?.closest?.("textarea, input")) { stopLanding(); following.current = false; } };
+    const down = () => {
+      const target = scrollTarget();
+      const el = target === window ? document.scrollingElement : target as HTMLElement | null;
+      if (!el) return;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) following.current = null;
+      // Already at the end with the answer's first line above the view: he is reading the end.
+      else if (following.current === "start" && answerStart.current && answerStart.current.getBoundingClientRect().top
+        < (target === window ? 0 : el.getBoundingClientRect().top)) following.current = "end";
+    };
+    const wheel = (event: WheelEvent) => { if (!mine(event)) return; stopLanding(); if (event.deltaY < 0) following.current = null; else if (event.deltaY > 0) down(); };
+    const touch = (event: Event) => { if (!mine(event)) return; stopLanding(); following.current = null; };
+    const press = (event: PointerEvent) => { // on the scrollbar: the scroller itself, at its right edge
+      const target = scrollTarget();
+      const el = target === window ? document.documentElement : target as HTMLElement | null;
+      const right = target === window ? window.innerWidth : el?.getBoundingClientRect().right ?? 0;
+      if (el && event.target === el && event.clientX >= right - 16) { stopLanding(); following.current = null; }
+    };
+    const key = (event: KeyboardEvent) => {
+      const at = event.target as HTMLElement | null;
+      if (at?.closest?.("textarea, input, select") || (event.key === " " && at?.closest?.("button, summary, a"))) return;
+      const up = ["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey);
+      if (!up && !["ArrowDown", "PageDown", "End", " "].includes(event.key)) return;
+      stopLanding();
+      if (up) following.current = null; else down();
+    };
     document.addEventListener("scroll", read, { capture: true, passive: true });
     document.addEventListener("wheel", wheel, { passive: true });
     document.addEventListener("touchmove", touch, { passive: true });
+    document.addEventListener("pointerdown", press, { passive: true });
     window.addEventListener("keydown", key);
     return () => {
       document.removeEventListener("scroll", read, { capture: true });
       document.removeEventListener("wheel", wheel);
       document.removeEventListener("touchmove", touch);
+      document.removeEventListener("pointerdown", press);
       window.removeEventListener("keydown", key);
     };
   }, [stopLanding, scrollTarget, status?.enabled]); // the conversation renders once the status read says the lab is on
@@ -1013,28 +1051,32 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     el.style.height = `${Math.min(el.scrollHeight, cap)}px`;
     el.style.overflowY = el.scrollHeight > cap ? "auto" : "hidden";
   }, [draft, panel, small, status?.enabled]);
-  // To the very end, so the newest line sits above the pinned message box instead of under it.
+  // Holds what ``following`` says as the conversation grows or the message box changes size.
   const pin = useCallback(() => {
     if (!following.current) return;
     const target = scrollTarget();
     if (!target) return; // off screen (the desk's closed sheet): never the page under the cockpit
     autoAt.current = performance.now();
     const box = target === window ? null : target as HTMLElement;
-    // Appending the excerpts must not scroll the actual answer off the top of a small screen.
-    if (answerStart.current) {
-      following.current = false;
-      const top = answerStart.current.getBoundingClientRect().top - LAND_ROOM;
-      if (box) box.scrollTop += top - box.getBoundingClientRect().top;
-      else window.scrollBy({ top });
-      return;
+    autoSize.current = sizeOf(box ?? document.documentElement);
+    // An answer taller than the screen stops with its first line (the verdict) at the top: the call is read first and
+    // the rest is one scroll down, instead of the end showing and the call scrolled away.
+    if (following.current === "start" && answerStart.current) {
+      const by = answerStart.current.getBoundingClientRect().top - LAND_ROOM - (box ? box.getBoundingClientRect().top : 0);
+      const el = box ?? document.documentElement;
+      if (el.scrollTop + by < el.scrollHeight - el.clientHeight) {
+        el.scrollTo({ top: Math.max(0, el.scrollTop + by) });
+        return;
+      }
     }
+    // To the very end, so the newest line sits above the pinned message box instead of under it.
     if (box) box.scrollTop = box.scrollHeight;
     else if (panel) end.current?.scrollIntoView({ block: "nearest" }); // a panel never scrolls the page around it
     else window.scrollTo({ top: document.documentElement.scrollHeight });
   }, [panel, scrollTarget]);
   useEffect(pin, [messages, pin]);
-  // What grows after the last chunk (the finished answer's cards, the suggestions, the message box's rows) keeps the end
-  // in view too, while following.
+  // What grows after the last chunk (the finished answer's cards, the suggestions, the message box's rows) is held
+  // the same way.
   useEffect(() => {
     const node = root.current;
     if (!node || typeof ResizeObserver === "undefined") return;
@@ -1059,7 +1101,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     stopLanding();
     pendingOutcomes.current.clear();
     pendingRatings.current.clear();
-    following.current = panel;
+    following.current = panel ? "start" : null;
     setOpeningMain(false);
     setMenu(false);
     setMessages([]);
@@ -1078,7 +1120,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     stopLanding();
     pendingOutcomes.current.clear();
     pendingRatings.current.clear();
-    following.current = panel;
+    following.current = panel ? "start" : null;
     setMenu(false);
     setMessages([]);
     setCurrent(null);
@@ -1177,7 +1219,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     selection.current++;
     desk?.onOpening?.(null); // a conversation still loading gives way to this message
     stopLanding();
-    following.current = true; // the owner's own message: show it and follow the answer
+    following.current = "start"; // the owner's own message: show it, then the answer from its first line
+    setComposing(false); // the box gives its room to the answer; a word typed opens it again
     if (lookOnSend.current && look && shots.length < MAX_IMAGES) {
       lookOnSend.current = false;
       running.current = true; // a second press while the chart is read sends nothing
@@ -1461,7 +1504,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     && !(busy && i === messages.length - 1);
   const lastRated = messages.reduce((last, m, i) => rated(m, i) ? i : last, -1);
   const messageBox = (
-    <textarea ref={box} value={draft} onChange={e => { edits.current++; typed.current = true; if (!e.target.value.trim()) setSpoken(false); setDraft(e.target.value.slice(0, 4000)); }} rows={small ? 1 : 3} wrap={small ? "off" : undefined} disabled={!enabled || openingMain || current?.main_at_capacity}
+    <textarea ref={box} value={draft} onClick={() => setComposing(true)} onChange={e => { edits.current++; typed.current = true; if (!e.target.value.trim()) setSpoken(false); setDraft(e.target.value.slice(0, 4000)); }} rows={small ? 1 : 3} wrap={small ? "off" : undefined} disabled={!enabled || openingMain || current?.main_at_capacity}
       onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(draft); } }}
       placeholder={!status ? "" : !enabled ? "Copilot Lab is off" : openingMain ? "Opening conversation…" : current?.main_day ? "Message Main chat…" : "Ask, challenge, or ask for a plan…"} aria-label="Message"
       className={cn("block w-full resize-none bg-transparent px-3 text-base", small ? "min-h-[2.625rem] min-w-0 flex-1 py-2" : "min-h-[4.75rem] pb-1 pt-2.5", " leading-relaxed text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50 sm:text-sm")} />
@@ -1496,7 +1539,10 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   const about = symbol || null;
   // As chips only on an empty conversation (the calm pass); once there is an answer they wait in the thread's ⋯ menu
   // (Next steps), where Close with a lesson already lives.
+  const holding = !!about && !!desk?.held?.split(" ").includes(about);
   const offered: (Suggestion | false | null | undefined | "")[] = !desk || !enabled ? [] : [
+    holding && { label: "Cut or hold?", title: "One copilot turn: your position against its cut line and your plan's exit",
+      run: () => void send(`${about}: cut or hold?`) },
     { label: "Why is it moving?", title: "One copilot turn: what is moving the price today, from read-only evidence",
       run: () => void send(about ? `Why is ${about} moving today?` : "Why is the market moving today?") },
     { label: "What changed since I looked?", title: "One copilot turn: what changed since this conversation was last discussed",
@@ -1512,8 +1558,10 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     !current?.main_day && current?.status === "open" && messages.length > 0 && { label: "Close with a lesson", title: "Write the one-line lesson, then close the thread",
       run: () => { setMenu(true); window.setTimeout(() => lesson.current?.focus(), 0); } },
   ];
-  // The three asks, then at most two of the thread's own next steps (the thread menu keeps Close with a lesson).
-  const steps = offered.filter((item): item is Suggestion => !!item).slice(0, 5);
+  // The three asks, then at most two of the thread's own next steps (the thread menu keeps Close with a lesson); Cut or
+  // hold? leads them on a ticker he holds and takes no one's place.
+  const steps = offered.filter((item): item is Suggestion => !!item).slice(0, holding ? 6 : 5);
+  const streamingLast = last?.role === "assistant" && !last.metrics && !last.error;
   const suggestions = messages.length > 0 ? [] : steps;
   const nextSteps = messages.length > 0 ? steps.filter(item => item.label !== "Close with a lesson") : [];
   const handoffPending = busy || attaching?.state === "busy" || saveState?.state === "saving" || (!current && messages.length > 0);
@@ -1703,7 +1751,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
           </div>
         ) : (
           <div key={i} className={desk ? "max-w-[60ch]" : "max-w-[95%]"}
-            ref={i === messages.length - 1 && message.content.includes(EVIDENCE_NOTE) ? answerStart : null}>
+            ref={i === messages.length - 1 ? answerStart : null}>
             {message.content && !(busy && i === messages.length - 1 && verdictPending(message.content)) ? <Answer text={message.content} claims={message.error ? undefined : message.claims}
               onPushBack={busy && i === messages.length - 1 ? undefined : line => fill(pushBackText(line))} /> : !message.error && !message.metrics && busy && i === messages.length - 1 && (
               message.streaming ? <p className="whitespace-pre-wrap break-words text-sm leading-relaxed" aria-label="Writing answer">{message.streaming}</p> : <>
@@ -1713,11 +1761,6 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
                   <p key={t.id} data-testid="copilot-progress-fact" className="mt-0.5 break-words text-xs text-muted-foreground">{t.fact}</p>
                 ))}
               </>
-            )}
-            {busy && i === messages.length - 1 && !message.metrics && !message.error && (
-              <p role="status" className="sticky bottom-0 z-10 mt-2 w-fit rounded border border-amber-500/40 bg-background px-2 py-1 text-xs font-medium text-amber-800 dark:text-amber-200">
-                Draft · Answer may change
-              </p>
             )}
             {replyPreview && !busy && !message.error && message.metrics && i === messages.length - 1 &&
               symbol === link?.symbol && replyPreview(message.content, draft || attached.length || attaching || voice.listening ? null : fill)}
@@ -1781,6 +1824,12 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
         onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setComposing(false); }}
         data-composer className={cn("space-y-1", panel && "sticky bottom-0 bg-card py-1",
         desk && "sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 bg-background py-2 md:bottom-0")}>
+      {/* With the message box, which stays in view: under the answer it would be off screen while the first line is held. */}
+      {busy && streamingLast && (
+        <p role="status" className="w-fit rounded border border-amber-500/40 bg-background px-2 py-1 text-xs font-medium text-amber-800 dark:text-amber-200">
+          Draft · Answer may change
+        </p>
+      )}
       {voice.banner}
       {(attached.length > 0 || attaching) && (
         <div className="flex flex-wrap items-center gap-2" aria-label="Attached screenshots">
