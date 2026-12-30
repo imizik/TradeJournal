@@ -147,6 +147,11 @@ def _since(since: dict) -> dict:
         for line in since.get("lines", [])]}
 
 
+PLAN_EXIT = {"broken": "BROKEN: the price is past the exit level in his plan",
+             "hit": "BROKEN: the exit level in his plan was reached while he held this, and the price has bounced since",
+             "past": "past the exit level in his plan, which waits for a candle to close beyond it"}
+
+
 def _render(record: dict) -> dict:
     """One position of ``trader_context`` as the pack shows it: no trade id, plan in the owner's words."""
     skip = ("mark_as_of", "trade_id", "thesis", "alerts", "decisions", "since_entry", "contract", "greeks_as_of")
@@ -157,6 +162,9 @@ def _render(record: dict) -> dict:
     if phone:
         out["phone_alerts"] = [{"kind": a["kind"], "at": a["at"]} for a in phone[-3:]]
     out["plan"] = _plan(record.get("thesis") or {"source": "none"})
+    exits = [line["plan_exit"] for line in (record.get("since_entry") or {}).get("lines", []) if line.get("plan_exit")]
+    if exits:
+        out["plan_exit"] = PLAN_EXIT[exits[0]]
     if record.get("decisions"):
         out["decisions"] = [f"{d['at'][:16]} {_trim(d['text'], 100)}" for d in record["decisions"][-2:]]
     if record.get("since_entry"):

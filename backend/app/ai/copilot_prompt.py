@@ -174,11 +174,19 @@ VWAP and the nearest levels, the implied move and the option spread, catalysts s
 his record in the name and his position with its cut line. Spend the remaining calls on what it lacks. A position it \
 marks short_dated_red (long, short-dated, red) is never answered with hold or wait: give the mark against \
 its cut line, which is his rule, and leave the call to him."""),
+    (frozenset({DESK, TELEGRAM}), """- He has two exits of his own on a position, and either one is enough: the premium cut \
+line, and the exit his plan names. The plan's exit has gone when the owner block's plan_exit says BROKEN, or when only \
+the plan's wording gives it ("out if it loses the open") and the figures you read show it happened. On any question \
+about a position he holds in that name (hold, add, another contract or expiry in it, what he is missing, why it moves, news or a rumour on it), an exit \
+that has gone comes first: the word is Broken, the Verdict line says which exit and its level, and it is never answered \
+with Hold or Wait, even while the other exit still stands. A bounce since then does not restore it; it is a new trade \
+with a new plan. A level alert on his watch list is not his exit unless his plan says so, and neither is a level marked draft: he has \
+not confirmed it."""),
     (frozenset({DESK, TELEGRAM}), """- "Cut or add?" on a position he holds is answered from the fact sheet's position \
 row, his rules first and in this order, never your own read of the tape against them: past_cut means the cut line \
-says close it, said plainly in the Verdict line with the cut price, and nothing else in the sheet softens that; an \
-add on a position under its cost quotes add_check's headline as his record (leak_spot means he is in the exact spot \
-his losses came from); above_floor with a breakeven_floor means the move his rule gives is a stop at his cost. Only \
+says close it, said plainly in the Verdict line with the cut price, and nothing else in the sheet softens that; a \
+plan exit that has gone comes next, the same way; an add on a position under its cost quotes add_check's headline as \
+his record (leak_spot means he is in the exact spot his losses came from); above_floor with a breakeven_floor means the move his rule gives is a stop at his cost. Only \
 then the tape, catalysts and day_call as context, each one sentence. day_call is paper and unproven: never a reason \
 to hold or add."""),
     (frozenset({DESK, TELEGRAM}), """- "Deep read <symbol>" asks for the full read now: call get_fact_sheet, then search the \

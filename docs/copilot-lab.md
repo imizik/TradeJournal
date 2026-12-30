@@ -6984,15 +6984,14 @@ owner's message as plain text (`copilot.first_reads`, `read_first`,
 
 - a move ("why is this ripping"): the fact sheet and the headlines;
 - a decision ("should I hold this", "cut or add?"): the fact sheet;
-- the news ("any news?"): the headlines, with the fact sheet when the words
-  also mention a move or a decision ("any news? it's down 8%").
+- the news ("any news?", "is it priced in"): both again.
 
 Nothing is read first when the question names only other tickers or asks for
 sources. A read that fails, headlines past 3 s, or a sheet without a last
 price, his position or a contract's mark is left to the model's own call. The
 block names its symbol, since a ticker in lower case is not recognised as
-another one. Headlines about a move never
-go without the sheet, which holds his cut line. The status line says "Reading
+another one. Headlines never go
+without the sheet, which holds the day's filings and his cut line. The status line says "Reading
 NBIS's fact sheet." while it waits. The Sources row, the turn's record, the
 deep turn's budget and the evidence kept for a follow-up are the same as for
 the model's own call. The tools stay offered.
@@ -7003,6 +7002,35 @@ its evidence in a tool round reached first text in 6.5 s, all at once; with
 headlines sent first it took 0.6 s and then streamed for 2.2 s. Sonnet 5.6 in
 a tool round also arrived all at once, in 9.7 s, so the default did not move.
 Live reads add their own time: `live_wait` over five sessions is the test.
+
+**A plan's exit that has gone (2026-12-29).** He has two exits on a position:
+the premium cut line and the exit his plan names. The rules named only the
+first, so on a plan saying "out if NBIS loses the open", with the open lost,
+one answer to "what am I missing if I hold this" was Hold. Now either exit is
+enough and one that has gone leads the answer as Broken. For a plan with a
+level, code decides (`trader_context.plan_exit`) and the owner block says it
+(`plan_exit`): BROKEN (past it now, or reached while he held the position even
+if the price is back), or past a level that waits for a candle's close. An
+alert that fired before he entered does not count, and neither does the level
+of another plan in the same thread. A level the
+companion drafted and he has not confirmed is never called his exit. A plan
+with only wording is left to the model, which the instructions tell to check it.
+
+Measured 2026-12-29 on the API with invented data, effort `medium`: ten
+questions, one answer each per model, compared blind by one judge per
+provider (19 comparisons). GPT-6.2 Sol was preferred in 16 and Sonnet 5.5 in
+3; median first text 3.4 s and 1.3 s, about $0.042 and $0.024 a turn. The gap was mostly
+the broken exit, which this change addresses: rerun after it, not judged again,
+Sonnet 5.5 led with it in 5 of 7 answers, mentioned it in a sixth and missed
+it on the rumour question; Sol led with it in 3 of 3. One scenario, so a
+direction and not a rate.
+
+GPT-6.3 Astra was then compared with Sol on the same ten questions: Sol at
+`medium` averaged 8.4 of 10, Sol at `high` 7.7 and Astra at `medium` 7.7, over
+20 blind gradings by Sol itself, so the order may favour its own style. Median
+first text was 4.0 s, 10.8 s and 4.0 s, and about $0.04, $0.05 and $0.19 a
+turn. The default did not move. Only Astra named the broken exit when asked
+which expiry to buy, so the rule now covers another contract in the name.
 
 **The desk's own reads (2026-11-12).** The book "takes a while to load" on the live desk. After #752 took the
 browser's remounts out, what remained was the server: each desk read made its provider calls one after another. The
