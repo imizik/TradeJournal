@@ -772,8 +772,10 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 export function readDeepLink(params: { symbol?: string | string[]; context?: string | string[]; investigation?: string | string[]; origin?: string | string[]; plan?: string | string[]; image?: string | string[]; radar?: string | string[] }) {
   const one = (value?: string | string[]) => (Array.isArray(value) ? value[0] : value) ?? "";
   const symbol = one(params.symbol).trim().toUpperCase();
-  const context = one(params.context).replace(/\s+/g, " ").trim().slice(0, CONTEXT_MAX);
+  const raw = one(params.context).replace(/\s+/g, " ").trim();
   const investigation = one(params.investigation).trim();
+  // The alert builder counts Unicode characters. Cutting an emoji in UTF-16 can lose the generated suffix.
+  const context = UUID_RE.test(investigation) ? Array.from(raw).slice(0, CONTEXT_MAX).join("") : raw.slice(0, CONTEXT_MAX);
   const origin = readOrigin(one(params.origin));
   // A screenshot the phone's share sheet stored (app/share-target): attached, not sent.
   const image = /^[0-9a-f]{32}$/.test(one(params.image)) ? one(params.image) : null;

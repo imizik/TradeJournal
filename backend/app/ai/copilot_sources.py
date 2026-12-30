@@ -75,8 +75,10 @@ def _figures(text: str) -> dict:
     return figures
 
 
-def contains_reminder(snapshot: str) -> bool:
-    """Progress updates replace the whole note. Wait for a clear one if the last bracket is ambiguous."""
+def hide_progress(snapshot: str) -> bool:
+    """Progress updates replace the whole note. Wait for clear prose if it contains routing text or an ID."""
+    if _UNSAFE.search(snapshot) or "get_investigation_changes" in snapshot or _INTERNAL.match(snapshot.lstrip()):
+        return True
     _, bracket, tail = snapshot.rpartition("[")
     return bool(bracket) and any(marker in snapshot or marker.startswith(bracket + tail) for marker in _REMINDERS)
 

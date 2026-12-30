@@ -111,6 +111,48 @@ test("the screenshot marker survives a legacy alert and a new change check witho
   await expect(conversation).not.toContainText("get_investigation_changes");
 });
 
+test("a full 300-character alert keeps its Unicode headline and sends only the visible question for this record", async ({ page }) => {
+  // thesis_watch.prepared_question counts Unicode code points. A UTF-16 slice would clip the instruction's last period.
+  const start = 'New since my thesis: "';
+  const end = '". What changed? Use get_investigation_changes for investigation ' + INV + ' and say whether it still holds.';
+  const headline = "📦" + "x".repeat(300 - start.length - end.length - 2) + "…";
+  const context = start + headline + end;
+  expect(Array.from(context)).toHaveLength(300);
+  expect(context).toHaveLength(301);
+  const url = "/copilot-lab?investigation=" + INV + "&context=" + encodeURIComponent(context) + "&origin=thesis_watch";
+  const chats = await lab(page, url);
+  const expected = start + headline + '". What changed? Does it still hold?';
+  const editor = page.getByLabel("Message", { exact: true });
+  await expect(editor).toHaveValue(expected);
+  // A previous build saved the clipped, untouched prefill under the shorter key. An owner edit must always win.
+  const originalKey = await page.evaluate(({ id, clipped }) => {
+    const prefix = "tradejournal:copilot:draft:";
+    return Object.keys(sessionStorage).find(key => {
+      if (!key.startsWith(prefix)) return false;
+      const [, thread, , entry] = JSON.parse(key.slice(prefix.length));
+      return thread === id && entry && JSON.parse(entry).context === clipped;
+    });
+  }, { id: INV, clipped: context.slice(0, 300) });
+  expect(originalKey).toBeTruthy();
+  const putDraft = async (text: string, typed: boolean) => {
+    await page.evaluate(({ key, text, typed }) => {
+      const saved = JSON.parse(sessionStorage.getItem(key)!);
+      sessionStorage.setItem(key, JSON.stringify({ ...saved, text, typed }));
+    }, { key: originalKey!, text, typed });
+    await page.goto(url);
+  };
+  await putDraft("My own wording.", true);
+  await expect(editor).toHaveValue("My own wording.");
+  await putDraft(context.slice(0, 300), false);
+  await expect(editor).toHaveValue(expected);
+  expect(chats).toEqual([]);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByText(ANSWER)).toBeVisible();
+  expect(chats).toHaveLength(1);
+  expect(chats[0].investigation_id).toBe(INV);
+  expect(chats[0].messages.at(-1)).toEqual({ role: "user", content: expected });
+});
+
 test("saved alert links keep the headline and an edited question is sent as written", async ({ page }) => {
   const link = 'New since my thesis: "Revised count". What changed? Use get_investigation_changes for investigation ' + INV + ' and say whether it still holds.';
   const chats = await lab(page, "/copilot-lab?investigation=" + INV + "&context=" + encodeURIComponent(link));

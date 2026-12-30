@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type R
 import {
   AUTO_WEEK_REVIEW_TITLE, answerParts, asOfText, evidenceWarning, verdictPending, copilotStatus, pickedModel, rememberModel, PROVIDER_CHANGED, createInvestigation, fromSaved, getInvestigation, getPractice, listInvestigations, saveOutcome, saveRating, streamTurn, toSaved, planOrigin, updateInvestigation, WHAT_CHANGED, visibleQuestion, IMAGE_PREFILL, MAX_IMAGES, imageUrl, spokenText, uploadImage,
   type Compare, type CopilotStatus, type LinkOrigin, type Findings, type Investigation, type InvestigationSummary, type LabMessage, type LevelHistory, type Proposal, type ProposalOutcome, type Rating, type ToolEvent, type TradePlan, type TurnMetrics, type OptionCandidates, type DrawnPlan,
-  appendMainExchange, mainPlanThread, openDailyMain, tradePlanLine, BRIEFING_TITLE, historyAnswer, INTERRUPTED, type TurnSource,
+  appendMainExchange, mainPlanThread, openDailyMain, tradePlanLine, BRIEFING_TITLE, CONTEXT_MAX, historyAnswer, INTERRUPTED, type TurnSource,
 } from "@/lib/copilot";
 import Link from "next/link";
 import AiProvider from "@/components/AiProvider";
@@ -692,7 +692,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   useEffect(() => () => { activeSlot.current = null; selection.current++; }, []);
   const keyFor = (target: string, id?: string | null, entry?: PanelLink | null) =>
     draftKey(identifier, target, id, entry && (entry.context || entry.image || entry.radar || entry.plan || entry.origin || entry.investigation)
-      ? JSON.stringify(entry) : "");
+      // Keep the original tab's draft key even if its alert was clipped in the middle of the generated suffix.
+      ? JSON.stringify(entry.investigation ? { ...entry, context: entry.context.slice(0, CONTEXT_MAX) } : entry) : "");
 
   function draftSnapshot(): CopilotDraft {
     return { text: draft, images: attached, typed: typed.current, spoken, origin, drawn, captureChart: lookOnSend.current };
@@ -703,7 +704,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     selection.current++;
     activeSlot.current = key;
     setDraftSlot(key);
-    const initial = saved?.text ?? text;
+    const clipped = entry?.investigation && text.length > CONTEXT_MAX && !saved?.typed && saved?.text === text.slice(0, CONTEXT_MAX);
+    const initial = clipped ? text : saved?.text ?? text;
     setDraft(entry?.investigation && !saved?.typed ? visibleQuestion(initial, entry.investigation) : initial);
     setAttached(saved?.images ?? (entry?.image ? [{ id: entry.image, url: imageUrl(entry.image) }] : []));
     typed.current = saved?.typed ?? false;

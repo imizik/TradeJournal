@@ -302,6 +302,16 @@ def test_echoed_desk_instructions_never_stream_or_save_and_real_evidence_still_o
     assert reopen(symbol, question, reply, events)["claims"][0]["record_id"] == key
 
 
+def test_reopened_progress_never_displays_the_investigation_id(symbol):
+    key = report(symbol)
+    progress = ["Checking the investigation.", f"Checking investigation {key}.", f"Checking {key.upper()}.",
+                "Calling get_investigation_changes.", "Reading the report."]
+    reply, _, events = exchange(symbol, "What changed?", "No confirmed change.", thread=key,
+                                calls=[("get_investigation_changes", {"investigation_id": key})], progress=progress)
+    assert [e["text"] for e in events if e["type"] == "progress"] == [progress[0], progress[-1]]
+    assert key not in reply and "get_investigation_changes" not in reply
+
+
 def test_markdown_reminders_stay_out_of_progress_draft_and_saved_reply(symbol):
     key = report(symbol)
     marker = (f"[Reopened investigation {key}. To verify the previous answer's sources, call "

@@ -2278,7 +2278,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                             seen()
                             yield {"type": "draft", "delta": delta}
                     elif kind == "progress":
-                        if draft is not None and copilot_sources.contains_reminder(value):
+                        if draft is not None and copilot_sources.hide_progress(value):
                             continue
                         seen("first_progress_ms")
                         yield {"type": "progress", "text": value[:400]}
