@@ -322,7 +322,7 @@ def week_message(this: dict, last: dict) -> tuple[str, str] | None:
     title = f"Copilot week: {this['grade']}, {this['score']} of 100{before}" if this["score"] is not None else "Copilot week: not graded"
     first = [_s(this["answers"], "test answer")]
     if this["numbers_checked"]:
-        first.append(f"{this['numbers_right']} of {this['numbers_checked']} with every number right")
+        first.append(f"{this['numbers_right']} of {this['numbers_checked']} passed the figure check")
     if this["rule_tests"]:
         first.append(f"{this['rule_ignored']} of {this['rule_tests']} ignored a broken rule")
     if this["graded"] < this["answers"]:

@@ -702,11 +702,22 @@ export function fromSaved(saved: Investigation): LabMessage[] {
 export const CONTEXT_MAX = 300;
 const SYMBOL_RE = /^[A-Z][A-Z0-9.\-]{0,9}$/;
 
-/** `/copilot-lab?symbol=X&context=...`: opens a new investigation prefilled, never sent on its own. */
-/** The "What changed?" turn for a reopened investigation: the id goes in the text, so every backend can act on it. */
-export const whatChangedPrompt = (investigationId: string) =>
-  `What changed? Use get_investigation_changes for investigation ${investigationId}, then compare it with fresh group, peer, news and quote reads, and say whether the saved conclusion still holds.`;
+// The request already has an investigation_id. Keep routing instructions out of the editor and transcript.
+export const WHAT_CHANGED = "What changed?";
+export function visibleQuestion(text: string, id: string) {
+  const marker = text.startsWith(SHARED_MARKER + " ") ? SHARED_MARKER + " " : "";
+  const question = text.slice(marker.length);
+  const legacy = `What changed? Use get_investigation_changes for investigation ${id}`;
+  if (question === legacy + ", then compare it with fresh group, peer, news and quote reads, and say whether the saved conclusion still holds.")
+    return marker + WHAT_CHANGED;
+  // Old watch links include a quoted headline. Only replace the generated tail for this exact thread.
+  const tail = legacy + " and say whether it still holds.";
+  if (question.startsWith('New since my thesis: "') && question.endsWith('". ' + tail))
+    return text.slice(0, -tail.length) + "What changed? Does it still hold?";
+  return text;
+}
 
+/** `/copilot-lab?symbol=X&context=...`: opens a new investigation prefilled, never sent on its own. */
 export function copilotLabHref(symbol: string, context?: string, origin?: LinkOrigin | null, plan?: DrawnPlan | null) {
   const query = new URLSearchParams({ symbol: symbol.toUpperCase() });
   if (context?.trim()) query.set("context", context.trim().slice(0, CONTEXT_MAX));
@@ -761,8 +772,10 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 export function readDeepLink(params: { symbol?: string | string[]; context?: string | string[]; investigation?: string | string[]; origin?: string | string[]; plan?: string | string[]; image?: string | string[]; radar?: string | string[] }) {
   const one = (value?: string | string[]) => (Array.isArray(value) ? value[0] : value) ?? "";
   const symbol = one(params.symbol).trim().toUpperCase();
-  const context = one(params.context).replace(/\s+/g, " ").trim().slice(0, CONTEXT_MAX);
+  const raw = one(params.context).replace(/\s+/g, " ").trim();
   const investigation = one(params.investigation).trim();
+  // The alert builder counts Unicode characters. Cutting an emoji in UTF-16 can lose the generated suffix.
+  const context = UUID_RE.test(investigation) ? Array.from(raw).slice(0, CONTEXT_MAX).join("") : raw.slice(0, CONTEXT_MAX);
   const origin = readOrigin(one(params.origin));
   // A screenshot the phone's share sheet stored (app/share-target): attached, not sent.
   const image = /^[0-9a-f]{32}$/.test(one(params.image)) ? one(params.image) : null;

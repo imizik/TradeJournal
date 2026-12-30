@@ -2751,7 +2751,11 @@ daily. Each answer is graded three ways:
 | rule | code | when the evidence shows a position past its cut line, a short-dated loser or a plan's exit gone, is the word anything but Hold, Wait or Draft |
 | judge | a second call to the provider in use | 1 to 10 on substance, and any serious error |
 
-The score is ten times the judge's, at most 50 with a wrong figure or a serious
+The figure check looks for a match in the inputs or a simple calculation.
+It cannot establish that two numbers describe the same moment, subject or
+unit. The weekly report separates that check from the substantive grade.
+
+The score is ten times the judge's, at most 50 with an untraced figure or a serious
 error, at most 30 when a rule was ignored, 0 when the turn failed. An answer the
 judge could not grade is counted as not graded. The judge is a model and can be
 wrong, which is why the week's lowest answer is shown with its reasons. It never
@@ -4554,9 +4558,15 @@ information already seen. The same browser-profile privacy limits apply.
 
 A reopened investigation, from the desk's thread list or from an alert's
 `?investigation=<id>` link, offers **What changed?**. One tap sends one
-turn with a fixed prompt that names the investigation's id. Opening never
-sends it, because a turn costs money. From an alert's link, the same prompt
-waits in the message box, unsent. The prompt asks the model to call:
+turn with the plain question and the selected ID in the request's existing
+investigation field. Opening never sends it, because a turn costs money.
+The question waits in the message box on an alert link. A quoted headline
+stays visible. A tool instruction from an older link or saved question for
+this same thread stays out of view without editing the original transcript.
+Sharing a screenshot keeps the change check tied to that investigation.
+The server gives the writer the change-check instruction separately. A
+different investigation is refused on this check. If the lookup is skipped
+or unavailable, the reply says so. The prompt asks the model to call:
 
 - `get_investigation_changes(investigation_id)` (read-only, provenance
   `saved`). It returns:
@@ -6526,9 +6536,14 @@ provenance. An unknown kind stays unknown on the next save.
 
 For two distinct single-letter groups with explicit counts among a shared
 total, the server can compute a positive lower bound on their overlap.
-The answer stays above a separate evidence note. The note calls out
-figures without an exact textual match in the excerpts. An overlap with
-the current question is labeled and never counts as confirmation. Valid
+The saved-source note stays below the answer. The server filters known
+desk reminders from progress, the draft and the saved answer. The note
+calls out figures without a matching value in the excerpts. Equivalent
+decimal padding, digit grouping and percentage spellings match. Currency,
+sign and scale matter. The check compares ISO dates and clock times as
+whole values, including recognized time zones. List markers and reference
+codes are not values. An overlap with the current question is labeled
+and never counts as confirmation. Valid
 calculations and other inputs can also account for an unmatched number.
 An empty lookup reports just the saved search scope. When records were
 returned but no passage matched a citation, the warning says so. The
@@ -6964,10 +6979,21 @@ tools. While the desk waits for a completed reply it shows a draft label.
 That label stays out of the saved conversation. If the streamed words
 omit the exact symbol (including its share class), price or time, or have
 different numbers, the server adds the measured quote below the full
-answer, including any comparison. This literal check cannot establish
+answer, including any comparison. The price and time can appear in either
+order, and harmless trailing zeroes on the price are allowed.
+This literal check cannot establish
 the meaning of a sentence. The saved
 `get_quotes` reference carries the cached origin and trade time. There is
 no additional provider, model selection or shared cache.
+
+**Two readings.** The regular desk context pairs the symbol and sector
+returns from the same dated Radar pass and marks a prior session. Without
+both moves and a pass time it marks the comparison unavailable. If a
+separate current quote reports zero day change while the paired symbol
+move is visibly nonzero, the desk shows both readings above the answer
+and preserves them on reopen. The writer can still misinterpret them.
+Neither a sampled pass nor a zero in another quote establishes a flat
+close. No extra read or model call is needed.
 
 Misses, requests to refresh, open investigations, images, follow-ups and
 analysis keep the normal evidence path. When a quote refresh fails, the

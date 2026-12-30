@@ -5,6 +5,7 @@ import re
 from decimal import Decimal, ROUND_HALF_UP
 
 from app.ai import copilot_tools
+from app.ai.copilot_answer import CITE_READ, RECHECK_REFERENCE, RECHECK_SAVED
 from app.engine.copilot_investigations import MAX_MESSAGE_CHARS
 from app.engine.copilot_quotes import fingerprint
 
@@ -24,6 +25,14 @@ GUIDANCE = (
     "Separate what follows assuming the rule was followed from whether compliance was checked. "
     "Mind the direction of if versus only if. Always give the answer after any headers.]"
 )
+# A writer can echo a desk reminder before or after a source read. Wait only while a bracket
+# could still be one of those prefixes. A citation like [1] and normal bracketed prose can stream.
+_GUIDANCE_START = GUIDANCE.split(" even if", 1)[0]
+_REMINDERS = ("[Answer shape:", _GUIDANCE_START, CITE_READ.split(".", 1)[0],
+              RECHECK_REFERENCE.split(" for this", 1)[0], RECHECK_SAVED.split(".", 1)[0],
+              "[Previous assistant answers are unverified conversation", "[Reopened investigation ",
+              "[For this change check call get_investigation_changes")
+_CLOSE_QUOTE = str.maketrans("“‘(", "”’)")
 _GAPS = {
     "match_limit": "More records matched than fit.",
     "missing_reference": "No matching reference found.",
@@ -40,7 +49,38 @@ _LIST_PREFIX = re.compile(r"(?:(?:[-+*#>]+|\d+[.)])[ \t]+)+")
 _AMENDMENT = re.compile(r"\b(?:supersed|replac|void|overturn|errat|amend|retract)", re.I)
 _UNSAFE = re.compile(r"(?i:https?:|www\.|mailto:|javascript:|data:text/|\]\(|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})"
                      r"|<[/!a-zA-Z]|[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]")
-_NUMBER = re.compile(r"(?<!\w)[+-]?[$€£]?\d+(?:[,.]\d+)*(?:%|[ \t]+per ?cent\b|[kKmMbBtT]\b)?", re.I)
+_NON_FIGURE = re.compile(
+    r"(?m)^[ \t]*[1-9][.)][ \t]+|\[\d+\]|\b[A-Z][A-Z0-9]{0,7}-\d+\b(?!\.\d|%)")
+_NUMBER = re.compile(
+    r"(?P<when>(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?::\d{2})?"
+    r"(?:[ \t]*[ap]m\b)?(?:[ \t]*(?:[ECMP][SD]?T|GMT|UTC|Z)\b)?)(?!\d))"
+    r"|(?<![\w.])([$€£][+−-]?|[+−-]?[$€£]?)(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)"
+    r"([ \t]*%|[ \t]+(?:percent|per cent|thousand|million|billion|trillion)\b|[kmbt]\b)?", re.I)
+
+
+def _figures(text: str) -> dict:
+    """First spelling of each figure. Compare formatting, never convert currencies, scales or rates."""
+    figures = {}
+    for match in _NUMBER.finditer(_NON_FIGURE.sub(" ", text)):
+        when, prefix, value, unit = match.groups("")
+        if when:  # A time or date must match as a whole. Its components cannot support other figures.
+            timestamp = "".join(when.upper().split())
+            figures.setdefault(("when", timestamp.removeprefix("0") if ":" in when else timestamp), when)
+            continue
+        sign, currency = prefix.strip("$€£"), prefix.strip("+−-")
+        unit = unit.strip().lower()
+        unit = {"percent": "%", "per cent": "%", "thousand": "k", "million": "m", "billion": "b", "trillion": "t"}.get(unit, unit)
+        key = (currency, Decimal(sign.replace("−", "-") + value.replace(",", "")), unit)
+        figures.setdefault(key, match[0])
+    return figures
+
+
+def hide_progress(snapshot: str) -> bool:
+    """Progress updates replace the whole note. Wait for clear prose if it contains routing text or an ID."""
+    if _UNSAFE.search(snapshot) or "get_investigation_changes" in snapshot or _INTERNAL.match(snapshot.lstrip()):
+        return True
+    _, bracket, tail = snapshot.rpartition("[")
+    return bool(bracket) and any(marker in snapshot or marker.startswith(bracket + tail) for marker in _REMINDERS)
 
 
 class Answer:
@@ -51,6 +91,8 @@ class Answer:
         self.invalid = False
         self._pending = ""
         self._skip = self._cr = False
+        self._reminder_end = None
+        self._wrapper = ""
 
     def feed(self, chunk: str, *, end: bool = False) -> str:
         if self._cr:
@@ -59,6 +101,30 @@ class Answer:
         pending = self._pending + chunk.replace("\r\n", "\n").replace("\r", "\n")
         start = len(self.text)
         while pending:
+            if not self._skip and not self._reminder_end:
+                # A writer can wrap a reminder in Markdown. Its closing marks can arrive in a later chunk.
+                if self._wrapper:
+                    if not end and self._wrapper.startswith(pending):
+                        break
+                    pending = pending.removeprefix(self._wrapper)
+                    self._wrapper = ""
+                    continue
+                inner = pending.lstrip("*_`~>\"'“‘(")
+                if inner.startswith("[") and not end and any(marker.startswith(inner) for marker in _REMINDERS):
+                    break
+                if inner.startswith(_REMINDERS):
+                    self._wrapper = pending[:len(pending) - len(inner)][::-1].translate(_CLOSE_QUOTE)
+                    # The source template spans three lines. Other reminders end on their own line,
+                    # even when the writer left off the closing bracket.
+                    self._reminder_end = r"\]" if inner.startswith(_GUIDANCE_START) else r"[\]\n]"
+            if self._reminder_end:
+                close = re.search(self._reminder_end, pending)
+                if not close:
+                    pending = ""
+                    break
+                pending = pending[close.end():]
+                self._reminder_end = None
+                continue
             # A list or blockquote marker can be split from the control word across chunks.
             if (prefix := _LIST_PREFIX.match(pending)) and not self.text.rsplit("\n", 1)[-1].strip():
                 rest = pending[prefix.end():]
@@ -139,7 +205,7 @@ def _scope(search: dict) -> str:
 
 
 def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, *, gap: str = "",
-           question: str = "") -> str:
+           question: str = "", comparison_note: str = "") -> str:
     """Keep one answer. Match each citation independently, and pin only the rendered evidence lines."""
     body = draft.text.strip()
     # Prefer an incomplete result over a routine filter notice, independent of tool completion order.
@@ -228,7 +294,7 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
         rendered_related |= key in related
         matched.extend(group)
 
-    if len(body) <= MAX_MESSAGE_CHARS and not (searches or scope or draft.headers or invalid or NOTE_MARKER in body):
+    if body and len(body) <= MAX_MESSAGE_CHARS and not (searches or scope or draft.headers or invalid or comparison_note or NOTE_MARKER in body):
         return body
     if not body:
         body = "I couldn't establish an answer. Share the source or a reference number."
@@ -237,7 +303,7 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
         notes.append("Unmatched citation or unsafe text removed.")
     if not lines:
         # An empty lookup says nothing about independent evidence on this turn.
-        if not searches:
+        if not searches and not comparison_note:
             notes.append("No verified passage.")
         elif invalid or gap or any(s.get("items") or s.get("issue") or s.get("state") != "ok" for s in searches):
             notes.append("No verified passage from saved research.")
@@ -258,19 +324,20 @@ def finish(draft: Answer, searches: list[dict], symbol: str | None, pins: list, 
     if lines and not invalid and any(k not in roles and fields(row) for k, row in rows.items()):
         notes.append("Some returned passages were not cited.")
     if lines:
-        known = set(_NUMBER.findall(" ".join(matched)))
-        missing = list(dict.fromkeys(n for n in _NUMBER.findall(body) if n not in known))
+        known = {key for excerpt in matched for key in _figures(excerpt)}
+        missing = [(key, n) for key, n in _figures(body).items() if key not in known]
         if missing:
             # Only disclose overlaps with the current question. A premise never clears a warning.
-            asked = set(_NUMBER.findall(question))
+            asked = _figures(question)
             examples = "some figures"
-            if len(", ".join(missing[:3])) <= 64:
-                examples = ", ".join(n + " (also in your question)" if n in asked else n for n in missing[:3])
+            if len(", ".join(n for _, n in missing[:3])) <= 64:
+                examples = ", ".join(n + " (also in your question)" if key in asked else n for key, n in missing[:3])
                 if len(missing) > 3:
                     examples += f" and {len(missing) - 3} more"
-            notes.append(f"No exact match in excerpts for {examples}. Check the math or other inputs.")
+            notes.append(f"No exact match in excerpts for {examples}. Only saved passages were checked. Check the math or other inputs.")
         notes.append("Interpretation unverified.")
-    answer = body + NOTE_MARKER + " ".join(notes)
+    # Measured snapshot first. Keep ordinary archive warnings separate from this observation.
+    answer = body + NOTE_MARKER + " · ".join(filter(None, (comparison_note, " ".join(notes))))
     # Never let optional excerpts make an otherwise savable answer exceed the message limit.
     if len(answer) + (len("\n".join(lines)) + 2 if lines else 0) > MAX_MESSAGE_CHARS:
         pins.clear()

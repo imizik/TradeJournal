@@ -315,6 +315,34 @@ for (const width of [390, 1400]) {
   });
 }
 
+test("a reopened comparison puts the dated pair before the writer and keeps a separate passage warning", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const prose = "FENN held its ground as peers fell.";
+  const pair = "Separate readings · Radar at 2026-10-23T19:59:00Z (prior session) recorded FENN -1.50% and BASK -2.00%."
+    + " The 0% quote at 2026-10-26T12:00:00Z does not establish a flat close.";
+  const answer = prose + "\n\nEvidence note · " + pair + " · Interpretation unverified.\n\n- “Delivery dates were provisional.”";
+  const saved = record({ symbol: "FENN", transcript: [
+    { role: "user", content: "Compare the readings." },
+    { role: "assistant", content: answer, claims: [
+      { record_id: NEW, line: 4, kind: "quoted", revision: 2, state: "unchanged", current_revision: 2 },
+    ] },
+  ] });
+  await lab(page, "/copilot-lab?investigation=" + INV, saved);
+  const here = conversation(page);
+  const readings = here.getByRole("complementary", {name: "Separate readings"});
+  await expect(readings).toContainText("Oct 23, 3:59 PM ET");
+  await expect(readings).toContainText("Oct 26, 8:00 AM ET");
+  await expect(readings).toHaveAttribute("title", pair);
+  await expect(readings).not.toContainText("Interpretation unverified");
+  const passage = here.getByRole("complementary", {name: "Evidence note"});
+  await expect(passage).toContainText("Interpretation unverified.");
+  await expect(passage.getByTestId("passage-source")).toContainText("revision 2");
+  const text = await here.innerText();
+  expect(text.indexOf("FENN -1.50%")).toBeGreaterThanOrEqual(0);
+  expect(text.indexOf(prose)).toBeGreaterThan(text.indexOf("FENN -1.50%"));
+  expect(text.indexOf("Interpretation unverified")).toBeGreaterThan(text.indexOf(prose));
+});
+
 test("two identical excerpts keep their distinct revision receipts next to the right lines", async ({ page }) => {
   const statement = "Reported backlog remains provisional.";
   const answer = "The two releases agree.\n\nI cannot confirm a final figure.\n\nEvidence note · Interpretation unverified."

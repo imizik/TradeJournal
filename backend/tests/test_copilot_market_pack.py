@@ -8,7 +8,7 @@ from datetime import date, datetime
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
-from app.ai import copilot_context, copilot_tools
+from app.ai import copilot, copilot_context, copilot_tools
 from app.ai.copilot_fixture import FixtureEvidence
 from app.engine import practice_goal
 from app.engine.chart_math import ET
@@ -28,6 +28,79 @@ def _lines(section):
 
 
 # --------------------------------------------------------------------------- fixture
+
+def _split_read():
+    return {
+        "quotes": {"state": "ok", "quotes": {"FENN": {"last": 40, "change_pct": 0, "trade_time": "2026-10-26T12:00:00Z"}}},
+        "regime": {"symbol": "FENN", "session": "2026-10-23", "prior_session": True,
+                   "radar": {"state": "ok", "pass_at": "2026-10-23T19:59:00Z",
+                             "sector": {"state": "ok", "etf": "BASK", "day_pct": -2.0,
+                                        "symbol_day_pct": -1.5, "symbol_vs_sector_pct": 0.5}}},
+    }
+
+
+def test_regime_pairs_the_two_observed_returns_without_borrowing_a_flat_quote():
+    reads = _split_read()
+    market = copilot_context.market_section("FENN", reads)
+    sector = next(line for line in market["lines"] if line["line"].startswith("sector "))
+    assert sector["as_of"] == "2026-10-23T19:59:00Z"
+    assert "BASK -2.00%" in sector["line"] and "FENN -1.50%" in sector["line"]
+    assert "prior session" in sector["line"] and "close" not in sector["line"]
+    assert "FENN last 40, +0.00% on the day" not in _lines(market)
+    assert market["lines"][0]["as_of"] == "2026-10-26T12:00:00Z"
+    reads["quotes"]["quotes"]["FENN"].pop("trade_time")
+    reads["quotes"]["fetched_at"] = "2026-10-26T12:01:00Z"
+    assert "fetched at 2026-10-26T12:01:00Z" in copilot_context.market_section("FENN", reads)["comparison_note"]
+    no_time = {**reads["regime"]["radar"], "pass_at": None}
+    missing_stamp = copilot_context.market_section("FENN", {**reads, "regime": {**reads["regime"], "radar": no_time}})
+    assert "comparison unavailable" in _lines(missing_stamp)[-1] and "comparison_note" not in missing_stamp
+    stale = copilot_context.market_section("FENN", {**reads, "regime": {**reads["regime"], "issue": "unavailable"}})
+    assert "comparison_note" not in stale and "sector" in stale["unavailable"]
+    reads["regime"]["radar"]["sector"].update(symbol_day_pct=None, symbol_vs_sector_pct=None)
+    missing = copilot_context.market_section("FENN", reads)
+    assert "comparison unavailable" in _lines(missing)[-1] and "vs BASK" not in _lines(missing)[-1]
+    reads["regime"]["symbol"] = "OTHER"
+    assert not any("BASK" in line for line in _lines(copilot_context.market_section("FENN", reads)))
+
+
+def test_a_writer_that_still_mixes_snapshots_gets_a_dated_comparison_in_the_answer():
+    reads = _split_read()
+
+    class Separate(FixtureEvidence):
+        def get_quotes(self, symbols):
+            return reads["quotes"]
+
+        def get_market_regime(self, symbol=None):
+            return reads["regime"]
+
+    class Writer:
+        model = "fixture"
+
+        async def stream_round(self, system, messages, tools, allow_tools=True):
+            self.prompt = messages[-1]["content"]
+            yield "text", body
+            yield "final", copilot.Round([{"type": "text", "text": body}], "end_turn", copilot._zero_usage())
+
+    def ask():
+        writer = Writer()
+        events = _turn([{"role": "user", "content": "How does FENN compare?"}], writer, Separate(), symbol="FENN")
+        assert events[-1]["type"] == "done"
+        return writer.prompt, "".join(e["delta"] for e in events if e["type"] == "text")
+
+    for body in ("FENN held flat at the close while its sector fell 2%.", "FENN held its ground as peers fell.",
+                 "Monday FENN 0.00%. Friday FENN -1.50% vs BASK -2.00%."):
+        prompt, answer = ask()
+        assert "FENN -1.50%" in prompt and "BASK -2.00%" in prompt
+        assert answer.startswith(body + "\n\nEvidence note · Separate readings")
+        assert "FENN -1.50%" in answer and "BASK -2.00%" in answer and "2026-10-23T19:59:00Z" in answer
+        assert "No verified passage" not in answer and "the close" not in answer[len(body):]
+        assert "2026-10-26T12:00:00Z" in answer and "does not establish a flat close" in answer
+    body = "The two recorded results differ."
+    reads["quotes"]["quotes"]["FENN"]["change_pct"] = -1.5
+    assert ask()[1] == body  # No separate zero quote to confuse with the recorded pass.
+    reads["quotes"].update(issue="stale", quotes={"FENN": {"last": 40, "change_pct": 0}})
+    assert ask()[1] == body
+
 
 def test_a_symbol_question_carries_the_quote_regime_and_group_line():
     section = _market(FixtureEvidence(), "nbis")
