@@ -172,6 +172,10 @@ export type AnswerScorecard = {
     cache: { read_tokens: number; input_tokens: number; read_share: number | null } } | { state: "unavailable" };
   /** Fact-sheet reads against the trades opened on their symbol within the hour after, and his other trades. */
   deep_reads?: { follow_minutes: number; reads: number; symbols: number; followed: number; after_read: TradeTally; other: TradeTally } | { state: "unavailable" };
+  /** The copilot's own daily test questions, graded (docs/copilot-lab.md § The daily self-test). */
+  self_test?: { week: string; current?: boolean; answers: number; graded: number; score: number | null; grade: string | null; last_score: number | null;
+    numbers_right: number; numbers_checked: number; rule_tests: number; rule_ignored: number; failed: number; usd: number;
+    lowest: { day: string; symbol: string; question: string; score: number; text: string; why: string } | null } | { state: "unavailable" };
 };
 export type TradeTally = { trades: number; closed: number; open: number; wins: number; total_pnl: number; win_rate: number | null };
 /** ``GET /copilot/brief-scorecard`` (docs/copilot-lab.md § The brief scorecard): symbols the morning brief named and how

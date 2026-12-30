@@ -394,7 +394,8 @@ def compute(db: Session, now: float, *, bars: Bars | None = None, hours: Hours |
         return found is None or not found.complete or found.version < VERSION
 
     work: list[tuple[datetime, str, Callable[[], dict], bool]] = []
-    for ping in db.exec(select(PhonePing).where(PhonePing.decided_at >= begin)).all():
+    for ping in db.exec(select(PhonePing).where(PhonePing.decided_at >= begin,
+                                                 PhonePing.kind != "copilot_self_test")).all():  # a grade, not a call on the ticker it names
         if due("ping", str(ping.id)):
             work.append((ping.delivered_at or ping.decided_at, "ping", lambda p=ping: ping_row(db, p, bars, hours, now),
                          ("ping", str(ping.id)) in have))

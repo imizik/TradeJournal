@@ -48,7 +48,7 @@ def loud(kind: str, said: bool | None = None) -> bool:
 
 SendError = ntfy.NtfyError
 NO_WHY = frozenset({"prep", "week_review", "day_replay", "evening_review", "companion_adopt", "companion_update",
-                    "paper_review", "self_check", "note_digest", "leak_bill", "morning_glance", "close_note",
+                    "paper_review", "self_check", "note_digest", "leak_bill", "copilot_self_test", "morning_glance", "close_note",
                     "macro_digest",  # its buttons are the story ratings
                     "job_health",  # server health, not a trading read (engine/job_health.py)
                     # The owner's plain cut rule: no Claude Why? (the Nov 27, 2026 leak replay; position_alerts.CUT_KINDS)

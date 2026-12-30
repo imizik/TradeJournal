@@ -71,9 +71,10 @@ def traffic():
     # The Sunday notes digest has its own budget of one: a second one that day is held, nothing else is spent.
     for i, hhmm in enumerate(("18:00", "18:05")):
         add(hhmm, "note_digest", f"note-digest-{i}")
-    # The Sunday leak bill has its own budget of one too.
+    # The Sunday leak bill and the copilot's weekly grade have their own budget of one too.
     for i, hhmm in enumerate(("18:00", "18:05")):
         add(hhmm, "leak_bill", f"leak-bill-{i}")
+        add(hhmm, "copilot_self_test", f"copilot-self-test-{i}")
     # The voice journal's close pings have their own budget of twelve: the thirteenth that day is held.
     for i in range(13):
         add(f"15:{10 + i}", "close_note", f"close-note-{i}")
@@ -152,7 +153,7 @@ def test_gap_day_budgets_quiet_window_and_retry_ledger(replay):
         assert (first.id, first.action, first.reason, first.append) == (retried.id, retried.action, retried.reason, retried.append)
     spent = Counter(policy.canonical(row.kind) for row in rows if row.decision == "sent")
     assert spent["companion_update"] == policy.budget("companion_update")
-    assert spent["paper_review"] == 1 and spent["self_check"] == 1 and spent["note_digest"] == 1 and spent["radar_event"] == policy.budget("radar_event")
+    assert spent["paper_review"] == 1 and spent["self_check"] == 1 and spent["note_digest"] == 1 and spent["copilot_self_test"] == 1 and spent["radar_event"] == policy.budget("radar_event")
     assert spent["close_note"] == policy.budget("close_note") == 12
     for kind in policy.BUDGETS:
         assert spent[kind] <= policy.budget(kind)

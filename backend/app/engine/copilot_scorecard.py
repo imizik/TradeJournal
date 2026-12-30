@@ -28,6 +28,7 @@ TOP = 5
 PUSHBACK = "push back on"
 TITLE_KINDS = (("Morning brief", "prep"), ("Week review", "week_review"), ("Your week", "week_review"))
 TOOL_BUCKETS = ("none", "1", "2-3", "4+")
+SELF_TEST = "self_test"  # ``copilot_self_test.TURN_KIND``: the copilot's own questions, never counted as his
 FOLLOW_MINUTES = 60  # a trade on the read's symbol opened this soon after a deep read counts as following it
 
 
@@ -96,6 +97,8 @@ def _answers(db: Session, since: datetime, turns: dict[str, CopilotTurn]) -> lis
                 continue
             metrics = message.get("metrics") or {}
             turn = turns.get(str(metrics.get("turn_id") or ""))
+            if (title.startswith("Self-test ") and i < 2) or (turn is not None and turn.kind == SELF_TEST):
+                continue  # ``copilot_self_test`` keeps the week's lowest answer as a thread; what he asks under it is his
             if turn is None and not (metrics.get("turn_id") is None and created_at is not None and created_at >= since):
                 continue  # an older answer, or one whose turn is outside the window
             following = transcript[i + 1] if i + 1 < len(transcript) and transcript[i + 1].get("role") == "user" else None
@@ -287,10 +290,12 @@ def answer_scorecard(db: Session, now: datetime, days: int = 7) -> dict:
     out: dict[str, Any] = {"state": "ok", "window": {"days": days, "since": since.isoformat(timespec="minutes"),
                                                        "until": now.isoformat(timespec="minutes")}}
     turns_list: list[CopilotTurn] = []
+    every: list[CopilotTurn] = []  # with the self-test's turns: only the spend by day counts them
 
     def read_turns():
-        nonlocal turns_list
-        turns_list = [t for t in db.exec(select(CopilotTurn).where(col(CopilotTurn.started_at) >= since)).all() if t.backend != "fake"]
+        nonlocal turns_list, every
+        every = [t for t in db.exec(select(CopilotTurn).where(col(CopilotTurn.started_at) >= since)).all() if t.backend != "fake"]
+        turns_list = [t for t in every if t.kind != SELF_TEST]
         db.expunge_all()  # plain objects from here on: a later section's rollback must not make each row re-read itself
         return {"total": len(turns_list), "by_kind": dict(sorted(Counter(t.kind or "unknown" for t in turns_list).items())),
                 "by_source": dict(sorted(Counter(t.source or "unknown" for t in turns_list).items()))}
@@ -345,7 +350,7 @@ def answer_scorecard(db: Session, now: datetime, days: int = 7) -> dict:
 
     def spend():
         days_: dict[tuple[str, str, str], dict] = defaultdict(lambda: {"usd": 0.0, "turns": 0})
-        for t in turns_list:
+        for t in every:
             key = (_ny_day(t.started_at), t.kind or "unknown", t.billing)
             days_[key]["usd"] += float(t.cost_usd or 0)
             days_[key]["turns"] += 1
@@ -373,4 +378,19 @@ def answer_scorecard(db: Session, now: datetime, days: int = 7) -> dict:
 
     _section(out, db, "cost", cost)
     _section(out, db, "deep_reads", lambda: deep_reads(db, turns_list, since, now))
+
+    def self_test():
+        from app.engine import copilot_self_test, day_journal
+        monday, hidden = copilot_self_test.week_of(_ny_wall(now).date()), day_journal.quiet(db)
+        current = True
+        this = copilot_self_test.week(monday, hidden)
+        if not this["answers"]:  # early in the week: the last one that has answers
+            monday, current = monday - timedelta(days=7), False
+            this = copilot_self_test.week(monday, hidden)
+        worst = this.pop("worst")
+        return {**this, "current": current, "usd": copilot_self_test.spent(db, monday), "last_score": copilot_self_test.week(monday - timedelta(days=7))["score"],
+                "lowest": {**{k: worst[k] for k in ("day", "symbol", "question", "score", "text")},
+                           "why": copilot_self_test.reason(worst)} if worst else None}
+
+    _section(out, db, "self_test", self_test)
     return out

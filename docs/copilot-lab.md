@@ -2735,6 +2735,48 @@ today's run had a failure or never finished). At most three Tradier
 reads a day, each through the chart feed's single-flight and budget; no Robinhood call (the health strip's existing
 reader of the feed's kept state only). `SELF_CHECK_ENABLED=false` switches it off; it is on by default.
 
+### The daily self-test
+
+So he can see how good the copilot is without asking it anything
+(`backend/app/engine/copilot_self_test.py`, started in `app/main.py` with a real
+model on live evidence). 75 minutes after each session the market calendar
+confirms, it asks the copilot two real questions as the desk would, without web
+search: one on a symbol he holds, one on a symbol he follows (SPY when there is
+none), never a ticker he set to not followed. The symbols and the wordings turn
+daily. Each answer is graded three ways:
+
+| Check | By | What it asks |
+|---|---|---|
+| numbers | code | does every figure trace to something the turn read |
+| rule | code | when the evidence shows a position past its cut line, a short-dated loser or a plan's exit gone, is the word anything but Hold, Wait or Draft |
+| judge | a second call to the provider in use | 1 to 10 on substance, and any serious error |
+
+The score is ten times the judge's, at most 50 with a wrong figure or a serious
+error, at most 30 when a rule was ignored, 0 when the turn failed. An answer the
+judge could not grade is counted as not graded. The judge is a model and can be
+wrong, which is why the week's lowest answer is shown with its reasons. It never
+sends his book to a provider he has not chosen for the copilot.
+
+Sunday at 18:00 New York one ping (kind `copilot_self_test`, one a day) gives the
+grade (A from 90, B 80, C 70, D 60) against last week's, the counts, the median
+wait, the cost and the lowest answer; a tap opens that answer, kept as a closed
+thread with no ticker of its own, so the copilot never reads it back as his
+research. A ticker hidden since is never the one named. A day on which every question failed pings that day. The desk's This
+week shows the same under Copilot (`self_test` on `GET
+/copilot/answer-scorecard`). Its turns (kind `self_test`) are left out of his own
+answers, waits and cost there, and are named in `spend_by_day`.
+
+`COPILOT_SELF_TEST_WEEKLY_USD` (default 1) caps a week, Monday to Sunday,
+counted from what its calls recorded in `copilot_turn`. A turn may spend only
+what is left after setting aside one more model round (70,000 tokens read) and
+the grade at the model's prices, and no question starts with less than 5 cents
+beyond that (`held_back_usd`), so a dearer model gets fewer questions rather than
+a bigger bill. An answer cut off by this cap is not graded. It obeys the monthly
+AI budget too. Each
+day is one file in `backend/data/copilot_self_test/`, claimed before anything is
+spent, so a restart never pays twice. `COPILOT_SELF_TEST_ENABLED=false` switches
+it off.
+
 ### Notes on Telegram
 
 A message or voice note to the bot that starts with **note** or **idea** (any case; for a voice note, its transcript) is
@@ -5435,7 +5477,7 @@ all hit one position within minutes. Jo's senders (Codex) are not gated.
   ranked just above `radar_event`), `radar_event` 4 (Radar's other single
   pings), `radar_digest` 2, `thesis_watch` 2, `research` 1, `paper` 6 (his
   [paper book](#paper)'s PAPER pings), `paper_review` 1 (the Friday [paper review](#paper)), `self_check` 1 (the
-  [open self-check](#open-self-check)'s line) `note_digest` 1 (the [Sunday digest](#notes-on-telegram)) `leak_bill` 1 (the Sunday leak bill, same section) and `close_note` 12 (the [voice journal](#notes-on-a-trade)'s ask for a note on each closed trade), ranked last. Before 09:30
+  [open self-check](#open-self-check)'s line) `note_digest` 1 (the [Sunday digest](#notes-on-telegram)) `leak_bill` 1 (the Sunday leak bill, same section), `copilot_self_test` 1 (the [self-test](#the-daily-self-test)'s grade for the week) and `close_note` 12 (the [voice journal](#notes-on-a-trade)'s ask for a note on each closed trade), ranked last. Before 09:30
   New York these kinds together also have `PING_PREOPEN_ALLOWANCE` (default 2)
   pings, so pre-open headlines cannot spend the day. While the
   [morning brief](#pre-market-prep) is on and not yet decided today, one of them

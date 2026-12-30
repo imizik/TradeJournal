@@ -513,6 +513,21 @@ async def _maybe_start_self_check(app_: FastAPI):
     return asyncio.create_task(check.loop())
 
 
+async def _maybe_start_copilot_self_test(_app: FastAPI):
+    """The copilot's daily self-test and its Sunday line (app/engine/copilot_self_test.py). On by default while the
+    copilot runs on live evidence with a real model; COPILOT_SELF_TEST_ENABLED=false switches it off."""
+    if os.environ.get("TJ_DOT_TRIAL_ENABLED") == "true":
+        return None
+    from app.engine import copilot_self_test
+    if not copilot_self_test.enabled():
+        return None
+    from app.ai import copilot
+    found = copilot.settings()
+    if not found.enabled or found.evidence != "live" or found.backend not in copilot.BACKENDS or not found.key_configured:
+        return None
+    return asyncio.create_task(copilot_self_test.SelfTest(engine).loop())
+
+
 async def _maybe_start_note_digest(_app: FastAPI):
     """The Sunday notes digest (app/engine/note_digest.py): the week's Telegram notes in one ping. Off unless
     NOTE_DIGEST_ENABLED=true."""
@@ -636,6 +651,7 @@ async def lifespan(_app: FastAPI):
     robinhood_fills = await _maybe_start_robinhood_fills(_app)
     paper_runner = await _maybe_start_paper_runner(_app)
     self_check = await _maybe_start_self_check(_app)
+    copilot_self_test = await _maybe_start_copilot_self_test(_app)
     note_digest = await _maybe_start_note_digest(_app)
     leak_bill = await _maybe_start_leak_bill(_app)
     morning_glance = await _maybe_start_morning_glance(_app)
@@ -646,7 +662,7 @@ async def lifespan(_app: FastAPI):
         "first_pullback": pullback, "radar_outside_scan": outside_scan, "jo_morning": jo_morning, "research_queue": research,
         "thesis_watch": thesis_watch, "shadow_book": shadow_book, "proving_ground": proving_ground,
         "position_companion": companion, "chatter": chatter, "robinhood_fills": robinhood_fills,
-        "paper_runner": paper_runner, "self_check": self_check, "note_digest": note_digest, "leak_bill": leak_bill,
+        "paper_runner": paper_runner, "self_check": self_check, "copilot_self_test": copilot_self_test, "note_digest": note_digest, "leak_bill": leak_bill,
         "morning_glance": morning_glance, "voice_journal": voice_journal,
     }
     job_health = await _maybe_start_job_health(_app)
@@ -659,6 +675,8 @@ async def lifespan(_app: FastAPI):
             job_health.cancel()
         if self_check is not None:
             self_check.cancel()
+        if copilot_self_test is not None:
+            copilot_self_test.cancel()
         if note_digest is not None:
             note_digest.cancel()
         if leak_bill is not None:
