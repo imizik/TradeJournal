@@ -361,6 +361,54 @@ def test_wordy_comparisons_keep_qualifications_and_other_sources():
         assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": answer}], answer
 
 
+def test_extra_session_reading_cannot_be_displaced_by_a_regular_quote_at_the_same_clock():
+    plain = "Can you recap the readings?"
+    for source, period, label, clock, utc in (("quotes", "premarket", "pre-market", "08:00", "12:00"),
+                                             ("regime", "today", "after-hours", "17:00", "21:00")):
+        reads = _split_read()
+        reported = f"At {clock} ET on Monday, FENN was up 1.50% versus the previous close."
+        stamp = f"2026-10-26T{utc}:00Z"
+        reads["quotes"]["quotes"]["FENN"]["trade_time"] = stamp
+        part = {"change_pct": 1.5, "last": 40.6, "last_at": clock}
+        reads[source]["extended"] = {"as_of": stamp, "symbols": {"FENN": {period: part}}}
+        phase = "before the open" if period == "premarket" else "after the close"
+        for q, body in ((f"Can you recap the {label} readings?", reported), (plain, reported),
+                        (plain, reported[:-1] + f" in {label} trading."), (plain, reported[:-1] + f" {phase}.")):
+            (prompt,), events = _split_turn(reads, q, body)
+            assert f"FENN {label} +1.50%" in prompt and "zero day change" in prompt
+            assert "comparison_scope" not in prompt
+            assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": body}]
+            past = [{"role": "user", "content": q}, {"role": "assistant", "content": body}]
+            sent, _ = _split_turn(reads, "Please check.", "Checking.", past)
+            assert sent[1] == body
+        # Off-hours data for a different subject cannot mask a conflict for FENN.
+        reads[source]["extended"]["symbols"] = {"OTHER": {period: part}}
+        _, events = _split_turn(reads, plain, reported)
+        reply, = [e for e in events if e["type"] == "text"]
+        assert "Check the timestamp" in reply["delta"]
+
+
+def test_explicit_alternative_series_in_either_turn_cannot_be_refuted_by_the_ordinary_pair():
+    plain = "Can you recap the readings?"
+    reported = "At 15:59 ET on Friday, FENN was up 1.50% versus the previous close."
+    for scope in ("premarket", "post–market", "after hours", "overnight", "dividend-adjusted", "total return"):
+        for question, answer in ((f"Can you recap the {scope} series?", reported),
+                                 (plain, f"These are the {scope} figures. " + reported),
+                                 (plain, reported[:-1] + f" on a {scope} basis.")):
+            _, events = _split_turn(_split_read(), question, answer)
+            assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": answer}], scope
+    for answer in (reported, "Just before the close. " + reported):
+        _, events = _split_turn(_split_read(), plain, answer)
+        reply, = [e for e in events if e["type"] == "text"]
+        assert "Check the sign" in reply["delta"]
+    _, events = _split_turn(_split_read(), plain, "Just before the close. " + reported + " It closed up too.")
+    reply, = [e for e in events if e["type"] == "text"]
+    assert "no closing record" in reply["delta"]
+    _, events = _split_turn(_split_read(), plain, reported.replace("15:59", "14:49") + " Just before the close.")
+    reply, = [e for e in events if e["type"] == "text"]
+    assert "Check the sign" not in reply["delta"] and "original_wording" not in reply
+
+
 def test_the_same_time_gap_must_agree_with_both_signed_legs_before_replacing_prose():
     question = "How big was FENN's lead over BASK that Friday afternoon?"
     wrong = ("At 15:59 ET on Friday, FENN was ahead of BASK by 1.50 percentage points, "

@@ -577,7 +577,7 @@ def market_section(symbol: str | None, reads: dict, label: str = "", *, cutoff: 
         out["comparison_scope"] = {"etf": sector["etf"], "gap": sector.get("symbol_vs_sector_pct"),
                                    "observed": observed.isoformat(), "quoted": trade.isoformat() if trade else None,
                                    "sample": f"{stamp}{prior}", "own_pct": sector["symbol_day_pct"], "peer_pct": sector["day_pct"],
-                                   "current_session": current}
+                                   "current_session": current, "has_extended_quote": ext is not None}
     if radar.get("state") == "ok":
         at = radar.get("as_of")
         events = [e for e in radar.get("events") or [] if not symbol or symbol in (e.get("symbols") or [])]

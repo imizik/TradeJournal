@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -27,6 +28,7 @@ _OTHER_BASELINE = re.compile(
     r"\b(?:vs\.?|versus|since|from|against|relative to|compared (?:with|to)) "
     r"(?:(?:the|its|their) )?(?:(?:last|previous|prior|first) )?(?:quotes?|readings?|samples?|snapshots?)\b", re.I)
 _FINISH = re.compile(r"\b(?:clos(?:e[ds]?|ing)|finish(?:ed|ing)?|end(?:ed|ing)?|at the bell)\b", re.I)
+_BESIDE_CLOSE = re.compile(r"\b(?:before |after |post[- ])(?:the )?(?:close|closing bell)\b", re.I)
 _FLAT = re.compile(r"\b(?:flat|unchanged|held (?:its )?ground|no loss|zero percent)\b|"
                    r"\b(?:closed|finished|ended) even\b|(?<![\d.])0(?:\.0+)?\s*%", re.I)
 _AGREES = re.compile(r"[\s*_>]*(?:yes|yeah|correct|right|agreed|exactly|it did|that's right)\b", re.I)
@@ -72,6 +74,10 @@ _ANOTHER_MEASURE = re.compile(
     r"valuation|dollars?|shipments?|"
     r"minutes?|hour|weeks?|months?|years?|(?:over|in|for|past|last) (?!the )\w+ (?:hours|days)|"
     r"BST|CET|PST|CST|PDT|CDT|IST|JST|earlier|previously|previous (?:value|sample|reading))\b", re.I)
+_OTHER_SERIES = re.compile(
+    r"\b(?:(?:un|re)?adj(?:usted|ustments?)?|reinvest\w*|(?:gross|net|total) ?(?:\w+ )?returns?|"
+    r"(?:pre|post|off|after|extended) ?(?:market|mkt|hours?|session|trading|open|close|bell)|"
+    r"before (?:the )?(?:market |regular )?open|after the (?:close|bell)|over ?night|a ?h)\b")
 _SPAN = re.compile(
     r"\b(?:(?:stayed|remained|held|kept) (?:flat|unchanged|that lead|the lead|its lead) (?:over|for|in|through\w*)|"
     r"(?:no change|flat|unchanged|led|ahead|behind) (?:for |over |throughout )?(?:the )?(?:whole |full |entire )"
@@ -148,6 +154,7 @@ class ReadingCheck:
     peer_pct: float
     prior_questions: tuple[str, ...] = ()
     current_session: bool = False
+    has_extended_quote: bool = False
 
     @property
     def _values(self) -> str:
@@ -272,7 +279,9 @@ class ReadingCheck:
 
     def _timed_check(self, body: str, *, show_timeline: bool) -> tuple[str, str]:
         """Bind claims within one sentence. Only a self-contradictory calculation can replace prose here."""
-        if (len(body) > 2000 or self.earlier_scope or self._other_subject(self.question)
+        # A regular quote and a second session can share a clock. With an extended
+        # reading in the packet, even an unlabeled sentence may be about that source.
+        if (self.has_extended_quote or len(body) > 2000 or self.earlier_scope or self._other_subject(self.question)
                 or _OTHER_BASELINE.search(self.question) or _OTHER_BASELINE.search(body)
                 or _OTHER_WINDOW.search(self.question) or _ANOTHER_MEASURE.search(self.question)):
             return "", ""
@@ -434,7 +443,14 @@ class ReadingCheck:
         # A pass can measure a return FROM the previous close. A claim AT a close
         # needs a closing record. The split quote still warrants challenging a bare
         # flat-close inference, without asserting what the closing value actually was.
-        if _FINISH.search(_BASELINE.sub("", words)):
+        target = _BASELINE.sub("", words)
+        # A recorded clock just before or after the close is not itself a closing
+        # claim. Leave any independent "closed" assertion in the same reply intact.
+        if _BESIDE_CLOSE.search(target):
+            clocks = _references(words) & (_labels(self.observed) | _labels(self.quoted))
+            if any(":" in ref for ref in clocks):
+                target = _BESIDE_CLOSE.sub("", target)
+        if _FINISH.search(target):
             flat = _FLAT.search(words)
             if (not flat or _ORDER.search(words) or _POINTS.search(words)
                     or _own_leg(self._legs(words), flat.start()) is False):
@@ -519,7 +535,11 @@ class ReadingCheck:
         if self.earlier_scope and self.conflicts(body):
             return "", (f"Separate readings · This pass does not cover the {self.earlier_scope} in your earlier question. "
                         "Check a source for that comparison.")
-        related = self.relevant(body)
+        # The question or a preceding sentence may label the whole answer. Do not
+        # replace that series in speech/history with the regular observation.
+        separate_series = any(_OTHER_SERIES.search(re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", words).casefold()))
+                              for words in (self.question, body))
+        related = not separate_series and self.relevant(body)
         if related and self.conflicts(body):
             return self.text, ""
         if not related:
@@ -529,6 +549,8 @@ class ReadingCheck:
                 # but never read the unverified join aloud or carry it as evidence.
                 return "", ("Separate readings · I cannot verify that these values cover the same time and measure. "
                             "The zero quote alone has no paired sector reading.")
+            if separate_series:
+                return "", ""
             if caution := self._dated_caution(body):
                 return "", "Separate readings · " + caution
         if not other_evidence:

@@ -7048,7 +7048,10 @@ The interpretation stays visible and unverified. A pair of snapshots
 cannot show a continuous move, a final result or a cause. Some explicit
 overclaims get a separate caution. These checks can miss unsupported
 conclusions. The extra checks stand down for additional tools, carried
-evidence and attachments. Source limits and passage links stay separate
+evidence, attachments, and a separate extended-hours reading for the
+same symbol. A shared clock cannot distinguish those sources. An explicit
+off-hours or adjusted series also stays outside the timed check.
+Source limits and passage links stay separate
 and visible. Older saved notes retain their original presentation.
 
 For the compact reference, timed readings and split warnings, speech and the next
