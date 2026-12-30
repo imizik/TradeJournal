@@ -113,40 +113,56 @@ class ReadingCheck:
         return f"{self.symbol} {self.own_pct:+.2f}%, {self.etf} {self.peer_pct:+.2f}% vs the previous close."
 
     def _dated_caution(self, body: str) -> str:
-        """A conversational prompt can miss the scope check. A reply quoting the exact sample
-        may still need a caution. Never substitute prose or infer a window from similar numbers.
+        """An explicit, single dated comparison can warrant a caution even on a chatty prompt.
+        Require both scopes to match. A date elsewhere in the answer cannot license a warning.
         """
-        if (len(body) > 1200 or self.earlier_scope or self._other_subject(self.question)
-                or _OTHER_WINDOW.search(self.question) or _OTHER_WINDOW.search(body)
-                or re.search(r"\b(?:volume|sales|revenue|margin|valuation|minutes?|hours?|week|absolute)\b",
-                             self.question + " " + body, re.I)
-                or re.search(r'["“”?]|\b(?:not|never|wrong|incorrect|claim|according|report|if|would|could)\b'
-                             r'|n[’\x27]t\b', body, re.I)):
+        if len(body) > 600 or self.earlier_scope or self._other_subject(self.question) or not self._covers(self.question):
+            return ""
+        # Accept conversational wording only here. It must never broaden the replacement path.
+        ask = re.sub(r"\b(?:walk me through|explain|describe|stack(?:ed)? up|phone check)\b", "", self.question, flags=re.I)
+        if not self._plain(ask, question=True) or re.search(r"\b(?:since|over|from|between)\b", _BASELINE.sub("", ask), re.I):
+            return ""
+        if not _WHEN.search(body):
             return ""
         own, peer = (rf"(?<![\w.-]){re.escape(code)}(?![\w-]|\.\w)" for code in (self.symbol, self.etf))
-        if not re.search(own, body) or not re.search(peer, body):
-            return ""
-        refs = _references(body)
-        if not refs or not refs <= _labels(self.observed) | _labels(self.quoted):
-            return ""
 
-        def stamped(at: datetime) -> bool:
-            date = rf"(?:{at:%b}|{at:%B}) {at.day}(?:,? {at.year})?"
-            return bool(re.search(rf"\b{date},? (?:at )?{at:%H:%M}\b(?![:+-]\d)", body, re.I))
+        def stamp(at: datetime) -> str:
+            return (rf"(?:(?:{at:%a}|{at:%A}),? )?(?:{at:%b}|{at:%B}) {at.day}(?:,? {at.year})?"
+                    rf",? (?:at )?{at:%H:%M}(?: ET)?")
 
-        if self.quoted and stamped(self.quoted) and _FLAT.search(body):
-            if re.search(rf"{own} (?:closed|finished|ended) (?:flat|unchanged|at 0%)", body, re.I):
+        value = r"[+−-]?\d+(?:\.\d+)?%"
+        if self.quoted:
+            quote = stamp(self.quoted)
+            close = rf"{own} (?:closed|finished|ended) (?:flat|unchanged)(?: at 0(?:\.0+)?%)?"
+            if re.fullmatch(rf"At {quote},? {close} with no {peer} (?:quote|reading)\.?", body, re.I):
                 return "This quote is not a closing record."
-            if re.search(rf"\balongside {peer} (?:at )?[+−-]?\d+(?:\.\d+)?%", body, re.I):
+            zero = rf"{own} (?:was )?(?:at )?0(?:\.0+)?% (?:on|at|as of) {quote}"
+            if re.fullmatch(rf"{zero},? alongside {peer} (?:at )?{value}\.?", body, re.I):
                 return f"The separate zero quote has no paired {self.etf} reading."
-        if not stamped(self.observed) or (self.quoted and stamped(self.quoted)):
+        when = stamp(self.observed)
+        lead = (rf"(?:(?:at|as of|in the) {when}(?: paired (?:snapshot|reading))?,? "
+                rf"|the {when} (?:reading|snapshot) (?:shows|showed) )")
+        verb = r"(?:was|read|stood at|was at|at)"
+        change = rf"{verb} {value}(?: {_BASELINE.pattern})?"
+        points = r"(?: by \d+(?:\.\d+)? percentage points?)?"
+        qualifier = (r"(?: before the close| in the (?:paired|timed) (?:sample|reading))?"
+                     r"(?:, with no (?:official )?close (?:available|recorded))?")
+
+        def paired(x: str, y: str) -> bool:
+            order = rf"{x} (?:was ahead of|ahead of|led|beat|trailed|lagged) {y}{points}"
+            pair = rf"{x} {change},? (?:and|while|versus|against) {y} {change}"
+            rank = rf"(?:, (?:putting|leaving) (?:{x} ahead of {y}|{y} ahead of {x}){points})?"
+            relative = rf"{x} {change} and (?:ahead of|behind) {y} \({value}\){points}"
+            return bool(re.fullmatch(rf"{lead}(?:{order}|{pair}{rank}|{relative}){qualifier}\.?", body, re.I))
+
+        if not (paired(own, peer) or paired(peer, own)):
             return ""
-        if self.gap:
-            leader, other = (own, peer) if self.gap > 0 else (peer, own)
-            if re.search(rf"{other} (?:was )?(?:ahead of|led|beat) {leader}|{leader} (?:trailed|lagged) {other}", body, re.I):
+        if self.gap and math.isfinite(self.gap):
+            leader, trailer = (own, peer) if self.gap > 0 else (peer, own)
+            if re.search(rf"{trailer} (?:was ahead of|ahead of|led|beat) {leader}|{leader} (?:trailed|lagged) {trailer}", body, re.I):
                 return f"Check the direction at {self.sample} — {self._values}"
-        for code, value in ((own, self.own_pct), (peer, self.peer_pct)):
-            if value < 0 and re.search(rf"{code} (?:was|read|stood at|was at|at) \+?{_figure(value)}%", body, re.I):
+        for code, pct in ((own, self.own_pct), (peer, self.peer_pct)):
+            if pct < 0 and re.search(rf"{code} {verb} \+?{_figure(pct)}%", body, re.I):
                 return f"Check the sign at {self.sample} — {self._values}"
         return ""
 

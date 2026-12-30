@@ -289,6 +289,31 @@ def test_a_matching_fragment_never_quiets_an_unsupported_or_qualified_claim():
         assert "Separate readings · " in result["delta"] or result.get("original_wording") == body, body
 
 
+def test_a_date_cannot_supply_a_different_baseline_clock_or_sentence():
+    plain = "Can you walk me through how FENN stacked up against BASK?"
+    opening = plain[:-1] + " since the open?"
+    reversed_order = "At Oct 23 15:59, BASK led FENN by 0.50 percentage points."
+    for question, answer in (
+        (opening, reversed_order[:-1] + " since the open."),
+        (opening, reversed_order),
+        (plain, reversed_order[:-1] + " since the open."),
+        (plain, "At Oct 23 15:59, FENN fell 1.50% and BASK fell 2.00%. BASK led FENN at the close."),
+        (plain, "At Oct 23 15:59, FENN was down. Earlier, BASK led FENN."),
+        (plain, "At Oct 23 15:59 BST, BASK led FENN by 0.50 percentage points."),
+        (plain, "At Oct 23 15:59, BASK led FENN in total orders, while FENN led on day change."),
+        (plain, "At Oct 23 15:59, BASK led FENN since yesterday's low, according to the morning report."),
+        (plain, "At Oct 23 15:59, FENN was 1.50% since the open and ahead of BASK (1.00%)."),
+        (plain, "At Oct 26 08:00 the quote changed. FENN closed flat in March with BASK lower."),
+        (plain, "At Oct 23 15:59, the claim ‘BASK led FENN’ is false."),
+    ):
+        _, events = _split_turn(_split_read(), question, answer)
+        reply, = [e for e in events if e["type"] == "text"]
+        assert reply == {"type": "text", "delta": answer}, (question, answer)
+        prior = [{"role": "user", "content": question}, {"role": "assistant", "content": reply["delta"]}]
+        sent, _ = _split_turn(_split_read(), "Repeat.", "Repeating.", prior)
+        assert sent[1] == answer
+
+
 def test_explicitly_timed_conflicts_still_warn_when_the_question_is_conversational():
     scoped = "At Oct 23 15:59 BASK led FENN by 0.50 percentage points."
     for question in ("Compare volume changes for FENN and BASK.", "Compare FENN vs BASK over the last 15 minutes.",
@@ -299,6 +324,8 @@ def test_explicitly_timed_conflicts_still_warn_when_the_question_is_conversation
     q = "Can you walk me through how FENN stacked up against BASK?"
     for body, reason in [
         ("At Friday Oct 23 15:59, FENN was -1.50% and BASK was -2.00%, putting BASK ahead of FENN.", "FENN -1.50%"),
+        ("At Oct 23 15:59 ET, FENN was 1.50% versus the previous close and ahead of BASK (-2%).", "Check the sign"),
+        ("At Oct 23 15:59 ET, BASK led FENN by 0.50 percentage points.", "Check the direction"),
         ("The Oct 23 15:59 reading shows FENN stood at 1.50% versus BASK at -2.00%.", "FENN -1.50%"),
         ("FENN was at 0% on Mon Oct 26 08:00 alongside BASK at -2.00%.", "no paired BASK"),
         ("At Oct 26 08:00, FENN closed flat at 0% with no BASK quote.", "closing record"),
@@ -310,6 +337,7 @@ def test_explicitly_timed_conflicts_still_warn_when_the_question_is_conversation
         assert reason in result["delta"] and "original_wording" not in result and "Sample at " not in result["delta"]
     for body in (
         "At Friday Oct 23 15:59, FENN was -1.50% and BASK was -2.00%, putting FENN ahead of BASK.",
+        "At Oct 23 15:59 ET, FENN was -1.50% versus the previous close and ahead of BASK (-2%).",
         "At Oct 23 15:59 FENN was down 1.50% versus BASK at -2.00%.",
         "At Oct 23 15:59 it's not true that BASK led FENN by 0.50 percentage points.",
         "At Oct 23 15:59 the report's claim that BASK led FENN by 0.50 percentage points was wrong.",
