@@ -1843,7 +1843,8 @@ async def owner_context(evidence, symbol: str | None, cfg: Settings, history: li
         check = ReadingCheck(symbol, scope["etf"], section["comparison_note"], scope["gap"],
                              datetime.fromisoformat(scope["observed"]),
                              datetime.fromisoformat(scope["quoted"]) if scope["quoted"] else None, history[-1]["content"],
-                             tuple(m["content"] for m in reversed(history[:-1]) if m["role"] == "user"))
+                             tuple(m["content"] for m in reversed(history[:-1]) if m["role"] == "user"),
+                             current_session=scope["current_session"])
         if not check.in_scope:
             # Do not instruct the writer to challenge another date with the current pass.
             section.pop("comparison_note")

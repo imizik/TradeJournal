@@ -222,6 +222,56 @@ def test_day_change_cannot_settle_a_different_window_or_measure():
         assert result["delta"].startswith(body) and "original_wording" not in result, body
 
 
+def test_a_sample_cannot_displace_a_closing_return_or_a_different_session():
+    for question, body, limitation in [
+        ("Compare FENN vs BASK at the close.", "At the close FENN lagged BASK by two points.", "closing record"),
+        ("Compare FENN vs BASK on closing returns and cite the closing record.",
+         "At the close FENN trailed BASK by two points.", "closing record"),
+        ("Did FENN lag BASK at the closing bell?", "Yes, it did.", "closing record"),
+        ("BASK was flat at the close. Was FENN behind BASK?", "Yes, it was behind by two points.", "closing record"),
+        ("What was the gap at the close?", "FENN trailed BASK by two points.", "closing record"),
+        ("Compare FENN vs BASK in the current session.", "FENN trails BASK by two points.", "requested session"),
+        ("Compare FENN vs BASK this session.", "FENN trails BASK by two points this session.", "requested session"),
+    ]:
+        (prompt,), events = _split_turn(_split_read(), question, body)
+        assert "fact" not in events[0] and "comparison_note" not in prompt, question
+        result, = [e for e in events if e["type"] == "text"]
+        assert result["delta"].startswith(body + copilot_sources.NOTE_MARKER) and "original_wording" not in result
+        assert limitation in result["delta"] and "0.50 percentage points" not in result["delta"]
+        history = [{"role": "user", "content": question}, {"role": "assistant", "content": result["delta"]}]
+        _, follow = _split_turn(_split_read(), "Did it trail by two points?", "Yes.", history)
+        answer, = [e for e in follow if e["type"] == "text"]
+        assert "fact" not in follow[0] and answer["delta"].startswith("Yes.") and "original_wording" not in answer
+    for body in ("At the close FENN trailed BASK by two points.", "FENN finished Friday two points behind BASK.",
+                 "BASK was flat at the close. FENN trailed BASK by two points.",
+                 "At the close FENN trailed BASK by two points while BASK was flat.",
+                 "This session FENN trails BASK by two points.", "FENN was behind BASK by two points at the bell."):
+        _, events = _split_turn(_split_read(), "Compare FENN vs BASK.", body)
+        result, = [e for e in events if e["type"] == "text"]
+        assert result["delta"].startswith(body) and "original_wording" not in result, body
+    _, events = _split_turn(_split_read(), "Did FENN close flat?", "FENN trailed BASK by two points.")
+    assert "original_wording" not in events[-2] and "closing record" in events[-2]["delta"]
+
+
+def test_a_current_session_needs_a_matching_clock_and_the_previous_close_can_be_a_baseline():
+    question = "Compare FENN vs BASK this session."
+    body = "FENN trailed BASK by two points."
+    reads = _split_read()
+    reads["regime"].pop("prior_session")
+    for at in (None, "2026-10-26T12:00:00Z", "2026-10-23T19:50:00Z"):
+        reads["regime"]["as_of"] = at
+        _, events = _split_turn(reads, question, body)
+        assert "fact" not in events[0] and "original_wording" not in events[-2]
+    reads["regime"]["as_of"] = "2026-10-23T19:59:05Z"
+    reads["quotes"]["quotes"]["FENN"]["trade_time"] = "2026-10-23T19:58:00Z"
+    for q in (question, "Compare FENN vs BASK versus the previous close.", "Compare FENN vs BASK at 15:59."):
+        _, events = _split_turn(reads, q, body)
+        assert events[-2]["original_wording"] == body and "0.50 percentage points" in events[-2]["delta"]
+    reads["regime"]["prior_session"] = True
+    _, events = _split_turn(reads, question, body)
+    assert "fact" not in events[0] and "original_wording" not in events[-2]
+
+
 def test_followup_cannot_silently_switch_the_date_of_a_comparison():
     earlier = [{"role": "user", "content": "Compare FENN vs BASK for October 21."},
                {"role": "assistant", "content": "On October 21, FENN lagged BASK by 2 percentage points."}]

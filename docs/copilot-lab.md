@@ -7007,10 +7007,18 @@ Only a plain day-change comparison qualifies for substitution. An
 unrecognized qualifier in a question or claim leaves the wording
 visible. A move since the open, a 15-minute return or a different
 measure can tell a different story on the same date.
+A pass can measure a change from the previous close. It cannot decide
+the final spread at the closing bell. An explicit current-session
+comparison requires the regime's own timestamp on the same New York
+date, at or after the pass, and no prior-session flag. Without the
+required coverage, keep the writer's wording and flag the missing
+closing record or session separately.
 Other turns keep streaming. There is no extra read or model call.
 
-If the reply makes a recognized conflicting claim about the close, the
-relative direction or the gap, the dated comparison becomes the answer.
+If the reply treats the separate zero reading as a flat close, or gets
+the relative direction or gap wrong on the sampled pass, the dated
+comparison becomes the answer. A bare endorsement of a flat close gets
+an explicit uncertainty statement. The actual closing move remains unknown.
 **Show original wording** reveals the writer's unverified prose. A mixed
 reply opens as a whole. Source warnings and linked excerpts remain visible
 and pinned to the lines in the answer. The optional assistant field
@@ -7024,8 +7032,8 @@ Related replies without a detected conflict keep the writer visible with
 the dated note. For those and older split readings, speech and the next
 model prompt use the observations. The browser extracts them before
 clipping history so a long reply cannot lose the warning and carry only
-the unverified claim. Other questions keep their own answer. Synthetic writer replays
-exercise this behavior in `backend/tests/test_copilot_market_pack.py` and
+the unverified claim. Other questions keep their own answer. Synthetic
+writer replays exercise this behavior in `backend/tests/test_copilot_market_pack.py` and
 `frontend/e2e/copilot-answer-format.spec.ts`. They cannot establish how
 often a live model makes the error.
 

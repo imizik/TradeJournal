@@ -19,6 +19,13 @@ _OTHER_WINDOW = re.compile(
     r"|(?:this|last|previous|prior|next|since|from|over) (?:the )?(?:morning|afternoon)"
     r"|weekly|monthly|quarterly|annual|yearly|YTD|MTD|Q[1-4]|UTC|GMT|PT|CT|(?<!:)\d{1,2}\s*[ap]m)\b"
     r"|\d{2}T\d{2}:|\d{1,2}:\d{2}:\d{2}", re.I)
+_SESSION = re.compile(r"\b(?:this|current|last|previous|prior|next) (?:trading )?(?:day|session)\b", re.I)
+_BASELINE = re.compile(r"\b(?:vs\.?|versus|since|from|against|relative to|compared (?:with|to)) "
+                       r"(?:the )?(?:prior|previous|last) close\b", re.I)
+_FINISH = re.compile(r"\b(?:clos(?:e[ds]?|ing)|finish(?:ed|ing)?|end(?:ed|ing)?|at the bell)\b", re.I)
+_FLAT = re.compile(r"\b(?:flat|unchanged|held (?:its )?ground|no loss|zero percent)\b|"
+                   r"\b(?:closed|finished|ended) even\b|(?<![\d.])0(?:\.0+)?\s*%", re.I)
+_AGREES = re.compile(r"[\s*_>]*(?:yes|yeah|correct|right|agreed|exactly|it did|that's right)\b", re.I)
 
 
 def _labels(at: datetime | None) -> frozenset[str]:
@@ -81,6 +88,26 @@ class ReadingCheck:
     quoted: datetime | None
     question: str
     prior_questions: tuple[str, ...] = ()
+    current_session: bool = False
+
+    def _legs(self, words: str) -> list[re.Match]:
+        return list(re.finditer(rf"\b(?P<own>{re.escape(self.symbol)}|it|stock|price|name)\b"
+                                rf"|\b(?:{re.escape(self.etf)}|sector|peers?)\b", words, re.I))
+
+    def _missing_period(self, words: str) -> str:
+        """A sampled spread is neither a final return nor proof of a different session."""
+        for session in _SESSION.finditer(words):
+            if not self.current_session or not session[0].lower().startswith(("this ", "current ")):
+                return "session"
+        # A pass can measure a return FROM the previous close. A claim AT a close
+        # needs a closing record. The split quote still warrants challenging a bare
+        # flat-close inference, without asserting what the closing value actually was.
+        if _FINISH.search(_BASELINE.sub("", words)):
+            flat = _FLAT.search(words)
+            if (not flat or _ORDER.search(words) or _POINTS.search(words)
+                    or _own_leg(self._legs(words), flat.start()) is False):
+                return "close"
+        return ""
 
     def _plain(self, words: str, *, question: bool = False) -> bool:
         """An unfamiliar scope is a reason to leave the reply visible, even with matching names and numbers."""
@@ -100,7 +127,7 @@ class ReadingCheck:
 
     def _covers(self, words: str) -> bool:
         """The quote can qualify the pass. On its own it cannot establish a different session's comparison."""
-        if _OTHER_WINDOW.search(words):
+        if _OTHER_WINDOW.search(words) or self._missing_period(words):
             return False
         refs = _references(words)
         if not refs:
@@ -143,6 +170,19 @@ class ReadingCheck:
 
     def resolve(self, body: str) -> tuple[str, str]:
         """Return the checked answer or a separate qualification. A time mismatch cannot refute a claim."""
+        period = self._missing_period(self.question) or self._missing_period(body)
+        # An unqualified spread in a reply inherits a closing question's endpoint.
+        # Retain the narrow check for a direct endorsement of the flat-close premise.
+        if (not period and _FINISH.search(_BASELINE.sub("", self.question)) and not _AGREES.match(body)
+                and (_POINTS.search(body) or _ORDER.search(body))
+                and not re.search(r"\b(?:pass|snapshot|sample|reading)\b", body, re.I)):
+            period = "close"
+        if (period and not self._other_subject(self.question) and self._plain(self.question, question=True)
+                and (self._applies(self.question) or self._applies(body))):
+            reason = ("A sampled pass cannot establish the closing result. Check a closing record for both symbols."
+                      if period == "close" else "The available pass cannot confirm the requested session. "
+                      "Check both symbols in that session.")
+            return "", "Separate readings · " + reason
         if self.earlier_scope and self.conflicts(body):
             return "", (f"Separate readings · This pass does not cover the {self.earlier_scope} in your earlier question. "
                         "Check a source for that comparison.")
@@ -193,12 +233,10 @@ class ReadingCheck:
         # in the following sentence. Do not turn a bare quote into a claim about the close.
         if self._contrary(body):
             return True
-        agrees = re.match(r"[\s*_>]*(?:yes|yeah|correct|right|agreed|exactly|it did|that's right)\b", body, re.I)
-        return bool(agrees and self._plain(body) and self._contrary(self.question, question=True))
+        return bool(_AGREES.match(body) and self._plain(body) and self._contrary(self.question, question=True))
 
     def _contrary(self, text: str, *, question: bool = False) -> bool:
         own = rf"(?:{re.escape(self.symbol)}|it|stock|price|name)"
-        peer = rf"(?:{re.escape(self.etf)}|sector|peers?)"
         separate = _labels(self.quoted) - _labels(self.observed)
         distinguished = re.search(r"\b(?:different|separate|distinct) (?:sessions|observations|snapshots|readings|dates|days|times)\b", text, re.I)
         # Separate claims before checking qualifications. A denial cannot clear the next claim.
@@ -217,11 +255,10 @@ class ReadingCheck:
                     r"\b(?:not|never|no(?! loss)|unknown|whether|unverified|unsupported|unconfirmed|cannot)\b|n't\b", clause, re.I):
                 continue
             # The nearest named leg can have a number and a timestamp between it and its verb.
-            legs = list(re.finditer(rf"\b(?P<own>{own})\b|\b{peer}\b", clause, re.I))
+            legs = self._legs(clause)
             paired = any(not leg["own"] for leg in legs)
             close = re.search(r"\b(?:close[ds]?|closing|finish(?:ed|ing)?|bell|end(?:ed|ing))\b", clause, re.I)
-            zero = re.search(r"\b(?:flat|unchanged|held (?:its )?ground|no loss|zero percent)\b|"
-                             r"\b(?:closed|finished|ended) even\b|(?<![\d.])0(?:\.0+)?\s*%", clause, re.I)
+            zero = _FLAT.search(clause)
             if zero:
                 own_zero = _own_leg(legs, zero.start())
                 # Attribute a bare value only to a nearby subject. “FENN kept its budget flat”
