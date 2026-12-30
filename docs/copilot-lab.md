@@ -6986,14 +6986,36 @@ the meaning of a sentence. The saved
 `get_quotes` reference carries the cached origin and trade time. There is
 no additional provider, model selection or shared cache.
 
-**Two readings.** The regular desk context pairs the symbol and sector
-returns from the same dated Radar pass and marks a prior session. Without
-both moves and a pass time it marks the comparison unavailable. If a
-separate current quote reports zero day change while the paired symbol
-move is visibly nonzero, the desk shows both readings above the answer
-and preserves them on reopen. The writer can still misinterpret them.
-Neither a sampled pass nor a zero in another quote establishes a flat
-close. No extra read or model call is needed.
+**Two readings.** The Desk pairs the symbol and sector only on one dated
+Radar pass in the stated New York session. It uses the spread already
+reported by Radar. It labels a prior session and distinguishes the
+observation time from the time a quote was fetched. Neither a sampled
+pass nor a separate zero quote establishes a flat close.
+
+When a zero day change accompanies a visibly nonzero move on that pass,
+the writer sees the comparison up front. For this combination the Desk
+holds draft and model progress until the reply can be checked. The
+measured comparison can appear immediately for a related question.
+Other turns keep streaming. There is no extra read or model call.
+
+If the reply makes a recognized conflicting claim about the close, the
+relative direction or the gap, the dated comparison becomes the answer.
+**Show original wording** reveals the writer's unverified prose. A mixed
+reply opens as a whole. Source warnings and linked excerpts remain visible
+and pinned to the lines in the answer. The optional assistant field
+"original_wording" counts toward the transcript limit and stays out of
+speech and follow-up prompts. The API must accept the field before a
+client can save it. An older client renaming a thread preserves the
+field on an unchanged exchange in the same scope.
+
+The check is narrow. It can miss paraphrases and misread qualifications.
+Related replies without a detected conflict keep the writer visible with
+the dated note. For those and older split readings, speech and the next
+model prompt use the observations rather than repeating an unverified
+claim. Other questions keep their own answer. Synthetic writer replays
+exercise this behavior in `backend/tests/test_copilot_market_pack.py` and
+`frontend/e2e/copilot-answer-format.spec.ts`. They cannot establish how
+often a live model makes the error.
 
 Misses, requests to refresh, open investigations, images, follow-ups and
 analysis keep the normal evidence path. When a quote refresh fails, the

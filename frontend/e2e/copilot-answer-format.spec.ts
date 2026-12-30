@@ -243,6 +243,47 @@ const fixtureMetrics = { backend: "fake", evidence: "fixture", model: "fake-scri
       tool_calls: [], usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, cost_usd: 0 };
 
 for (const width of [390, 1400]) {
+  test("a checked answer keeps the writer available without repeating it on the next turn at " + width + "px", async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const seen = await lab(page, "/copilot-lab?investigation=" + INV, record({ symbol: "FENN", transcript: [], message_count: 0 }));
+    const answer = "FENN was down and 0.50 percentage points ahead of BASK on that pass.\n\n"
+      + "Radar at 2026-10-23T19:59:00Z (prior session) recorded FENN -1.50% and BASK -2.00%. "
+      + "The separate 0% quote at 2026-10-26T12:00:00Z does not establish a flat close or a new comparison.";
+    const original = "FENN held flat as the sector fell. [Unverified](https://example.org/desk)";
+    await page.route("**/copilot/chat", r => r.fulfill({ contentType: "text/event-stream", body: sse([
+      { type: "text", delta: answer, original_wording: original },
+      { type: "done", metrics: fixtureMetrics, turn_id: NEW },
+    ]) }), { times: 1 });
+    const ask = async (text: string) => {
+      await page.getByLabel("Message", { exact: true }).fill(text);
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    await ask("So FENN closed flat, right?");
+    const comparison = conversation(page).getByRole("region", { name: "Comparison", exact: true });
+    const wording = comparison.getByText(original, { exact: true });
+    await expect(comparison).toContainText("0.50 percentage points ahead");
+    await expect(comparison).toContainText("Oct 23, 3:59 PM ET");
+    await expect(comparison).toContainText("Oct 26, 8:00 AM ET");
+    await expect(wording).toBeHidden();
+    await comparison.getByText("Show original wording").click();
+    await expect(wording).toBeVisible();
+    await expect(comparison.locator("a")).toHaveCount(0);
+    await expect.poll(() => seen.puts.length).toBe(1);
+    expect(seen.puts[0].transcript).toEqual([expect.objectContaining({ role: "user" }),
+      expect.objectContaining({ role: "assistant", content: answer, original_wording: original })]);
+    await page.reload();
+    await expect(comparison).toBeVisible();
+    await expect(wording).toBeHidden();
+    await comparison.locator("summary").press("Enter");
+    await expect(wording).toBeVisible();
+    await comparison.getByText("Hide original wording").click();
+    await expect(wording).toBeHidden();
+    await ask("What else changed?");
+    await expect.poll(() => seen.chats.length).toBe(1);
+    expect(seen.chats[0].messages.at(-2)).toEqual({ role: "assistant", content: answer });
+    expect(JSON.stringify(seen.chats)).not.toContain(original);
+  });
+
   test("the streamed answer, evidence and warning remain one saved reply at " + width + "px", async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     const saved = record({ symbol: "ZBOOK", title: "Backlog review", message_count: 0, transcript: [] });

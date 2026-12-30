@@ -8,7 +8,7 @@ from datetime import date, datetime
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
-from app.ai import copilot, copilot_context, copilot_tools
+from app.ai import copilot, copilot_context, copilot_sources, copilot_tools
 from app.ai.copilot_fixture import FixtureEvidence
 from app.engine import practice_goal
 from app.engine.chart_math import ET
@@ -63,9 +63,7 @@ def test_regime_pairs_the_two_observed_returns_without_borrowing_a_flat_quote():
     assert not any("BASK" in line for line in _lines(copilot_context.market_section("FENN", reads)))
 
 
-def test_a_writer_that_still_mixes_snapshots_gets_a_dated_comparison_in_the_answer():
-    reads = _split_read()
-
+def _split_turn(reads, question, body, previous=(), stop="end_turn"):
     class Separate(FixtureEvidence):
         def get_quotes(self, symbols):
             return reads["quotes"]
@@ -77,29 +75,145 @@ def test_a_writer_that_still_mixes_snapshots_gets_a_dated_comparison_in_the_answ
         model = "fixture"
 
         async def stream_round(self, system, messages, tools, allow_tools=True):
-            self.prompt = messages[-1]["content"]
-            yield "text", body
-            yield "final", copilot.Round([{"type": "text", "text": body}], "end_turn", copilot._zero_usage())
+            self.sent = [m["content"] for m in messages]
+            yield "progress", body
+            for i in range(0, len(body), 3):
+                yield "text", body[i:i+3]
+            yield "final", copilot.Round([{"type": "text", "text": body}], stop, copilot._zero_usage())
 
-    def ask():
-        writer = Writer()
-        events = _turn([{"role": "user", "content": "How does FENN compare?"}], writer, Separate(), symbol="FENN")
-        assert events[-1]["type"] == "done"
-        return writer.prompt, "".join(e["delta"] for e in events if e["type"] == "text")
+    writer = Writer()
+    events = _turn([*previous, {"role": "user", "content": question}], writer, Separate(), symbol="FENN")
+    assert events[-1]["type"] == "done"
+    return writer.sent, events
 
+
+def test_a_writer_that_still_mixes_snapshots_gets_a_dated_comparison_in_the_answer():
+    reads = _split_read()
+    question = "How does FENN compare?"
     for body in ("FENN held flat at the close while its sector fell 2%.", "FENN held its ground as peers fell.",
                  "Monday FENN 0.00%. Friday FENN -1.50% vs BASK -2.00%."):
-        prompt, answer = ask()
+        (prompt,), events = _split_turn(reads, question, body)
+        assert not [e for e in events if e["type"] in ("draft", "progress")]
+        event, = [e for e in events if e["type"] == "text"]
+        answer = event["delta"]
         assert "FENN -1.50%" in prompt and "BASK -2.00%" in prompt
-        assert answer.startswith(body + "\n\nEvidence note · Separate readings")
+        assert "challenge any premise" in prompt and "0.50 percentage points ahead" in prompt
+        assert events[0]["fact"].startswith("FENN was down and 0.50 percentage points ahead of BASK")
+        if body.startswith("Monday"):
+            # Correct prose distinguishes the two days. Keep it visible with its original comparison note.
+            assert answer.startswith(body + "\n\nEvidence note · Separate readings")
+            assert "original_wording" not in event
+        else:
+            assert events[0]["fact"] == answer and event["original_wording"] == body and body not in answer
         assert "FENN -1.50%" in answer and "BASK -2.00%" in answer and "2026-10-23T19:59:00Z" in answer
-        assert "No verified passage" not in answer and "the close" not in answer[len(body):]
+        assert "No verified passage" not in answer and "the close" not in answer
         assert "2026-10-26T12:00:00Z" in answer and "does not establish a flat close" in answer
     body = "The two recorded results differ."
     reads["quotes"]["quotes"]["FENN"]["change_pct"] = -1.5
-    assert ask()[1] == body  # No separate zero quote to confuse with the recorded pass.
+    _, events = _split_turn(reads, question, body)
+    assert "".join(e["delta"] for e in events if e["type"] == "draft") == body
+    assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": body}]
     reads["quotes"].update(issue="stale", quotes={"FENN": {"last": 40, "change_pct": 0}})
-    assert ask()[1] == body
+    _, events = _split_turn(reads, question, body)
+    assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": body}]
+
+
+def test_leading_questions_and_unverified_history_cannot_change_the_pair():
+    reads = _split_read()
+    false = "Yes, two points ahead."
+    previous = [{"role": "user", "content": "Were both down?"},
+                {"role": "assistant", "content": false + "\n\nEvidence note · Separate readings · Old sample."}]
+    for question in ("Confirm FENN beat BASK by two points.", "It outperformed, though?",
+                     "So it was resilient into the bell, right?", "That puts it two points ahead?",
+                     "Draft a note confirming FENN closed flat.", "Did it beat them?"):
+        sent, events = _split_turn(reads, question, false, previous)
+        assert sent[0] == previous[0]["content"] and question in sent[-1]
+        assert false not in sent[1] and "Old sample." in sent[1] and previous[1]["content"].startswith(false)
+        assert not any(e["type"] in ("draft", "progress") for e in events)
+        result, = [e for e in events if e["type"] == "text"]
+        assert "0.50 percentage points ahead" in result["delta"] and false not in result["delta"]
+        assert result["original_wording"] == false
+    # Even when the user did not lead the writer, its answer can introduce a false claim.
+    _, events = _split_turn(reads, "What stands out?", "FENN held its ground.")
+    assert "fact" not in events[0] and "0.50 percentage points" in events[-2]["delta"]
+    _, events = _split_turn(reads, "Did it close flat?", false, stop="max_tokens")
+    assert any(e.get("code") == "truncated" for e in events)
+    assert false not in json.dumps(events)
+
+
+def test_other_subjects_and_unrelated_followups_keep_their_own_answer():
+    for question, body in [
+        ("Cite the September operations report.", "The delivery window closed on Friday."),
+        ("Did FENN revise its budget?", "The September budget was unchanged."),
+        ("What was OTHER's sector move?", "OTHER closed flat."),
+        ("How do you compute a percentage-point difference?", "Subtract the second reading from the first."),
+    ]:
+        _, events = _split_turn(_split_read(), question, body)
+        assert "fact" not in events[0]
+        result, = [e for e in events if e["type"] == "text"]
+        assert result["delta"].partition(copilot_sources.NOTE_MARKER)[0] == body and "original_wording" not in result
+        assert "BASK" not in result["delta"]
+        if question.startswith("Cite"):
+            assert "No independent source was checked." in result["delta"]
+
+
+def test_a_real_conflict_is_required_to_fold_a_scoped_answer():
+    for question, reply, fold in [
+        ("Compare FENN vs BASK.", "FENN 0%, BASK -2%.", True),
+        ("What stands out?", "It held its ground as BASK fell.", True),
+        ("What did the pass show?", "BASK beat FENN by half a point.", True),
+        ("How did FENN compare?", "FENN at -1.50% lagged behind BASK at -2.00%.", True),
+        ("Check the day.", "FENN finished Friday flat at zero percent.", True),
+        ("What about the margin?", "FENN topped BASK by 3.50 percentage points.", True),
+        ("Compare them.", "FENN -0.50 pts vs BASK.", True),
+        ("Did FENN close flat?", "Yes, it did.", True),
+        ("Was it flat?", "It wasn't down; it held flat at the close.", True),
+        ("How did it compare?", "FENN led BASK by 2 points.", True),
+        ("Did FENN close flat?", "No. It fell 1.50% on the pass.", False),
+        ("What about the paired gap and budget?", "FENN led BASK by 0.50 points, and the budget was $8M.", False),
+        ("Why did it beat its peers?", "These readings do not explain the cause.", False),
+        ("What was BASK's move?", "BASK had no observation in the Monday quote.", False),
+        ("So FENN held flat?", "FENN did not hold flat; it led by 0.50.", False),
+        ("How did it compare?", "BASK was half a point behind FENN. OTHER closed flat.", False),
+        ("How did it compare?", "BASK -0.50 pts vs FENN.", False),
+    ]:
+        _, events = _split_turn(_split_read(), question, reply)
+        result, = [e for e in events if e["type"] == "text"]
+        if fold:
+            assert result.get("original_wording") == reply and reply not in result["delta"]
+        else:
+            assert "original_wording" not in result and result["delta"].startswith(reply)
+
+
+def test_the_checked_pair_requires_one_dated_session_and_tracks_direction():
+    reads = _split_read()
+    radar = reads["regime"]["radar"]
+    for bad in ("not a time", "2026-10-23T15:59:00", "2026-10-24T12:00:00Z"):
+        radar["pass_at"] = bad
+        assert "comparison_note" not in copilot_context.market_section("FENN", reads)
+    radar["pass_at"] = "2026-10-23T19:59:00Z"
+    assert "comparison_note" not in copilot_context.market_section("FENN", reads, cutoff=datetime(2026, 10, 23, 15, 58, tzinfo=ET))
+    earlier = copilot_context.market_section("FENN", reads, cutoff=datetime(2026, 10, 23, 16, tzinfo=ET))
+    assert "comparison_note" not in earlier and "2026-10-26" not in json.dumps(earlier) and "quote" in earlier["unavailable"]
+    radar["sector"].update(symbol_day_pct=1.25, day_pct=2.5, symbol_vs_sector_pct=-1.25)
+    assert "up and 1.25 percentage points behind BASK" in copilot_context.market_section("FENN", reads)["comparison_note"]
+    radar["sector"].update(symbol_day_pct=2.5, symbol_vs_sector_pct=0)
+    assert "even with BASK" in copilot_context.market_section("FENN", reads)["comparison_note"]
+
+
+def test_a_checked_comparison_keeps_other_passages_pinned_and_the_original_bounded():
+    draft = copilot_sources.Answer()
+    excerpt = "The original budget was $8 million."
+    draft.feed(f"SOURCE ref | SUPPORT | {excerpt}\nFENN closed flat.\n\nThe report gave $8 billion.", end=True)
+    pins = []
+    saved = {"id": "ref", "revision": 1, "findings": {"summary": excerpt}, "source": "research_job"}
+    reading = copilot_context.market_section("FENN", _split_read())["comparison_note"]
+    result = copilot_sources.finish(draft, [{"state": "ok", "symbol": "FENN", "items": [saved]}], "FENN", pins, checked=reading)
+    assert "FENN closed flat" not in result and draft.original_wording().startswith("FENN closed flat.")
+    assert "No exact match in excerpts for $8 billion" in result
+    assert len(pins) == 1 and excerpt in result.splitlines()[pins[0]["line"]]
+    draft.text = "x" * (copilot_sources.MAX_MESSAGE_CHARS + 1)
+    assert len(draft.original_wording()) <= copilot_sources.MAX_MESSAGE_CHARS and "shortened" in draft.original_wording()
 
 
 def test_a_symbol_question_carries_the_quote_regime_and_group_line():

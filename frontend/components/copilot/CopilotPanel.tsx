@@ -182,15 +182,40 @@ function CompareBlock({ compare, onPushBack }: { compare: Compare; onPushBack?: 
 const EVIDENCE_NOTE = "\n\nEvidence note · ";
 const SEPARATE_READINGS = "Separate readings · ";
 
-function SnapshotNote({ text }: { text: string }) {
-  const readable = text.replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g, stamp => asOfText(stamp));
-  return <aside aria-label="Separate readings" title={text} className="mb-2 break-words border-l-2 border-amber-500/60 pl-3 text-sm text-amber-800 dark:text-amber-200">{readable}</aside>;
+function datedReadings(text: string) {
+  return text.replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g, stamp => asOfText(stamp));
 }
 
-function Answer({ text, claims, onPushBack }: { text: string; claims?: LabMessage["claims"]; onPushBack?: (line: string) => void }) {
+function SnapshotNote({ text }: { text: string }) {
+  return <aside aria-label="Separate readings" title={text} className="mb-2 break-words border-l-2 border-amber-500/60 pl-3 text-sm text-amber-800 dark:text-amber-200">{datedReadings(text)}</aside>;
+}
+
+function ReadingAnswer({ text, original }: { text: string; original: string }) {
+  const [headline, ...basis] = datedReadings(text).split("\n\n");
+  return (
+    <section aria-label="Comparison" className="break-words text-sm leading-relaxed">
+      <p className="font-semibold">{headline}</p>
+      <p className="mt-1 whitespace-pre-wrap text-muted-foreground" title={text}>{basis.join("\n\n")}</p>
+      <details className="group mt-1">
+        <summary className="flex min-h-11 w-fit cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-foreground/80 [&::-webkit-details-marker]:hidden">
+          <span aria-hidden className="group-open:rotate-90">▸</span>
+          <span className="group-open:hidden">Show original wording</span>
+          <span className="hidden group-open:inline">Hide original wording</span>
+        </summary>
+        <div className="border-l-2 border-amber-500/60 pl-3">
+          <p className="mb-1 text-xs font-medium text-amber-800 dark:text-amber-200">Unverified wording. The readings may refer to different times.</p>
+          <p className="whitespace-pre-wrap">{original}</p>
+        </div>
+      </details>
+    </section>
+  );
+}
+
+function Answer({ text, claims, original, onPushBack }: { text: string; claims?: LabMessage["claims"]; original?: string; onPushBack?: (line: string) => void }) {
   const at = text.lastIndexOf(EVIDENCE_NOTE);
-  if (at < 0) return <AnswerBody text={text} onPushBack={onPushBack} />;
-  const body = text.slice(0, at);
+  const body = at < 0 ? text : text.slice(0, at);
+  const main = original ? <ReadingAnswer text={body} original={original} /> : <AnswerBody text={body} onPushBack={onPushBack} />;
+  if (at < 0) return main;
   const [allNotes, ...passages] = text.slice(at + EVIDENCE_NOTE.length).split("\n");
   const [snapshot, ...rest] = allNotes.startsWith(SEPARATE_READINGS)
     ? allNotes.slice(SEPARATE_READINGS.length).split(" · ") : ["", allNotes];
@@ -200,7 +225,7 @@ function Answer({ text, claims, onPushBack }: { text: string; claims?: LabMessag
   return (
     <div className="space-y-3">
       {snapshot && <SnapshotNote text={SEPARATE_READINGS + snapshot} />}
-      <AnswerBody text={body} onPushBack={onPushBack} />
+      {main}
       {(note || passages.length > 0) && <aside aria-label="Evidence note" className="space-y-2 border-l-2 border-amber-500/60 pl-3 text-sm">
         {note && <p className="break-words text-amber-800 dark:text-amber-200">{note}</p>}
         {passages.map((line, i) => {
@@ -1289,7 +1314,8 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     try {
       await streamTurn(history, about.trim().toUpperCase() || null, event => {
         if (event.type === "draft") update(last => ({ ...last, streaming: (last.streaming ?? "") + event.delta }));
-        else if (event.type === "text") update(last => ({ ...last, streaming: undefined, content: last.content + event.delta }));
+        else if (event.type === "text") update(last => ({ ...last, streaming: undefined, content: last.content + event.delta,
+          original_wording: event.original_wording ?? last.original_wording }));
         else if (event.type === "progress") update(last => ({ ...last, progress: event.text }));
         // Each card gets its one id for its replayable saves here, and keeps it in the saved investigation. Its id is
         // made unique in the conversation, which keeps its outcome: the plan backend numbers calls per turn.
@@ -1766,7 +1792,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
         ) : (
           <div key={i} className={desk ? "max-w-[60ch]" : "max-w-[95%]"}
             ref={i === messages.length - 1 ? answerStart : null}>
-            {message.content && !(busy && i === messages.length - 1 && verdictPending(message.content)) ? <Answer text={message.content} claims={message.error ? undefined : message.claims}
+            {message.content && !(busy && i === messages.length - 1 && verdictPending(message.content)) ? <Answer key={current?.id} text={message.content} original={message.original_wording} claims={message.error ? undefined : message.claims}
               onPushBack={busy && i === messages.length - 1 ? undefined : line => fill(pushBackText(line))} /> : !message.error && !message.metrics && busy && i === messages.length - 1 && (
               message.streaming ? <>
                 {message.tools?.map(t => t.name === "owner_context" && t.fact?.startsWith(SEPARATE_READINGS)
@@ -1776,7 +1802,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
                 <p className="text-sm italic text-muted-foreground" aria-label="Progress">{message.progress || waiting(message.tools ?? [])}</p>
                 {/* Until the answer's first text: each read's fact as it lands, built by the server from the result itself. */}
                 {!message.content && (message.tools ?? []).filter(t => t.status === "ok" && t.fact).map(t => (
-                  <p key={t.id} data-testid="copilot-progress-fact" className="mt-0.5 break-words text-xs text-muted-foreground">{t.fact}</p>
+                  <p key={t.id} data-testid="copilot-progress-fact" className="mt-0.5 break-words text-xs text-muted-foreground">{t.name === "owner_context" && t.fact ? datedReadings(t.fact) : t.fact}</p>
                 ))}
               </>
             )}

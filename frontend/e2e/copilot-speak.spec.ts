@@ -12,6 +12,16 @@ const PLAN: Proposal = { id: "p1", kind: "trade_plan", symbol: "NBIS", direction
 const WATCH: Proposal = { id: "w1", kind: "watch", symbol: "NBIS", condition: "touches", price: 98, interval: null, label: "NBIS 98", why: "Stop" };
 
 test.describe("what is spoken", () => {
+  test("speech uses the measured comparison even for older replies with the wrong sentence first", () => {
+    const wrong = "It held flat at the close.";
+    const content = "The measured lead was half a point.";
+    const current = { content, original_wording: wrong };
+    expect(speechText(current)).toBe(content);
+    const legacy = speechText({ content: wrong + "\n\nEvidence note · Separate readings · " + content });
+    expect(legacy).toContain(content);
+    expect(legacy).not.toContain(wrong);
+  });
+
   test("markdown, lists, tickers, prices and the simulated head", () => {
     const content = "_(Simulated model — scripted text from the tool results, not Claude.)_\n\n"
       + "## Read\n**NBIS** is above its 15-minute high at $101.50, up +3.2% on the day.\n\n"

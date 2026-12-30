@@ -538,6 +538,55 @@ def test_saved_evidence_keeps_read_warnings_and_only_bounded_web_references(monk
             assert client.post(route, json={**fields, "evidence": [{**read, **bad}]}).status_code == 422
 
 
+@pytest.mark.parametrize("change", ["question", "scope"])
+def test_saved_original_wording_survives_only_unchanged_prefix(monkeypatch, change):
+    monkeypatch.setenv("COPILOT_ENABLED", "true")
+    question = {"role": "user", "content": "Count?"}
+    answer = {"role": "assistant", "content": "Count unresolved."}
+    messages = [question, {**answer, "original_wording": "Exactly 81."}]
+    fields = {"title": "Register", "transcript": messages}
+    with TestClient(app) as client:
+        saved = client.post("/copilot/investigations", json=fields).json()
+        path = f"/copilot/investigations/{saved['id']}"
+        legacy = {"title": "Renamed", "revision": 1, "transcript": [question, answer]}
+        assert client.put(path, json=legacy).status_code == 200
+        assert client.get(path).json()["transcript"] == messages
+        if change == "question":
+            legacy["transcript"][0] = {**question, "content": "Capacity?"}
+        else:
+            legacy["symbol"] = "WEST"
+        assert client.put(path, json={**legacy, "revision": 2}).status_code == 200
+        assert client.get(path).json()["transcript"] == legacy["transcript"]
+
+
+def test_saved_original_wording_main_retry_and_limits(monkeypatch):
+    from sqlmodel import Session
+
+    from app.database import engine
+    from app.engine import copilot_investigations
+
+    monkeypatch.setenv("COPILOT_ENABLED", "true")
+    question = {"role": "user", "content": "Count?"}
+    answer = {"role": "assistant", "content": "Unverified.", "original_wording": "81.", "exchange_id": "count-retry"}
+    fields = {"title": "Register", "transcript": [question, answer]}
+    with TestClient(app) as client:
+        # Other tests exercise today's first exchange. Use an independent daily thread.
+        with Session(engine) as db:
+            main = copilot_investigations.main_chat(db, datetime(2001, 1, 1).date())
+        endpoint = f"/copilot/main-chat/{main['id']}/exchange"
+        first = client.post(endpoint, json=fields).json()
+        retry = client.post(endpoint, json=fields).json()
+        reopened = client.get(f"/copilot/investigations/{main['id']}").json()
+        for result in (first, retry, reopened):
+            assert result["revision"] == first["revision"]
+            assert result["transcript"] == main["transcript"] + fields["transcript"]
+        route = "/copilot/investigations"
+        bad = {**question, "original_wording": "Other question"}
+        assert client.post(route, json={**fields, "transcript": [bad, answer]}).status_code == 422
+        monkeypatch.setattr("app.engine.copilot_investigations.MAX_TRANSCRIPT_CHARS", len("Count?Unverified."))
+        assert client.post(route, json=fields).status_code == 413
+
+
 def test_old_client_rename_keeps_exact_source_lists_and_main_retry(monkeypatch):
     monkeypatch.setenv("COPILOT_ENABLED", "true")
     messages = [{"role": "user", "content": "Count?"}, {"role": "assistant", "content": "Unverified."}]

@@ -80,7 +80,7 @@ export type TurnMetrics = {
 };
 
 export type CopilotEvent =
-  | { type: "text"; delta: string }
+  | { type: "text"; delta: string; original_wording?: string }
   | { type: "draft"; delta: string }
   | { type: "progress"; text: string }
   | ToolEvent
@@ -191,7 +191,7 @@ type PassageSource = {
   kind: "correction" | "quoted" | "ambiguous" | "unsupported" | "related";
   state: "unchanged" | "changed" | "unavailable"; current_revision: number | null;
 };
-export type LabMessage = { claims?: PassageSource[]; plan_context?: true; exchange_id?: string; role: "user" | "assistant"; content: string; rating?: Rating; savedMetrics?: SavedMetrics; images?: string[]; progress?: string; proposals?: Proposal[]; tools?: ToolEvent[]; error?: { code: string; message: string }; metrics?: TurnMetrics; turnId?: string;
+export type LabMessage = { claims?: PassageSource[]; plan_context?: true; exchange_id?: string; role: "user" | "assistant"; content: string; original_wording?: string; rating?: Rating; savedMetrics?: SavedMetrics; images?: string[]; progress?: string; proposals?: Proposal[]; tools?: ToolEvent[]; error?: { code: string; message: string }; metrics?: TurnMetrics; turnId?: string;
   /** Words still arriving in this model round. Only the final text belongs to the transcript. */
   streaming?: string;
   /** The server's id for the evidence this answer read, sent with the next message; never saved. */
@@ -320,7 +320,11 @@ function speakLine(line: string): string {
  * part of the text. An answer with no text says its error instead; a stopped turn says nothing. */
 export function speechText(message: Pick<LabMessage, "content" | "proposals" | "error">): string {
   const sentences: string[] = [];
-  for (const block of message.content.split(/\n{2,}/)) {
+  // Older split readings can contain a contradictory first line. Read the observations, never that draft.
+  const marker = "\n\nEvidence note · ";
+  const note = message.content.slice(message.content.lastIndexOf(marker) + marker.length);
+  const text = message.content.includes(marker) && note.startsWith("Separate readings · ") ? note : message.content;
+  for (const block of text.split(/\n{2,}/)) {
     if (/^_?\(Simulated model[\s\S]*\)_?$/.test(block.trim())) continue;
     for (const raw of block.split("\n")) {
       // The answer format's labels: "Verdict: Hold — The thesis…" reads "Hold. The thesis…", "Changes if: …" as a clause.
@@ -532,7 +536,7 @@ export type InvestigationSummary = {
   revision: number; message_count: number; created_at: string; updated_at: string;
 };
 export type Investigation = InvestigationSummary & {
-  transcript: { claims?: PassageSource[]; plan_context?: true; exchange_id?: string; role: "user" | "assistant"; content: string; proposals?: Proposal[]; rating?: Rating; metrics?: SavedMetrics }[]; evidence: EvidenceRef[]; findings: Findings | null;
+  transcript: { claims?: PassageSource[]; plan_context?: true; exchange_id?: string; role: "user" | "assistant"; content: string; original_wording?: string; proposals?: Proposal[]; rating?: Rating; metrics?: SavedMetrics }[]; evidence: EvidenceRef[]; findings: Findings | null;
 };
 export type InvestigationFields = Pick<Investigation, "title" | "symbol" | "status" | "conclusion" | "transcript" | "evidence">;
 
@@ -658,6 +662,7 @@ export async function uploadImage(file: Blob): Promise<SharedImage> {
 export function toSaved(messages: LabMessage[]): Pick<InvestigationFields, "transcript" | "evidence"> {
   return {
     transcript: messages.map(m => ({ role: m.role, content: spokenText(m), ...(m.exchange_id ? { exchange_id: m.exchange_id } : {}), ...(m.plan_context ? { plan_context: true } : {}),
+      ...(m.role === "assistant" && m.original_wording ? { original_wording: m.original_wording } : {}),
       ...(m.role === "assistant" && m.rating ? { rating: m.rating } : {}),
       ...(m.role === "assistant" && savedMetrics(m) ? { metrics: savedMetrics(m) } : {}),
       // A card from the stream still carries its event type, which is not part of the proposal.

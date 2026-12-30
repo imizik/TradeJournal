@@ -160,9 +160,18 @@ class SavedMessage(_Strict):
     exchange_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{8,64}$")  # replay key for a daily answer
     role: Literal["user", "assistant"]
     content: str = Field(max_length=MAX_MESSAGE_CHARS)
+    # Display only. The assistant's content is the answer used for history, reviews and speech.
+    original_wording: str | None = Field(None, min_length=1, max_length=MAX_MESSAGE_CHARS)
     rating: Literal["helped", "didnt"] | None = None  # the owner's one-tap verdict on an answer; absent on older records
     metrics: AnswerMetrics | None = None
     proposals: list[dict] | None = Field(None, max_length=MAX_PROPOSALS)  # an answer's cards; absent on older records
+
+    @field_validator("original_wording")
+    @classmethod
+    def assistant_only(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None and (info.data.get("role") != "assistant" or not info.data.get("content")):
+            raise ValueError("Only an answer can have original wording.")
+        return value
 
     @field_validator("proposals")
     @classmethod
@@ -366,10 +375,19 @@ def _fill(row: CopilotInvestigation, fields: InvestigationFields, stored: dict[s
     for card in (p for m in transcript for p in m.get("proposals") or ()):
         if (outcome := _kept(card.get("outcome"), (stored or {}).get(card["id"]))) is not None:
             card["outcome"] = outcome
-    size = sum(len(m["content"]) + (len(json.dumps(m["proposals"])) if "proposals" in m else 0) for m in transcript)
+    same_scope = previous is None or fields.symbol == row.symbol
+    if previous and same_scope:
+        # A browser opened before this field shipped can still rename the investigation. Restore it only
+        # on the unchanged prefix, never onto a new answer to a different question.
+        for old, new in zip(previous, transcript):
+            if any(old.get(key) != new.get(key) for key in ("role", "content", "exchange_id", "plan_context")):
+                break
+            if "original_wording" in old:
+                new["original_wording"] = old["original_wording"]
+    size = sum(len(m["content"]) + len(m.get("original_wording", ""))
+               + (len(json.dumps(m["proposals"])) if "proposals" in m else 0) for m in transcript)
     if size > MAX_TRANSCRIPT_CHARS:
         raise InvestigationError("too_long", "This investigation is too long to save; start a new one.")
-    same_scope = previous is None or fields.symbol == row.symbol
     row.title, row.symbol, row.status = fields.title.strip() or "Untitled", fields.symbol, fields.status
     row.conclusion = (fields.conclusion or "").strip() or None
     refs = [e.model_dump(exclude_none=True) for e in fields.evidence]
