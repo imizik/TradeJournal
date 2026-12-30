@@ -139,12 +139,24 @@ export function cardLine(card: Proposal): string {
   return `[card ${card.kind} ${what}: ${card.outcome?.state ?? "waiting"}]`;
 }
 
+const EVIDENCE_NOTE = "\n\nEvidence note · ";
+
+function separateReadings(content: string): string | undefined {
+  const at = content.lastIndexOf(EVIDENCE_NOTE);
+  if (at < 0) return;
+  const note = content.slice(at + EVIDENCE_NOTE.length);
+  if (note.startsWith("Separate readings · ")) return note;
+}
+
 /** An answer as the history sends it: its text clipped to leave room for its card lines, the lines after it, all within
  * ``most`` characters (the server's per-message limit). */
 export function historyAnswer(content: string, cards: Proposal[] | undefined, most: number): string {
   const lines = (cards ?? []).map(cardLine).join("\n").slice(0, Math.floor(most / 2));
   const room = lines ? most - lines.length - 2 : most;
-  const text = content.length <= room ? content : `${content.slice(0, room - 12)} [clipped]`;
+  // Keep the server's recheck marker. Clipping the prose first can leave only the unverified claim.
+  const readings = separateReadings(content);
+  const answer = readings ? "Recheck the previous comparison." + EVIDENCE_NOTE + readings : content;
+  const text = answer.length <= room ? answer : `${answer.slice(0, room - 12)} [clipped]`;
   return lines ? `${text}\n\n${lines}` : text;
 }
 export type TradePlan = Extract<Proposal, { kind: "trade_plan" }>;
@@ -321,9 +333,7 @@ function speakLine(line: string): string {
 export function speechText(message: Pick<LabMessage, "content" | "proposals" | "error">): string {
   const sentences: string[] = [];
   // Older split readings can contain a contradictory first line. Read the observations, never that draft.
-  const marker = "\n\nEvidence note · ";
-  const note = message.content.slice(message.content.lastIndexOf(marker) + marker.length);
-  const text = message.content.includes(marker) && note.startsWith("Separate readings · ") ? note : message.content;
+  const text = separateReadings(message.content) ?? message.content;
   for (const block of text.split(/\n{2,}/)) {
     if (/^_?\(Simulated model[\s\S]*\)_?$/.test(block.trim())) continue;
     for (const raw of block.split("\n")) {

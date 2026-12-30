@@ -484,7 +484,8 @@ def _paired_reading(symbol: str, sector: dict, stamp: str, prior: str, when: str
         lead += f" and {abs(gap):.2f} percentage {unit} {side} {etf}"
     elif gap == 0:
         lead += f" and even with {etf}"
-    return (f"{lead} on that pass.\n\nRadar at {stamp}{prior} recorded {symbol} {_pct_text(own)} and {etf} {_pct_text(other)}. "
+    return (f"{lead} on that pass.\n\nRadar at {stamp}{prior} showed {symbol} {_pct_text(own)} and "
+            f"{etf} {_pct_text(other)} versus the previous close. "
             f"The separate 0% quote for {symbol}{when} does not establish a flat close or {etf}'s move then.")
 
 

@@ -6991,7 +6991,7 @@ no additional provider, model selection or shared cache.
 
 **Two readings.** The Desk pairs the symbol and sector only on one dated
 Radar pass in the stated New York session. It uses the spread already
-reported by Radar. It labels a prior session and distinguishes the
+reported by Radar for each day's move from the previous close. It labels a prior session and distinguishes the
 observation time from the time a quote was fetched. Neither a sampled
 pass nor a separate zero quote establishes a flat close.
 
@@ -7003,6 +7003,10 @@ related question. A different named pair, date or time can rule it out.
 An explicit quote time alone cannot establish a paired observation.
 An undated follow-up to a comparison for another time keeps that boundary.
 The Desk flags the gap separately and cannot substitute the current pass.
+Only a plain day-change comparison qualifies for substitution. An
+unrecognized qualifier in a question or claim leaves the wording
+visible. A move since the open, a 15-minute return or a different
+measure can tell a different story on the same date.
 Other turns keep streaming. There is no extra read or model call.
 
 If the reply makes a recognized conflicting claim about the close, the
@@ -7018,8 +7022,9 @@ field on an unchanged exchange in the same scope.
 The check is narrow. It can miss paraphrases and misread qualifications.
 Related replies without a detected conflict keep the writer visible with
 the dated note. For those and older split readings, speech and the next
-model prompt use the observations rather than repeating an unverified
-claim. Other questions keep their own answer. Synthetic writer replays
+model prompt use the observations. The browser extracts them before
+clipping history so a long reply cannot lose the warning and carry only
+the unverified claim. Other questions keep their own answer. Synthetic writer replays
 exercise this behavior in `backend/tests/test_copilot_market_pack.py` and
 `frontend/e2e/copilot-answer-format.spec.ts`. They cannot establish how
 often a live model makes the error.

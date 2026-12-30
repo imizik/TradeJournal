@@ -106,6 +106,7 @@ def test_a_writer_that_still_mixes_snapshots_gets_a_dated_comparison_in_the_answ
         else:
             assert events[0]["fact"] == answer and event["original_wording"] == body and body not in answer
         assert "FENN -1.50%" in answer and "BASK -2.00%" in answer and "2026-10-23T19:59:00Z" in answer
+        assert "versus the previous close" in answer
         assert "No verified passage" not in answer and "the close" not in answer
         assert "2026-10-26T12:00:00Z" in answer and "does not establish a flat close" in answer
     body = "The two recorded results differ."
@@ -182,6 +183,45 @@ def test_an_observation_must_cover_the_requested_date_and_the_claim_before_it_ca
         assert result["original_wording"] == body and result["delta"] == events[0]["fact"]
 
 
+def test_day_change_cannot_settle_a_different_window_or_measure():
+    for question, body in [
+        ("How did FENN compare with BASK over the last 15 minutes?",
+         "Over the last 15 minutes FENN trailed BASK by 2 percentage points."),
+        ("How did FENN compare with BASK since the open?", "Since the open FENN trailed BASK by 2 percentage points."),
+        ("How did FENN compare with BASK on Friday morning?", "FENN trailed BASK by two points."),
+        ("How did FENN compare with BASK since this morning?", "FENN trailed BASK by two points."),
+        ("Compare FENN and BASK’s valuation.", "FENN trailed BASK by 2 percentage points on gross margin."),
+        ("Compare FENN vs BASK on earnings growth.", "FENN lagged BASK by two points."),
+        ("Compare FENN vs BASK in the 5m window.", "FENN lagged BASK by two points."),
+        ("What are FENN and BASK's 30-day returns?", "FENN trailed BASK by 1.50 percentage points."),
+        ("What was the price spread between FENN and BASK?", "FENN trailed BASK by two points."),
+        ("Compare FENN vs BASK after hours.", "FENN lagged BASK by two points."),
+        ("Did FENN close the revenue gap with BASK?", "FENN trailed BASK by two points."),
+        ("What was the difference between FENN and BASK from 3 pm to 3:59 pm?", "FENN lagged BASK by two points."),
+    ]:
+        (prompt,), events = _split_turn(_split_read(), question, body)
+        assert "fact" not in events[0] and "comparison_note" not in prompt, question
+        assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": body}], question
+    # The writer may introduce a separate measure even if the question didn't.
+    for body in (
+        "FENN trailed BASK by two points on gross margin.",
+        "FENN trailed BASK by two points on a beta-adjusted basis.",
+        "On Friday morning FENN trailed BASK by two points.",
+        "FENN trailed BASK by two points on price.",
+        "“FENN lagged BASK.” That was the earlier error.",
+        "FENN lagged BASK? No.",
+        "On the 30-minute chart, FENN trailed BASK by two points.",
+        "FENN trailed BASK by two points since the open.",
+        "Friday FENN led BASK by 0.50 points. Monday FENN lagged BASK by two points.",
+        "FENN led BASK by 0.50 points on Friday. FENN lagged BASK by two points on Monday.",
+        "FENN beat BASK by 0.50 points Friday, while Monday FENN trailed BASK by two points.",
+        "Monday FENN trailed BASK by two points. On Friday, FENN beat BASK by 0.50 points.",
+    ):
+        _, events = _split_turn(_split_read(), "Compare FENN vs BASK.", body)
+        result, = [e for e in events if e["type"] == "text"]
+        assert result["delta"].startswith(body) and "original_wording" not in result, body
+
+
 def test_followup_cannot_silently_switch_the_date_of_a_comparison():
     earlier = [{"role": "user", "content": "Compare FENN vs BASK for October 21."},
                {"role": "assistant", "content": "On October 21, FENN lagged BASK by 2 percentage points."}]
@@ -203,11 +243,34 @@ def test_followup_cannot_silently_switch_the_date_of_a_comparison():
                  {"role": "assistant", "content": "The September team."}]
     _, events = _split_turn(_split_read(), "Did FENN close flat?", body, unrelated)
     assert "fact" in events[0] and any(e.get("original_wording") == body for e in events)
+    window = [{"role": "user", "content": "How did FENN compare with BASK since the open?"},
+              {"role": "assistant", "content": "FENN lagged."}]
+    _, events = _split_turn(_split_read(), "Did it trail by two points?", "Yes.", window)
+    result, = [e for e in events if e["type"] == "text"]
+    assert "fact" not in events[0] and "original_wording" not in result
+    assert "measure in your earlier question" in result["delta"]
+
+
+def test_unspecified_measure_keeps_the_reply_but_warns_on_an_apparent_join():
+    claim = "FENN was 0% while BASK was -2.00%, putting FENN two percentage points in front."
+    _, events = _split_turn(_split_read(), "What was the spread between FENN and BASK in the adjusted readings?", claim)
+    result, = [e for e in events if e["type"] == "text"]
+    assert result["delta"].startswith(claim) and "original_wording" not in result
+    assert "cannot verify that these values cover the same time and measure" in result["delta"]
+    assert "0.50 percentage points" not in result["delta"] and "fact" not in events[0]
 
 
 def test_a_real_conflict_is_required_to_fold_a_scoped_answer():
     for question, reply, fold in [
         ("Compare FENN vs BASK.", "FENN 0%, BASK -2%.", True),
+        ("Compare FENN vs BASK.", "FENN trailed BASK by two points.", True),
+        ("Compare FENN vs BASK.", "FENN leads by 1.25 percentage points.", True),
+        ("Which is ahead, FENN or BASK?", "BASK is out in front.", True),
+        ("What is the gap between BASK and FENN?", "Tied — zero gap between them.", True),
+        ("Did FENN trail BASK?", "Yes, but only on revenue.", False),
+        ("Compare FENN vs BASK.", "BASK was outperformed by FENN.", False),
+        ("Compare FENN vs BASK.", "FENN was outperformed by BASK.", True),
+        ("Compare FENN vs BASK.", "With FENN at 0% Monday morning and BASK at -2.00% Friday, FENN leads by two percentage points.", True),
         ("What stands out?", "It held its ground as BASK fell.", True),
         ("What did the pass show?", "BASK beat FENN by half a point.", True),
         ("How did FENN compare?", "FENN at -1.50% lagged behind BASK at -2.00%.", True),
