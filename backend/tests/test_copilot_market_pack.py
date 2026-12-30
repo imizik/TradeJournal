@@ -392,6 +392,44 @@ def test_the_same_time_gap_must_agree_with_both_signed_legs_before_replacing_pro
         assert "original_wording" not in reply
 
 
+def test_gap_check_does_not_swallow_a_new_denominator_or_a_second_conclusion():
+    question = "How big was FENN's lead over BASK that Friday afternoon?"
+    wrong = ("At 15:59 ET on Friday, FENN was ahead of BASK by 1.50 percentage points, "
+             "with FENN at -1.50% and BASK at -2.00%")
+    for suffix in (" from their last quote.", " since their last reading.",
+                   ", and both were up in the session.", " while BASK was flat."):
+        body = wrong + suffix
+        _, events = _split_turn(_split_read(), question, body)
+        assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": body}], suffix
+    body = wrong + " from their last quote."
+    _, events = _split_turn(_split_read(), "Compare FENN vs BASK.", body)
+    reply, = [e for e in events if e["type"] == "text"]
+    assert "original_wording" not in reply and reply["delta"].split(copilot_sources.NOTE_MARKER)[0] == body
+
+
+def test_rounding_at_the_stated_precision_is_not_a_conflict_on_an_ordinary_question():
+    reads = _split_read()
+    reads["regime"]["radar"]["sector"].update(symbol_day_pct=-1.44, symbol_vs_sector_pct=0.56)
+    for magnitude, replace in (("0.6", False), ("0.56", False), ("0.60", True), ("0.5", True)):
+        body = f"FENN led BASK by {magnitude} percentage points."
+        _, events = _split_turn(reads, "How much did FENN lead BASK by?", body)
+        result, = [e for e in events if e["type"] == "text"]
+        assert (result.get("original_wording") == body) is replace, (body, result)
+        if not replace:
+            assert result["delta"].startswith(body)
+
+
+def test_a_peer_with_its_own_time_does_not_inherit_the_zero_quotes_time():
+    for join in ("while BASK was -2.00% on Fri Oct 23 15:59", "alongside BASK at -2.00% from Friday",
+                 "and BASK was -2.00% at 15:59 ET Friday"):
+        body = "FENN was at 0% on Mon Oct 26 08:00, " + join + "."
+        _, events = _split_turn(_split_read(), "Can you recap the readings?", body)
+        result, = [e for e in events if e["type"] == "text"]
+        assert result["delta"] == body + copilot_sources.NOTE_MARKER + "Separate readings · " + (
+            copilot_context.market_section("FENN", _split_read())["comparison_note"].replace("\n\n", " "))
+        assert "original_wording" not in result
+
+
 def test_separate_clock_reference_never_declares_a_path_or_an_unobserved_gap():
     reads = _split_read()
     reads["quotes"]["quotes"]["FENN"]["trade_time"] = "2026-10-23T19:32:00Z"

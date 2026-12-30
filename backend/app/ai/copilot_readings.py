@@ -23,6 +23,9 @@ _OTHER_WINDOW = re.compile(
 _SESSION = re.compile(r"\b(?:this|current|last|previous|prior|next) (?:trading )?(?:day|session)\b", re.I)
 _BASELINE = re.compile(r"\b(?:vs\.?|versus|since|from|against|relative to|compared (?:with|to)) "
                        r"(?:the )?(?:prior|previous|last) close\b", re.I)
+_OTHER_BASELINE = re.compile(
+    r"\b(?:vs\.?|versus|since|from|against|relative to|compared (?:with|to)) "
+    r"(?:(?:the|its|their) )?(?:(?:last|previous|prior|first) )?(?:quotes?|readings?|samples?|snapshots?)\b", re.I)
 _FINISH = re.compile(r"\b(?:clos(?:e[ds]?|ing)|finish(?:ed|ing)?|end(?:ed|ing)?|at the bell)\b", re.I)
 _FLAT = re.compile(r"\b(?:flat|unchanged|held (?:its )?ground|no loss|zero percent)\b|"
                    r"\b(?:closed|finished|ended) even\b|(?<![\d.])0(?:\.0+)?\s*%", re.I)
@@ -50,6 +53,11 @@ def _stamp(at: datetime) -> str:
 def _clocks(text: str) -> str:
     # Only normalize dotted meridiems for the advisory path. They split sentences otherwise.
     return re.sub(r"\b(\d{1,2}:\d\d)\s*([ap])\.m\.", r"\1\2m", text, flags=re.I)
+
+
+def _fits_precision(stated: Decimal, observed: Decimal) -> bool:
+    """Allow half the last stated place. Explicit claims of a tie are checked separately."""
+    return observed.is_finite() and abs(stated - observed) <= Decimal("0.5").scaleb(stated.as_tuple().exponent)
 
 
 # A quoted, denied or hypothetical proposition is not the writer's assertion.
@@ -206,36 +214,36 @@ class ReadingCheck:
         return f"{leader} led {other} by {abs(self.gap):.2f} percentage {unit}."
 
     def _gap_check(self, claim: str, own: str, peer: str, at_pair: bool) -> tuple[str, str]:
-        """Bind the subject, direction and units before comparing at the writer's precision."""
+        """Accept one complete timed calculation. Never discard another assertion with it."""
+        at = self.observed if at_pair else self.quoted
         ask = re.sub(r"\b(?:big|large|early)\b", " ", self.question, flags=re.I)
-        if (not self._lead or not self._plain(claim) or len(_POINTS.findall(claim)) != 1
-                or not self._plain(ask, question=True) or self._missing_period(ask)
+        if (not at or not self._lead or not self._plain(ask, question=True) or self._missing_period(ask)
                 or (at_pair and not self._covers(ask))):
             return "", ""
+        clock = rf"(?:{at:%H:%M}|{at:%-H:%M}|{at:%-I:%M} ?{at:%p})(?: ET)?"
+        when = rf"(?:{_stamp(at)}|{clock}(?: (?:on )?(?:{at:%a}|{at:%A}))?)"
+        leg = rf"(?:{own}|{peer}) (?:at |was )?[+-]\d+\.\d\d%"
         for x, y, sign in ((own, peer, 1), (peer, own, -1)):
-            gap = re.search(rf"{x} (led|trailed|was ahead of|was behind) {y} by "
-                            r"(\d+(?:\.\d+)?) percentage points?\b", claim, re.I)
+            statement = (rf"{x} (led|trailed|was ahead of|was behind) {y} by "
+                         rf"(\d+(?:\.\d+)?) percentage points?(?:,? with ({leg} and {leg}))?")
+            gap = (re.fullmatch(rf"At {when},? {statement}\.?", claim, re.I)
+                   or re.fullmatch(rf"{statement} at {when}\.?", claim, re.I))
             if not gap:
                 continue
-            stated = Decimal(gap[2])
-            signed = stated * sign * (1 if gap[1].lower() in ("led", "was ahead of") else -1)
+            signed = Decimal(gap[2]) * sign * (1 if gap[1].lower() in ("led", "was ahead of") else -1)
             if at_pair:
-                tolerance = Decimal("0.5").scaleb(stated.as_tuple().exponent)
-                if abs(signed - Decimal(str(self.gap))) <= tolerance:
+                if _fits_precision(signed, Decimal(str(self.gap))):
                     break
-                # The reply can disprove its own arithmetic. Require both signed operands,
-                # one explicit spread and one recorded instant, with no other conclusion.
+                # A correction needs the very same signed operands, including their displayed precision.
                 operands = ((own, self.own_pct), (peer, self.peer_pct))
-                shown = [Decimal(f"{v:.2f}") for _, v in operands]
-                if (self._applies(self.question)
-                        and not _FINISH.search(_BASELINE.sub("", claim))
-                        and claim.count("%") == 2 and abs(signed - (shown[0] - shown[1])) > tolerance
-                        and all(re.search(rf"{code} (?:at |was )?{re.escape(f'{v:+.2f}')}%", claim)
+                a, b = (Decimal(f"{v:.2f}") for _, v in operands)
+                if (self._applies(self.question) and gap[3] and not _fits_precision(signed, a - b)
+                        and all(re.search(rf"{code} (?:at |was )?{re.escape(f'{v:+.2f}')}%", gap[3])
                                 for code, v in operands)):
                     return self.text, ""
                 return "", f"Check the gap at {self.sample}. {self._lead} {self._values}"
-            elif self.quoted and self.quoted > self.observed and signed == -Decimal(str(self.peer_pct)):
-                return "", f"The {self.quoted.isoformat()} quote has no paired {self.etf} reading. At {self.sample}, {self._lead}"
+            if at > self.observed and signed == -Decimal(str(self.peer_pct)):
+                return "", f"The {at.isoformat()} quote has no paired {self.etf} reading. At {self.sample}, {self._lead}"
         return "", ""
 
     def _timeline(self, body: str, own: str, peer: str) -> str:
@@ -265,6 +273,7 @@ class ReadingCheck:
     def _timed_check(self, body: str, *, show_timeline: bool) -> tuple[str, str]:
         """Bind claims within one sentence. Only a self-contradictory calculation can replace prose here."""
         if (len(body) > 2000 or self.earlier_scope or self._other_subject(self.question)
+                or _OTHER_BASELINE.search(self.question) or _OTHER_BASELINE.search(body)
                 or _OTHER_WINDOW.search(self.question) or _ANOTHER_MEASURE.search(self.question)):
             return "", ""
         paired, solo = _labels(self.observed), _labels(self.quoted)
@@ -333,14 +342,13 @@ class ReadingCheck:
         assert self.quoted
         at = _stamp(self.quoted)
         zero = r"0(?:\.0+)?(?: ?%| percent)"
-        quote = rf"{own}(?:['’]s)? (?:is |was )?(?:flat )?(?:at )?{zero}(?: (?:quote|reading))?"
         close = rf"{own} (?:closed|finished|ended|settled) (?:flat|unchanged|at {zero})(?: at {zero})?"
         shown = f"The {self.quoted.isoformat()} quote shows {self.symbol} at 0%."
         if re.search(rf"{close} (?:as of|on|at) {at}\b|{at} (?:confirms?|proves?|shows?) (?:that )?{close}\b", claim, re.I):
             return f"{shown} It cannot establish a flat close."
         join = rf"(?:alongside|with|while|and|against) {peer}(?:['’]s)? (?:was |at )?[+−-]?\d+(?:\.\d+)?%"
-        if (re.search(rf"{quote} (?:came )?(?:as of|on|at|from) {at},? (?:came )?{join}", claim, re.I)
-                or (at_quote and re.search(own, claim) and re.search(join, claim, re.I))):
+        # A second timestamp, even after the peer's number, can date that leg independently.
+        if at_quote and re.search(own, claim) and re.search(join, claim, re.I):
             return f"{shown} There is no paired {self.etf} reading."
         if (at_quote and re.search(r"\b(?:quote|reading|record|day change|previous close)\b", claim, re.I)
                 and re.search(rf"{own} (?:was |is |at )?(?:up |down |plus |minus |[+−-]){_figure(self.own_pct)}%", claim, re.I)):
@@ -435,6 +443,8 @@ class ReadingCheck:
 
     def _plain(self, words: str, *, question: bool = False) -> bool:
         """An unfamiliar scope is a reason to leave the reply visible, even with matching names and numbers."""
+        if _OTHER_BASELINE.search(words):
+            return False
         if question:
             # A separate citation request can accompany a complete comparison.
             words = re.split(r"\band cite\b|[.?!]\s*cite\b", words, maxsplit=1, flags=re.I)[0]
@@ -631,7 +641,7 @@ class ReadingCheck:
                 continue
             for match in _POINTS.finditer(clause):
                 magnitude = _POINT_WORDS.get(match[1].lower(), match[1])
-                if abs(Decimal(magnitude)) not in {abs(Decimal(str(self.gap))), abs(Decimal(f"{self.gap:.2f}"))}:
+                if not _fits_precision(abs(Decimal(magnitude)), abs(Decimal(str(self.gap)))):
                     return True
                 if magnitude.startswith(("+", "-")) and self.gap != 0:
                     leg = _own_leg(legs, match.start())
