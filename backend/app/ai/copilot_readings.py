@@ -29,6 +29,8 @@ _OTHER_BASELINE = re.compile(
     r"(?:(?:the|its|their) )?(?:(?:last|previous|prior|first) )?(?:quotes?|readings?|samples?|snapshots?)\b", re.I)
 _FINISH = re.compile(r"\b(?:clos(?:e[ds]?|ing)|finish(?:ed|ing)?|end(?:ed|ing)?|at the bell)\b", re.I)
 _BESIDE_CLOSE = re.compile(r"\b(?:before |after |post[- ])(?:the )?(?:close|closing bell)\b", re.I)
+_RELATIVE_READING = re.compile(
+    r"\b(?:earlier|later|previously|(?:first|previous|prior|other|next) (?:reading|quote|snapshot|sample|pass))\b", re.I)
 _FLAT = re.compile(r"\b(?:flat|unchanged|held (?:its )?ground|no loss|zero percent)\b|"
                    r"\b(?:closed|finished|ended) even\b|(?<![\d.])0(?:\.0+)?\s*%", re.I)
 _AGREES = re.compile(r"[\s*_>]*(?:yes|yeah|correct|right|agreed|exactly|it did|that's right)\b", re.I)
@@ -443,14 +445,7 @@ class ReadingCheck:
         # A pass can measure a return FROM the previous close. A claim AT a close
         # needs a closing record. The split quote still warrants challenging a bare
         # flat-close inference, without asserting what the closing value actually was.
-        target = _BASELINE.sub("", words)
-        # A recorded clock just before or after the close is not itself a closing
-        # claim. Leave any independent "closed" assertion in the same reply intact.
-        if _BESIDE_CLOSE.search(target):
-            clocks = _references(words) & (_labels(self.observed) | _labels(self.quoted))
-            if any(":" in ref for ref in clocks):
-                target = _BESIDE_CLOSE.sub("", target)
-        if _FINISH.search(target):
+        if _FINISH.search(_BASELINE.sub("", words)):
             flat = _FLAT.search(words)
             if (not flat or _ORDER.search(words) or _POINTS.search(words)
                     or _own_leg(self._legs(words), flat.start()) is False):
@@ -520,7 +515,13 @@ class ReadingCheck:
 
     def resolve(self, body: str, *, other_evidence: bool = False) -> tuple[str, str]:
         """Return the checked answer or a separate qualification. A time mismatch cannot refute a claim."""
-        period = self._missing_period(self.question) or self._missing_period(body)
+        # The question or a preceding sentence may label the whole answer. Do not
+        # replace that series in speech/history with the regular observation.
+        separate_series = any(_OTHER_SERIES.search(re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", words).casefold()))
+                              for words in (self.question, body))
+        requested = self._missing_period(self.question)
+        period = requested or self._missing_period(body)
+        time_limit = f"Separate readings · The comparison at {self.sample} cannot verify a gap at a different time."
         # An unqualified spread in a reply inherits a closing question's endpoint.
         # Retain the narrow check for a direct endorsement of the flat-close premise.
         if (not period and _FINISH.search(_BASELINE.sub("", self.question)) and not _AGREES.match(body)
@@ -529,18 +530,28 @@ class ReadingCheck:
             period = "close"
         if (period and not self._other_subject(self.question) and self._plain(self.question, question=True)
                 and (self._applies(self.question) or self._applies(body))):
+            # "Before/after the close" may qualify a timed observation. A local
+            # caution can be more specific, but never use a clock from elsewhere
+            # in the reply to turn this into a replaceable comparison.
+            if (period == "close" and not requested and _BESIDE_CLOSE.search(body)
+                    and not _FINISH.search(_BESIDE_CLOSE.sub("", _BASELINE.sub("", body)))):
+                if separate_series:
+                    return "", ""
+                if not other_evidence and not _RELATIVE_READING.search(body):
+                    _, caution = self._timed_check(body, show_timeline=False)
+                    if caution:
+                        return "", "Separate readings · " + caution
+                return "", time_limit
             reason = ("This sample has no closing record." if period == "close"
                       else "This sample cannot confirm the requested session.")
             return "", "Separate readings · " + reason
         if self.earlier_scope and self.conflicts(body):
             return "", (f"Separate readings · This pass does not cover the {self.earlier_scope} in your earlier question. "
                         "Check a source for that comparison.")
-        # The question or a preceding sentence may label the whole answer. Do not
-        # replace that series in speech/history with the regular observation.
-        separate_series = any(_OTHER_SERIES.search(re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", words).casefold()))
-                              for words in (self.question, body))
         related = not separate_series and self.relevant(body)
         if related and self.conflicts(body):
+            if _RELATIVE_READING.search(body):
+                return "", time_limit
             return self.text, ""
         if not related:
             if (not self._other_subject(self.question) and self._covers(self.question)

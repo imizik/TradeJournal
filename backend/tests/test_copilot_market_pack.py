@@ -361,6 +361,32 @@ def test_wordy_comparisons_keep_qualifications_and_other_sources():
         assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": answer}], answer
 
 
+def test_a_clock_in_another_statement_cannot_replace_an_earlier_comparison():
+    question = "How did FENN and BASK compare?"
+    claim = "FENN led BASK by 1.50 percentage points."
+    earlier = "Here is the earlier reading just before the close. " + claim
+    latest = "The latest reading was at 15:59."
+    for answer in (earlier, earlier + " " + latest, latest + " " + earlier,
+                   earlier + " " + latest.replace("15:59", "14:37"),
+                   earlier + "\n" + latest, earlier[:-1] + "; " + latest,
+                   "Here is the earlier reading. " + claim + " " + latest,
+                   "Earlier, " + claim + " " + latest):
+        _, events = _split_turn(_split_read(), question, answer)
+        result, = [e for e in events if e["type"] == "text"]
+        wording, _, note = result["delta"].partition(copilot_sources.NOTE_MARKER)
+        assert wording == answer and "original_wording" not in result, answer
+        assert note.startswith("Separate readings · ") and "0.50 percentage" not in note, answer
+        assert "different time" in note and "closing record" not in note
+        past = [{"role": "user", "content": question}, {"role": "assistant", "content": result["delta"]}]
+        sent, _ = _split_turn(_split_read(), "What was verified?", "Checking.", past)
+        assert sent[1] == "Previous unverified observations. " + note
+    # A complete comparison of the recorded pair is still checked.
+    timed = "At 15:59 ET on Friday, " + claim[:-1] + ", with FENN at -1.50% and BASK at -2.00%."
+    _, events = _split_turn(_split_read(), question, timed)
+    result, = [e for e in events if e["type"] == "text"]
+    assert result.get("original_wording") == timed and "0.50 percentage points ahead" in result["delta"]
+
+
 def test_extra_session_reading_cannot_be_displaced_by_a_regular_quote_at_the_same_clock():
     plain = "Can you recap the readings?"
     for source, period, label, clock, utc in (("quotes", "premarket", "pre-market", "08:00", "12:00"),

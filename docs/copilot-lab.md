@@ -7038,8 +7038,10 @@ the reply explicitly dates a reversed comparison or mixes separate quotes.
 That caution leaves the wording visible. For a single timed comparison
 that gives both signed values and an incompatible gap, the Desk can
 put the measured answer first and keep the original on request. It
-allows for rounding at the stated precision. A clock alone cannot
-carry a judgment into the next sentence.
+allows for rounding at the stated precision. A clock in another
+sentence cannot settle an earlier comparison. Before or after the
+close, a timestamp can help qualify an observation without authorizing
+replacement of the whole reply.
 
 When the current question and reply point to both readings, a neutral
 **Timed readings** reference can show the recorded lead and which
