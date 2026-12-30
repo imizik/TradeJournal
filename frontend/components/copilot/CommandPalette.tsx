@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { openResearch } from "@/components/copilot/DeskResearch";
 
 /** A palette command: one of the desk's existing paths (ask, fill, plan a trade), never a new one. */
-export type PaletteCommand = { id: string; name: string; hint: string; key?: string; run(): void };
+export type PaletteCommand = { id: string; name: string; hint: string; key?: string; blocked?: string | null; run(): void };
 
 type Item = { kind: "thread"; row: DeskThread } | { kind: "talk"; talk: InvestigationSummary } | { kind: "command"; command: PaletteCommand } | { kind: "go"; command: PaletteCommand }
   | { kind: "ask"; text: string };
@@ -124,6 +124,7 @@ export default function CommandPalette({ open, onClose, threads, commands: given
 
   const choose = (item: Item | undefined) => {
     if (!item) return;
+    if ((item.kind === "command" || item.kind === "go") && item.command.blocked) return;
     release(); // now, so the dialog hands focus back before a command (a fill, the book's row) takes it
     shut();
     if (item.kind === "thread") onThread(item.row);
@@ -143,11 +144,12 @@ export default function CommandPalette({ open, onClose, threads, commands: given
       </li>
     );
     if (item.kind === "command" || item.kind === "go") return (
-      <li key={`${item.kind}-${item.command.id}`} id={`${id}-${index}`} role="option" aria-selected={selected} className={base}
+      <li key={`${item.kind}-${item.command.id}`} id={`${id}-${index}`} role="option" aria-selected={selected}
+        aria-disabled={item.command.blocked ? true : undefined} className={cn(base, item.command.blocked && "cursor-not-allowed opacity-70")}
         data-testid={item.kind === "go" ? "palette-go" : undefined}
         onMouseMove={() => setActive(index)} onClick={() => choose(item)}>
         <span className="shrink-0 font-medium text-foreground">{item.command.name}</span>
-        <span className="min-w-0 truncate text-xs text-muted-foreground">{item.command.hint}</span>
+        <span className="min-w-0 truncate text-xs text-muted-foreground">{item.command.blocked || item.command.hint}</span>
         {item.command.key && <kbd className={cn(KBD, "ml-auto shrink-0")}>{item.command.key}</kbd>}
       </li>
     );

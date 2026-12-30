@@ -78,6 +78,42 @@ test("Daily Review offers it on a Friday, naming that week, and not on other day
   await expect(page.getByRole("link", { name: "Review my week" })).toHaveCount(0);
 });
 
+test("weekly and current questions wait for an explicit choice after Main chat opens", async ({ page }) => {
+  const chats = await labOn(page);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const opening = page.waitForRequest("**/copilot/main-chat");
+  await page.route("**/copilot/main-chat", async route => {
+    await held;
+    // The lab can still ask in a fresh chat after Main is unavailable.
+    await route.fulfill({ status: 503, json: { detail: "Unavailable" } });
+  });
+  await page.goto("/copilot-lab?view=briefing");
+  await opening;
+  const palette = page.getByRole("dialog", { name: "Jump to" });
+  const week = palette.getByRole("option", { name: /^Review my week/ });
+  try {
+    await page.getByRole("button", { name: "Jump to a thread or command" }).click();
+    await expect(week).toBeVisible();
+    await expect(palette.getByRole("option", { name: /^What matters right now/ })).toBeDisabled();
+    await expect(week).toBeDisabled();
+    await expect(week).toContainText("Opening conversation");
+    await palette.getByRole("combobox").fill("Review my week");
+    await page.keyboard.press("Enter");
+    await expect(palette).toBeVisible();
+    expect(chats).toHaveLength(0);
+  } finally {
+    release();
+  }
+  await expect(week).toBeEnabled();
+  await expect(week).toContainText("Asks the copilot now");
+  expect(chats).toHaveLength(0);
+  await week.click();
+  await expect(page.getByText("Planned vs unplanned first.")).toBeVisible();
+  expect(chats).toHaveLength(1);
+  expect(chats[0].messages.at(-1)?.content).toContain("Review my week");
+});
+
 test("the Briefing's Review my week sends one turn and shows the week review tool", async ({ page }) => {
   const chats = await labOn(page);
   await page.goto("/copilot-lab?view=briefing");

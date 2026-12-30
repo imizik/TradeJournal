@@ -146,6 +146,9 @@ def test_other_subjects_and_unrelated_followups_keep_their_own_answer():
         ("Cite the September operations report.", "The delivery window closed on Friday."),
         ("Did FENN revise its budget?", "The September budget was unchanged."),
         ("What was OTHER's sector move?", "OTHER closed flat."),
+        ("Explain FENN’s deal with its peers.", "FENN closed the deal with peers on unchanged terms."),
+        ("How does FENN compare with WEST?", "FENN trailed WEST by two percentage points."),
+        ("What did the zero quote for FENN say?", "FENN was flat."),
         ("How do you compute a percentage-point difference?", "Subtract the second reading from the first."),
     ]:
         _, events = _split_turn(_split_read(), question, body)
@@ -155,6 +158,51 @@ def test_other_subjects_and_unrelated_followups_keep_their_own_answer():
         assert "BASK" not in result["delta"]
         if question.startswith("Cite"):
             assert "No independent source was checked." in result["delta"]
+
+
+def test_an_observation_must_cover_the_requested_date_and_the_claim_before_it_can_supplant_an_answer():
+    historical = "On October 21, FENN lagged BASK by 2 percentage points."
+    for question in ("Compare FENN vs BASK for October 21.", "And on 2026-10-21?", "Compare FENN vs BASK last month.",
+                     "Compare FENN vs BASK on Wednesday.", "What was FENN vs BASK at 12:30?",
+                     "Compare FENN vs BASK on October 23, 2025.", "Compare FENN vs BASK on 10/26 at 08:00.",
+                     "Compare FENN vs BASK for September.", "Compare FENN vs BASK on October 26, 2026.",
+                     "Compare FENN vs BASK for October 21st.", "Compare FENN vs BASK for 2026-10-21T19:59:00Z.",
+                     "What was FENN vs BASK at 08:00 Friday?", "What was FENN vs BASK at 15:59 Monday?"):
+        # The writer need not repeat a time already specified in the question.
+        body = "FENN lagged BASK by 2 percentage points."
+        (prompt,), events = _split_turn(_split_read(), question, body)
+        assert "comparison_note" not in prompt and "fact" not in events[0]
+        assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": body}]
+    _, events = _split_turn(_split_read(), "Compare FENN vs BASK.", historical)
+    assert [e for e in events if e["type"] == "text"] == [{"type": "text", "delta": historical}]
+    for when in ("10/23", "Friday 15:59", "October 23, 2026", "2026-10-23", "3:59 PM ET"):
+        (prompt,), events = _split_turn(_split_read(), f"Compare FENN vs BASK on {when}.", body)
+        assert "comparison_scope" not in prompt and "comparison_note" in prompt
+        result, = [e for e in events if e["type"] == "text"]
+        assert result["original_wording"] == body and result["delta"] == events[0]["fact"]
+
+
+def test_followup_cannot_silently_switch_the_date_of_a_comparison():
+    earlier = [{"role": "user", "content": "Compare FENN vs BASK for October 21."},
+               {"role": "assistant", "content": "On October 21, FENN lagged BASK by 2 percentage points."}]
+    question = "Did it finish flat?"
+    body = "FENN was flat."
+    sent, events = _split_turn(_split_read(), question, body, earlier)
+    result, = [e for e in events if e["type"] == "text"]
+    assert "fact" not in events[0] and "comparison_note" not in sent[-1]
+    assert "0.50 percentage points" not in result["delta"] and "earlier question" in result["delta"]
+    assert result["delta"].startswith(body) and "original_wording" not in result
+    earlier += [{"role": "user", "content": question}, {"role": "assistant", "content": result["delta"]}]
+    sent, events = _split_turn(_split_read(), "Are you sure it closed flat?", "Yes.", earlier)
+    assert "fact" not in events[0] and body not in sent[-2]
+    for new_question in ("Did it finish flat on Friday?", "Compare FENN vs BASK on the latest pass."):
+        _, events = _split_turn(_split_read(), new_question, body, earlier)
+        result, = [e for e in events if e["type"] == "text"]
+        assert result["original_wording"] == body and result["delta"] == events[0]["fact"]
+    unrelated = [{"role": "user", "content": "Who signed the October 21 budget?"},
+                 {"role": "assistant", "content": "The September team."}]
+    _, events = _split_turn(_split_read(), "Did FENN close flat?", body, unrelated)
+    assert "fact" in events[0] and any(e.get("original_wording") == body for e in events)
 
 
 def test_a_real_conflict_is_required_to_fold_a_scoped_answer():
@@ -167,6 +215,16 @@ def test_a_real_conflict_is_required_to_fold_a_scoped_answer():
         ("What about the margin?", "FENN topped BASK by 3.50 percentage points.", True),
         ("Compare them.", "FENN -0.50 pts vs BASK.", True),
         ("Did FENN close flat?", "Yes, it did.", True),
+        ("Did FENN close flat?", "FENN was flat.", True),
+        ("Compare FENN vs BASK.", "FENN was 0%. BASK was -2%.", True),
+        ("Compare FENN vs BASK.", "FENN was 0%. BASK was -2%. Those numbers come from different sessions.", False),
+        ("Compare FENN vs BASK.", "FENN was 0%. BASK was -2%. Different sessions, but FENN led BASK by two points.", True),
+        ("Check the earlier record.", "FENN was 0%. BASK was -2%.", True),
+        ("Compare FENN vs BASK.", "The separate FENN 0% quote and BASK -2% Radar reading are from different sessions.", False),
+        ("Compare FENN vs BASK.", "Monday FENN 0%, Friday BASK -2.00%. These are separate observations.", False),
+        ("Did FENN close flat?", "The quote for Monday was flat. No close available.", False),
+        ("Compare FENN vs BASK.", "FENN was 0% on Monday. But it led BASK by two points on Friday.", True),
+        ("Compare FENN vs BASK.", "FENN kept its budget unchanged. BASK did too.", False),
         ("Was it flat?", "It wasn't down; it held flat at the close.", True),
         ("How did it compare?", "FENN led BASK by 2 points.", True),
         ("Did FENN close flat?", "No. It fell 1.50% on the pass.", False),

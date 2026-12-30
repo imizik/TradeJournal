@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 
 from app.ai import copilot_tools
@@ -170,95 +169,6 @@ class Answer:
             suffix = "… [Original wording shortened at the save limit.]"
             return text[:MAX_MESSAGE_CHARS - len(suffix)] + suffix
         return text
-
-
-_POINT_WORDS = {word: str(n) for n, word in enumerate("zero one two three four five six seven eight nine ten".split())}
-_POINTS = re.compile(r"(?<![\w.])([+-]?\d+(?:\.\d+)?|" + "|".join(_POINT_WORDS)
-                     + r")[ -](?:percentage[ -])?(?:points?|pts?|pp)\b", re.I)
-
-
-@dataclass(frozen=True)
-class ReadingCheck:
-    """Scope the observation and look for concrete conflicts. Silence here never certifies prose."""
-    symbol: str
-    etf: str
-    text: str
-    gap: float | None
-
-    @property
-    def note(self) -> str:
-        return "Separate readings · " + self.text.replace("\n\n", " ")
-
-    def _other_subject(self, words: str) -> bool:
-        named = set(re.findall(r"\b[A-Z]{2,10}\b", words)) - {"ET", "PM", "AM", "ETF"}
-        return bool(named and not named.intersection((self.symbol, self.etf)))
-
-    def applies(self, words: str) -> bool:
-        # Do not announce the previous pair on an unrelated report or a different subject.
-        if self._other_subject(words):
-            return False
-        subject = re.search(rf"\b(?:{re.escape(self.symbol)}|it|stock|price)\b", words, re.I)
-        peer = re.search(rf"\b(?:{re.escape(self.etf)}|sector|peers?)\b", words, re.I)
-        if subject and peer:
-            return True
-        if subject and re.search(r"\b(?:close[ds]?|closing|finish\w*|ended|bell|beat|led|held|"
-                                 r"lagged|trailed|(?:out|under)perform\w*)\b", words, re.I):
-            return True
-        return bool(re.search(
-            rf"\bhow (?:did|does) (?:{re.escape(self.symbol)}|it) compare[.?!\s]*$"
-            r"|\b(?:at the close|into the (?:bell|close)|closing (?:move|print|price|change)|"
-            r"two readings|paired (?:gap|pass)|points? (?:ahead|behind)|relative (?:strength|performance))\b",
-            words, re.I))
-
-    def conflicts(self, question: str, body: str) -> bool:
-        if self._contrary(body):
-            return True
-        agrees = re.match(r"[\s*_>]*(?:yes|correct|right|agreed|exactly|it did|that's right)\b", body, re.I)
-        return bool(agrees and self._contrary(question))
-
-    def _contrary(self, text: str) -> bool:
-        own = rf"(?:{re.escape(self.symbol)}|it|stock|price|name)"
-        peer = rf"(?:{re.escape(self.etf)}|sector|peers?)"
-        # Separate claims before checking qualifications. A denial cannot clear the next claim.
-        plain = re.sub(r"[*_\x60]", "", text.replace("’", "'").replace("−", "-"))
-        for clause in re.split(r"[;\n!?]|(?<!\bvs)\.(?!\d)|\b(?:but|yet|however|no,)\s+", plain, flags=re.I):
-            if self._other_subject(clause) or re.search(
-                    r"\b(?:not|never|no(?! loss)|unknown|whether|unverified|unsupported|unconfirmed|cannot)\b|n't\b", clause, re.I):
-                continue
-            # The nearest named leg can have a number and a timestamp between it and its verb.
-            legs = list(re.finditer(rf"\b(?P<own>{own})\b|\b{peer}\b", clause, re.I))
-            paired = any(not leg["own"] for leg in legs)
-            close = re.search(r"\b(?:close[ds]?|closing|finish(?:ed|ing)?|bell|end(?:ed|ing))\b", clause, re.I)
-            zero = re.search(r"\b(?:flat|unchanged|held (?:its )?ground|no loss|zero percent)\b|"
-                             r"\b(?:closed|finished|ended) even\b|(?<![\d.])0(?:\.0+)?\s*%", clause, re.I)
-            if zero and (close or paired and _own_leg(legs, zero.start()) is True):
-                return True
-            if self.gap is None:
-                continue
-            direction = re.search(r"\b(ahead|outperformed|beat|led|behind|trailed|lagged|underperformed|tied)\b", clause, re.I)
-            if direction and (subject := _own_leg(legs, direction.start())) is not None:
-                verb = direction[1].lower()
-                leading = self.gap > 0 if subject else self.gap < 0
-                if verb == "tied" and self.gap != 0:
-                    return True
-                if verb != "tied" and (self.gap == 0 or (verb in {"ahead", "outperformed", "beat", "led"}) != leading):
-                    return True
-            # Compare only a stated spread, never unrelated points (e.g. a score in a second sentence).
-            if not (direction or paired or re.search(r"\b(?:gap|lead|margin)\b", clause, re.I)):
-                continue
-            for match in _POINTS.finditer(clause):
-                magnitude = _POINT_WORDS.get(match[1].lower(), match[1])
-                if abs(Decimal(magnitude)) not in {abs(Decimal(str(self.gap))), abs(Decimal(f"{self.gap:.2f}"))}:
-                    return True
-                if magnitude.startswith(("+", "-")) and self.gap != 0:
-                    leg = _own_leg(legs, match.start())
-                    if leg is not None and (magnitude[0] == "+") != (self.gap > 0 if leg else self.gap < 0):
-                        return True
-        return False
-
-
-def _own_leg(legs: list[re.Match], before: int) -> bool | None:
-    return next((bool(leg["own"]) for leg in reversed(legs) if leg.end() <= before), None)
 
 
 def fields(row: dict) -> list[str]:

@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 from app.ai import copilot_prompt, copilot_sources, copilot_tool_summary, copilot_tools, providers
 from app.ai.copilot_answer import CITE_READ, RECHECK_REFERENCE, RECHECK_SAVED
+from app.ai.copilot_readings import ReadingCheck
 
 log = logging.getLogger(__name__)
 
@@ -1808,7 +1809,7 @@ def context_line(symbol: str | None, now: datetime, replay: bool = False, simula
     return f"[Copilot Lab context: {focus}; server time {now:%Y-%m-%d %H:%M} ET]\n\n"
 
 
-async def owner_context(evidence, symbol: str | None, cfg: Settings) -> tuple[str, dict, set[str], copilot_sources.ReadingCheck | None]:
+async def owner_context(evidence, symbol: str | None, cfg: Settings, history: list[dict]) -> tuple[str, dict, set[str], ReadingCheck | None]:
     """Context block, event, saved IDs and any comparison that needs checking, read once before the first round. The block
     goes in front of the owner's message; the event is the UI's evidence row. A failure or timeout reads as
     unavailable and never stops the turn."""
@@ -1837,10 +1838,15 @@ async def owner_context(evidence, symbol: str | None, cfg: Settings) -> tuple[st
         event.update(status="error", summary="unavailable")
     section = pack.get("market") or {}
     check = None
-    if symbol and section.get("comparison_note") and section.get("comparison_etf"):
-        # The writer already has the comparison. Keep the raw matching fields local.
-        check = copilot_sources.ReadingCheck(symbol, section.pop("comparison_etf"), section["comparison_note"],
-                                             section.pop("comparison_gap", None))
+    scope = section.pop("comparison_scope", None)
+    if symbol and section.get("comparison_note") and scope:
+        check = ReadingCheck(symbol, scope["etf"], section["comparison_note"], scope["gap"],
+                             datetime.fromisoformat(scope["observed"]),
+                             datetime.fromisoformat(scope["quoted"]) if scope["quoted"] else None, history[-1]["content"],
+                             tuple(m["content"] for m in reversed(history[:-1]) if m["role"] == "user"))
+        if not check.in_scope:
+            # Do not instruct the writer to challenge another date with the current pass.
+            section.pop("comparison_note")
     event["ms"] = round((time.monotonic() - started) * 1000)
     saved_ids = {r["id"] for r in pack.get("investigations", {}).get("investigations", []) if r.get("id")}
     return copilot_context.block(pack), event, saved_ids, check
@@ -2176,7 +2182,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
             metrics["first_feedback_ms"] = metrics["first_progress_ms"] = round((time.monotonic() - started) * 1000)
             yield {"type": "progress", "text": f"Reading {symbol}'s fact sheet."}
         earlier, (block, pack_event, saved_ids, check), first = await asyncio.gather(
-            earlier_evidence(), owner_context(evidence, symbol, cfg) if owner_block else no_owner_context(),
+            earlier_evidence(), owner_context(evidence, symbol, cfg, history) if owner_block else no_owner_context(),
             read_first(evidence, symbol, wanted, cfg))
     ran_all: list[tuple[dict, dict]] = []
     if first:
@@ -2255,9 +2261,8 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
     quote_deltas: list[str] = []
     if job != copilot_prompt.DESK:
         check = None
-    asked = check is not None and check.applies(history[-1]["content"])
     if pack_event is not None:
-        if check and asked:
+        if check and check.asked:
             pack_event["fact"] = check.text
         metrics["tool_calls"].append(call_metrics(pack_event))
         pack_event.pop("timing", None)  # the split is the record's; the UI's row stays as it was
@@ -2357,9 +2362,7 @@ async def run_turn(history: list[dict], symbol: str | None, cfg: Settings, adapt
                         pins = []
                         if (tail := draft.feed("", end=True)) and not check:
                             yield {"type": "draft", "delta": tail}
-                        relevant = check if check and (asked or check.applies(draft.text)) else None
-                        checked = relevant.text if relevant and relevant.conflicts(turn["question"], draft.text) else ""
-                        note = relevant.note if relevant and not checked else ""
+                        checked, note = check.resolve(draft.text) if check else ("", "")
                         answer = copilot_sources.finish(draft, lookups, symbol, pins, gap=gap,
                                                         question=turn["question"], checked=checked, comparison_note=note)
                         if receipt_id and pins and symbol and not images:

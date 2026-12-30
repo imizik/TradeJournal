@@ -217,6 +217,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const [cardBody, setCardBody] = useState<PingCardBody | null>(null);
   const [command, setCommand] = useState<DeskCommand | null>(null);
   const [thread, setThread] = useState<DeskThreadRef | null>(null);
+  const [askBlocked, setAskBlocked] = useState<string | null>("Opening conversation…");
   // Now: today's Main chat (or the desk's bare address while it opens). An earlier day's Main chat is that day's
   // conversation only.
   const today = session.data?.day ?? nyDay();
@@ -577,7 +578,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const [turnText, setTurnText] = useState<string | null>(null);
   // A decision still asking, and Now, open at the top of the thread, above the day's conversation. An alert's optional
   // rating does not: it is one folded line there.
-  const hooks = useMemo<DeskHooks>(() => ({ command, onThread: setThread, onOpening, holdTop: deciding || onNow, held: heldTickers, onAnswer: setTurnText,
+  const hooks = useMemo<DeskHooks>(() => ({ command, onThread: setThread, onAskBlocked: setAskBlocked, onOpening, holdTop: deciding || onNow, held: heldTickers, onAnswer: setTurnText,
     planDone: planSymbol ? { symbol: planSymbol, done: () => setRefresh(n => n + 1) } : null }), [command, planSymbol, deciding, heldTickers, onNow, onOpening]);
 
   // The open thread is in the address, so Back and a reload come back to it: opening another adds a step, and the thread
@@ -850,8 +851,8 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
   const todayWords = useMemo(() => ({ market: marketLine, money: moneyLine }), [marketLine, moneyLine]);
   const commands = useMemo<PaletteCommand[]>(() => [
     { id: "plan", name: "Plan a trade", hint: "A new plan; you name the symbol. Nothing is sent.", key: "N", run: planTrade },
-    { id: "week", name: "Review my week", hint: "Asks the copilot now: planned vs unplanned, follow-through, exits", run: () => actions.ask(WEEK_REVIEW_CONTEXT) },
-    { id: "matters", name: "What matters right now?", hint: "Asks the copilot now, across your positions, watches and investigations", run: () => actions.ask(WHAT_MATTERS_PROMPT) },
+    { id: "week", name: "Review my week", hint: "Asks the copilot now: planned vs unplanned, follow-through, exits", blocked: askBlocked, run: () => actions.ask(WEEK_REVIEW_CONTEXT) },
+    { id: "matters", name: "What matters right now?", hint: "Asks the copilot now, across your positions, watches and investigations", blocked: askBlocked, run: () => actions.ask(WHAT_MATTERS_PROMPT) },
     ...(dayPhase === "pre" ? [
       { id: "arm", name: "Arm today's plans", hint: "Each armed plan: still good, change or drop. Nothing is sent.", run: () => { setArming(true); showCopilot(); } },
       { id: "prep", name: "Prep the day", hint: "Puts a prep question in the box, unsent", run: () => fill(PREP_PROMPT) }] : []),
@@ -887,7 +888,7 @@ export default function CopilotLab({ link: linkProp = null, close = false, daily
       if (area === "Left") showBook(); else if (area === "Centre") { setGrid(false); showCentre(); } else if (area === "Right") showFeed();
       requestAnimationFrame(() => document.querySelector(`[data-use="${id}"]`)?.scrollIntoView({ block: "nearest" }));
     } })),
-  ], [actions, dayPhase, dayKind, placeRun, fill, planTrade, closeDay, showFeed, showCopilot, openUse, foldedPieces, showNow, showBook, showCentre, pickMode, todayWords, go, reveal, lab, setLab]);
+  ], [actions, askBlocked, dayPhase, dayKind, placeRun, fill, planTrade, closeDay, showFeed, showCopilot, openUse, foldedPieces, showNow, showBook, showCentre, pickMode, todayWords, go, reveal, lab, setLab]);
 
   // J / K walk the conversations the thread list shows, subthreads included, in its order, from the one still opening
   // when the keys come faster than it shows.

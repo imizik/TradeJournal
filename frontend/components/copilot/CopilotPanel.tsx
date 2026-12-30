@@ -1177,6 +1177,16 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     });
   }
 
+  // The two palette presets send immediately. Keep the palette open while Send would discard
+  // the request. A later chat load must never trigger a delayed send.
+  const unsavedMain = !!current?.main_day && messages.length > current.message_count;
+  const askBlocked = !status?.enabled ? (status || statusError ? "Copilot unavailable" : "Opening conversation…")
+    : openingMain ? "Opening conversation…" : busy ? "Waiting for the answer…"
+    : unsavedMain ? "Save the last answer first" : current?.main_at_capacity ? "Open a new conversation first"
+    : attaching?.state === "busy" ? "Attaching image…" : null;
+  const onAskBlocked = desk?.onAskBlocked;
+  useLayoutEffect(() => { onAskBlocked?.(askBlocked); }, [onAskBlocked, askBlocked]);
+
   // The desk's thread list: open a saved investigation or ask across everything, never while a turn runs. A link waits for
   // the running turn (and the lab's status) instead: the desk already shows its address.
   const handled = useRef(0);
@@ -1188,7 +1198,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     handled.current = command.n;
     // ⌘K's ask while a turn runs, or while the Main chat still opens or saves the last answer (nothing sends then): its
     // words wait in the message box, unsent, rather than being lost.
-    const held = openingMain || (!!current?.main_day && messages.length > current.message_count);
+    const held = openingMain || unsavedMain;
     if (!ready || (held && command.kind === "ask" && command.here)) {
       if (command.kind === "ask" && command.here) fill(command.text);
       else if (command.kind === "open") desk?.onOpening?.(null);
@@ -1200,7 +1210,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
     else if (command.kind === "link") enter(command.link);
     else if (command.kind === "now") openNow();
     else if (command.here) void send(command.text);
-    else { setSymbol(""); void send(command.text, ""); }
+    else if (!askBlocked) { setSymbol(""); void send(command.text, ""); }
   }, [desk?.command, busy, status?.enabled]); // eslint-disable-line react-hooks/exhaustive-deps -- each command acts once
 
   // The desk's inspector follows the open investigation.
@@ -1254,7 +1264,7 @@ function CopilotPanel({ link = null, variant = "page", pageSymbol, pageContext, 
   /** One turn about ``about`` (the symbol box unless given; empty means no symbol). */
   async function send(text: string, about = symbol, shots = attached) {
     const content = text.trim() || (shots.length ? IMAGE_PREFILL : "");
-    if (openingMain || (current?.main_day && messages.length > current.message_count) || current?.main_at_capacity || !content || busy || running.current || !status?.enabled || attaching?.state === "busy") return;
+    if (askBlocked || !content || running.current) return;
     selection.current++;
     desk?.onOpening?.(null); // a conversation still loading gives way to this message
     stopLanding();

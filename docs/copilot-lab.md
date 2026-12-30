@@ -4702,8 +4702,11 @@ While the lab is on, **Review my week** sits on the Dashboard header and on a
 Friday's Daily Review (`components/copilot/ReviewMyWeek.tsx`), opening
 `/copilot-lab?context=Review my week` (a Friday's adds `of <its Monday>`) with
 the text in the message box, unsent. On the desk it is a ⌘K command beside "What
-matters right now?" and sends the turn at once. The system prompt asks the
-model to call:
+matters right now?" and sends the turn at once. Both commands show why
+they are unavailable while the conversation opens or cannot accept a
+message. A blocked click or Enter leaves the menu open. Nothing queues
+or sends later without another choice. The system prompt asks the model
+to call:
 
 - `get_week_review(week_start?)` (read-only, provenance `saved`;
   `copilot_review.week_review`). `week_start` is any `YYYY-MM-DD` in the week
@@ -6993,9 +6996,13 @@ observation time from the time a quote was fetched. Neither a sampled
 pass nor a separate zero quote establishes a flat close.
 
 When a zero day change accompanies a visibly nonzero move on that pass,
-the writer sees the comparison up front. For this combination the Desk
-holds draft and model progress until the reply can be checked. The
-measured comparison can appear immediately for a related question.
+the Desk holds draft and model progress until the reply can be checked.
+The writer sees the comparison up front when the question fits that
+observation. The measured comparison can appear immediately for a
+related question. A different named pair, date or time can rule it out.
+An explicit quote time alone cannot establish a paired observation.
+An undated follow-up to a comparison for another time keeps that boundary.
+The Desk flags the gap separately and cannot substitute the current pass.
 Other turns keep streaming. There is no extra read or model call.
 
 If the reply makes a recognized conflicting claim about the close, the
